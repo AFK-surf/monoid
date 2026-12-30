@@ -293,7 +293,7 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     return call_target(true, match ca_draft_station(params) { Some(st) => Some(ca_of_address(st)); None => None })
     "draft.get" =>
     return call_target(false, match ca_draft_station(params) { Some(st) => Some(ca_of_address(st)); None => None })
-    "station.join" | "feedback.dismiss" => return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
+    "station.join" | "feedback.dismiss" | "chatView.put" | "chatView.delete" | "wsRecords.batch" => return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
     "shareIn.open" => return call_target(true, Some(ca_str(params, "scope").unwrap_or("")))
     "screen.view" | "terminal.view" | "farview.view" | "session.deletePreview" => return call_target(false, ca_station_ws(params))
     // (read-only: what the workspace's stations say of its policy, asked under its permissions: scheduling.ts)

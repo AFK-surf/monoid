@@ -59,10 +59,12 @@ fn route_intent_of(db : sql_db::Db, connect : String, channel : String, thread_t
   }
 }
 
-// The thread's mark let go: its pin taken by its station, or let go with it.
-fn route_intent_forget(db : sql_db::Db, connect : String, channel : String, thread_ts : String) -> Result[Unit, String] {
+// `station` took what the thread was pinned to it with: its mark let go. The pin stands as it is by now, as the thread's chat may have gone
+// on from there before this was heard.
+fn route_intent_taken(db : sql_db::Db, connect : String, channel : String, thread_ts : String, station : String) -> Result[Unit, String] {
   if !route_intents_kept(db) { return Ok(()) }
-  match db.run("DELETE FROM connect_route_intents WHERE connect=?1 AND channel=?2 AND thread_ts=?3", ri_key(connect, channel, thread_ts)) {
+  let key = ri_key(connect, channel, thread_ts)
+  match db.run("DELETE FROM connect_route_intents WHERE connect=?1 AND channel=?2 AND thread_ts=?3 AND station=?4", [key[0], key[1], key[2], base_codec::json_str(station)]) {
     Ok(_) => Ok(())
     Err(e) => Err("connect route intent not let go for " + connect + "/" + channel + "/" + thread_ts + ": " + e.message)
   }

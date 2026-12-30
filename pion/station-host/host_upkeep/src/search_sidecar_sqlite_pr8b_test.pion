@@ -1,0 +1,349 @@
+// PR8B P1-10 tests: per-row cold/incremental stage budgets, 15x32k (~491 KB) single-batch
+// incremental splitting, and attachment cross-cut + Progress reopen verification.
+
+fn sc_pr8b_adv_msg(seed : Int, tokens : Int) -> String {
+  let chars = "abcdefghijklmnopqrstuvwxyz0123456789"
+  let sb = StringBuilder::new()
+  for k in 0..<tokens {
+    let mut vp = (seed * 100003 + k * 1009) % 1679616
+    if vp < 0 { vp = vp + 1679616 }
+    sb.write_byte(chars[vp % 36] as Byte)
+    sb.write_byte(chars[(vp / 36) % 36] as Byte)
+    sb.write_byte(chars[(vp / 1296) % 36] as Byte)
+    sb.write_byte(chars[(vp / 46656) % 36] as Byte)
+    sb.write_byte(32 as Byte)
+  }
+  sb.to_string()
+}
+
+test "search_sidecar pr8b P1-10: adversarial 200 cold + 40 incr 20k-gram batch stops early under stage budget" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-sc-p110-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  fw_assert(station_sys::mkdir_p(dir), "mkdir p110")
+
+  let main_path = dir + "/main.db"
+  let sc_path = dir + "/sc.db"
+  let main_db = sc_ok_db(sql_db::Db::create(main_path, 250), "open main")
+  sc_init_schema(main_db, false)
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(main_db), "install epoch")
+  sc_ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for t in 1..<201 {
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?1,1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(sc_pr8b_adv_msg(t, 5000)), sql_db::int64_to_json(t.to_int64())],
+        )?
+      }
+      Ok(())
+    }),
+    "seed cold adv rows",
+  )
+  let sc_w = sc_ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "open sc")
+  let cb = builders_search::SidecarIndexBuilder::new()
+  let mut cold_steps = 0
+  while true {
+    cold_steps = cold_steps + 1
+    fw_assert(cold_steps <= 20, "cold loop bounded")
+    match cb.step(main_db, sc_w, 256, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("cold rebuild: " + r)
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("cold legacy")
+      builders_search::SidecarStepResult::Conflict(r) => panic("cold conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("cold err: " + e)
+    }
+  }
+  fw_assert(cb.flush_count >= 2, "cold adversarial batch split across >=2 flushes: got " + cb.flush_count.to_string())
+  fw_assert(
+    cb.stage_peak_postings <= builders_search::SIDECAR_COLD_STAGE_MAX_GRAMS + builders_search::SIDECAR_MAX_GRAMS_PER_BLOCK,
+    "cold peak postings bounded: " + cb.stage_peak_postings.to_string(),
+  )
+  let mut cnt1 = 0L
+  sc_ok_db(sc_w.each_row_args("SELECT COUNT(*) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit { cnt1 = c.raw_i64(0) }), "cold blocks")
+  fw_assert(cnt1 == 200L, "cold indexed all 200 blocks, got " + cnt1.to_string())
+  let mut unidx1 = -1L
+  sc_ok_db(sc_w.each_row_args("SELECT COUNT(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit { unidx1 = c.raw_i64(0) }), "cold unidx")
+  fw_assert(unidx1 == 0L, "cold zero unindexed blocks, got " + unidx1.to_string())
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(sc_w), "cold verify"), "cold integrity")
+
+  // Incremental wake: add 40 distinct threads x ~20k unique grams (reaches end in 1 SELECT, still staged & split).
+  sc_ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for t in 201..<241 {
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?1,1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(sc_pr8b_adv_msg(t, 5000)), sql_db::int64_to_json(t.to_int64())],
+        )?
+      }
+      Ok(())
+    }),
+    "seed incr adv rows",
+  )
+  let ib = builders_search::SidecarIndexBuilder::new()
+  let mut incr_steps = 0
+  while true {
+    incr_steps = incr_steps + 1
+    fw_assert(incr_steps <= 20, "incr loop bounded")
+    match ib.step(main_db, sc_w, 256, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("incr rebuild: " + r)
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("incr legacy")
+      builders_search::SidecarStepResult::Conflict(r) => panic("incr conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("incr err: " + e)
+    }
+  }
+  fw_assert(ib.flush_count >= 2, "incr oversized single batch split across >=2 flushes: got " + ib.flush_count.to_string())
+  fw_assert(
+    ib.stage_peak_postings <= builders_search::SIDECAR_INCR_STAGE_MAX_GRAMS + builders_search::SIDECAR_MAX_GRAMS_PER_BLOCK,
+    "incr peak postings bounded: " + ib.stage_peak_postings.to_string(),
+  )
+  let mut cnt2 = 0L
+  sc_ok_db(sc_w.each_row_args("SELECT COUNT(*) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit { cnt2 = c.raw_i64(0) }), "incr blocks")
+  fw_assert(cnt2 == 240L, "incr indexed all 240 blocks, got " + cnt2.to_string())
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(sc_w), "incr verify"), "incr integrity")
+
+  sc_w.close()
+  main_db.close()
+  let _ = remove_tree_under_root(root, dir)
+}
+
+test "search_sidecar pr8b P1-10b: 15x32k (~491 KB) single batch enters stage and attachment cross-cut survives reopen" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-sc-p110b-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  fw_assert(station_sys::mkdir_p(dir), "mkdir p110b")
+
+  let main_path = dir + "/main.db"
+  let sc_path = dir + "/sc.db"
+  let main_db = sc_ok_db(sql_db::Db::create(main_path, 250), "open main")
+  sc_init_schema(main_db, true)
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(main_db), "install epoch")
+  sc_ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for t in 1..<11 {
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?1,1,'message','person','lin@example.com','base msg','[]',?2)",
+          [sql_db::int64_to_json(t.to_int64()), sql_db::int64_to_json(t.to_int64())],
+        )?
+      }
+      Ok(())
+    }),
+    "seed base",
+  )
+  let sc_w = sc_ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "open sc")
+  let init_b = builders_search::SidecarIndexBuilder::new()
+  match init_b.step(main_db, sc_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Done(_, _) => ()
+    _ => panic("expected initial Done")
+  }
+
+  // 15 distinct threads x 32,700 exact unique 3-grams (~490.5 KB total < old 512 KiB threshold!)
+  // plus attachment updates on existing threads 1..5 to test cross-cut + reopen.
+  let dense_32k = sc_martin_seq(93, 34, 32700)
+  sc_ok_db(
+    main_db.tx(fn(tx : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for t in 11..<26 {
+        let _ = tx.run(
+          "INSERT INTO entries(thread,n,kind,author_kind,author,text,attachments,at) VALUES(?1,1,'message','person','lin@example.com',?2,'[]',?3)",
+          [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(dense_32k), sql_db::int64_to_json(t.to_int64())],
+        )?
+      }
+      for t in 1..<6 {
+        let att = "[{\"name\":\"attcut" + t.to_string() + ".pdf\"}]"
+        let _ = tx.run("UPDATE entries SET attachments = ?1 WHERE thread = ?2 AND n = 1", [base_codec::json_str(att), sql_db::int64_to_json(t.to_int64())])?
+      }
+      Ok(())
+    }),
+    "seed 15x32k + att",
+  )
+  let ib = builders_search::SidecarIndexBuilder::new()
+  let mut saw_progress = false
+  match ib.step(main_db, sc_w, 256, builders_search::read_sidecar_epoch) {
+    builders_search::SidecarStepResult::Progress(_, _) => saw_progress = true
+    builders_search::SidecarStepResult::Done(_, _) => panic("15x32k (~490.5 KB) must NOT bypass staged budget in one Done!")
+    builders_search::SidecarStepResult::NeedsRebuild(r) => panic("rebuild: " + r)
+    builders_search::SidecarStepResult::LegacyUnsupported => panic("legacy")
+    builders_search::SidecarStepResult::Conflict(r) => panic("conflict: " + r)
+    builders_search::SidecarStepResult::Error(e) => panic("err: " + e)
+  }
+  fw_assert(
+    saw_progress && ib.flush_count >= 1 && ib.stage_peak_postings <= builders_search::SIDECAR_INCR_STAGE_MAX_GRAMS + builders_search::SIDECAR_MAX_GRAMS_PER_BLOCK,
+    "entered staged budget, flushed on first Progress, and bounded peak postings: " + ib.stage_peak_postings.to_string(),
+  )
+  sc_w.close()
+
+  // Simulate process restart / writer reopen after Progress and finish to Done.
+  let sc_w2 = sc_ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "reopen sc")
+  let ib2 = builders_search::SidecarIndexBuilder::new()
+  let mut steps2 = 0
+  while true {
+    steps2 = steps2 + 1
+    fw_assert(steps2 <= 20, "reopen loop bounded")
+    match ib2.step(main_db, sc_w2, 256, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Progress(_, _) => ()
+      builders_search::SidecarStepResult::Done(_, _) => break
+      builders_search::SidecarStepResult::NeedsRebuild(r) => panic("reopen rebuild: " + r)
+      builders_search::SidecarStepResult::LegacyUnsupported => panic("reopen legacy")
+      builders_search::SidecarStepResult::Conflict(r) => panic("reopen conflict: " + r)
+      builders_search::SidecarStepResult::Error(e) => panic("reopen err: " + e)
+    }
+  }
+  let mut cnt = 0L
+  sc_ok_db(sc_w2.each_row_args("SELECT COUNT(*) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit { cnt = c.raw_i64(0) }), "blocks")
+  fw_assert(cnt == 25L, "all 25 blocks indexed after reopen, got " + cnt.to_string())
+  let mut unidx = -1L
+  sc_ok_db(sc_w2.each_row_args("SELECT COUNT(*) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit { unidx = c.raw_i64(0) }), "unidx")
+  fw_assert(unidx == 0L, "zero unindexed blocks, got " + unidx.to_string())
+  fw_assert(sc_ok_str(builders_search::verify_sidecar_integrity(sc_w2), "final verify"), "integrity ok")
+  sc_w2.close()
+
+  let sc_r = sc_ok_str(builders_search::open_sidecar_reader(sc_path, verify=true), "open reader")
+  for t in 1..<6 {
+    let q = "attcut" + t.to_string()
+    match builders_search::query_sidecar_candidates(main_db, sc_r, [q], builders_search::read_sidecar_epoch) {
+      builders_search::SidecarLookup::Candidates(c) => fw_assert(c.cand_threads >= 1, "attachment " + q + " indexed after cross-cut reopen")
+      builders_search::SidecarLookup::Fallback(r) => panic("att fallback: " + r)
+    }
+  }
+  sc_r.close()
+  main_db.close()
+  let _ = remove_tree_under_root(root, dir)
+}
+
+fn sc_pr8b_u64_shr(x : Int64, n : Int) -> Int64 {
+  (x >> n) & ((1L << (64 - n)) - 1L)
+}
+
+fn sc_pr8b_mix64(v : Int64) -> Int64 {
+  let mut x = v
+  x = (x ^ sc_pr8b_u64_shr(x, 30)) * 0x5851F42D4C957F2DL
+  x = (x ^ sc_pr8b_u64_shr(x, 27)) * 0x2545F4914F6CDD1DL
+  x ^ sc_pr8b_u64_shr(x, 31)
+}
+
+fn sc_pr8b_block_row_hash64(thread : Int64, block : Int64, bid : Int64, unindexed : Int64, gram_count : Int64) -> Int64 {
+  let mut h = sc_pr8b_mix64(thread ^ 0x517CC1B727220A95L)
+  h = sc_pr8b_mix64(h ^ block ^ 0x6A09E667F3BCC908L)
+  h = sc_pr8b_mix64(h ^ bid ^ 0x3C6EF372FE94F82BL)
+  h = sc_pr8b_mix64(h ^ ((unindexed << 32) ^ gram_count) ^ 0x1F83D9ABFB41BD6BL)
+  h
+}
+
+fn sc_pr8b_crc32_byte(crc : Int64, b : Int64) -> Int64 {
+  let mut c = crc ^ (b & 0xFFL)
+  for _ in 0..<8 {
+    if (c & 1L) != 0L {
+      c = ((c >> 1) & 0x7FFFFFFFL) ^ 0xEDB88320L
+    } else {
+      c = (c >> 1) & 0x7FFFFFFFL
+    }
+  }
+  c
+}
+
+fn sc_pr8b_crc32_u32(crc : Int64, v : Int64) -> Int64 {
+  let mut c = crc
+  c = sc_pr8b_crc32_byte(c, v & 0xFFL)
+  c = sc_pr8b_crc32_byte(c, (v >> 8) & 0xFFL)
+  c = sc_pr8b_crc32_byte(c, (v >> 16) & 0xFFL)
+  c = sc_pr8b_crc32_byte(c, (v >> 24) & 0xFFL)
+  c
+}
+
+fn sc_pr8b_crc32_len_str(crc : Int64, s : String) -> Int64 {
+  let bytes = s.to_bytes()
+  let mut c = sc_pr8b_crc32_u32(crc, bytes.length().to_int64())
+  for i in 0..<bytes.length() {
+    c = sc_pr8b_crc32_byte(c, (bytes[i].to_int() & 0xFF).to_int64())
+  }
+  c
+}
+
+fn sc_pr8b_compute_meta_crc(pairs : Array[(String, String)]) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  c = sc_pr8b_crc32_u32(c, 0x4D455441L)
+  for item in pairs {
+    let (_, v) = item
+    c = sc_pr8b_crc32_len_str(c, v)
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+test "search_sidecar pr8b: verify_sidecar_integrity enforces per-format gram_count ceilings (v2=16384, v3=32768)" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir()
+  let dir = root + "/sf-sc-pr8b-ceil-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let _ = remove_tree_under_root(root, dir)
+  fw_assert(station_sys::mkdir_p(dir), "mkdir ceil")
+  let main_path = dir + "/main.db"
+  let main_db = sc_ok_db(sql_db::Db::create(main_path, 250), "open main")
+  sc_init_schema(main_db, false)
+  sc_ok_str(builders_search::ensure_sidecar_epoch_installed(main_db), "install epoch")
+
+  let mk_db_with = fn(tag : String, fv : String, gc : Int64) -> sql_db::Db {
+    let sc_path = dir + "/" + tag + ".db"
+    let db = sc_ok_str(builders_search::open_sidecar_writer(sc_path, main_path), "open " + tag)
+    let init_b = builders_search::SidecarIndexBuilder::new()
+    match init_b.step(main_db, db, 1, builders_search::read_sidecar_epoch) {
+      builders_search::SidecarStepResult::Done(_, _) | builders_search::SidecarStepResult::Progress(_, _) => ()
+      _ => panic("init schema " + tag)
+    }
+    sc_ok_db(db.exec("DELETE FROM postings; DELETE FROM unindexed_threads; DELETE FROM blocks; DELETE FROM meta;"), "clear " + tag)
+    let bh = sc_pr8b_block_row_hash64(1L, 0L, 1L, 0L, gc)
+    sc_ok_db(
+      db.run("INSERT INTO blocks(thread,block,bid,unindexed,gram_count) VALUES(1,0,1,0,?1)", [sql_db::int64_to_json(gc)]),
+      "insert block " + tag,
+    )
+    let pairs : Array[(String, String)] = [
+      ("format_version", fv),
+      ("main_file_id", "f1"),
+      ("main_schema_version", "1"),
+      ("main_schema_sig", "v1:1:2"),
+      ("non_append_epoch", "1"),
+      ("has_last_rowid", "0"),
+      ("first_rowid", "0"),
+      ("last_rowid", "0"),
+      ("last_rowid_thread", ""),
+      ("last_rowid_n", ""),
+      ("last_rowid_at", ""),
+      ("last_att_rev", "0"),
+      ("ready", "1"),
+      ("next_bid", "2"),
+      ("has_non_int_thread", "0"),
+      ("blocks_count", "1"),
+      ("blocks_xor", bh.to_string()),
+      ("unidx_threads_count", "0"),
+      ("unidx_threads_xor", "0"),
+      ("postings_count", "0"),
+      ("postings_xor", "0"),
+    ]
+    for item in pairs {
+      let (k, v) = item
+      sc_ok_db(db.run("INSERT INTO meta(key,value) VALUES(?1,?2)", [base_codec::json_str(k), base_codec::json_str(v)]), "meta " + k)
+    }
+    let crc = sc_pr8b_compute_meta_crc(pairs).to_string()
+    sc_ok_db(db.run("INSERT INTO meta(key,value) VALUES('meta_crc',?1)", [base_codec::json_str(crc)]), "meta_crc")
+    db
+  }
+
+  let v2_ok = mk_db_with("v2-ok", "2", 16384L)
+  fw_assert(builders_search::verify_sidecar_integrity(v2_ok) is Ok(true), "fv=2 at 16384 valid")
+  fw_assert(builders_search::read_sidecar_meta_snapshot(v2_ok) is Err("format_version_changed"), "read_sidecar_meta_snapshot rejects fv=2")
+  v2_ok.close()
+  let v2_bad = mk_db_with("v2-bad", "2", 16385L)
+  fw_assert(builders_search::verify_sidecar_integrity(v2_bad) is Ok(false), "fv=2 at 16385 rejected as corrupt")
+  v2_bad.close()
+  let v3_ok = mk_db_with("v3-ok", "3", 32768L)
+  fw_assert(builders_search::verify_sidecar_integrity(v3_ok) is Ok(true), "fv=3 at 32768 valid")
+  fw_assert(builders_search::read_sidecar_meta_snapshot(v3_ok).is_ok(), "read_sidecar_meta_snapshot accepts fv=3")
+  v3_ok.close()
+  let v3_bad = mk_db_with("v3-bad", "3", 32769L)
+  fw_assert(builders_search::verify_sidecar_integrity(v3_bad) is Ok(false), "fv=3 at 32769 rejected as corrupt")
+  v3_bad.close()
+  main_db.close()
+  let _ = remove_tree_under_root(root, dir)
+}

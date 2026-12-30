@@ -99,8 +99,8 @@ test "s3_wave10d: step reuse skips cold B-leaf scan across LIVE_STEP_YIELDED and
   let target = rig.target
   let plain_level = lpu_level(target, base_send)
   let open_cat = fn() { lpu_open(plain_level.client) }
-  let (cas_files, all_chunks, pages_n) = w10c_seed_split_catalog(rig, plain_level, open_cat, 6, 3, 25)
-  debug_assert(pages_n >= 40 && all_chunks.length() == 75, "seeded split catalog with 75 chunks")
+  let (cas_files, all_chunks, pages_n) = w10c_seed_split_catalog(rig, plain_level, open_cat, 6, 3, 40)
+  debug_assert(pages_n >= 40 && all_chunks.length() == 120, "seeded split catalog with 120 chunks")
 
   let next_cas = cas_files.copy()
   let added1 = rig.parts("w10d-reuse-new-", 4, small=false)
@@ -138,7 +138,7 @@ test "s3_wave10d: step reuse skips cold B-leaf scan across LIVE_STEP_YIELDED and
     Err(e) => panic("step 1 unexpected err: " + e)
   }
   debug_assert(ss1.step_reuse == "miss:empty", "step 1 expected step_reuse=miss:empty, got " + ss1.step_reuse)
-  debug_assert(vp.step.pin != "" && vp.step.present.length() >= 81, "step 1 populated vp.step.present: " + vp.step.present.length().to_string())
+  debug_assert(vp.step.pin != "" && vp.step.present.length() >= 126, "step 1 populated vp.step.present: " + vp.step.present.length().to_string())
   debug_assert(vp.step.verified_at_mono_ms == 1000L, "step 1 anchored verified_at_mono_ms=1000")
   known_roots.set(w10d_root_id(plain_level.client), true)
 

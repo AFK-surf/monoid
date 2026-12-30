@@ -452,6 +452,6 @@ pub fn fixture_image_near(params : collections::OrderedMap[String, codec::Json])
     // (as big as the one after it, 界面草图.png)
     Some(codec::Json::String("uploads/fx/对照草图.png")) =>
     Some(codec::Json::Object(collections::ordered_map_from_array([("index", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("after", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("界面草图.png")), ("path", codec::Json::String("uploads/fx/界面草图.png")), ("size", codec::Json::Number(Double::from_bits(0x40D1940000000000UL.reinterpret_as_int64()), Option::None)), ("width", codec::Json::Number(Double::from_bits(0x4082C00000000000UL.reinterpret_as_int64()), Option::None)), ("height", codec::Json::Number(Double::from_bits(0x4079000000000000UL.reinterpret_as_int64()), Option::None)), ("owner", codec::Json::String("s-c1"))])))])))
-    _ => Some(codec::Json::Object(collections::ordered_map_new()))
+    _ => Some(codec::Json::Object(collections::ordered_map_from_array([("count", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None))])))
   }
 }

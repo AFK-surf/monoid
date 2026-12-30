@@ -78,6 +78,24 @@ pub fn attachment_kept(f : core_bus::TypedKeptFile) -> Attachment {
 }
 
 ///|
+/// A typed attachment from `imageNear` as the viewer's `Attachment`.
+pub fn attachment_of_typed(a : core_bus::TypedChatAttachment) -> Attachment {
+  Attachment::{
+    name: a.name,
+    path: a.path,
+    size: a.size.to_double(),
+    width: match a.width { Some(v) => v.to_double(); Option::None => 0.0 },
+    height: match a.height { Some(v) => v.to_double(); Option::None => 0.0 },
+    thumbhash: a.thumbhash.unwrap_or(""),
+    owner: a.owner.unwrap_or(""),
+    upload: a.upload.unwrap_or(""),
+    duration: match a.duration { Some(v) => v.to_double(); Option::None => 0.0 },
+    frames: match a.frames { Some(v) => v.to_int(); Option::None => 0 },
+    held: a.held.unwrap_or(false),
+  }
+}
+
+///|
 /// A passage quoted with a message (Quote).
 pub fn quote_of(q : codec::Json) -> core_bus::TypedQuote {
   let s = Some(q)
@@ -126,6 +144,7 @@ pub struct Card {
   pub assignee_text : Option[String]
   pub assignee : String
   pub options : Option[core_bus::Rows[core_bus::TypedDecisionOption]]
+  pub questions : Option[core_bus::Rows[core_bus::TypedDecisionQuestion]]
   pub multiple : Bool
   pub placeholder : String
   pub login : String

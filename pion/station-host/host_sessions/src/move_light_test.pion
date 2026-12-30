@@ -63,7 +63,7 @@ test "a light move is refused for jobs running, linked chats and an archived one
       "ALTER TABLE sessions ADD COLUMN title TEXT; " +
       "INSERT INTO sessions (key,ws,archived_at,title) VALUES ('s-1','ws-1',NULL,'Demo'),('s-old','ws-1',5,'Old'),('s-a','ws-1',NULL,'A'),('s-b','ws-1',NULL,'B'); " +
       "ALTER TABLE threads ADD COLUMN home TEXT; INSERT INTO threads VALUES (1,'chat','CHAT','1','s-a'); " +
-      "INSERT INTO thread_sessions VALUES (1,'s-a','web',NULL),(1,'s-b','web',NULL);",
+      "INSERT INTO thread_sessions(thread,session,connect) VALUES (1,'s-a','web'),(1,'s-b','web');",
     ).is_ok(),
     "seed",
   )

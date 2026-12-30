@@ -596,7 +596,7 @@ test "profileMachineRename flows through profileDetail and TypedStationOverview 
   }
   let ov_new = present::cj_at(present::cj_at(detail_new, "station"), "overview")
   ch_must(present::cj_true(ov_new, "profileMachineRename"), "profileDetail new station exposes profileMachineRename: " + base_codec::json_stringify(detail_new))
-  let typed_new = core_bus::station_overview_of(
+  let typed_new = present::station_overview_of(
     ov_new,
     profiles=core_bus::Rows::of([]),
     machine_logins=core_bus::Rows::of([]),
@@ -619,7 +619,7 @@ test "profileMachineRename flows through profileDetail and TypedStationOverview 
   }
   let ov_old = present::cj_at(present::cj_at(detail_old, "station"), "overview")
   ch_must(present::cj_get(ov_old, "profileMachineRename").is_none(), "profileDetail legacy station omits profileMachineRename: " + base_codec::json_stringify(detail_old))
-  let typed_old = core_bus::station_overview_of(
+  let typed_old = present::station_overview_of(
     ov_old,
     profiles=core_bus::Rows::of([]),
     machine_logins=core_bus::Rows::of([]),

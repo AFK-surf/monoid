@@ -15,6 +15,7 @@
 // confirmed again (`kept_observation`'s fences), each kept within the same bounds as in memory.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -598,12 +599,6 @@ fn card_num(v : base_codec::Json, k : String) -> Option[Double] {
 /// A card's topic's value as the clients show it (`present.ts` `linkPreview` / `filePeek` / `messagePeek`, then `times`
 /// and its shape).
 fn card_value(name : String, v : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
-  if name == "messagePeek" {
-    return match present::message_peek(v, c) {
-      Some(shown) => present::as_shaped("MessagePeek", present::present_times(shown, c))
-      None => base_codec::json_null()
-    }
-  }
   let stamp_of = fn(shown : base_codec::Json, field : String) -> base_codec::Json {
     match card_num(shown, field) {
       Some(at) => if at > 0.0 { shape_set(shown, "time", base_codec::json_obj([(field, present::present_stamp(at, c))])) } else { shown }
@@ -686,7 +681,10 @@ fn ClientCore::evaluate_card_topic(self : ClientCore, id : Int64, topic : protoc
       if topic.name == "messagePeek" {
         let th = match topic.param_num("thread") { Some(n) => Some(n.to_int()); None => None }
         let hydrated = self.hydrate_message_peek(st, th, v.said)
-        return Some(protocol::CoreEvent::Value(id, card_value(topic.name, hydrated, clock), None))
+        return match present::message_peek_typed(hydrated, clock) {
+          Some(mv) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::MessagePeek(mv)))
+          None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+        }
       }
       let value = match v.shown {
         Some(shown) if shown.is_current(clock) => shown.value

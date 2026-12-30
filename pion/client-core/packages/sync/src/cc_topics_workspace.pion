@@ -462,11 +462,11 @@ fn ClientCore::evaluate_accounts_topic(self : ClientCore, id : Int64, topic : pr
 /// The `boardDrafts` topic.
 fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-    return Some(protocol::CoreEvent::Value(id, views::project_board_drafts([], ""), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::BoardDrafts(views::project_board_drafts([], ""))))
   }
   let ws = topic.param_str("scope").unwrap_or("")
   match self.board_drafts_value(ws) {
-    Ok(v) => Some(protocol::CoreEvent::Value(id, v, None))
+    Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::BoardDrafts(v)))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
 }
@@ -841,7 +841,7 @@ fn ClientCore::profile_rows_cached(
         } else {
           kept.stale = true
           kept.guard_.clear()
-          // An uncached read-only or invalidated entry cannot resume `profiles_said` on the next wake.
+          // An uncached read-only or invalidated entry cannot resume `profiles_said_pair` on the next wake.
           self.profiles_yield_now = None
         }
       }
@@ -916,7 +916,7 @@ fn ClientCore::profile_rows_cached(
     cache.set(ws, entry)
   } else {
     if !edits_empty && physical_equal(db0, self.db) { cache.remove(ws) }
-    // An uncached entry gets a fresh `seq` on the next wake, so `profiles_said` cannot resume it across wakes.
+    // An uncached entry gets a fresh `seq` on the next wake, so `profiles_said_pair` cannot resume it across wakes.
     if edits_empty { self.profiles_yield_now = None }
   }
   Ok(entry)
@@ -951,12 +951,14 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     }
   } else {
     // (the list whole: of what is kept too, where that is whole now)
+    let saved_making = self.profiles_making_save()
     match self.pw_profiles_whole(id, ws_scope) {
       Some(ev) => return Some(ev)
       None => ()
     }
     // (it gave way: not to be made the other way, but gone on with)
     if self.profiles_yielded { return None }
+    self.profiles_making_restore(saved_making)
   }
   let infos = match self.page_stations(id, ws_scope) {
     Ok(s) => s
@@ -984,20 +986,27 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
     let r = pw_shaped(present::cj_string(item, "key").unwrap_or(""), item, c, kept.shaped_rows)
     if present::cj_none(r) { None } else { Some(r) }
   }
-  let items = match window {
+  let valid1 = fn(wi : Int, c : present::PresentClock, cap : Int64) -> Int64 {
+    present::profile_clock_valid_before(present::cj_at(all_items[wi], "profile"), c, cap)
+  }
+  let say2 = fn(i : Int, c : present::PresentClock) -> Option[base_codec::Json] { self.profile_station_logins(stations[i], clock=Some(c)) }
+  let (items, machine_logins) = match window {
     Some(_) => {
       let out : Array[base_codec::Json] = []
       for wi in from..<upto { match shape(wi, clock) { Some(r) => out.push(r); None => () } }
-      out
+      let logins : Array[base_codec::Json] = []
+      for i in 0..<stations.length() { match say2(i, clock) { Some(r) => logins.push(r); None => () } }
+      (out, logins)
     }
-    None => match self.profiles_said("profiles:rows", ws_scope, stamp, kept.seq, clock, all_items.length(), shape, hold=stations.length() > PROFILES_SLICE) {
-      Some(xs) => xs
+    None => match self.profiles_said_pair(
+      "profiles:rows", "profiles", ws_scope, stamp, kept.seq, clock,
+      all_items.length(), shape, Some(valid1),
+      stations.length(), say2,
+      "offered",
+    ) {
+      Some(pair) => pair
       None => return None
     }
-  }
-  let machine_logins = match self.profiles_said("profiles", ws_scope, stamp, kept.seq, clock, stations.length(), fn(i, _) { self.profile_station_logins(stations[i]) }, drop=if window.is_none() { "profiles:rows" } else { "" }) {
-    Some(xs) => xs
-    None => return None
   }
   let role = present::cj_string(self.workspace_doc_json(ws_scope), "role")
   let manages = role == Some("owner") || role == Some("admin")
@@ -1026,7 +1035,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
 
 /// The machine's own logins station `s` offers as profiles, as the list says them (`StationMachineLogins`): none where
 /// it is not up or offers none.
-fn ClientCore::profile_station_logins(self : ClientCore, s : present::ProfilesStation) -> Option[base_codec::Json] {
+fn ClientCore::profile_station_logins(self : ClientCore, s : present::ProfilesStation, clock : Option[present::PresentClock] = None) -> Option[base_codec::Json] {
   if !s.online {
     return None
   }
@@ -1064,7 +1073,7 @@ fn ClientCore::profile_station_logins(self : ClientCore, s : present::ProfilesSt
     self.note_overview_read(s.station)
     base_codec::json_arr(offered_raw)
   }
-  let made = self.made_clock_json("offered", s.station, of)
+  let made = self.made_clock_json("offered", s.station, of, clock=clock)
   let offered : Array[base_codec::Json] = []
   for login in offered_raw {
     let shaped = present::as_shaped("MachineLogin", present::present_times(login, made))

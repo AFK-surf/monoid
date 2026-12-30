@@ -979,8 +979,10 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
         _ => ()
       }
     }
-    let result = drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) }, own_media_first~)
-    Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", result), None))
+    match drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) }, own_media_first~) {
+      Some(result) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::ImageNear(result)))
+      None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+    }
   } else {
     // (by its session alone: its page as the `chat` topic says it, `SESSION_FOLLOWS_KEY`)
     let raw = topic_text(topic, "station")
@@ -988,11 +990,8 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
     let t = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(self.page_station(raw))), ("session", base_codec::json_str(topic_text(topic, "session")))] }
     match self.answer_chat_topic(id, t, self.own_topic_host(), for_sub=false, page_read=true) {
       Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(tv))) => {
-        let v = present::typed_to_json(tv)
-        let agents = present::cj_arr(v, "agents")
-        let drawn = present::page_drawn(present::cj_arr(v, "messages"), agents, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
-        let chat = base_codec::json_obj([("messages", base_codec::json_arr(drawn)), ("outbox", match base_codec::json_get(v, "outbox") { Some(o) => o; None => base_codec::json_null() })])
-        Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", present::image_near(chat, path, at, own_media_first~)), None))
+        let result = present::image_near_chat_typed(tv, path, at, own_media_first~)
+        Some(protocol::CoreEvent::View(id, core_bus::TypedView::ImageNear(result)))
       }
       other => other
     }

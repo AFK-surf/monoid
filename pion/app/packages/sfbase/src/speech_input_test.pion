@@ -301,7 +301,7 @@ test "speech: tapped again while it waits for its last words, let go of; its end
 test "speech: words heard apart are joined as their script spaces words" {
   spi_must(speech_join("hello", "world") == "hello world" && speech_join("你好", "世界") == "你好世界", "spaced or not")
   spi_must(speech_join("", "a") == "a" && speech_join("a ", "b") == "a b", "nothing doubled")
-  let v = codec::parse_json("{\"segments\":[{\"text\":\"good\",\"final\":true},{\"text\":\"morning\",\"final\":true},{\"text\":\"all\",\"final\":false}]}") |> spi_json
+  let v = codec::parse_json("{\"sessionId\":\"stt-0123456789abcdef01234567\",\"segments\":[{\"segment\":0,\"text\":\"good\",\"final\":true},{\"segment\":1,\"text\":\"morning\",\"final\":true},{\"segment\":2,\"text\":\"all\",\"final\":false}]}") |> spi_json
   spi_must(speech_words_of(Some(v)) == ("good morning", "all"), "a plugin's segments joined so")
 }
 

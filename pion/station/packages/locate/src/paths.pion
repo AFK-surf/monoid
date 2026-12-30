@@ -151,6 +151,53 @@ struct SearchDirs {
   mut seen : Option[Map[String, Bool]]
 }
 
+enum SearchDirsEntry {
+  Legacy(SearchDirs)
+  Canonical(CanonicalSearchDirs)
+}
+
+struct CanonicalWay {
+  pid : String
+  dir : String
+  mut resolved : Bool
+  mut real : Option[String]
+}
+
+/// Per-`(runtime, data)` canonical search-dir state for `Finder::sources` when `cache_dirs` is true.
+/// Keeps `shared` lazily at index 0 (zero `fs.real` calls until `idx >= 1`), resolves each
+/// `home/tdir` lazily on first need (reusing `Finder::real_cache`), and once every way is resolved
+/// serves subsequent `source.profile` permutations from `distinct` with zero `homes_first` /
+/// `search_dirs_key` allocations. Stored inside `Finder::search_dirs_cache` under a disjoint prefix
+/// so `Finder` keeps identical field count and `cache_dirs=false` allocation footprint.
+struct CanonicalSearchDirs {
+  profiles : Array[(String, String)]
+  shared : String
+  ways : Array[CanonicalWay]
+  mut shared_real : Option[String]
+  mut all_resolved : Bool
+  mut resolved_count : Int
+  mut non_shared_count : Int
+  mut has_alias_conflict : Bool
+  non_shared_pids : Map[String, Bool]
+  distinct : Array[(String, String)]
+}
+
+struct CanonicalDirCursor {
+  sd : CanonicalSearchDirs
+  first : Option[String]
+  use_distinct : Bool
+  mut phase : Int
+  mut pos : Int
+  mut seen : Option[Map[String, Bool]]
+}
+
+enum SaidCheck {
+  Skip
+  Hit(String)
+  StopMiss(Said)
+  Miss(Said)
+}
+
 /// Finds transcripts via synchronous shell `fs.stat` / `fs.readdir` / `fs.realpath`
 /// and tracks per-batch hints (`elsewhere`, `rollouts`, `said`).
 pub struct Finder {
@@ -181,7 +228,7 @@ pub struct Finder {
   dir_exists_cache : Map[String, Bool]
   flat_dir_probes : Map[String, Int]
   flat_dir_cache : Map[String, FlatDirEntry]
-  search_dirs_cache : Map[String, SearchDirs]
+  search_dirs_cache : Map[String, SearchDirsEntry]
   /// How many times the shell was asked (`fs.stat`, `fs.readdir`, `fs.realpath`): what a test bounds.
   mut asked : Int
 }
@@ -590,7 +637,11 @@ fn Finder::flat_kept_fs(self : Finder, dir : String, fname : String, fs : Locate
   }
 }
 
-fn Finder::real(self : Finder, path : String) -> Option[String] {
+fn Finder::real_with(
+  self : Finder,
+  path : String,
+  read : (String) -> Result[Option[String], builders_core::ShellError],
+) -> Option[String] {
   if self.cache_dirs {
     match self.real_cache.get(path) {
       Some(known) => return known
@@ -598,14 +649,18 @@ fn Finder::real(self : Finder, path : String) -> Option[String] {
     }
   }
   self.asked = self.asked + 1
-  let found = match self.client.fs_realpath_fast(path) {
+  let found = match read(path) {
     Ok(s) => s
     Err(_) => None
   }
-  if self.cache_dirs {
+  if self.cache_dirs && self.client.going().is_ok() {
     self.real_cache.set(path, found)
   }
   found
+}
+
+fn Finder::real(self : Finder, path : String) -> Option[String] {
+  self.real_with(path, fn(p : String) -> Result[Option[String], builders_core::ShellError] { self.client.fs_realpath_fast(p) })
 }
 
 /// `transcript.ts` `transcriptDir`.
@@ -1229,16 +1284,391 @@ fn search_dirs_key(runtime : String, data : String, homes : Array[String]) -> St
   sb.to_string()
 }
 
+fn profiles_eq(a : Array[(String, String)], b : Array[(String, String)]) -> Bool {
+  if a.length() != b.length() {
+    return false
+  }
+  for i in 0..<a.length() {
+    if a[i].0 != b[i].0 || a[i].1 != b[i].1 {
+      return false
+    }
+  }
+  true
+}
+
+fn clone_profiles(profiles : Array[(String, String)]) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for i in 0..<profiles.length() {
+    out.push((profiles[i].0, profiles[i].1))
+  }
+  out
+}
+
+fn finalize_canonical_search_dirs(sd : CanonicalSearchDirs) -> Unit {
+  if sd.all_resolved || sd.resolved_count < sd.ways.length() {
+    return
+  }
+  let shared_key = match sd.shared_real {
+    Some(k) => k
+    None => return
+  }
+  let seen : Map[String, (String, String)] = Map::new()
+  seen.set(shared_key, ("", sd.shared))
+  sd.distinct.clear()
+  sd.non_shared_pids.clear()
+  sd.non_shared_count = 0
+  sd.has_alias_conflict = false
+  for i in 0..<sd.ways.length() {
+    let w = sd.ways[i]
+    match w.real {
+      Some(at) => {
+        if at != shared_key {
+          sd.non_shared_count = sd.non_shared_count + 1
+          sd.non_shared_pids.set(w.pid, true)
+          match seen.get(at) {
+            Some((prev_pid, prev_dir)) => {
+              if prev_dir != w.dir || prev_pid != w.pid {
+                sd.has_alias_conflict = true
+              }
+            }
+            None => {
+              seen.set(at, (w.pid, w.dir))
+              sd.distinct.push((w.pid, w.dir))
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  sd.all_resolved = true
+}
+
+fn canonical_search_key(runtime : String, data : String) -> String {
+  let prefix = if runtime == "claude" {
+    "c\u{0000}claude\u{0000}"
+  } else if runtime == "agy" {
+    "c\u{0000}agy\u{0000}"
+  } else if runtime == "codex" {
+    "c\u{0000}codex\u{0000}"
+  } else {
+    let sb = StringBuilder::new()
+    sb.write_string("c\u{0000}")
+    sb.write_string(runtime)
+    sb.write_string("\u{0000}")
+    sb.write_string(data)
+    return sb.to_string()
+  }
+  prefix + data
+}
+
+fn Finder::canonical_search_dirs(
+  self : Finder,
+  runtime : String,
+  data : String,
+  profiles : Array[(String, String)],
+) -> CanonicalSearchDirs {
+  let key = canonical_search_key(runtime, data)
+  match self.search_dirs_cache.get(key) {
+    Some(SearchDirsEntry::Canonical(known)) if profiles_eq(known.profiles, profiles) => return known
+    _ => ()
+  }
+  let shared = self.join([data, "transcripts", runtime])
+  let tdir = transcript_dir(runtime)
+  let ways : Array[CanonicalWay] = []
+  for i in 0..<profiles.length() {
+    let (pid, home) = profiles[i]
+    ways.push(CanonicalWay::{ pid: pid, dir: self.join([home, tdir]), resolved: false, real: None })
+  }
+  let built = CanonicalSearchDirs::{
+    profiles: clone_profiles(profiles),
+    shared: shared,
+    ways: ways,
+    shared_real: None,
+    all_resolved: false,
+    resolved_count: 0,
+    non_shared_count: 0,
+    has_alias_conflict: false,
+    non_shared_pids: Map::new(),
+    distinct: [],
+  }
+  self.search_dirs_cache.set(key, SearchDirsEntry::Canonical(built))
+  built
+}
+
+fn new_canonical_cursor(sd : CanonicalSearchDirs, first : Option[String]) -> CanonicalDirCursor {
+  let use_distinct = sd.all_resolved && !sd.has_alias_conflict
+  let first_active = match first {
+    Some(f) => if use_distinct { sd.non_shared_pids.get(f).is_some() } else { true }
+    None => false
+  }
+  let phase = if first_active { 0 } else { 1 }
+  CanonicalDirCursor::{ sd: sd, first: first, use_distinct: use_distinct, phase: phase, pos: 0, seen: None }
+}
+
+fn Finder::canonical_dir_at_fs(
+  self : Finder,
+  cur : CanonicalDirCursor,
+  idx : Int,
+  fs : LocateFs,
+) -> Option[String] {
+  if idx == 0 {
+    return Some(cur.sd.shared)
+  }
+  if cur.sd.ways.length() == 0 {
+    return None
+  }
+  if cur.use_distinct {
+    if cur.sd.non_shared_count == 0 {
+      return None
+    }
+    while cur.phase < 2 {
+      let mut j = cur.pos
+      while j < cur.sd.distinct.length() {
+        let (pid, dir) = cur.sd.distinct[j]
+        j = j + 1
+        cur.pos = j
+        let matches_first = host_shim::opt_str_eq(Some(pid), cur.first)
+        if (cur.phase == 0 && matches_first) || (cur.phase == 1 && !matches_first) {
+          return Some(dir)
+        }
+      }
+      cur.phase = cur.phase + 1
+      cur.pos = 0
+    }
+    return None
+  }
+  let shared_key = match cur.sd.shared_real {
+    Some(k) => k
+    None => {
+      if self.client.going().is_err() {
+        return None
+      }
+      let r = match (fs.real)(cur.sd.shared) {
+        Some(x) => x
+        None => cur.sd.shared
+      }
+      if self.client.going().is_err() {
+        return None
+      }
+      cur.sd.shared_real = Some(r)
+      r
+    }
+  }
+  let seen = match cur.seen {
+    Some(m) => m
+    None => {
+      let m : Map[String, Bool] = Map::new()
+      m.set(shared_key, true)
+      cur.seen = Some(m)
+      m
+    }
+  }
+  while cur.phase < 2 {
+    let mut j = cur.pos
+    while j < cur.sd.ways.length() {
+      let w = cur.sd.ways[j]
+      let matches_first = host_shim::opt_str_eq(Some(w.pid), cur.first)
+      if (cur.phase == 0 && !matches_first) || (cur.phase == 1 && matches_first) {
+        j = j + 1
+        cur.pos = j
+        continue
+      }
+      let real_opt = if w.resolved {
+        w.real
+      } else {
+        if self.client.going().is_err() {
+          return None
+        }
+        let r = (fs.real)(w.dir)
+        if self.client.going().is_err() {
+          return None
+        }
+        w.real = r
+        w.resolved = true
+        cur.sd.resolved_count = cur.sd.resolved_count + 1
+        if cur.sd.resolved_count == cur.sd.ways.length() {
+          finalize_canonical_search_dirs(cur.sd)
+        }
+        r
+      }
+      j = j + 1
+      cur.pos = j
+      match real_opt {
+        Some(at) => {
+          if seen.get(at).is_none() {
+            seen.set(at, true)
+            return Some(w.dir)
+          }
+        }
+        None => ()
+      }
+    }
+    cur.phase = cur.phase + 1
+    cur.pos = 0
+  }
+  None
+}
+
+fn Finder::check_said_dir_fs(
+  self : Finder,
+  dir : String,
+  group : SaidById,
+  anywhere : Bool,
+  fs : LocateFs,
+) -> SaidCheck {
+  let known : Option[Said] = match group.dirs.get(dir) {
+    Some(s) => Some(s)
+    None => {
+      let real_dir = match (fs.real)(dir) {
+        Some(r) => r
+        None => dir
+      }
+      group.dirs.get(real_dir)
+    }
+  }
+  let said = match known {
+    Some(s) => s
+    None => return SaidCheck::Skip
+  }
+  let path = self.join([dir, said.suffix])
+  if kept_fs(path, fs) {
+    said.seen = true
+    return SaidCheck::Hit(path)
+  }
+  if !said.seen && !anywhere {
+    return SaidCheck::StopMiss(said)
+  }
+  SaidCheck::Miss(said)
+}
+
+fn Finder::transcript_path_canonical_fs(
+  self : Finder,
+  runtime : String,
+  sd : CanonicalSearchDirs,
+  first : Option[String],
+  id : String,
+  places : Array[String],
+  anywhere : Bool,
+  fs : LocateFs,
+) -> Option[String] {
+  if self.client.going().is_err() {
+    return None
+  }
+  let placed = places.length() > 0
+  let mut reported : Option[Said] = None
+  if runtime == "codex" {
+    match self.said.get(id) {
+      Some(group) => {
+        if self.client.going().is_err() {
+          return None
+        }
+        match self.check_said_dir_fs(sd.shared, group, anywhere, fs) {
+          SaidCheck::Hit(path) => return Some(path)
+          SaidCheck::StopMiss(_) => return None
+          SaidCheck::Miss(s) => {
+            if reported.is_none() { reported = Some(s) }
+          }
+          SaidCheck::Skip => ()
+        }
+        for phase in 0..<2 {
+          if phase == 0 && first.is_none() {
+            continue
+          }
+          for i in 0..<sd.ways.length() {
+            if self.client.going().is_err() {
+              return None
+            }
+            let w = sd.ways[i]
+            let matches_first = host_shim::opt_str_eq(Some(w.pid), first)
+            if (phase == 0 && !matches_first) || (phase == 1 && matches_first) {
+              continue
+            }
+            match self.check_said_dir_fs(w.dir, group, anywhere, fs) {
+              SaidCheck::Hit(path) => return Some(path)
+              SaidCheck::StopMiss(_) => return None
+              SaidCheck::Miss(s) => {
+                if reported.is_none() { reported = Some(s) }
+              }
+              SaidCheck::Skip => ()
+            }
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  let mut found : Option[String] = None
+  if runtime == "claude" {
+    match self.placed_in_fs(runtime, sd.shared, id, places, fs) {
+      Some(p) => found = Some(p)
+      None => {
+        if sd.ways.length() > 0 && !(sd.all_resolved && sd.non_shared_count == 0) {
+          let cur = new_canonical_cursor(sd, first)
+          let mut i = 1
+          while true {
+            if self.client.going().is_err() {
+              return None
+            }
+            match self.canonical_dir_at_fs(cur, i, fs) {
+              Some(dir) => {
+                match self.placed_in_fs(runtime, dir, id, places, fs) {
+                  Some(p) => { found = Some(p); break }
+                  None => i = i + 1
+                }
+              }
+              None => break
+            }
+          }
+        }
+      }
+    }
+  }
+  if found.is_none() {
+    if self.client.going().is_err() {
+      return None
+    }
+    match self.transcript_in_fs(runtime, sd.shared, id, placed, anywhere, fs) {
+      Some(p) => found = Some(p)
+      None => {
+        if sd.ways.length() > 0 && !(sd.all_resolved && sd.non_shared_count == 0) {
+          let cur = new_canonical_cursor(sd, first)
+          let mut i = 1
+          while true {
+            if self.client.going().is_err() {
+              return None
+            }
+            match self.canonical_dir_at_fs(cur, i, fs) {
+              Some(dir) => {
+                match self.transcript_in_fs(runtime, dir, id, placed, anywhere, fs) {
+                  Some(p) => { found = Some(p); break }
+                  None => i = i + 1
+                }
+              }
+              None => break
+            }
+          }
+        }
+      }
+    }
+  }
+  match (found, reported) {
+    (Some(_), Some(said)) => said.seen = true
+    _ => ()
+  }
+  found
+}
+
 fn Finder::cached_search_dirs(
   self : Finder,
   runtime : String,
   data : String,
   homes : Array[String],
 ) -> SearchDirs {
-  let key = search_dirs_key(runtime, data, homes)
+  let key = "l\u{0000}" + search_dirs_key(runtime, data, homes)
   match self.search_dirs_cache.get(key) {
-    Some(known) => return known
-    None => ()
+    Some(SearchDirsEntry::Legacy(known)) => return known
+    _ => ()
   }
   let shared = self.join([data, "transcripts", runtime])
   let ways : Array[String] = []
@@ -1247,7 +1677,7 @@ fn Finder::cached_search_dirs(
     ways.push(self.join([homes[i], tdir]))
   }
   let built = SearchDirs::{ shared: shared, ways: ways, dirs: [shared], next_way: 0, seen: None }
-  self.search_dirs_cache.set(key, built)
+  self.search_dirs_cache.set(key, SearchDirsEntry::Legacy(built))
   built
 }
 
@@ -1519,14 +1949,14 @@ pub fn Finder::transcript_path(
   self.transcript_path_fs(runtime, data, homes, id, places, anywhere, self.fast_fs())
 }
 
-/// `transcript.ts` `transcriptSourcesLooking`.
-pub fn Finder::sources(
+fn Finder::sources_fs(
   self : Finder,
   data : String,
   profiles : Array[(String, String)],
   sources : Array[Source],
   places : Array[String],
-  anywhere : Bool = false,
+  anywhere : Bool,
+  fs : LocateFs,
 ) -> (Array[(String, String)], Bool) {
   let paths : Array[(String, String)] = []
   let mut current = false
@@ -1540,19 +1970,25 @@ pub fn Finder::sources(
       continue
     }
     if source.runtime == "mar" {
-      let parts = self.mar_segments(data,source.id)
+      let parts = self.mar_segments_fs(data, source.id, fs)
       current = parts.length() > 0
-      for part in parts { paths.push((part,"mar")) }
+      for part in parts { paths.push((part, "mar")) }
       continue
     }
-    let found = self.transcript_path(
-      source.runtime,
-      data,
-      homes_first(profiles, source.profile),
-      source.id,
-      places,
-      anywhere,
-    )
+    let found = if self.cache_dirs {
+      let sd = self.canonical_search_dirs(source.runtime, data, profiles)
+      self.transcript_path_canonical_fs(source.runtime, sd, source.profile, source.id, places, anywhere, fs)
+    } else {
+      self.transcript_path_fs(
+        source.runtime,
+        data,
+        homes_first(profiles, source.profile),
+        source.id,
+        places,
+        anywhere,
+        fs,
+      )
+    }
     match found {
       Some(path) => {
         current = true
@@ -1565,6 +2001,18 @@ pub fn Finder::sources(
     return (paths, false)
   }
   (paths, current)
+}
+
+/// `transcript.ts` `transcriptSourcesLooking`.
+pub fn Finder::sources(
+  self : Finder,
+  data : String,
+  profiles : Array[(String, String)],
+  sources : Array[Source],
+  places : Array[String],
+  anywhere : Bool = false,
+) -> (Array[(String, String)], Bool) {
+  self.sources_fs(data, profiles, sources, places, anywhere, self.fast_fs())
 }
 
 /// Load one batch's hints from what the station sent (`useTranscriptLocationHints`).

@@ -222,10 +222,7 @@ fn ClientCore::with_chat_station(
     old: cj_string(link, "old"),
     cause: cj_string(link, "cause"),
   }
-  let connection : Option[core_bus::TypedLinkShown] = match views::link_shown(link, name, lang) {
-    Some(c) => present::typed_from_json(c)
-    None => None
-  }
+  let connection : Option[core_bus::TypedLinkShown] = views::link_shown(link, name, lang)
   let role = self.ws_view_role(ws, false)
   let manager = role == "owner" || role == "admin"
   let dismissed = match self.current_prefs_doc() {
@@ -233,21 +230,12 @@ fn ClientCore::with_chat_station(
     sql::SqlResult::Err(_) => None
   }
   let open = self.device_pages.notices_open.get(station).is_some()
-  let mut outbox_j : Array[base_codec::Json] = []
-  if v.outbox.items.length() > 0 {
-    for o in v.outbox.items { outbox_j.push(present::typed_to_json(o)) }
-  }
-  let update = views::station_update(
-    overview,
-    base_codec::json_obj([("link", link), ("outbox", base_codec::json_arr(outbox_j))]),
-    dismissed, open, manager, name, lang, kept=kept,
+  let mut outbox : Array[core_bus::TypedOutgoing] = if v.outbox.items.length() > 0 { v.outbox.items.to_array() } else { [] }
+  let station_update : Option[core_bus::TypedStationUpdateNotice] = views::station_update(
+    overview, link, outbox, dismissed, open, manager, name, lang, kept=kept,
   )
-  let station_update : Option[core_bus::TypedStationUpdateNotice] = match update {
-    Some(u) => present::typed_from_json(u)
-    None => None
-  }
-  if outbox_j.length() > 0 {
-    outbox_j = views::outbox_worded(views::outbox_waits(views::outbox_shown(outbox_j, kept), update, kept, lang), kept, lang)
+  if outbox.length() > 0 {
+    outbox = views::outbox_worded(views::outbox_waits(views::outbox_shown(outbox, kept), station_update, kept, lang), kept, lang)
   }
   let offline = v.offline
   let usable = !offline && self.station_link_usable(station, host_up)
@@ -281,19 +269,14 @@ fn ClientCore::with_chat_station(
     if cj_string(link, "cause") == Some("updating") {
       updating = Some(true)
     }
-    if outbox_j.length() > 0 {
-      outbox_j = views::outbox_held(outbox_j, kept, lang)
+    if outbox.length() > 0 {
+      outbox = views::outbox_held(outbox, kept, lang)
     }
   }
-  let outbox_rows : core_bus::Rows[core_bus::TypedOutgoing] = if outbox_j.length() == 0 {
+  let outbox_rows : core_bus::Rows[core_bus::TypedOutgoing] = if outbox.length() == 0 {
     v.outbox
   } else {
-    let typed_obs : Array[core_bus::TypedOutgoing] = []
-    for o in outbox_j {
-      let to : Option[core_bus::TypedOutgoing] = present::typed_from_json(o)
-      if let Some(to) = to { typed_obs.push(to) }
-    }
-    core_bus::Rows::of(typed_obs)
+    core_bus::Rows::of(outbox)
   }
   let move_keys : Array[String] = []
   match session {
@@ -379,10 +362,7 @@ fn ClientCore::with_chat_station(
       _ => None
     }
     let (cold, cold_in) = present::cache_cold(cold_agents(views::shown_chat_agents_of_view(out), row_agents), host.now_ms.to_double(), present::cj_true(context, "afreshWhenCold"), above, lang, agy_hour=present::cj_true(context, "agyColdAfterHour"))
-    match cold {
-      base_codec::Json::Obj(_) => out = core_bus::TypedChatView::{ ..out, cache_cold: present::typed_from_json(cold) }
-      _ => ()
-    }
+    if cold.is_some() { out = core_bus::TypedChatView::{ ..out, cache_cold: cold } }
     self.chat_again_in(cold_in, host.now_ms)
   }
   if out.pin_folder is Some(fid) {

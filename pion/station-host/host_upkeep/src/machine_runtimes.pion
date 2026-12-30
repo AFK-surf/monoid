@@ -6,13 +6,14 @@ import "station_sys"
 
 // Where the runtimes beside Claude Code and Codex keep the login a person made in a terminal, and whether there is one
 // (machine_logins.pion asks). A profile on it runs on that login where it is, never on a copy, so a renewal is the
-// machine's own: Grok Build by its `GROK_AUTH_PATH`, Devin and Kiro by a link to their data directory, Cursor and
-// GitHub Copilot as the terminal's own command line over ACP. Antigravity CLI alone is copied: it keeps its login in the
-// OS keyring, and the station's homes keep theirs in a file (agy.ts `AGY_FILE_TOKENS`). Its refresh token is Google's,
-// which renewing does not replace, so a copy and the machine's go on side by side.
+// machine's own: Grok Build by its `GROK_AUTH_PATH`, Devin and Kiro by a link to their data directory, and Cursor as
+// the terminal's own command line over ACP. GitHub Copilot is omitted here because adopting its terminal login over
+// `copilot --acp` produces a restricted ACP profile instead of the full Copilot SDK driver. Antigravity CLI alone is
+// copied: it keeps its login in the OS keyring, and the station's homes keep theirs in a file (agy.ts `AGY_FILE_TOKENS`).
+// Its refresh token is Google's, which renewing does not replace, so a copy and the machine's go on side by side.
 
 /// The runtimes read in a second round, once Claude Code's and Codex's are told: some ask their own service.
-fn later_runtimes() -> Array[String] { ["grok","devin","kiro","agy","cursor","copilot"] }
+fn later_runtimes() -> Array[String] { ["grok","devin","kiro","agy","cursor"] }
 
 /// The command line a runtime's login on this machine is used through over ACP, for one the station has no home of its
 /// own to put the machine's login in. (Cursor refuses a folder no one trusted at its own prompt: a chat's workspace, or the
@@ -20,7 +21,6 @@ fn later_runtimes() -> Array[String] { ["grok","devin","kiro","agy","cursor","co
 pub fn machine_acp_command(runtime : String) -> Option[(String, Array[String])] {
   match runtime {
     "cursor" => Some(("cursor-agent",["--trust","acp"]))
-    "copilot" => Some(("copilot",["--acp"]))
     _ => None
   }
 }
@@ -83,20 +83,6 @@ fn cursor_status_in(text : String) -> (Bool, Option[String]) {
     for word in line.trim().split(" ") { if word.contains("@") && !word.starts_with("@") { return (true,Some(word.trim())) } }
   }
   (true,None)
-}
-
-// Who Copilot CLI's `config.json` (comment lines before its JSON) says is signed in.
-fn copilot_login_in(text : String) -> Bool {
-  let kept = StringBuilder::new()
-  for line in text.split("\n") { if !line.trim().starts_with("//") { kept.write_string(line + "\n") } }
-  let j = match base_codec::json_parse(kept.to_string()) { Ok(v) => v; Err(_) => return false }
-  for key in ["loggedInUsers","logged_in_users"] {
-    match jget(j,key) { Arr(us) if us.length() > 0 => return true; _ => () }
-  }
-  for key in ["lastLoggedInUser","last_logged_in_user"] {
-    match jget(j,key) { Obj(fs) if fs.length() > 0 => return true; Str(s) if s != "" => return true; _ => () }
-  }
-  false
 }
 
 // This machine's Antigravity CLI login as last read.
@@ -233,10 +219,6 @@ fn MachineLogins::later_login(self : MachineLogins, w : World, runtime : String,
     "cursor" => match account_command(w,t,self.data,["env","-u","CURSOR_API_KEY","-u","CURSOR_AUTH_TOKEN","PATH=" + path,"cursor-agent","status"],CLI_MS) {
       Ok(text) => { let (yes,email) = cursor_status_in(text); if yes { Some(email) } else { None } }
       Err(_) => None
-    }
-    "copilot" => {
-      let dir = match env_of(w,"COPILOT_HOME") { Some(d) if d != "" => d; _ => home + "/.copilot" }
-      match fs_read(w,dir + "/config.json") { Ok(text) if copilot_login_in(text) => Some(None); _ => None }
     }
     _ => None
   }

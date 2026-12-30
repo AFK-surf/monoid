@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_mesh"
+import "host_runtime"
 import "host_upkeep"
 import "sql_db"
 import "station_jobs"
@@ -7,6 +8,23 @@ import "station_mesh"
 import "station_ops"
 import "station_store"
 import "station_sys"
+
+/// A station is chosen for the first message of `ev`'s thread as the store takes no pin of it, `waiting` behind it: its turn is over with that.
+fn acp_unpinned(w : World, db : sql_db::Db, pool : WaitPool, ev : host_connects::ConnectInboundEvent, waiting : Array[PendingInboundItem]) -> Unit {
+  debug_assert(db.run("DROP TABLE connect_threads", []).is_ok(), "no pin is taken")
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(4)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let job = crr_job(host_mesh::PlaneInbox::new(), box, "", ev, "", ["st-b"], "claude")
+  let _ = thread_route_finish(job.route_key)
+  debug_assert(thread_route_try_enter(job.route_key, job.local_item), "its thread's turn")
+  for item in waiting { debug_assert(!thread_route_try_enter(job.route_key, item), "waits behind it") }
+  job.choose("st-b", RouteNext::Single)
+  match box.try_recv() {
+    Ok(Some(Request::ConnectRouteChosen(key, cid, ch, tts, at, attempt))) => connect_route_chosen_in_actor(w, db, pool, pool, key, cid, ch, tts, at, attempt, 0L)
+    _ => panic("no station is chosen")
+  }
+  debug_assert(!thread_route_is_active(job.route_key), "its turn is over")
+}
 
 fn acp_open_db() -> sql_db::Db {
   let db = match sql_db::Db::create(":memory:") {
@@ -306,11 +324,13 @@ test "R2: per-thread route gate serializes concurrent mentions and follow-ups in
     }
     _ => debug_assert(false, "expected settled GroupLocalInbound")
   }
+  // (the first mention itself looked at again, as its thread is here by then)
+  thread_route_first(rkey, PendingInboundItem::Group(gl1))
   let drained = thread_route_finish(rkey)
-  debug_assert(drained.length() == 2, "two queued items drained on settle")
-  match (drained[0], drained[1]) {
-    (PendingInboundItem::Group(a), PendingInboundItem::Group(b)) => {
-      debug_assert(a.ts == "m2" && b.ts == "m3", "FIFO order preserved for queued mention and follow-up")
+  debug_assert(drained.length() == 3, "it and two queued items drained on settle")
+  match (drained[0], drained[1], drained[2]) {
+    (PendingInboundItem::Group(first), PendingInboundItem::Group(a), PendingInboundItem::Group(b)) => {
+      debug_assert(first.ts == "m1" && a.ts == "m2" && b.ts == "m3", "FIFO order preserved for queued mention and follow-up")
     }
     _ => debug_assert(false, "expected Group items")
   }
@@ -377,7 +397,7 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
 
   let mut replayed_card_with_cb = 0
   let mut replayed_group_stop = 0
-  let _ = route_intents_ensure(db)
+  debug_assert(route_intents_ensure(db).is_ok() && route_intent_write(db, "grp-1", "sp-1", "top-1", "st-b", 1, now).is_ok(), "pinned as it was chosen")
   settle_connect_route_core_bare(w,
     db, rkey, "grp-1", "sp-1", "top-1", "st-b", false,
     fn(e : String) -> Unit { panic("unexpected settle error: " + e) },
@@ -397,7 +417,6 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
         _ => ()
       }
     },
-    fn(_item : PendingInboundItem) -> Unit { panic("unexpected fail callback") },
   )
   debug_assert(!thread_route_is_active(rkey), "route slot released after settle")
   debug_assert(replayed_card_with_cb == 1, "queued Slack card must preserve on_done callback on replay")
@@ -411,35 +430,20 @@ test "R3: actor route settlement replays queued Slack card callback and Group ed
     _ => debug_assert(false, "expected replayed GroupEdit row in entries")
   }
 
-  // Part B: If persisting connect_threads pin fails, queued items must NOT replay locally,
-  // and queued card callbacks must go to on_fail so `answered.drop(asked)` unlocks the card.
-  let _ = db.run("DROP TABLE connect_threads", [])
-  let rkey2 = thread_route_key("grp-1", "sp-1", "top-2")
-  let _ = thread_route_finish(rkey2)
-  let ge2 = GroupLocalEdit::{ ..ge, text: "must-not-write" }
-  debug_assert(thread_route_try_enter(rkey2, PendingInboundItem::Direct(dummy_ev, None, QuotedSnap::none())), "acquire slot for pin failure")
-  debug_assert(!thread_route_try_enter(rkey2, PendingInboundItem::Direct(dummy_ev, card_cb, QuotedSnap::none())), "queue card for pin failure")
-  debug_assert(!thread_route_try_enter(rkey2, PendingInboundItem::GroupEdit(ge2)), "queue edit for pin failure")
-
-  let mut err_logged = 0
-  let mut failed_cards = 0
-  let mut replayed_on_err = 0
-  let _ = route_intents_ensure(db)
-  settle_connect_route_core_bare(w,
-    db, rkey2, "grp-1", "sp-1", "top-2", "st-b", false,
-    fn(_e : String) -> Unit { err_logged = err_logged + 1 },
-    fn(_item : PendingInboundItem) -> Bool { replayed_on_err = replayed_on_err + 1; false },
-    fn(_item : PendingInboundItem) -> Unit { replayed_on_err = replayed_on_err + 1 },
-    fn(item : PendingInboundItem) -> Unit {
-      match item {
-        PendingInboundItem::Direct(_, Some(_), _) => failed_cards = failed_cards + 1
-        _ => ()
-      }
-    },
-  )
-  debug_assert(err_logged == 1, "pin write failure must be logged")
-  debug_assert(failed_cards == 1, "pin write failure must invoke fail callback for queued Slack card")
-  debug_assert(replayed_on_err == 0, "pin write failure must NOT replay queued items locally")
+  // Part B: If its first station cannot be pinned, queued items must NOT replay locally,
+  // and queued card callbacks are told so, for `answered.drop(asked)` to unlock the card.
+  let pool = WaitPool::new(1, 8)
+  let told : Channel[Bool] = Channel::new(4)
+  acp_unpinned(w, db, pool, host_connects::ConnectInboundEvent::{ ..dummy_ev, connect_id: "grp-1", channel: "sp-1", thread_ts: "top-2" }, [
+    PendingInboundItem::Direct(dummy_ev, Some(ForwardDone::Ack(Some(told))), QuotedSnap::none()),
+    PendingInboundItem::GroupEdit(GroupLocalEdit::{ ..ge, text: "must-not-write" }),
+  ])
+  debug_assert(told.try_recv() is Ok(Some(false)) && told.try_recv() is Err(_), "the queued Slack card is told that it failed, once")
+  debug_assert(pool.queue.try_recv() is Err(_), "nothing is handed on or replayed")
+  match db.first("SELECT group_concat(text) AS text FROM entries WHERE kind='edit'", []) {
+    Ok(Some(row)) => debug_assert(text_column(row, "text") == "after-replay", "the queued edit is not made here")
+    _ => debug_assert(false, "expected the first edit alone")
+  }
   db.close()
 }
 
@@ -538,7 +542,6 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
         _ => debug_assert(false, "expected SlackLoginCode variant on replay")
       }
     },
-    fn(_item : PendingInboundItem) -> Unit { panic("unexpected fail") },
   )
   debug_assert(answered_login == "login-42" && answered_code == "998877", "queued slack-login-code must route to handle_slack_login_code")
   match pool.queue.try_recv() {
@@ -547,24 +550,7 @@ test "R4: queued slack-login-code replays via handle_slack_login_code and actor 
   }
 
   // Part B: Pin DB write failure only enqueues err_job on WaitPool (zero synchronous HTTP on actor).
-  let _ = db.run("DROP TABLE connect_threads", [])
-  let rkey2 = thread_route_key("sl-1", "C1", "1.2")
-  let _ = thread_route_finish(rkey2)
-  debug_assert(thread_route_try_enter(rkey2, PendingInboundItem::Direct(login_ev, None, QuotedSnap::none())), "acquire slot for pin failure")
-  debug_assert(!thread_route_try_enter(rkey2, PendingInboundItem::SlackLoginCode(slc)), "queue SlackLoginCode for pin failure")
-  let _ = route_intents_ensure(db)
-  settle_connect_route_core_bare(w,
-    db, rkey2, "sl-1", "C1", "1.2", "st-b", false,
-    fn(_e : String) -> Unit {},
-    fn(_item : PendingInboundItem) -> Bool { debug_assert(false, "must not run local on pin failure"); false },
-    fn(_item : PendingInboundItem) -> Unit { debug_assert(false, "must not replay on pin failure") },
-    fn(item : PendingInboundItem) -> Unit {
-      match item {
-        PendingInboundItem::SlackLoginCode(s) => { let _ = pool.submit(SlackPress(s.err_job)) }
-        _ => ()
-      }
-    },
-  )
+  acp_unpinned(w, db, pool, host_connects::ConnectInboundEvent::{ ..login_ev, thread_ts: "1.2" }, [PendingInboundItem::SlackLoginCode(slc)])
   match pool.queue.try_recv() {
     Ok(Some(Job::SlackPress(j))) => debug_assert(j.tell == "Unconfirmed", "pin-failure Slack card notice must be enqueued to WaitPool")
     _ => debug_assert(false, "expected err_job enqueued on WaitPool")

@@ -113,7 +113,7 @@ pub struct BoardStarted {
 ///|
 struct BoardHere {
   drafts : Array[BoardDraft]
-  mut seen : Option[Option[codec::Json]]
+  mut seen : Option[Option[core_bus::TypedBoardDraftsView]]
 }
 
 ///|
@@ -316,9 +316,9 @@ pub fn set_board_show_empty(src : Source, ws : String, on : Bool) -> Unit {
 }
 
 ///|
-/// What the core says of workspace `ws`'s drafts (its `boardDrafts` topic's `drafts`), as it is now.
-fn board_drafts_told(src : Source, ws : String) -> Option[codec::Json] {
-  settings::field(src.topic("boardDrafts", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value, "drafts")
+/// What the core says of workspace `ws`'s drafts (its `boardDrafts` topic), as it is now.
+fn board_drafts_told(src : Source, ws : String) -> Option[core_bus::TypedBoardDraftsView] {
+  board_drafts_view(src.topic("boardDrafts", ({ let pairs : Array[(String, codec::Json)] = [("scope", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value)
 }
 
 ///|
@@ -329,31 +329,42 @@ fn board_drafts_kept(src : Source, ws : String) -> Array[BoardDraft] {
   match collections::ordered_map_get_mapkey(board_drafts_here, ws) {
     Some(here) =>
     match here.seen {
-      Some(seen) if seen != told => board_drafts_here.remove(ws)
-      _ => return here.drafts
+      Some(seen) => if seen != told { board_drafts_here.remove(ws) } else { return here.drafts }
+      Option::None => return here.drafts
     }
     Option::None => ()
   }
   match told {
-    Some(codec::Json::Array(a)) =>
-
-    collections::arr_filter(collections::arr_map(a, fn(d) -> BoardDraft {
-      let one = Some(d)
-      let enc = match settings::field(one, "encoding") {
-        Some(codec::Json::Number(n, _)) if n >= 1.0 => 1
-        _ => 0
+    Some(view) => {
+      let out : Array[BoardDraft] = []
+      for d in view.drafts.items {
+        let files : Array[BoardFile] = []
+        match d.files {
+          Some(fs) => {
+            for f in fs.items {
+              files.push(BoardFile::{ id: f.id, name: f.name })
+            }
+          }
+          Option::None => ()
+        }
+        if d.id != "" && (d.title != "" || !files.is_empty()) {
+          let enc = match d.encoding {
+            Some(n) => if n >= 1L { 1 } else { 0 }
+            Option::None => 0
+          }
+          out.push(BoardDraft::{
+            id: d.id,
+            title: d.title,
+            station: d.station,
+            station_name: d.station_name,
+            files,
+            encoding: enc,
+          })
+        }
       }
-      BoardDraft::{
-        id: settings::text(one, "id"),
-        title: settings::text(one, "title"),
-        station: settings::text(one, "station"),
-        station_name: settings::text(one, "stationName"),
-        files: collections::arr_map(settings::items(one, "files"), fn(f) { BoardFile::{ id: settings::text(Some(f), "id"), name: settings::text(Some(f), "name") } }),
-        encoding: enc,
-      }
-    }), fn(d) { d.id != "" && (d.title != "" || !d.files.is_empty()) })
-
-    _ => []
+      out
+    }
+    Option::None => []
   }
 }
 

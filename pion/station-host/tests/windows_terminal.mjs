@@ -186,6 +186,6 @@ for (const [name, run] of Object.entries(cases)) {
 await stations.close();
 await rm(root, { recursive: true, force: true }).catch((e) => console.log(`left ${root}: ${e.message}`));
 assert.deepEqual(failed, []);
-await passed();
+passed();
 // (the addon's endpoints keep the process)
 process.exit(0);

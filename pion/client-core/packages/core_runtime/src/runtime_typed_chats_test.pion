@@ -57,6 +57,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Memberships(_)) => other.write_string("mb")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Joinable(_)) => other.write_string("jn")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::VaultItems(_)) => other.write_string("i")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::VaultGrants(_)) => other.write_string("vg")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Drive(_)) => other.write_string("f")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageWorkload(_)) => other.write_string("w")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::UsageRecap(_)) => other.write_string("r")
@@ -64,6 +65,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connects(_)) => other.write_string("k")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connect(_)) => other.write_string("K")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ProfilesOverview(_)) => other.write_string("o")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ProfileModels(_)) => other.write_string("pm")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ProfilePlaces(_)) => other.write_string("pp")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ModelCache(_)) => other.write_string("m")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Fleet(_)) => other.write_string("f")
@@ -73,6 +75,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::OtherPresets(_)) => other.write_string("O")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Doing(_)) => other.write_string("do")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Downloads(_)) => other.write_string("dl")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::DriveTransfers(_)) => other.write_string("dt")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ConnectFlow(_)) => other.write_string("cf")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ProfileFlow(_)) => other.write_string("pf")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::SlackTokens(_)) => other.write_string("tk")
@@ -81,6 +84,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationPart(_)) => other.write_string("P")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WsRecords(_)) => other.write_string("r")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationRecords(_)) => other.write_string("s")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatViews(_)) => other.write_string("cv")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notices(_)) => other.write_string("n")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationMove(_)) => other.write_string("m")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatThings(_)) => other.write_string("g")
@@ -91,9 +95,22 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::PreviewLoad(_)) => other.write_string("pl")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatFeedback(_)) => other.write_string("cf")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatWatch(_)) => other.write_string("cw")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::AgentRates(_)) => other.write_string("ar")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Releases(_)) => other.write_string("rl")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::SttSession(_)) => other.write_string("ss")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatSubchats(_)) => other.write_string("cs")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::TerminalCard(_)) => other.write_string("tc")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::AdbCard(_)) => other.write_string("ac")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ImageNear(_)) => other.write_string("in")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ScreenCard(_)) => other.write_string("sc")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::BoardDrafts(_)) => other.write_string("bd")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::MessagePeek(_)) => other.write_string("mp")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WorkspaceWays(_)) => other.write_string("ww")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Status(_)) => other.write_string("st")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connection(_)) => other.write_string("cn")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationDiag(_)) => other.write_string("sd")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Host(_)) => other.write_string("ht")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Hub(_)) => other.write_string("hu")
@@ -413,5 +430,135 @@ test "runtime: native chats Waiting to View Same keeps focus elision and off-bus
     Some(s) => rtc_must(s.wire_from is Some(core_bus::TypedView::Chats(_)), "wire_from preserved after Waiting->Value")
     None => rtc_must(false, "missing sub after Waiting->Value")
   }
+  core_bus::disable()
+}
+
+test "runtime: status goes whole and typed on the bus, updates on change, and stays quiet when unchanged" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let _ = core_bus::enable(typed=true)
+  let take_status = fn(id : Int64) -> (Array[core_bus::TypedStatusView], String) {
+    let views : Array[core_bus::TypedStatusView] = []
+    let other = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Status(v)) => views.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        _ => other.write_string("?")
+      }
+    }
+    (views, other.to_string())
+  }
+  // 1) Initial subscribe delivers native TypedView::Status (never Value/Delta).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":40,\"subscribe\":{\"topic\":\"status\"}}")
+  let _ = drain_and_emit(sess)
+  let (init_v, init_o) = take_status(40L)
+  rtc_must(init_v.length() == 1 && init_o == "", "initial status must be one Typed frame: " + init_o)
+  rtc_must(init_v[0].state is None && init_v[0].text is None && init_v[0].items.length() == 0, "initial status empty")
+  // 2) Re-evaluating with no state change emits nothing.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "status")
+  let _ = drain_and_emit(sess)
+  let (same_v, same_o) = take_status(40L)
+  rtc_must(same_v.length() == 0 && same_o == "", "unchanged status must not re-push: " + same_o)
+  // 3) Cloud slow request pushes updated TypedView::Status through the production timer/router path.
+  unsafe { pion_rt_test_emitted_clear() }
+  let waiting = sess.core.status_cloud_begin("GET", "/v1/me")
+  let _ = h.rt.run_ready()
+  h.rt.advance(5000)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (slow_v, slow_o) = take_status(40L)
+  rtc_must(slow_v.length() >= 1 && slow_o == "", "slow status must be Typed frame(s): " + slow_o)
+  let last_slow = slow_v[slow_v.length() - 1]
+  rtc_must(last_slow.state == Some("slow") && last_slow.items.length() == 1, "slow status updated")
+  // 4) Ending the wait pushes cleared TypedView::Status.
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.status_cloud_end(waiting, 0L)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (end_v, end_o) = take_status(40L)
+  rtc_must(end_v.length() == 1 && end_o == "", "cleared status must be one Typed frame: " + end_o)
+  rtc_must(end_v[0].state is None && end_v[0].items.length() == 0, "cleared status empty")
+  core_bus::disable()
+}
+
+test "runtime: connection goes whole and typed on the bus, updates on change, and stays quiet when unchanged" {
+  let h = Harness::new()
+  let (sess, _st, station) = rgn_session(h)
+  match sess.core.station_events(station) {
+    Some(ev) => ev.link.opened()
+    None => ()
+  }
+  sess.core.note_station_link(station, sync::ConnectionState::Connected)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let _ = core_bus::enable(typed=true)
+  let take_conn = fn(id : Int64) -> (Array[core_bus::TypedConnectionView], String) {
+    let views : Array[core_bus::TypedConnectionView] = []
+    let other = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connection(v)) => views.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        _ => other.write_string("?")
+      }
+    }
+    (views, other.to_string())
+  }
+  // 1) Initial subscribe delivers native TypedView::Connection (never Value/Delta).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":41,\"subscribe\":{\"topic\":\"connection\",\"station\":\"" + station + "\"}}")
+  let _ = drain_and_emit(sess)
+  let (init_v, init_o) = take_conn(41L)
+  rtc_must(init_v.length() == 1 && init_o == "", "initial connection must be one Typed frame: " + init_o)
+  rtc_must(init_v[0].tone is None && init_v[0].text is None && init_v[0].detail is None && init_v[0].items.length() == 0, "initial connection empty")
+  // 2) Re-evaluating with no state change emits nothing.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "connection")
+  let _ = drain_and_emit(sess)
+  let (same_v, same_o) = take_conn(41L)
+  rtc_must(same_v.length() == 0 && same_o == "", "unchanged connection must not re-push: " + same_o)
+  // 3) Sustained station reconnect pushes `busy` TypedView::Connection through the production timer/router path.
+  unsafe { pion_rt_test_emitted_clear() }
+  match sess.core.station_events(station) {
+    Some(ev) => ev.link.ended(true, false, false, None)
+    None => ()
+  }
+  sess.core.note_station_link(station, sync::ConnectionState::Connecting)
+  let _ = h.rt.run_ready()
+  h.rt.advance(1500)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (busy_v, busy_o) = take_conn(41L)
+  rtc_must(busy_v.length() >= 1 && busy_o == "", "busy connection must be Typed frame(s): " + busy_o)
+  let last_busy = busy_v[busy_v.length() - 1]
+  rtc_must(last_busy.tone == Some("busy"), "busy connection updated: " + core_bus::view_text(core_bus::TypedView::Connection(last_busy)).1)
+  // 4) Recovery pushes `back` TypedView::Connection, then clears after PILL_BACK_MS.
+  unsafe { pion_rt_test_emitted_clear() }
+  match sess.core.station_events(station) {
+    Some(ev) => ev.link.opened()
+    None => ()
+  }
+  sess.core.note_station_link(station, sync::ConnectionState::Connected)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (back_v, back_o) = take_conn(41L)
+  rtc_must(back_v.length() >= 1 && back_o == "", "back connection must be Typed frame(s): " + back_o)
+  rtc_must(back_v[back_v.length() - 1].tone == Some("back"), "back tone after reconnect")
+  unsafe { pion_rt_test_emitted_clear() }
+  h.rt.advance(1500)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (end_v, end_o) = take_conn(41L)
+  rtc_must(end_v.length() >= 1 && end_o == "", "cleared connection must be Typed frame(s): " + end_o)
+  rtc_must(end_v[end_v.length() - 1].tone is None && end_v[end_v.length() - 1].items.length() == 0, "cleared connection empty")
   core_bus::disable()
 }

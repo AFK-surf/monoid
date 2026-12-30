@@ -399,12 +399,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         // (a line each: its mark's column there whether it has one or not, so every title of a folder starts in one
         // line, one step past the folder's name)
         h.box(fn(col) {
-          // (a finger's line 8 from its mark (the theme's), a pointer's 6: the title where it is either way, the mark's
-          // middle where a folder's mark's is)
-          if finger {
-            col.margin(.Is((0.0, 0.0, -4.0, 0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
-          }
-          col.width(.Is(Some(compact_mark_w_of(finger))), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(0.0), loc="src/sfpages/chat_row_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/chat_row_node.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+          compact_mark_column(col, finger, compact_mark_w_of(finger))
           // The compact row has no trailing station mark. Give the update its
           // usual column instead of showing a stalled ring or an empty slot.
           let updating_now = row_part(fn() { item().updating })
@@ -444,8 +439,7 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         }, loc="src/sfpages/chat_row_node.pion@stillfail")
       }
       h.pick(renaming, fn(n, editing) {
-        // (what is left of the line, from none: its title cut short in it, what stands at its end kept whole)
-        n.grow(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/chat_row_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/chat_row_node.pion@stillfail") |> ignore
+        row_title_space(n)
         let on = editing
         if on {
           rename_node(n, src, item, at)
@@ -456,17 +450,8 @@ pub fn chat_row_node(parent : view::View, src : sfbase::Source, tips : sf::TipLa
         })
         let unread = row_part(fn() { item().unread })
         let settled = row_part(fn() { item().settled })
-        let title_style = fn() {
-          let look = t().chat_list
-          let title = if unread() { look.title_unread } else { look.title }
-          if offline() || settled() {
-            title.then(title_dim)
-          } else {
-            title
-          }
-        }
-        let words = sf::styled_words(n, said, title_style)
-        if compact { words.words_optical_ink(.Is(true)) |> ignore }
+        let title_style = fn() { row_title_style(unread(), offline() || settled()) }
+        let words = row_title_words(n, said, title_style, compact)
         // (a mouse's pointer resting on it while it shows cut short: all of it in a tip, gone as the row is pressed;
         // none for a finger's row, which has no pointer to rest. Pointed at for its tip, it shows the pointer the row's
         // shape, as what it presses is the row's: one only pointed at shows the arrow, Tree::cursor_of)
@@ -1055,6 +1040,36 @@ fn compact_mark_w_of(touch : Bool) -> Double {
 ///|
 fn compact_mark_gap(touch : Bool) -> Double {
   if touch { 4.0 } else { folder_head_gap }
+}
+
+///|
+/// The mark stays in its column even when a chat has no current status.
+fn compact_mark_column(col : view::View, finger : Bool, width : Double) -> Unit {
+  let loc = "src/sfpages/chat_row_node.pion@stillfail"
+  // The touch heading leaves eight points between items. Only four follow the mark.
+  if finger { col.margin(.Is((0.0, 0.0, -4.0, 0.0)), loc=loc) |> ignore }
+  col.width(.Is(Some(width)), loc=loc).shrink(.Is(0.0), loc=loc).lines_up(.Is(Some(.Middle)), loc=loc).lies_along(.Is(.Middle), loc=loc) |> ignore
+}
+
+///|
+/// Give the title the remaining space so marks at both ends stay whole.
+fn row_title_space(n : view::View) -> Unit {
+  let loc = "src/sfpages/chat_row_node.pion@stillfail"
+  n.grow(.Is(1.0), loc=loc).shrink(.Is(1.0), loc=loc).basis(.Is(Some(0.0)), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
+}
+
+///|
+fn row_title_style(unread : Bool, dim : Bool) -> ui::TextStyle {
+  let look = sf::theme().chat_list
+  let title = if unread { look.title_unread } else { look.title }
+  if dim { title.then(title_dim) } else { title }
+}
+
+///|
+fn row_title_words(n : view::View, title : () -> String, style : () -> ui::TextStyle, compact : Bool) -> view::View {
+  let words = sf::styled_words(n, title, style)
+  if compact { words.words_optical_ink(.Is(true)) |> ignore }
+  words
 }
 
 ///|

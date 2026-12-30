@@ -2,6 +2,7 @@
 // TypeScript core's: held only once begun, partials replaced, finals kept, its end said once, bounded.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 
@@ -31,10 +32,11 @@ test "stt store: only a session begun here is held; partials replaced, finals ke
   let _ = s.heard(at, "stt.transcript", pst_j("{\"sessionId\":\"" + PST_SESSION + "\",\"segment\":1,\"text\":\"世\",\"final\":false}"))
   pst_must(s.heard("ws-1/st2", "stt.transcript", pst_j("{\"sessionId\":\"" + PST_SESSION + "\",\"segment\":2,\"text\":\"o\",\"final\":true}")) is None, "another station's")
   pst_must(s.heard(at, "stt.transcript", pst_j("{\"sessionId\":\"" + PST_SESSION + "\",\"segment\":1.5,\"text\":\"x\",\"final\":true}")) is None, "not the station's shape")
+  pst_must(s.heard(at, "stt.transcript", pst_j("{\"sessionId\":\"" + PST_SESSION + "\",\"segment\":4294967296,\"text\":\"x\",\"final\":true}")) is None, "segment past u32")
   let _ = s.heard(at, "stt.ended", pst_j("{\"sessionId\":\"" + PST_SESSION + "\",\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}"))
   pst_must(s.heard(at, "stt.transcript", pst_j("{\"sessionId\":\"" + PST_SESSION + "\",\"segment\":3,\"text\":\"after\",\"final\":true}")) is None, "nothing after its end")
   let v = match s.held.get(at + "/" + PST_SESSION) {
-    Some(h) => base_codec::json_stringify(stt_value(h))
+    Some(h) => core_bus::view_text(core_bus::TypedView::SttSession(stt_value(h))).1
     None => panic("gone")
   }
   // (the TypeScript core's `sttValue` of the same, byte for byte)
@@ -103,7 +105,7 @@ test "stt through the station's own stream: `stt.transcript` and `stt.ended` (no
     Some((txt, _)) => txt
     None => ""
   }
-  pst_must(first.contains("\"segments\":[]"), "held, nothing heard yet: " + first)
+  pst_must(first.contains("\"segments\":[]") && first.contains("\"view\":\"sttSession\""), "held, nothing heard yet: " + first)
   let _ = ops_frames(core)
   core.events.start(rt)
   let _ = rt.run_ready()
@@ -124,7 +126,7 @@ test "stt through the station's own stream: `stt.transcript` and `stt.ended` (no
   let c = said("event: stt.ended\ndata: {\"sessionId\":\"" + PST_SESSION + "\",\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}\n\n")
   pst_must(c.contains("\"ended\":{\"reason\":\"commit\""), "its end pushed: " + c)
   let v = match core.plugins.stt.held.get(OPS_WS + "/st1/" + PST_SESSION) {
-    Some(h) => base_codec::json_stringify(stt_value(h))
+    Some(h) => core_bus::view_text(core_bus::TypedView::SttSession(stt_value(h))).1
     None => panic("gone")
   }
   pst_must(v == "{\"sessionId\":\"" + PST_SESSION + "\",\"segments\":[{\"segment\":0,\"text\":\"你好。\",\"final\":true},{\"segment\":1,\"text\":\"世\",\"final\":false}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}", v)

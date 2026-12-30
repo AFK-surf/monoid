@@ -6,6 +6,7 @@
 // read and of what a write of `entry` costs with its triggers and without.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -121,9 +122,17 @@ fn em_pictures(ms : Array[base_codec::Json], full : Bool = false) -> String {
     let (file, row, suffix, seq) = item
     let path = present::cj_text(file, "path").unwrap_or("")
     out.push(base_codec::json_arr([file, base_codec::json_str(row + suffix), base_codec::json_int(seq)]))
-    out.push(order.near(path, Some(row + suffix), outgoing, [], fn(_ : String) -> Option[String] { None }))
+    let n1 = match order.near(path, Some(row + suffix), outgoing, [], fn(_ : String) -> Option[String] { None }) {
+      Some(v) => cst_parse(core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
+      None => base_codec::json_null()
+    }
+    out.push(n1)
     outgoing.set(seq, "sent")
-    out.push(order.near(path, Some("o:sent" + suffix), outgoing, [], fn(_ : String) -> Option[String] { None }))
+    let n2 = match order.near(path, Some("o:sent" + suffix), outgoing, [], fn(_ : String) -> Option[String] { None }) {
+      Some(v) => cst_parse(core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
+      None => base_codec::json_null()
+    }
+    out.push(n2)
     outgoing.clear()
   }
   base_codec::json_stringify(base_codec::json_arr(out))
@@ -324,7 +333,7 @@ test "imageNear topic: of entry_media the same as of entry_thing field for field
   let from = s.ran.length()
   let topic = match core.router.active_sub_topic(10L) { Some(t) => t; None => panic("topic") }
   let things = match core.evaluate_view_topic(998L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => cst_parse(core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
     _ => panic("no value")
   }
   let (m, t, _, _) = em_reads(s, from)
@@ -337,7 +346,7 @@ test "imageNear topic: of entry_media the same as of entry_thing field for field
   page_test_frame(core)
   let shown = s.ran.length()
   let reused = match core.evaluate_view_topic(997L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => cst_parse(core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
     _ => panic("no value")
   }
   let (m2, t2, at2, _) = em_reads(s, shown)

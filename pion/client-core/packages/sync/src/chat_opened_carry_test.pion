@@ -46,7 +46,7 @@ fn oc_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -
 /// Opened again by a new core of the account: what it read of `chat` for the list.
 fn oc_reads_again(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> (Int, Int) {
   let (again, _, from) = om_reopen(rt, s, name, 7)
-  (co_ran(s, from, store::sql_chat_named_many()), again.opened_meta.misses)
+  (co_ran(s, from, store::sql_chat_named_many()) + co_ran(s, from, store::sql_chat_opened_active_many()) + co_ran(s, from, store::sql_chat_opened_fallback_many()), again.opened_meta.misses)
 }
 
 test "chat_opened_carry: another station's write of chat between the view and the flush keeps every one held" {
@@ -328,7 +328,7 @@ test "chat_opened_carry: a read and a row in one burst invalidate only the named
   om_must(!draw.opened.holds("ws/a\u{1}sub-2") && draw.opened.holds("ws/a\u{1}sub-3"), "one removed")
   let from = s.ran.length()
   let value = oi_text(core.chat_opened(CO_ST, parent, "zh", draw=Some(draw)))
-  om_must(s.ran.length() - from <= 3 && co_ran(s, from, store::sql_chat_named_many()) == 1, "one target: " + oi_ran(s, from))
+  om_must(s.ran.length() - from <= 3 && co_ran(s, from, store::sql_chat_opened_active_many()) == 1 && co_ran(s, from, store::sql_chat_opened_fallback_many()) == 0 && co_ran(s, from, store::sql_chat_records_many()) == 0, "one target: " + oi_ran(s, from))
   om_must(value.contains("changed title") && entry.id != id && draw.opened.holds("ws/a\u{1}sub-2"), "patched")
   let _ = oc_expect(core, s, parent, draw, entry.id, true)
   s.dispose()

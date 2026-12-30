@@ -63,8 +63,9 @@ fn ms_pid_gone_or_zombie(w : World, pid : Int) -> Bool {
   if station_sys::proc_kill_is_esrch(station_sys::proc_kill(pid, station_sys::SIG_PROBE, false)) {
     return true
   }
+  // (E: macOS says so of one that is exiting: killed, and not reaped yet)
   let st = ms_ps_stat(w, pid)
-  st == "" || st.starts_with("Z")
+  st == "" || st.starts_with("Z") || st.contains("E")
 }
 
 fn ms_num_of(j : base_codec::Json, k : String) -> Int64 {

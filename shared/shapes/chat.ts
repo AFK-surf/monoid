@@ -719,12 +719,18 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["action", opt("String"), { doc: "The button's label (安装, 重试) when the viewer can install it now. Absent otherwise." }],
     ["percent", opt("i64"), { client: opt("I54"), doc: "While installing, how much of its download is in, 0–100, when known." }],
   ], { doc: "A runtime the station does not have (a chat's notice says so, or a plan's sign-in needs it), and installing it there\n(core present.ts `installView`): once installed, the station gives the chat's waiting messages to the agent." }),
+  DecisionQuestion: struct([
+    ["question", "String", { said: true, doc: "The question text." }],
+    ["multiple", opt("bool"), { doc: "True when the viewer may pick more than one option for this question. Absent for single-select." }],
+    ["options", vec("DecisionOption")],
+  ], { doc: "One question in a multi-question decision card." }),
   MessageCard: struct([
     ["assignee", opt("String"), { doc: "The person the agent asks to decide, by email. Absent on legacy cards." }],
     ["assigneeText", opt("String"), { said: true, doc: "Who needs to decide, in the viewer's words; prepared by the core." }],
-    ["type", "String", { doc: "options | text | login" }],
+    ["type", "String", { doc: "options | questions | text | login" }],
     ["options", opt(vec("DecisionOption"))],
     ["multiple", opt("bool"), { doc: "For an options card: true when the viewer may pick more than one option. Absent for single-select." }],
+    ["questions", opt(vec("DecisionQuestion")), { doc: "For a questions card: 2–4 questions answered together in one reply." }],
     ["placeholder", opt("String"), { said: true, doc: "A text card: the hint its field shows while nothing is written in it, as the agent said it." }],
     ["vault", opt("String"), { doc: "An agent's request to use a vault item: the request's id. An app shows approving it (the options,\nthen the person confirms: `vault.approve` with the option's scope, `vault.deny`) rather than answering in the chat;\na web page says to approve it in the app. Absent where a later post of the chat asks the same request again (its card\nalone)." }],
     ["phoneAsk", opt("PhoneAsk"), { doc: "An agent's request for its person's phone (station/src/adb/grants.ts): drawn in place of the post's words, answered with `adb.decide` (the chat's station)." }],
@@ -737,7 +743,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["signinAsk", opt("SignInAsk"), { doc: "An agent's ask to sign in to a site (station/src/vault/signin.ts): drawn in place of the post's words, answered\nwith `signin.fill` (from this device's password manager), `signin.self`, `signin.deny` (the chat's station)." }],
     ["login", opt("String"), { doc: "A login card: the login's id on its station (the `machineLogin` topic has the rest); absent where a later post of the chat\nasks for the same login (its card alone)." }],
     ["station", opt("String"), { doc: "A login card for a login on another station than the chat's: that station's key." }],
-  ], { doc: "What an agent's message asks people to answer it with (core decisions.ts): `type` options (`options`, as shown: the\nrecommended one last; a tap answers, `decision.answer`) or text (a field to write in;\n`decision.reply`). A type a UI does not know: answered by writing in the chat." }),
+  ], { doc: "What an agent's message asks people to answer it with (core decisions.ts): `type` options (`options`, as shown: the\nrecommended one last; a tap answers, `decision.answer`), questions (`questions`: 2–4 questions answered together in one\nreply, `decision.answer` with `answers`), or text (a field to write in; `decision.reply`). A type a UI does not know:\nanswered by writing in the chat." }),
   EnrollAsk: struct([
     ["request", "String", { doc: "Its id (`station.decideEnroll`)." }],
     ["ws", "String", { doc: "Workspace id the new station will join." }],
@@ -832,6 +838,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["dismissed", opt("bool"), { doc: "Still waiting, and the viewer dismissed it (off their list; the options still work)." }],
     ["chosen", opt("String"), { doc: "The option they picked (their message quoted it with an option's label), its label." }],
     ["chosenOptions", opt(vec("String")), { doc: "For a multi-select options card: the chosen option labels in card order. Absent for single-select." }],
+    ["chosenAnswers", opt(vec(vec("String"))), { doc: "For a questions card: the chosen option labels per question in card order. Absent when unmatched or for other card types." }],
     ["text", opt("String"), { said: true, doc: "Resolved, in words: 林晓 选了「先不改」, 林晓 回复了, 已换成新的问题." }],
   ], { doc: "Where a decision in a chat's messages stands (core, decisions.ts): still waiting (no person has written since it was\nasked, and no newer one replaced it), or `resolved`, and whether by picking an option (`text` says who answered how)." }),
   RowDecision: struct([

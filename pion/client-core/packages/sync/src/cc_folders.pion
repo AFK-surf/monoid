@@ -94,18 +94,18 @@ fn ClientCore::folder_order_put_since(self : ClientCore,named : Map[String,Bool]
 /// place it was put: what lists show and a drag starts from. The kept record stays as it was written, and is what is
 /// merged with the stations'. The very `folder_doc` where nothing named in it moved, and the same value while neither
 /// the record nor `moved` changed, so what is made of it is told the same by reference.
-fn ClientCore::folder_doc_now(self : ClientCore,ws : String) -> b::Json {
+fn ClientCore::folder_doc_now(self : ClientCore,ws : String, extra_stations~ : Array[String] = []) -> b::Json {
   let doc = self.folder_doc(ws)
   let kept = self.chats_windows.folder_docs_now
   let holds = kept.settle(self.db)
   if holds { if kept.get(ws) is Some((of,made)) { if physical_equal(of,doc) { return made } } }
   let failed = [false]
-  let made = self.folder_doc_at_now(doc,failed)
+  let made = self.folder_doc_at_now(doc,failed,extra_stations~)
   if holds && !failed[0] && kept.is_current(self.db) { kept.put(ws,(doc,made)) }
   made
 }
 
-fn ClientCore::folder_doc_at_now(self : ClientCore,doc : b::Json,failed : Array[Bool]) -> b::Json {
+fn ClientCore::folder_doc_at_now(self : ClientCore,doc : b::Json,failed : Array[Bool], extra_stations~ : Array[String] = []) -> b::Json {
   let order = shared_field(doc,"order")
   let named : Map[String,Bool] = Map::new()
   let origins : Array[(String,String)] = []
@@ -123,7 +123,7 @@ fn ClientCore::folder_doc_at_now(self : ClientCore,doc : b::Json,failed : Array[
       }
     }
   }
-  let moved = self.moved_stations_cached(origins,failed=Some(failed))
+  let moved = self.moved_stations_cached(origins,failed=Some(failed),extra_stations~)
   if failed[0] || moved.is_empty() { return doc }
   let placed = fn(list : Array[b::Json]) -> b::Json {
     let out : Array[b::Json] = []

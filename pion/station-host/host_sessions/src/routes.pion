@@ -99,7 +99,9 @@ pub enum Request {
   Http(Command, host_http::Pending)
   PoolBrowserAccess(String,Int64,Bool,Channel[Result[PoolBrowserAccess,host_http::Reply]])
   ConnectInbound(host_connects::ConnectInboundEvent)
-  ConnectRouteSettled(String, String, String, String, String, Bool, Bool)
+  // A thread's turn is over: its route key, connect, channel and thread, the station that took what it was marked for ("": none), and
+  // whether its pin goes.
+  ConnectRouteSettled(String, String, String, String, String, Bool)
   // A fresh conversation's station chosen: its route key, connect, channel, thread, the station and its attempt, the
   // thread to be pinned and marked before the job hands it the message (connect_route_intents.pion).
   ConnectRouteChosen(String, String, String, String, String, Int)
@@ -138,6 +140,7 @@ pub enum Request {
   // The overview changed: by itself (it waits out the rest, `OverviewsTold::asked`), or by what a person did.
   PublishOverview
   PersonChangedOverview
+  OrgArtifactsChanged(String)
   ProfilesConfigChanged
   CatalogRepriced(String)
   CatalogNewModels(String)

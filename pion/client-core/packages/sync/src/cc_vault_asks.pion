@@ -996,10 +996,9 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : core_bus::TypedChatVie
         continue
       }
     }
-    let ask = present::typed_to_json(ask_typed)
     let local = self.vault_outcome(request).is_some()
     let shown = if local {
-      self.vault_card_decided(request, ask)
+      self.vault_card_decided(request, ask_typed)
     } else {
       match memo {
         Some(mm) => {
@@ -1009,14 +1008,12 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : core_bus::TypedChatVie
             None => None
           }
           let answered = self.vault_ask_answer_in(mm, request, save, ask_typed.browse.is_some(), cross)
-          vault_merge(ask, vj_fields(Some(answered)))
+          vault_apply_ask_answer(ask_typed, answered)
         }
-        None => ask
+        None => ask_typed
       }
     }
-    let va_dec : Option[core_bus::TypedVaultAsk] = present::typed_from_json(shown)
-    let next_ask = match va_dec { Some(a) => Some(a); None => Some(ask_typed) }
-    let updated = views::tv_card_set_vault_ask(card, next_ask)
+    let updated = views::tv_card_set_vault_ask(card, Some(shown))
     if local {
       out.push(resolved_ask_message(m, updated, settled))
     } else {
@@ -1024,6 +1021,34 @@ fn ClientCore::with_vault_cards(self : ClientCore, view : core_bus::TypedChatVie
     }
   }
   without_settled_asks(view, out, settled)
+}
+
+fn vault_targets_of_json(j : base_codec::Json) -> Option[core_bus::Rows[core_bus::TypedVaultTarget]] {
+  let xs = match j { base_codec::Json::Arr(a) => a; _ => return None }
+  let out : Array[core_bus::TypedVaultTarget] = []
+  for x in xs {
+    let id = match base_codec::json_get(x, "id") { Some(base_codec::Json::Str(s)) => s; _ => return None }
+    let name = match base_codec::json_get(x, "name") { Some(base_codec::Json::Str(s)) => s; _ => return None }
+    let workspace = match base_codec::json_get(x, "workspace") { Some(base_codec::Json::Bool(b)) => Some(b); _ => None }
+    out.push(core_bus::TypedVaultTarget::{ id, name, workspace })
+  }
+  Some(core_bus::Rows::of(out))
+}
+
+fn vault_apply_ask_answer(ask : core_bus::TypedVaultAsk, answered : base_codec::Json) -> core_bus::TypedVaultAsk {
+  let mut out = ask
+  for f in vj_fields(Some(answered)) {
+    match f.0 {
+      "answer" => if f.1 is base_codec::Json::Str(s) { out = core_bus::TypedVaultAsk::{ ..out, answer: Some(s) } }
+      "browseWorkspaces" => if let Some(n) = views::tv_i64_of(f.1) { out = core_bus::TypedVaultAsk::{ ..out, browse_workspaces: Some(n) } }
+      "browseItems" => if let Some(n) = views::tv_i64_of(f.1) { out = core_bus::TypedVaultAsk::{ ..out, browse_items: Some(n) } }
+      "lasts" => if f.1 is base_codec::Json::Str(s) { out = core_bus::TypedVaultAsk::{ ..out, lasts: Some(s) } }
+      "savePlain" => if f.1 is base_codec::Json::Bool(b) { out = core_bus::TypedVaultAsk::{ ..out, save_plain: Some(b) } }
+      "saveTargets" => if let Some(ts) = vault_targets_of_json(f.1) { out = core_bus::TypedVaultAsk::{ ..out, save_targets: Some(ts) } }
+      _ => ()
+    }
+  }
+  out
 }
 
 /// The latest ask of `vid` by `cert`'s device and box that holds (`vaultAsked`), the greater canonical text of two of

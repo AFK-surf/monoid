@@ -26,7 +26,8 @@
 #   scripts/e2e-local.sh run FILE   an end to end run of one device against what `up` started, its data under
 #                                   $E2E_WORK/one (e2e/pair.ts: a station added by a code of six characters, the
 #                                   machine's end the Pion station's own `enroll`: E2E_PAIR_STATION_BIN, else
-#                                   scripts/native.ts's station-pion); run-all FILE: up, run, down
+#                                   scripts/native.ts's station-pion; e2e/tasks.ts: the tasks two stations give each
+#                                   other); run-all FILE: up, run, down; run failed, kept as locks-all's
 #   scripts/e2e-local.sh move       a station's things moved to another and back, with faults, against what `up`
 #                                   started (e2e/move.ts: alice's device, the test station A, B and a third enrolled
 #                                   beside it, each on the test channel so that moving is on there: E2E_STATION_EXTRA, E2E_MORE_EXTRA)
@@ -36,7 +37,7 @@
 #                                   or in it); NAME station (the test station) or as second-station names them
 #   scripts/e2e-local.sh again NAME   and started again on its data, nothing enrolled
 #   scripts/e2e-local.sh halt NAME    that station stopped as `down` stops it (its data kept, for `again`)
-#   scripts/e2e-local.sh kept locks|rigs   what this run wrote, copied to $E2E_WORK/kept (emptied first, and by up):
+#   scripts/e2e-local.sh kept locks|rigs|one   what this run wrote, copied to $E2E_WORK/kept (emptied first, and by up):
 #                                   the cloud's and relay's logs, each station's (station, second, third, rig: its
 #                                   launcher's, its enrollment's, its data/logs, its kept locks of data/mesh), each
 #                                   device's record (devices/NAME.log), what the agents were handed and what the
@@ -367,6 +368,8 @@ export STILLFAIL_STATION_PION=$RUN/stillfail-station-pion
 # the station's reader, as a release has it beside the station: its readers and the front that keeps its iroh
 # endpoint across handovers (pion/launcher/launcher/src/renew.pion front_generation)
 export STILLFAIL_PION_READER=$(native pion-reader)
+# each job's \`stillfail-job\` (its notice, its turn at the screen), as a release has it beside the station
+export STILLFAIL_CLI=$(native cli)
 # a station this run kills (thaw) did not crash: from the third such end within 900 s the launcher takes it for a broken
 # release and tries it again only after a minute, then two (pion/launcher/launcher/src/breaker.pion, self_heal.pion)
 export STILLFAIL_LAUNCHER_TIMES=heal_retry=1000,heal_retry_max=1000
@@ -1079,7 +1082,7 @@ thaw() {
 }
 
 case "${1:-all}" in
-  install) sources; for n in iroh-relay runner launcher pion-reader station-pion; do native $n > /dev/null; done ;;
+  install) sources; for n in iroh-relay runner launcher pion-reader station-pion cli; do native $n > /dev/null; done ;;
   up) up ;;
   snapshot) shift; snapshot "$@" ;;
   restore) shift; restore "$@" ;;
@@ -1149,7 +1152,7 @@ case "${1:-all}" in
   run-all)
     trap down EXIT
     up
-    run_one "$2" || { rc=$?; kept locks || true; exit $rc; } ;;
+    run_one "$2" || { rc=$?; kept one || true; exit $rc; } ;;
   rigs) rigs ;;
   rigs-all)
     trap down EXIT

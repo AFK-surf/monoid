@@ -543,6 +543,12 @@ fn settle_waiting_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
   surface_asked(db, owner, key)
   owner.inbox_changed = true
   wake_turn_waiters(owner, key)
+  if !owner.active.contains(key) && !has_suspended_turn(owner, key) {
+    match owner.warm.get(key) {
+      Some(r) if r.recycle_on_end && !host_runtime::cancelled(r.stop) => host_runtime::cancel(r.stop)
+      _ => ()
+    }
+  }
 }
 
 fn stop_suspended_auth_turn(db : sql_db::Db, owner : TurnOwner, key : String, now_ms : Int64) -> Bool {

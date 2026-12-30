@@ -112,7 +112,11 @@ fn SimulatorScreens::forget_unlocked(self : SimulatorScreens, id : String, asked
     let next : Array[SimulatorEntry] = []
     for entry in prev { if entry.screen.id == id { removed = Some(entry) } else { next.push(entry) } }
     // (cancelled in the lock: another view's read that finds it gone from the list sees why)
-    if let Some(old) = removed { self.entries.set(next.to_imm()); host_runtime::cancel(old.stop) }
+    if let Some(old) = removed {
+      self.entries.set(next.to_imm())
+      host_runtime::cancel(old.stop)
+      self.views.forget_screen(old.screen.id)
+    }
   })
   removed
 }
@@ -181,7 +185,13 @@ fn SimulatorScreens::refresh(self : SimulatorScreens, w : World, stop : host_run
           None => next.push(SimulatorEntry::{screen:SimulatorScreen::{..screen,since:if screen.since > 0L { screen.since } else { observed_ms }},stop:host_runtime::CancelToken::new(),strikes:Mutex::new(android_strikes_new())})
         }
       }
-      for old in prev { if !seen.contains(old.screen.id) { host_runtime::cancel(old.stop); removed.push(old) } }
+      for old in prev {
+        if !seen.contains(old.screen.id) {
+          host_runtime::cancel(old.stop)
+          self.views.forget_screen(old.screen.id)
+          removed.push(old)
+        }
+      }
       let next_imm = next.to_imm()
       changed = simulator_shown_key(prev) != simulator_shown_key(next_imm)
       self.entries.set(next_imm)

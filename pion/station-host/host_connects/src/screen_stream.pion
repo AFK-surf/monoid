@@ -413,7 +413,7 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
     Some(f) => f
     None => fn() -> String { screen_drop_folder(screen_home_dir(w)) }
   }
-  let input = ScreenInput::new()
+  let input = ScreenInput::new(views=Some(views), view=view)
   // (what it is as the view begins, taken before the curtain is first read: a change after it, even before the loop,
   // is told in its first round)
   let version = views.version()
@@ -442,6 +442,7 @@ fn run_screen_stream(w : World, link : SocketStream, views : ScreenViews, view :
       screen_write(writer,screen_state(views,pipe,view)+screen_packet(1,first.config)+screen_packet(2,first.payload),stall)?
       if let Some(audio) = pipe.audio() { audio.note_video(first.payload) }
       pipe.desktop_control(driving && !screen_view_ended(view),mic_scope=mic)
+      views.handoff_sim_buttons(pipe, view)?
       if driving {
         if let Some(volume) = pipe.volume {
           let value = volume(None)
@@ -559,6 +560,7 @@ fn screen_frames_loop(w : World, link : SocketStream, writer : ScreenWriter, vie
         }
       }
       driving = control
+      views.handoff_sim_buttons(pipe, view)?
       screen_write(writer,screen_state(views,pipe,view),stall)?
       version = current
     }
@@ -760,7 +762,7 @@ fn desktop_screen_link(w : World, link : SocketStream, data : String, assets : S
     if let (Some(v),Some(_)) = (view,curtain) { v.curtain_ready.store(1) }
     let run = match screen_reply(link,w,datagrams) {
       Ok(_) => { timing.begin(); run_screen_stream(w,link,views,view,pipe,first,options,if pipe.audio().is_some() && ms > 20 { 20 } else { ms },words,ScreenLinkStats::new(paths),curtain=curtain,resolution=resolution,drop_folder=Some(drop_folder),writer_failed=Some(timing.writer_failed),over=if entry.is_some() { Some(fn() -> Unit { timing.note_end() }) } else { None },mic_scope=mic_scope) }
-      Err(e) => Err(e)
+      Err(e) => { views.release_sim_buttons(pipe, view); Err(e) }
     }
     screen_view_left(views,view,curtain)
     // (the last view of it gone: the mode it was in before a view changed it)

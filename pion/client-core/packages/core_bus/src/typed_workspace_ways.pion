@@ -1,0 +1,215 @@
+// How a workspace's members' devices reach its stations (`workspaceWays`), as the core makes it and the app reads it,
+// whole (`view_pipe.pion`). Names match `shared/shapes/` (`WayRow`, `GitIdentityShown`, `WorkspaceWaysView`) 1:1.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedWayRow {
+  pub id : String
+  pub kind : String
+  pub name : String
+  pub own : Bool
+  pub by : Option[String]
+  pub on : Bool
+}
+
+#derive(Eq)
+pub struct TypedGitIdentityShown {
+  pub git_name : String
+  pub git_email : String
+  pub outdated : Rows[String]
+  pub error : String
+  pub seq : Int64
+  pub personal_name : Option[String]
+  pub personal_email : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedWorkspaceWaysView {
+  pub ways : Rows[TypedWayRow]
+  pub off : Int64
+  pub off_label : String
+  pub git_identity : Option[TypedGitIdentityShown]
+  pub agy_file_input : Bool
+}
+
+fn ww_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
+  match v {
+    Some(s) => {
+      sb.write_char(',')
+      sb.write_char('"')
+      sb.write_string(key)
+      sb.write_string("\":")
+      json::write_json_string(sb, s)
+    }
+    None => ()
+  }
+}
+
+fn ww_read_opt_str(r : json::Reader, k : String) -> Result[Option[String], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(r.read_string(), k)?)) }
+}
+
+fn ww_read_u32_in(r : json::Reader, k : String, max_v : Int64) -> Result[Int64, json::DecodeError] {
+  match r.read_int_in(0L, max_v, "Int64") {
+    Ok(v) => Ok(v)
+    Err(e) => {
+      let pfx = "expected integer (Int64), found number `"
+      if e.reason.starts_with(pfx) && e.reason.ends_with("`") {
+        let raw = e.reason.slice(pfx.length(), e.reason.length() - 1)
+        match parse_exact_json_i64(raw) {
+          Some(v) => if v >= 0L && v <= max_v {
+            json::at_key(r.skip_value(), k)?
+            return Ok(v)
+          }
+          None => ()
+        }
+      }
+      Err(json::key_error(e, k))
+    }
+  }
+}
+
+pub impl json::WriteJson for TypedWayRow {
+  fn write_json(self : TypedWayRow, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"kind\":")
+    json::write_json_string(sb, self.kind)
+    sb.write_string(",\"name\":")
+    json::write_json_string(sb, self.name)
+    sb.write_string(",\"own\":")
+    sb.write_string(if self.own { "true" } else { "false" })
+    ww_write_opt_str(sb, "by", self.by)
+    sb.write_string(",\"on\":")
+    sb.write_string(if self.on { "true" } else { "false" })
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedWayRow {
+  fn read_json(r : json::Reader) -> Result[TypedWayRow, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut kind : Option[String] = None
+    let mut name : Option[String] = None
+    let mut own : Option[Bool] = None
+    let mut by : Option[String] = None
+    let mut on : Option[Bool] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => id = Some(json::at_key(r.read_string(), k)?)
+        "kind" => kind = Some(json::at_key(r.read_string(), k)?)
+        "name" => name = Some(json::at_key(r.read_string(), k)?)
+        "own" => own = Some(json::at_key(r.read_bool(), k)?)
+        "by" => by = ww_read_opt_str(r, k)?
+        "on" => on = Some(json::at_key(r.read_bool(), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
+    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+    let own = match own { Some(v) => v; None => return Err(r.missing_key("own")) }
+    let on = match on { Some(v) => v; None => return Err(r.missing_key("on")) }
+    Ok(TypedWayRow::{ id, kind, name, own, by, on })
+  }
+}
+
+pub impl json::WriteJson for TypedGitIdentityShown {
+  fn write_json(self : TypedGitIdentityShown, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"gitName\":")
+    json::write_json_string(sb, self.git_name)
+    sb.write_string(",\"gitEmail\":")
+    json::write_json_string(sb, self.git_email)
+    sb.write_string(",\"outdated\":")
+    self.outdated.write_json(sb)
+    sb.write_string(",\"error\":")
+    json::write_json_string(sb, self.error)
+    sb.write_string(",\"seq\":")
+    self.seq.write_json(sb)
+    ww_write_opt_str(sb, "personalName", self.personal_name)
+    ww_write_opt_str(sb, "personalEmail", self.personal_email)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedGitIdentityShown {
+  fn read_json(r : json::Reader) -> Result[TypedGitIdentityShown, json::DecodeError] {
+    r.begin_object()?
+    let mut git_name : Option[String] = None
+    let mut git_email : Option[String] = None
+    let mut outdated : Option[Rows[String]] = None
+    let mut error : Option[String] = None
+    let mut seq : Option[Int64] = None
+    let mut personal_name : Option[String] = None
+    let mut personal_email : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "gitName" => git_name = Some(json::at_key(r.read_string(), k)?)
+        "gitEmail" => git_email = Some(json::at_key(r.read_string(), k)?)
+        "outdated" => outdated = Some(json::at_key(Rows::read_json(r), k)?)
+        "error" => error = Some(json::at_key(r.read_string(), k)?)
+        "seq" => seq = Some(ww_read_u32_in(r, k, 4294967295L)?)
+        "personalName" => personal_name = ww_read_opt_str(r, k)?
+        "personalEmail" => personal_email = ww_read_opt_str(r, k)?
+        _ => r.skip_value()?
+      }
+    }
+    let git_name = match git_name { Some(v) => v; None => return Err(r.missing_key("gitName")) }
+    let git_email = match git_email { Some(v) => v; None => return Err(r.missing_key("gitEmail")) }
+    let outdated = match outdated { Some(v) => v; None => return Err(r.missing_key("outdated")) }
+    let error = match error { Some(v) => v; None => return Err(r.missing_key("error")) }
+    let seq = match seq { Some(v) => v; None => return Err(r.missing_key("seq")) }
+    Ok(TypedGitIdentityShown::{ git_name, git_email, outdated, error, seq, personal_name, personal_email })
+  }
+}
+
+pub impl json::WriteJson for TypedWorkspaceWaysView {
+  fn write_json(self : TypedWorkspaceWaysView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"ways\":")
+    self.ways.write_json(sb)
+    sb.write_string(",\"off\":")
+    self.off.write_json(sb)
+    sb.write_string(",\"offLabel\":")
+    json::write_json_string(sb, self.off_label)
+    match self.git_identity {
+      Some(gi) => {
+        sb.write_string(",\"gitIdentity\":")
+        gi.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_string(",\"agyFileInput\":")
+    sb.write_string(if self.agy_file_input { "true" } else { "false" })
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedWorkspaceWaysView {
+  fn read_json(r : json::Reader) -> Result[TypedWorkspaceWaysView, json::DecodeError] {
+    r.begin_object()?
+    let mut ways : Option[Rows[TypedWayRow]] = None
+    let mut off : Option[Int64] = None
+    let mut off_label : Option[String] = None
+    let mut git_identity : Option[TypedGitIdentityShown] = None
+    let mut agy_file_input = false
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "ways" => ways = Some(json::at_key(Rows::read_json(r), k)?)
+        "off" => off = Some(ww_read_u32_in(r, k, 4294967295L)?)
+        "offLabel" => off_label = Some(json::at_key(r.read_string(), k)?)
+        "gitIdentity" => git_identity = if r.take_null() { None } else { Some(json::at_key(TypedGitIdentityShown::read_json(r), k)?) }
+        "agyFileInput" => agy_file_input = json::at_key(r.read_bool(), k)?
+        _ => r.skip_value()?
+      }
+    }
+    let ways = match ways { Some(v) => v; None => return Err(r.missing_key("ways")) }
+    let off = match off { Some(v) => v; None => return Err(r.missing_key("off")) }
+    let off_label = match off_label { Some(v) => v; None => return Err(r.missing_key("offLabel")) }
+    Ok(TypedWorkspaceWaysView::{ ways, off, off_label, git_identity, agy_file_input })
+  }
+}

@@ -4170,3 +4170,43 @@ test "ws_vault vault-locked reset dialog lists all account workspaces" {
     panic("ws_vault reset dialog must show workspace row: " + t.drawn_text())
   }
 }
+
+test "vault_grant_amend_params builds exact wire params for rq_d and pool grants" {
+  let make_row = fn(id : String, pool : Bool) -> core_bus::TypedVaultGrantRow {
+    core_bus::TypedVaultGrantRow::{
+      key: "st1/" + id, id, station: "st1", station_name: "Studio Mac", is_pool: pool,
+      session: "s-g3", title: "整理依赖升级", mode: "proxy", hosts: core_bus::Rows::of(["api.example.com"]),
+      how_text: "代理 · 限 api.example.com", grant_scope: "hour",
+      timeout: Some(core_bus::TypedVaultTimeout::{ kind: "idle", seconds: 3600L }),
+      rule_text: "空闲 1 小时后到期",
+      expires_at: core_bus::TypedStamp::{ at: 0.0, ago: "", full: "", until: "47 分钟后", past: true },
+      uses: 4L, uses_text: "已用 4 次", reused_from: Option::None, run_on: Option::None, cross_workspace: Option::None,
+      plain: false, can_revoke: true, can_amend: true, amend_options: core_bus::Rows::of([]),
+      session_count: 1L, line_text: "Studio Mac · 代理 · 限 api.example.com · 已用 4 次", ends_soon: false,
+    }
+  }
+  let day = core_bus::TypedVaultGrantEnd::{
+    id: "d1", grant_scope: "chat", timeout: core_bus::TypedVaultTimeout::{ kind: "idle", seconds: 86400L },
+    label: "1 天", current: Option::None,
+  }
+  let p_map = collections::ordered_map_from_array(vault_grant_amend_params(make_row("rq_d", false), day))
+  if settings::text(Some(codec::Json::Object(p_map)), "kind") != "grant" ||
+  settings::text(Some(codec::Json::Object(p_map)), "scope") != "chat" ||
+  settings::text(Some(codec::Json::Object(p_map)), "station") != "st1" ||
+  settings::text(Some(codec::Json::Object(p_map)), "request") != "rq_d" {
+    panic("rq_d amendGrant params mismatch")
+  }
+  match p_map.get("timeout") {
+    Some(codec::Json::Object(tm)) => {
+      if settings::text(Some(codec::Json::Object(tm)), "kind") != "idle" ||
+      settings::number(Some(codec::Json::Object(tm)), "seconds") != 86400.0 {
+        panic("rq_d timeout mismatch")
+      }
+    }
+    _ => panic("rq_d timeout missing or not object")
+  }
+  let pool_map = collections::ordered_map_from_array(vault_grant_amend_params(make_row("rq_pool", true), day))
+  if settings::text(Some(codec::Json::Object(pool_map)), "kind") != "pool" {
+    panic("pool amendGrant kind must be pool")
+  }
+}

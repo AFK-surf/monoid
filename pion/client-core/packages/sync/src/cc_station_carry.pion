@@ -162,9 +162,10 @@ fn ClientCore::station_send_k(
   seed_get : Bool = false,
   within : Bool = false,
   passive : Bool = false,
+  on_raw : Option[(String) -> Unit] = None,
 ) -> Bool {
   self.station_send_reply_k(st, method, path, body, label, fn(got : StationReply) -> Unit { k(got.to_got()) },
-    on_drop=on_drop, may=may, bare=bare, reads=reads, require_json=require_json, seed_get=seed_get, within=within, passive=passive)
+    on_drop=on_drop, may=may, bare=bare, reads=reads, require_json=require_json, seed_get=seed_get, within=within, passive=passive, on_raw=on_raw)
 }
 
 /// As `station_send_k`, keeping member-door handshake refusals structured as `StationReply::Refused`.
@@ -184,6 +185,7 @@ fn ClientCore::station_send_reply_k(
   seed_get : Bool = false,
   within : Bool = false,
   passive : Bool = false,
+  on_raw : Option[(String) -> Unit] = None,
 ) -> Bool {
   // (`reads`: a request that changes nothing there, a read-only member's too, as `requests.call` sends it)
   if !self.station_read_open(st) || (!reads && self.write_refused(st).is_some()) {
@@ -248,7 +250,13 @@ fn ClientCore::station_send_reply_k(
               _ => ()
             }
             match said {
-              Some(s) => k(StationReply::Answered(reply.status, s))
+              Some(s) => {
+                match on_raw {
+                  Some(take) => take(bytes_to_str(reply.body))
+                  None => ()
+                }
+                k(StationReply::Answered(reply.status, s))
+              }
               None => k(StationReply::NotAnswered("bad_response"))
             }
           }

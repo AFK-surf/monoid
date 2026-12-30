@@ -290,7 +290,12 @@ test "search_sidecar: choose_intersect_grams prioritizes missing/rare word beyon
 }
 
 test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch overflow rollback, epoch v2 constants, and reason codes" {
-  expect_bs(SIDECAR_FORMAT_VERSION == "2", "format version bumped to 2")
+  expect_bs(SIDECAR_FORMAT_VERSION == "3", "format version bumped to 3")
+  expect_bs(SIDECAR_MAX_GRAMS_PER_BLOCK == 32768, "v3 max grams per block bumped to 32768")
+  expect_bs(sidecar_format_max_grams("3") == Some(32768), "fv=3 cap")
+  expect_bs(sidecar_format_max_grams("2") == Some(16384), "fv=2 read compat cap")
+  expect_bs(sidecar_format_max_grams("1").is_none(), "fv=1 rejected")
+  expect_bs(sidecar_format_max_grams("99").is_none(), "fv=99 rejected")
   expect_bs(SIDECAR_DELTA_WAKE_ROWS == 128, "delta wake threshold")
   expect_bs(SIDECAR_COLD_STAGE_MAX_EST_BYTES == 128 * 1024 * 1024, "cold stage max est bytes")
   expect_bs(SIDECAR_COLD_STAGE_MAX_GRAMS == 1500000, "cold stage max grams")
@@ -357,6 +362,20 @@ test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch o
   meta_map.set("main_schema_sig", "")
   expect_bs(parse_sidecar_meta(meta_map) is Err("corrupt_meta"), "empty main_schema_sig rejected")
   meta_map.set("main_schema_sig", "v1:10:20")
+  let v2_meta = SidecarMeta::{ ..empty_meta, format_version: "2" }
+  meta_map.set("format_version", "2")
+  meta_map.set("meta_crc", compute_meta_crc(empty_meta).to_string())
+  expect_bs(parse_sidecar_meta(meta_map) is Err("corrupt_meta"), "tampered format_version fails crc")
+  meta_map.set("meta_crc", compute_meta_crc(v2_meta).to_string())
+  expect_bs(parse_sidecar_meta(meta_map).is_ok(), "valid fv=2 meta parses for read compat")
+  meta_map.set("format_version", "99")
+  meta_map.set("meta_crc", compute_meta_crc(SidecarMeta::{ ..empty_meta, format_version: "99" }).to_string())
+  expect_bs(parse_sidecar_meta(meta_map) is Err("format_version_changed"), "fv=99 rejected")
+  meta_map.set("format_version", "1")
+  meta_map.set("meta_crc", compute_meta_crc(SidecarMeta::{ ..empty_meta, format_version: "1" }).to_string())
+  expect_bs(parse_sidecar_meta(meta_map) is Err("format_version_changed"), "fv=1 rejected")
+  meta_map.set("format_version", SIDECAR_FORMAT_VERSION)
+  meta_map.set("meta_crc", compute_meta_crc(empty_meta).to_string())
   expect_bs(parse_sidecar_meta(meta_map).is_ok(), "valid meta with main_schema_sig parses")
   let st = SidecarColdStage::new(1L, empty_meta)
   expect_bs(st.skip_block_reads && st.skip_unidx_reads, "empty sidecar skips staging reads")
@@ -392,19 +411,19 @@ test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch o
   let alnum = "abcdefghijklmnopqrstuvwxyz0123456789"
   let sb1 = StringBuilder::new()
   let sb2 = StringBuilder::new()
-  for i in 0..<10000 {
+  for i in 0..<18000 {
     sb1.write_byte(alnum[i % 36] as Byte)
     sb1.write_byte(alnum[(i / 36) % 36] as Byte)
     sb1.write_byte(alnum[(i / 1296) % 36] as Byte)
     sb1.write_byte(32 as Byte)
-    let j = i + 10000
+    let j = i + 18000
     sb2.write_byte(alnum[j % 36] as Byte)
     sb2.write_byte(alnum[(j / 36) % 36] as Byte)
     sb2.write_byte(alnum[(j / 1296) % 36] as Byte)
     sb2.write_byte(32 as Byte)
   }
   stage_entry_into_block(st, a1, Some(sb1.to_string()), None)
-  expect_bs(!a1.meta.unindexed && a1.gram_keys.length() > 10000 && a1.gram_keys.length() < SIDECAR_MAX_GRAMS_PER_BLOCK, "batch 1 stays under cap")
+  expect_bs(!a1.meta.unindexed && a1.gram_keys.length() > 16384 && a1.gram_keys.length() < SIDECAR_MAX_GRAMS_PER_BLOCK, "batch 1 stays under v3 cap while exceeding v2 cap")
   expect_bs(st.staged_unique_grams == a1.gram_keys.length() + g_a2, "staged_unique_grams tracks cumulative unique grams")
   stage_entry_into_block(st, a1, Some(sb2.to_string()), None)
   expect_bs(a1.meta.unindexed && a1.gram_keys.length() == 0 && a1.seen_grams.length() == 0, "batch 2 overflows and clears a1")

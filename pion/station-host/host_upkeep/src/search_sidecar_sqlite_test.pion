@@ -758,23 +758,24 @@ test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0
   sc_rm_db(ut_main_path)
   sc_rm_db(ut_sc_path)
 
-  // P1-4: cross-batch per-block write cap enforced BEFORE persisting to `postings` (never > 16,384).
+  // P1-4: cross-batch per-block write cap enforced BEFORE persisting to `postings` (never > 32,768).
   let cap_main_path = dir + "/cap_main.db"
   let cap_sc_path = dir + "/cap_sc.db"
   let cap_m = sc_ok_db(sql_db::Db::create(cap_main_path, 250), "cap_m")
   sc_init_schema(cap_m, false)
-  let msg_16384 = sc_martin_seq(97, 26, 16384)
+  let msg_max = sc_martin_seq(93, 34, builders_search::SIDECAR_MAX_GRAMS_PER_BLOCK)
   let msg_digits = sc_martin_seq(48, 10, 100)
   let digit_needle = msg_digits.slice(0, 6)
-  sc_insert(cap_m, 1L, 0L, "message", sql_db::SqlArg::Null, msg_16384, "[]", 1L)
+  sc_insert(cap_m, 1L, 0L, "message", sql_db::SqlArg::Null, msg_max, "[]", 1L)
   let cap_w = sc_ok_str(builders_search::open_sidecar_writer(cap_sc_path, cap_main_path), "cap_w")
   sc_build_all(cap_m, cap_w, 1, 0L)
   let mut cap_p1 = -1L
   let mut cap_u1 = -1L
   let mut cap_g1 = -1L
+  let max_g = builders_search::SIDECAR_MAX_GRAMS_PER_BLOCK.to_int64()
   sc_ok_db(cap_w.each_row_args("SELECT COUNT(*) FROM postings", [], fn(c : sql_db::RowCursor) -> Unit { cap_p1 = c.raw_i64(0) }), "cap p1")
   sc_ok_db(cap_w.each_row_args("SELECT unindexed, gram_count FROM blocks WHERE thread = 1 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit { cap_u1 = c.raw_i64(0); cap_g1 = c.raw_i64(1) }), "cap b1")
-  fw_assert(cap_p1 == 16384L && cap_u1 == 0L && cap_g1 == 16384L, "batch 1 filled exact 16384 grams")
+  fw_assert(cap_p1 == max_g && cap_u1 == 0L && cap_g1 == max_g, "batch 1 filled exact SIDECAR_MAX_GRAMS_PER_BLOCK grams")
   sc_insert(cap_m, 1L, 1L, "message", sql_db::SqlArg::Null, msg_digits, "[]", 2L)
   sc_build_all(cap_m, cap_w, 1, 0L)
   let mut cap_p2 = -1L
@@ -782,7 +783,7 @@ test "search_sidecar_sqlite: P0/P1/P2 regressions, integrity, identity, rowid<=0
   let mut cap_g2 = -1L
   sc_ok_db(cap_w.each_row_args("SELECT COUNT(*) FROM postings", [], fn(c : sql_db::RowCursor) -> Unit { cap_p2 = c.raw_i64(0) }), "cap p2")
   sc_ok_db(cap_w.each_row_args("SELECT unindexed, gram_count FROM blocks WHERE thread = 1 AND block = 0", [], fn(c : sql_db::RowCursor) -> Unit { cap_u2 = c.raw_i64(0); cap_g2 = c.raw_i64(1) }), "cap b2")
-  fw_assert(cap_u2 == 1L && cap_g2 == 16384L && cap_p2 <= 16384L, "batch 2 marked unindexed without writing past 16384")
+  fw_assert(cap_u2 == 1L && cap_g2 == max_g && cap_p2 <= max_g, "batch 2 marked unindexed without writing past SIDECAR_MAX_GRAMS_PER_BLOCK")
   let cap_r = sc_ok_str(builders_search::open_sidecar_reader(cap_sc_path), "cap_r")
   let cap_words = builders_search::terms(digit_needle)
   let cap_hits = builders_search::with_sidecar_candidates(cap_m, cap_r, cap_words, sc_const_epoch(0L), fn(res : builders_search::SidecarLookup) -> Int {
@@ -1510,7 +1511,7 @@ test "search_sidecar_sqlite p4f: T1 parity across chunks/bitmap/overflow/empty, 
   fw_assert(saw_bitmap, "expected promoted 517-byte bitmap posting row")
 
   // Verify overflow block (> SIDECAR_MAX_GRAMS_PER_BLOCK) still marks unindexed=1 and verifies cleanly.
-  let ov_txt = sc_martin_seq(33, 64, 16500)
+  let ov_txt = sc_martin_seq(33, 64, 33000)
   sc_insert(main_db, 2L, 0L, "message", sql_db::SqlArg::Null, ov_txt, "[]", 6000L)
   match inc_b.step(main_db, inc_w, 256, builders_search::read_sidecar_epoch) {
     builders_search::SidecarStepResult::Done(1, 0) => ()

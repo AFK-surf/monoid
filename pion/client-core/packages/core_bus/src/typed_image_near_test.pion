@@ -1,0 +1,186 @@
+// Round-trip, equality, wire-shape, and validation tests for `TypedImageNearView`.
+
+test "typedImageNear: empty count-only round-trips and is non-sensitive" {
+  let empty = TypedImageNearView::{
+    before: None,
+    after: None,
+    before_at: None,
+    after_at: None,
+    index: None,
+    count: 0L,
+  }
+  if !is_view_topic("imageNear") { panic("imageNear must be a view topic") }
+  if view_is_sensitive(TypedView::ImageNear(empty)) { panic("imageNear must not be sensitive") }
+  let (name, text) = view_text(TypedView::ImageNear(empty))
+  if name != "imageNear" || text != "{\"count\":0}" { panic("empty wire: " + name + " " + text) }
+  guard view_read("imageNear", text) is Some(got) && same_view(Some(got), Some(TypedView::ImageNear(empty))) else {
+    panic("empty round-trip failed")
+  }
+  let nulls = "{\"before\":null,\"after\":null,\"beforeAt\":null,\"afterAt\":null,\"index\":null,\"count\":3,\"extra\":{\"nested\":[1,2]}}"
+  guard view_read("imageNear", nulls) is Some(TypedView::ImageNear(v)) else { panic("null optional fields rejected") }
+  if v.before.is_some() || v.after.is_some() || v.before_at.is_some() || v.after_at.is_some() || v.index.is_some() || v.count != 3L {
+    panic("null optional fields mismatch")
+  }
+  let (_, re_text) = view_text(TypedView::ImageNear(v))
+  if re_text != "{\"count\":3}" { panic("None fields must be omitted: " + re_text) }
+}
+
+test "typedImageNear: full payload omits pv, maps oldStation, preserves key order, and detects field diffs" {
+  let before = TypedChatAttachment::{
+    name: "a.png",
+    path: "/w/k1/a.png",
+    size: 120L,
+    width: Some(640L),
+    height: Some(480L),
+    thumbhash: Some("th1"),
+    duration: Some(12L),
+    frames: Some(24L),
+    owner: Some("k1"),
+    upload: Some("u1"),
+    sub: Some("s1"),
+    unsigned: Some(false),
+    join: Some(true),
+    old_station: Some(true),
+    held: Some(false),
+    pv: Some("should-not-emit"),
+  }
+  let after = TypedChatAttachment::{
+    name: "b.png",
+    path: "/w/k1/b.png",
+    size: 200L,
+    width: None,
+    height: None,
+    thumbhash: None,
+    duration: None,
+    frames: None,
+    owner: Some("k2"),
+    upload: None,
+    sub: None,
+    unsigned: None,
+    join: None,
+    old_station: None,
+    held: None,
+    pv: None,
+  }
+  let full = TypedImageNearView::{
+    before: Some(before),
+    after: Some(after),
+    before_at: Some("m:1.0/f"),
+    after_at: Some("m:3.0/f"),
+    index: Some(1L),
+    count: 3L,
+  }
+  let (_, wire) = view_text(TypedView::ImageNear(full))
+  let want = "{\"before\":{\"name\":\"a.png\",\"path\":\"/w/k1/a.png\",\"size\":120,\"width\":640,\"height\":480,\"thumbhash\":\"th1\",\"duration\":12,\"frames\":24,\"owner\":\"k1\",\"upload\":\"u1\",\"sub\":\"s1\",\"unsigned\":false,\"join\":true,\"oldStation\":true,\"held\":false},\"after\":{\"name\":\"b.png\",\"path\":\"/w/k1/b.png\",\"size\":200,\"owner\":\"k2\"},\"beforeAt\":\"m:1.0/f\",\"afterAt\":\"m:3.0/f\",\"index\":1,\"count\":3}"
+  if wire != want { panic("wire mismatch:\n  got:  " + wire + "\n  want: " + want) }
+  if wire.contains("\"pv\"") || wire.contains("should-not-emit") { panic("pv must not be emitted") }
+  // Round-trip ignores incoming pv and unknown keys, producing pv: None.
+  let wire_with_pv = wire.replace("\"held\":false}", "\"held\":false,\"pv\":\"drop-me\",\"unknown\":99}")
+  guard view_read("imageNear", wire_with_pv) is Some(TypedView::ImageNear(rt)) else { panic("round-trip failed") }
+  guard rt.before is Some(rb) && rb.pv is None && rb.old_station == Some(true) else { panic("before decode wrong") }
+  if same_view(Some(TypedView::ImageNear(rt)), Some(TypedView::ImageNear(full))) {
+    panic("pv difference must not falsely compare equal to unstripped struct")
+  }
+  let stripped = TypedImageNearView::{ ..full, before: Some(TypedChatAttachment::{ ..before, pv: None }) }
+  if !same_view(Some(TypedView::ImageNear(rt)), Some(TypedView::ImageNear(stripped))) {
+    panic("stripped round-trip equality failed")
+  }
+  if same_view(Some(TypedView::ImageNear(stripped)), Some(TypedView::ImageNear(TypedImageNearView::{ ..stripped, count: 4L }))) {
+    panic("count diff must not compare equal")
+  }
+  if same_view(Some(TypedView::ImageNear(stripped)), Some(TypedView::ImageNear(TypedImageNearView::{ ..stripped, index: Some(2L) }))) {
+    panic("index diff must not compare equal")
+  }
+  if same_view(Some(TypedView::ImageNear(stripped)), Some(TypedView::ImageNear(TypedImageNearView::{ ..stripped, before_at: Some("m:9.0/f") }))) {
+    panic("beforeAt diff must not compare equal")
+  }
+  if same_view(Some(TypedView::ImageNear(stripped)), Some(TypedView::ImageNear(TypedImageNearView::{ ..stripped, after: None }))) {
+    panic("after diff must not compare equal")
+  }
+}
+
+test "typedImageNear: enforces u32 boundaries for index and count and attachment required/finite checks" {
+  for n_str in ["0", "2147483647", "2147483648", "4294967295"] {
+    let raw = "{\"index\":" + n_str + ",\"count\":" + n_str + "}"
+    guard view_read("imageNear", raw) is Some(TypedView::ImageNear(v)) else { panic("valid u32 rejected: " + raw) }
+    let (_, w) = view_text(TypedView::ImageNear(v))
+    if w != raw { panic("u32 round-trip mismatch: " + w + " vs " + raw) }
+  }
+  let bad = [
+    "{}",
+    "{\"count\":null}",
+    "{\"count\":-1}",
+    "{\"count\":4294967296}",
+    "{\"count\":1.5}",
+    "{\"count\":\"1\"}",
+    "{\"count\":1e309}",
+    "{\"index\":-1,\"count\":1}",
+    "{\"index\":4294967296,\"count\":1}",
+    "{\"index\":0.5,\"count\":1}",
+    "{\"index\":\"0\",\"count\":1}",
+    "{\"index\":1e309,\"count\":1}",
+    "{\"count\":1,\"before\":{\"path\":\"/a.png\",\"size\":10}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"size\":10}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\"}}",
+    "{\"count\":1,\"before\":{\"name\":null,\"path\":\"/a.png\",\"size\":10}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":null,\"size\":10}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":null}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":1e309}}",
+    "{\"count\":1,\"after\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"width\":1e309}}",
+    "{\"count\":1,\"after\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"height\":1e309}}",
+    "{\"count\":1,\"after\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"duration\":1e309}}",
+    "{\"count\":1,\"after\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"frames\":1e309}}",
+    "{\"count\":1,\"beforeAt\":123}",
+    "{\"count\":1,\"afterAt\":true}",
+  ]
+  for raw in bad {
+    if view_read("imageNear", raw).is_some() { panic("invalid imageNear accepted: " + raw) }
+  }
+}
+
+test "typedImageNear: attachment integer fields enforce exact i64 (allow 2^53, reject fractions and overflow)" {
+  for big in ["9007199254740992", "9223372036854775807", "-9223372036854775808"] {
+    let raw = "{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":" + big + "},\"count\":1}"
+    guard view_read("imageNear", raw) is Some(TypedView::ImageNear(v)) else { panic("valid i64 rejected: " + big) }
+    let (_, w) = view_text(TypedView::ImageNear(v))
+    if w != raw { panic("i64 round-trip mismatch: " + w + " vs " + raw) }
+  }
+  let bad_ints = [
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":1.5}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":1e-1}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"width\":2.5}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"height\":3.5}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"duration\":4.5}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"frames\":5.5}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":9223372036854775808}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":9223372036854775808.0}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":1e20}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":-9223372036854775809}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":\"10\"}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"width\":\"bad\"}}",
+    "{\"count\":1,\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"held\":\"yes\"}}",
+  ]
+  for raw in bad_ints {
+    if view_read("imageNear", raw).is_some() { panic("invalid attachment integer accepted: " + raw) }
+  }
+  // Exact decimal/scientific integer encodings accepted and normalized to canonical integer JSON.
+  let sci_cases = [
+    ("{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10.0},\"count\":1}", "{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10},\"count\":1}"),
+    ("{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":1e1,\"width\":1.5e2},\"count\":1}", "{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":10,\"width\":150},\"count\":1}"),
+    ("{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":100000000000000000000e-2},\"count\":1}", "{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":1000000000000000000},\"count\":1}"),
+    ("{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":9007199254740992.0},\"count\":1}", "{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":9007199254740992},\"count\":1}"),
+    ("{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":9223372036854775807.0},\"count\":1}", "{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":9223372036854775807},\"count\":1}"),
+    ("{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":-9223372036854775808.0},\"count\":1}", "{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":-9223372036854775808},\"count\":1}"),
+    ("{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":-0.0},\"count\":1}", "{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":0},\"count\":1}"),
+    ("{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":0e999999},\"count\":1}", "{\"before\":{\"name\":\"a.png\",\"path\":\"/a.png\",\"size\":0},\"count\":1}"),
+  ]
+  for c in sci_cases {
+    guard view_read("imageNear", c.0) is Some(TypedView::ImageNear(v)) else { panic("exact decimal/sci integer rejected: " + c.0) }
+    let (_, w) = view_text(TypedView::ImageNear(v))
+    if w != c.1 { panic("exact decimal/sci mismatch:\n  got:  " + w + "\n  want: " + c.1) }
+  }
+  // Direct syntax rejections on parse_exact_json_i64.
+  for s in ["01", "1.", ".5", "1e", "1e+", "", "-", "1e9999999999999999999999x", "1e20", "1e-1", "1.5", "9223372036854775808.0"] {
+    if parse_exact_json_i64(s).is_some() { panic("parse_exact_json_i64 accepted invalid input: " + s) }
+  }
+}

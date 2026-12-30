@@ -73,10 +73,9 @@
   messages are in a thread of their own, never the channel's external one, or an outsider's words would reach an agent
   with a member's tools. A claim is made by that member alone, as the mesh names them, and let go by them or an owner or admin;
   as it goes, the turn, the wait, the process with a member's tools and every job of its chats end.
-- A connect plugin's connect goes to another station drained first, its threads told, then its claim written here in the
-  other's name, and only then is the other told (`hand_plugin_connect`): never two holders, never a message taken twice.
-  Only an options or text card's own words go out with it (`plugin_card_out`, an allow list), never whom it is for nor who
-  answered.
+- A connect plugin's connect moves to another station drained first, threads told, claim written in the other's name,
+  then the other told (`hand_plugin_connect`): never two holders or duplicate intake. Only options/text cards' own words
+  go out (`plugin_card_out`), never whom it is for nor who answered (`questions` degrades to text externally, DB keeps card).
 - fx's `<id>.instructions` beside its kept transcript, written by both engines (`acp_runtimes.pion` `fx_note`, fx.ts
   `#noteGiven`), is a cache: one missing, unreadable or not a hash says the station's instructions again with the next
   prompt, and it is written only after that prompt went. Never let it fail an opening or a turn.

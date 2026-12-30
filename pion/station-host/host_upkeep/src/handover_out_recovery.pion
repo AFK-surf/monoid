@@ -18,7 +18,7 @@ fn restarted_midway(o : HandOut) -> String {
 // start): a drop not yet answered asked again; one that went but was not shown there shown, or, where that station
 // says it holds none of it (`handover.held`), the chat goes on here again (`#mend`). `ask_for` reaches a station in a
 // workspace; a station that does not answer is asked again next time (`only`: the one station a turn goes to).
-pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[(HandOut, sql_db::Db) -> Result[Unit,String]] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, told : Option[OutsTold] = None, order~ : SettleOrder = SettleOrder::new()) -> Unit {
+pub fn settle_outs(w : World, data : String, here : String, only : String, hooks : HandoverHooks, ask_for : (String,String) -> ((base_codec::Json,Option[String]) -> Result[base_codec::Json,String]), routes : Option[HandRoutes] = None, kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, told : Option[OutsTold] = None, order~ : SettleOrder = SettleOrder::new()) -> Unit {
   let dir = handover_dir(data) + "/out"
   let round = order.round("out")
   for name in round.sorted(fs_list_dir(w,dir),fn(n : String) -> String { n }) {
@@ -81,7 +81,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
           let r = given_there_checked(w,o,db,sent_of(meta))
           match r {
             Ok(_) => {
-              let routed = match routes { Some(route) => route(o,db); None => Ok(()) }
+              let routed = match routes { Some(r) => (r.others)(o,db); None => Ok(()) }
               db.close()
               match routed {
                 Ok(_) => {

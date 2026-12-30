@@ -157,7 +157,10 @@ test "chats looks: a station not back since its update, the same words wherever 
   let link = cst_j("{\"state\":\"offline\",\"cause\":\"update_late\",\"late\":3}")
   let row = row_words(false, "Maple", link, "zh")
   clt_must(row.offline == Some("更新后还没连上，已经 3 分钟") && row.late && !row.updating, "its rows")
-  let shown = cst_text(link_shown(link, "Maple", "zh"))
+  let shown = match link_shown(link, "Maple", "zh") {
+    Some(l) => core_bus::strip_null_fields(json::to_string(l))
+    None => "none"
+  }
   clt_must(shown == "{\"tone\":\"trouble\",\"text\":\"「Maple」更新后还没连上，已经 3 分钟。看看那台机器是否开着、能不能上网\"}", "its link: " + shown)
   for cached in [true, false] {
     let note = offline_note(link, "Maple", "zh", cached~)

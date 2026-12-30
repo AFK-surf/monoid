@@ -127,12 +127,11 @@ fn ClientCore::evaluate_status_topic(self : ClientCore, id : Int64, topic : prot
   let ws = topic_text(topic, "workspace")
   // (of no workspace: every account's waits where more than one runs here)
   let all = if ws.length() == 0 { self.status_of_all(now) } else { None }
-  let j = match all {
-    Some(v) => v
+  let v = match all {
+    Some(x) => x
     None => self.status_value_for_workspace(ws, now)
   }
-  return Some(protocol::CoreEvent::Value(id, j, None))
-  None
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Status(v)))
 }
 
 /// The `lockPrompts` topic: every account's where more than one runs here (`lock_prompts_of_all`).

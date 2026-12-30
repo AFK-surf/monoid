@@ -118,6 +118,7 @@ pub struct DeferredRunnerLaunch {
   pending_long : Bool
   bin : Option[String]
   mcp_mounts : Array[String]
+  org_artifacts_overridden : Bool
 }
 
 /// Initializes `RUNNER_COPIES_SLOT` on Windows startup and warms/prunes copies completely off the sessions actor.
@@ -551,6 +552,7 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
   // (the machine's login reaches a process only as `take_login` reads it: one with none would run signed out)
   if runtime == "claude" && profile.machine && external.is_none() && station_drivers::access_kind_eq(profile.access_kind,station_drivers::AccessKind::Subscription) { return Err("the machine's Claude login was not read for this process") }
   let (profile, external) = keyed_profile(raw_profile, profile, external)?
+  let profile = effective_launch_profile_artifacts(profile, cloud_of(data), runtime, optional(text_column(row, "ws")), home)
   let cwd = resolve_session_cwd(db,data,row,home)?
   let skey = text_column(row,"key")
   // (an external user's chat through a plugin's connect runs with no shell or file tool, on Claude Code alone, and is

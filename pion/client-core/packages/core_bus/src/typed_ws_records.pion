@@ -30,3 +30,21 @@ pub struct TypedStationItem {
 
 #derive(Eq, Json)
 pub struct TypedStationRecordsView { pub folders : Rows[TypedStationFolder], pub items : Rows[TypedStationItem] }
+
+/// One saved view row (personal from `workspace_pref`, or team from `ws_record` `kind = "chat_view"`).
+/// `realm` is `"personal"` or `"team"`; identity is strictly `(realm, id)`.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedChatViewRow {
+  pub realm : String,
+  pub id : String,
+  pub rank : String,
+  pub name : String,
+  pub layout : String,
+  pub body_json : String,
+}
+
+#derive(Eq, Json)
+pub struct TypedChatViewsView {
+  pub views : Rows[TypedChatViewRow],
+}

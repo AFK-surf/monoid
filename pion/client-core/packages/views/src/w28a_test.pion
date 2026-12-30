@@ -212,9 +212,9 @@ test "w28a: runtime_topics_view real projections" {
     2000L,
     5000L,
   )
-  w28a_must(j_str(st, "state") == "slow", "status state is slow")
-  w28a_must(j_arr(st, "items").length() == 1, "identical slow waits coalesced")
-  w28a_must(j_str(j_arr(st, "items")[0], "text").contains("×2"), "coalesced count shown")
+  w28a_must(st.state == Some("slow"), "status state is slow")
+  w28a_must(st.items.length() == 1, "identical slow waits coalesced")
+  w28a_must(st.items.items[0].text.contains("×2"), "coalesced count shown")
 
   let lp = project_lock_prompts(
     [

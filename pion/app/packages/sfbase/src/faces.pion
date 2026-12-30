@@ -198,6 +198,7 @@ fn faces_reset() -> Unit {
   prose_line_scale_sig.set(1.0)
   typography_ver_sig.set(0)
   share_face_asked.v = false
+  share_face_wanted.v = false
   share_face_whole_asked.v = 0
   looks_files_reset()
   vector_cjk.set(.CjkUnwanted)
@@ -790,9 +791,16 @@ fn face_preview(src : Source, id : String, index : Int, variable : Bool) -> Int 
 // moved to 00_init_order.pion: share_face_asked
 
 ///|
+/// Whether a share card asked for or waited on the carried share face in this run.
+pub fn share_face_is_wanted() -> Bool {
+  share_face_wanted.v
+}
+
+///|
 /// The share card's face given to its host face (share_face) once, each weight's file unzipped (the card's words set in
 /// it from then on; until it is, or where the host takes none, in the app's): `share_face`, to name as words' face.
 pub fn share_face_given() -> Int {
+  share_face_wanted.v = true
   if !share_face_asked.v && !ui::face_given(share_face) {
     // (asked again while a file is not here yet: a browser's come after the app started, share_face_js.mbt)
     let files = share_files()
@@ -809,6 +817,16 @@ pub fn share_face_given() -> Int {
     }
   }
   share_face
+}
+
+///|
+/// Give the carried share face once both weights are present, only if a share card already asked for or waited on it.
+pub fn give_share_face_if_wanted() -> Bool {
+  if share_face_wanted.v && !share_face_asked.v && !ui::face_given(share_face) {
+    ignore(share_face_given())
+    return share_face_asked.v
+  }
+  false
 }
 
 ///|

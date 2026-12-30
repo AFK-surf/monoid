@@ -86,6 +86,7 @@ fn history_card_facts(card_raw : String, options_raw : String) -> String {
   let add = fn(name : String, value : base_codec::Json) -> Unit { if value is Str(_) { facts.push((name, value)) } }
   match prop(card, "type") { Null => (); t => facts.push(("type", t)) }
   match prop(card, "options") { Arr(xs) => facts.push(("options", base_codec::json_arr(xs))); _ => () }
+  match prop(card, "questions") { Arr(xs) => facts.push(("questions", base_codec::json_arr(xs))); _ => () }
   add("placeholder", prop(card, "placeholder"))
   add("request", prop(prop(card, "vault"), "request"))
   add("phoneRequest", prop(prop(card, "adb"), "request"))

@@ -610,7 +610,22 @@ fn StationEvents::stage_heard_deferred(self : StationEvents, write_if_idle : Boo
     _ => ()
   }
   if has_open {
-    match store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id) {
+    let staged = if !(self.on_ws_records.pending)() {
+      store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id)
+    } else if store::heard_can_hold(self.db) {
+      match (self.on_ws_records.persist)(sql::Burst::in_step(self.db), base_codec::json_null()) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => store::heard_stage_in_soon(self.db, self.workspace, self.heard_address(), id)
+      }
+    } else {
+      sql::Burst::new(self.db).in_tx(fn(sp : sql::Burst) -> sql::SqlResult[Unit] {
+        match (self.on_ws_records.persist)(sp, base_codec::json_null()) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => store::heard_put_in_burst(sp, self.workspace, self.heard_address(), id)
+        }
+      })
+    }
+    match staged {
       sql::SqlResult::Err(e) => {
         self.heard_forget_kept()
         sql::SqlResult::Err(e)
@@ -680,13 +695,69 @@ pub fn ClientCore::flush_heard_deferred_all(self : ClientCore, write_if_idle : B
 }
 
 fn StationEvents::heard_store(self : StationEvents, id : String) -> sql::SqlResult[Unit] {
-  let result = match self.heard_commit_timer {
-    None => store::heard_put(self.db, self.workspace, self.heard_address(), id)
-    Some(timer) => match store::heard_put_soon(self.db, self.workspace, self.heard_address(), id, timer, deadline_ms=Some(self.db.shell.rt.now() + HEARD_FLUSH_MS.to_int64())) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => {
-        self.heard_note_pending()
+  // Fast path: when no wsRecords obligation is pending, skip nested savepoints so table_generation stays untouched.
+  let result = if !(self.on_ws_records.pending)() {
+    if self.db.in_savepoint() {
+      store::heard_put_in_burst(sql::Burst::in_step(self.db), self.workspace, self.heard_address(), id)
+    } else {
+      match self.heard_commit_timer {
+        None => store::heard_put(self.db, self.workspace, self.heard_address(), id)
+        Some(timer) => match store::heard_put_soon(self.db, self.workspace, self.heard_address(), id, timer, deadline_ms=Some(self.db.shell.rt.now() + HEARD_FLUSH_MS.to_int64())) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => {
+            self.heard_note_pending()
+            sql::SqlResult::Ok(())
+          }
+        }
+      }
+    }
+  } else if self.db.in_savepoint() {
+    sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match (self.on_ws_records.persist)(b, base_codec::json_null()) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => store::heard_put_in_burst(b, self.workspace, self.heard_address(), id)
+      }
+    })
+  } else if !self.db.has_soon_open() && !self.db.is_closed() && self.db.in_transaction() is sql::SqlResult::Ok(true) {
+    sql::Burst::in_host_tx(self.db, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match (self.on_ws_records.persist)(b, base_codec::json_null()) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => store::heard_put_in_burst(b, self.workspace, self.heard_address(), id)
+      }
+    })
+  } else {
+    match self.heard_commit_timer {
+      None => sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        match (self.on_ws_records.persist)(b, base_codec::json_null()) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => store::heard_put_in_burst(b, self.workspace, self.heard_address(), id)
+        }
+      })
+      Some(timer) =>
+      if self.db.is_read_only() || self.db.is_closed() {
         sql::SqlResult::Ok(())
+      } else {
+        match self.db.in_soon_tx(timer, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+          if store::heard_can_hold(b.db) {
+            match (self.on_ws_records.persist)(b, base_codec::json_null()) {
+              sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+              sql::SqlResult::Ok(_) => store::heard_stage_in_soon(b.db, self.workspace, self.heard_address(), id)
+            }
+          } else {
+            sql::Burst::new(b.db).in_tx(fn(sp : sql::Burst) -> sql::SqlResult[Unit] {
+              match (self.on_ws_records.persist)(sp, base_codec::json_null()) {
+                sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+                sql::SqlResult::Ok(_) => store::heard_put_in_burst(sp, self.workspace, self.heard_address(), id)
+              }
+            })
+          }
+        }, deadline_ms=Some(self.db.shell.rt.now() + HEARD_FLUSH_MS.to_int64())) {
+          sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => {
+            self.heard_note_pending()
+            sql::SqlResult::Ok(())
+          }
+        }
       }
     }
   }

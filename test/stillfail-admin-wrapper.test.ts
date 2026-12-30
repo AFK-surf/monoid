@@ -359,20 +359,20 @@ test("bin/stillfail does not concatenate partial stdout when readlink -f fails",
   assert.match(r.stdout, /^Usage: stillfail admin/);
 });
 
-// Windows' scripts keep what removes the release with no stillfail-cli.exe; every other command is stillfail-cli.exe's
-// alone, `update` and `replace` from a copy of it beside a copy of stillfail.cmd.
+// Windows' scripts keep what removes or moves the release with no stillfail-cli.exe; every other command is
+// stillfail-cli.exe's alone, `update` and `replace` from a copy of it beside a copy of stillfail.cmd.
 test("bin/stillfail.ps1 and bin/stillfail.cmd have no command of stillfail-cli's of their own", () => {
   const ps1 = readFileSync(join(root, "bin", "stillfail.ps1"), "utf8");
   const branches = ps1.slice(ps1.indexOf("\nswitch ("));
   const firsts = [...branches.matchAll(/^  \{ \$a\[0\] -eq '([a-z-]+)'/gm)].map((m) => m[1]);
-  assert.deepEqual(firsts, ["uninstall"]);
+  assert.deepEqual(firsts, ["uninstall", "move"]);
   assert.doesNotMatch(ps1, /replace-prepare|STILLFAIL_ARCHIVE|-Verb RunAs|handover/);
   assert.match(branches, /\n  default \{ RunCli \}\n\}\n$/);
   assert.doesNotMatch(ps1, /admin-cli|stillfail-station-pion'|STILLFAIL_NODE'/);
   assert.doesNotMatch(ps1, /\$a\[\d+\.\.\(\$a\.Count\)\]/, "no unguarded slice ending at $a.Count");
   const cmd = readFileSync(join(root, "bin", "stillfail.cmd"), "utf8");
   const gotos = [...cmd.matchAll(/^if \/i "%~([12])"=="([a-z-]+)" goto (\w+)/gm)].map((m) => m.slice(1).join(" "));
-  assert.deepEqual(gotos, ["1 uninstall aside", "1 update aside", "1 replace aside", "1 uninstall uninstall"]);
+  assert.deepEqual(gotos, ["1 uninstall aside", "1 move aside", "1 update aside", "1 replace aside", "1 uninstall uninstall", "1 move uninstall"]);
 });
 
 // A PowerShell literal: single-quoted, its quotes doubled.

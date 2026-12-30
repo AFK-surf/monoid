@@ -599,6 +599,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if let Err(e) = stopped_back_read(db, owner) { not_looked("the turns taken back not read: " + e.message) }
       })
       let turns_open = turns_left(db)
+      let org_artifacts_retry = OrgArtifactsRetry::new()
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen,by_stop=last_stop.is_some())
       restore_handed_live_now(owner, remoting.events, handed)
       if looked_back || !owner.leaving() {
@@ -1257,6 +1258,18 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if starter_ms >= 0L && (wait_ms < 0L || starter_ms < wait_ms) { wait_ms = starter_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
+        match org_artifacts_retry.take_due(owner.mono_ms()) {
+          Some(ws_lines) => {
+            if recycle_claude_for_org_artifacts(db, owner, ws_lines).is_ok() {
+              org_artifacts_retry.clear()
+            } else {
+              org_artifacts_retry.schedule(ws_lines, owner.mono_ms())
+            }
+          }
+          None => ()
+        }
+        let org_art_ms = org_artifacts_retry.delay_ms(owner.mono_ms())
+        if org_art_ms >= 0L && (wait_ms < 0L || org_art_ms < wait_ms) { wait_ms = org_art_ms }
         watch.at_phase(PHASE_TIMERS_OWED)
         // timer: a retry with a backoff (owed_ends.pion)
         let owed_ms = engine.owed.delay(owner.mono_ms())
@@ -1822,14 +1835,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }
-              Some(ConnectRouteSettled(route_key, cid, ch, tts, pin_st, drop_old, unsure)) => {
+              Some(ConnectRouteSettled(route_key, cid, ch, tts, taken_by, drop_old)) => {
                 settle_connect_route_in_actor(
                   w, s, db, data, owner, remoting, connects, plane, connect_pool, waits, stop,
-                  route_key, cid, ch, tts, pin_st, drop_old,
+                  route_key, cid, ch, tts, taken_by, drop_old,
                   on_delivered=Some(fn(dw : World, s : Scope) -> Unit {
                     match deliver_pending(dw,s,engine,db,owner) { Err(e) => io_eprintln(dw,e); _ => () }
                   }),
-                  unsure=unsure,
                 )
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))
@@ -1926,6 +1938,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(PublishOverview) => run_publish_overview(serving, false)
               Some(PersonChangedOverview) => run_publish_overview(serving, true)
+              Some(OrgArtifactsChanged(ws_lines)) => {
+                let batch = org_artifacts_retry.merged(ws_lines)
+                if recycle_claude_for_org_artifacts(db, owner, batch).is_err() {
+                  org_artifacts_retry.schedule(batch, owner.mono_ms())
+                } else {
+                  org_artifacts_retry.clear()
+                }
+                run_publish_overview(serving, true)
+              }
               Some(CatalogRepriced(keys_raw)) => {
                 let rows : Array[base_codec::Json] = []
                 for k in keys_raw.split("\n") {
@@ -2882,7 +2903,13 @@ fn actor_handle_ended_with(
   // (a turn that said it waits and a person's afresh stopped keeps what was left of its wait: `afresh_after_end`)
   let mid_left = mid_turn_wait_left(owner, key, turn, now_mono_ms)
   cancel_mid_turn_wait(owner, key)
-  match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
+  match owner.warm.get(key) {
+    Some(r) => {
+      r.idle_at = now_mono_ms
+      if r.recycle_on_end && !host_runtime::cancelled(r.stop) { host_runtime::cancel(r.stop) }
+    }
+    None => ()
+  }
   let run = owner.active[key]
   // (a compaction keeps no turn: what it is its run says, never the store)
   let is_compact = run.compact

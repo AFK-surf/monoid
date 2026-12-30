@@ -44,6 +44,11 @@ pub fn overview_pools_of(v : Option[codec::Json]) -> Array[core_bus::TypedOvervi
   match view_said("profilesOverview", v) { Some(core_bus::TypedView::ProfilesOverview(x)) => x.pools.items.to_array(); _ => [] }
 }
 
+/// A page of an account's model catalog (`profileModels`), none while not answered.
+pub fn profile_models_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfileModelsView] {
+  match view_said("profileModels", v) { Some(core_bus::TypedView::ProfileModels(x)) => Some(x); _ => Option::None }
+}
+
 /// A page of the workspace's stations an account may be used on (`profilePlaces`), none while not answered.
 pub fn profile_places_of(v : Option[codec::Json]) -> Option[core_bus::TypedProfilePlacesView] {
   match view_said("profilePlaces", v) { Some(core_bus::TypedView::ProfilePlaces(x)) => Some(x); _ => Option::None }
@@ -124,6 +129,11 @@ pub fn doing_of(v : Option[codec::Json]) -> ImmArray[core_bus::TypedDoing] {
 /// What comes to this device (`downloads`): its downloads, and what was opened and let go being brought.
 fn downloads_view_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedDownload], ImmArray[core_bus::TypedKeeping]) {
   match view_said("downloads", v) { Some(core_bus::TypedView::Downloads(x)) => (x.downloads.items, x.keeping.items); _ => (ImmArray::new(), ImmArray::new()) }
+}
+
+/// Transfers between stations in a workspace (`driveTransfers`), none while not answered.
+pub fn drive_transfers_of(v : Option[codec::Json]) -> Option[core_bus::TypedDriveTransfersView] {
+  match view_said("driveTransfers", v) { Some(core_bus::TypedView::DriveTransfers(x)) => Some(x); _ => Option::None }
 }
 
 /// Why a station is not reached (`stationDiag`), none while not answered or where it is.
@@ -260,6 +270,11 @@ pub fn vault_uses_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::Typed
   match view_said("vaultUses", v) { Some(core_bus::TypedView::VaultUses(x)) => Some(x.uses.items); _ => Option::None }
 }
 
+/// The grants a workspace's stations hold now (`vaultGrants`), none while not answered.
+pub fn vault_grants_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedVaultGrantsView] {
+  match view_said("vaultGrants", v) { Some(core_bus::TypedView::VaultGrants(x)) => Some(x); _ => Option::None }
+}
+
 /// A job's output (`jobLog`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn job_log_of(v : Option[codec::Json]) -> Option[core_bus::TypedJobLogView] {
   match view_said("jobLog", v) { Some(core_bus::TypedView::JobLog(x)) => Some(x); _ => Option::None }
@@ -297,4 +312,64 @@ pub fn chat_list_plugin_data_of(v : Option[codec::Json]) -> Option[core_bus::Typ
 /// A watched chat projection (`chatWatch`), non-lasting (never enters `last_said`), from the native bus or JSON wire/fixture.
 pub fn chat_watch_typed(v : TopicState) -> Option[core_bus::TypedChatWatchView] {
   match view_said("chatWatch", v.value) { Some(core_bus::TypedView::ChatWatch(x)) => Some(x); _ => Option::None }
+}
+
+/// Live workspace agent output rates (`agentRates`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn agent_rates_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentRatesView] {
+  match view_said("agentRates", v) { Some(core_bus::TypedView::AgentRates(x)) => Some(x); _ => Option::None }
+}
+
+/// Filtered or placed sub-chats (`chatSubchats`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn chat_subchats_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatSubchatsView] {
+  match view_said("chatSubchats", v) { Some(core_bus::TypedView::ChatSubchats(x)) => Some(x); _ => Option::None }
+}
+
+/// Newer app release count for this run (`releases`, non-lasting) as its struct (`told`), from the native bus or JSON wire/fixture.
+pub fn releases_of(v : Option[codec::Json]) -> Option[core_bus::TypedReleasesView] {
+  match view_said("releases", v) { Some(core_bus::TypedView::Releases(x)) => Some(x); _ => Option::None }
+}
+
+/// A speech-to-text session (`sttSession`, sensitive, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn stt_session_of(v : Option[codec::Json]) -> Option[core_bus::TypedSttSessionView] {
+  match view_said("sttSession", v) { Some(core_bus::TypedView::SttSession(x)) => Some(x); _ => Option::None }
+}
+
+/// A terminal link card (`terminalCard`, live, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn terminal_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalCardView] {
+  match view_said("terminalCard", v) { Some(core_bus::TypedView::TerminalCard(x)) => Some(x); _ => Option::None }
+}
+
+/// An ADB sharing link card (`adbCard`, live, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn adb_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAdbCardView] {
+  match view_said("adbCard", v) { Some(core_bus::TypedView::AdbCard(x)) => Some(x); _ => Option::None }
+}
+
+/// What the core is waiting on or can't reach (`status`), none while not answered.
+pub fn view_status(v : Option[codec::Json]) -> Option[core_bus::TypedStatusView] {
+  match view_said("status", v) { Some(core_bus::TypedView::Status(x)) => Some(x); _ => Option::None }
+}
+
+/// Images beside the one shown in a chat (`imageNear`, live, non-lasting) as its struct, from the native bus or JSON wire/fixture.
+pub fn view_image_near(v : Option[codec::Json]) -> Option[core_bus::TypedImageNearView] {
+  match view_said("imageNear", v) { Some(core_bus::TypedView::ImageNear(x)) => Some(x); _ => Option::None }
+}
+
+/// A screen link card (`screenCard`, live, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn screen_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedScreenCardView] {
+  match view_said("screenCard", v) { Some(core_bus::TypedView::ScreenCard(x)) => Some(x); _ => Option::None }
+}
+
+/// A person's unstarted tasks of a workspace's 待派发 (`boardDrafts`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn board_drafts_view(v : Option[codec::Json]) -> Option[core_bus::TypedBoardDraftsView] {
+  match view_said("boardDrafts", v) { Some(core_bus::TypedView::BoardDrafts(x)) => Some(x); _ => Option::None }
+}
+
+/// A message link card (`messagePeek`, live, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn message_peek_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedMessagePeekView] {
+  match view_said("messagePeek", v) { Some(core_bus::TypedView::MessagePeek(x)) => Some(x); _ => Option::None }
+}
+
+/// How a workspace's members' devices reach its stations (`workspaceWays`, live) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn workspace_ways_view(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceWaysView] {
+  match view_said("workspaceWays", v) { Some(core_bus::TypedView::WorkspaceWays(x)) => Some(x); _ => Option::None }
 }

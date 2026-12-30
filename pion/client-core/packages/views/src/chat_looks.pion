@@ -90,36 +90,35 @@ fn link_late(link : base_codec::Json) -> String {
 /// station being out of reach is said as what it is: its update under way (`cause: "updating"`, busy), one side too
 /// old for the other (`old`, a 426), the workspace's safe mode not letting this device in (`cause: "lock"`, with the
 /// station's own words of it).
-pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Option[base_codec::Json] {
+pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Option[core_bus::TypedLinkShown] {
   let state = cl_str(link, "state")
   let cause = cl_str(link, "cause")
   let old = cl_str(link, "old")
   // (a side too old before an update under way: the 426 is what the person acts on, and stands either way)
   if state == Some("error") && old == Some("app") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.oldApp") } else { i18n::tr(lang, "core-logic.looks.link.oldApp.named", [("name", name)]) }
-    return Some(base_codec::json_obj([("tone", base_codec::json_str("trouble")), ("text", base_codec::json_str(text))]))
+    return Some(core_bus::TypedLinkShown::{ tone: "trouble", text, detail: None })
   }
   if state == Some("error") && old == Some("station") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.oldStation") } else { i18n::tr(lang, "core-logic.looks.link.oldStation.named", [("name", name)]) }
-    return Some(base_codec::json_obj([("tone", base_codec::json_str("trouble")), ("text", base_codec::json_str(text))]))
+    return Some(core_bus::TypedLinkShown::{ tone: "trouble", text, detail: None })
   }
   if state != Some("online") && cause == Some("updating") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updating") } else { i18n::tr(lang, "core-logic.looks.link.updating.named", [("name", name)]) }
-    return Some(base_codec::json_obj([("tone", base_codec::json_str("busy")), ("text", base_codec::json_str(text))]))
+    return Some(core_bus::TypedLinkShown::{ tone: "busy", text, detail: None })
   }
   if state != Some("online") && cause == Some("update_late") {
     let n = link_late(link)
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.updateLate", [("n", n)]) } else { i18n::tr(lang, "core-logic.looks.link.updateLate.named", [("name", name), ("n", n)]) }
-    return Some(base_codec::json_obj([("tone", base_codec::json_str("trouble")), ("text", base_codec::json_str(text))]))
+    return Some(core_bus::TypedLinkShown::{ tone: "trouble", text, detail: None })
   }
   if (state == Some("offline") || state == Some("error")) && cause == Some("lock") {
     let text = if name == "" { i18n::tr(lang, "core-logic.looks.link.lock") } else { i18n::tr(lang, "core-logic.looks.link.lock.named", [("name", name)]) }
-    let fs : Array[(String, base_codec::Json)] = [("tone", base_codec::json_str("trouble")), ("text", base_codec::json_str(text))]
-    match cl_str(link, "message") {
-      Some(m) if m != "" => fs.push(("detail", base_codec::json_str(m)))
-      _ => ()
+    let detail = match cl_str(link, "message") {
+      Some(m) if m != "" => Some(m)
+      _ => None
     }
-    return Some(base_codec::json_obj(fs))
+    return Some(core_bus::TypedLinkShown::{ tone: "trouble", text, detail })
   }
   let said = fn(key : String, named : String) -> String {
     if name == "" { i18n::tr(lang, key) } else { i18n::tr(lang, named, [("name", name)]) }
@@ -152,23 +151,20 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
         _ => if down(m) { None } else { Some(m) }
       }
     }
-    let fs : Array[(String, base_codec::Json)] = [
-      ("tone", base_codec::json_str("trouble")),
-      ("text", base_codec::json_str(said("core-logic.looks.link.down", "core-logic.looks.link.down.named"))),
-    ]
-    match why {
-      Some(w) => fs.push(("detail", base_codec::json_str(w)))
-      None => ()
-    }
-    return Some(base_codec::json_obj(fs))
+    return Some(core_bus::TypedLinkShown::{
+      tone: "trouble",
+      text: said("core-logic.looks.link.down", "core-logic.looks.link.down.named"),
+      detail: why,
+    })
   }
   // (one being opened that missed within its grace (its miss said, not found down): coming back, quietly)
   let missed = state == Some("connecting") && cl_str(link, "message") is Some(_) && cl_str(link, "last") != Some("offline")
   if state == Some("reconnecting") || cl_is_true(link, "retrying") || missed {
-    return Some(base_codec::json_obj([
-      ("tone", base_codec::json_str("busy")),
-      ("text", base_codec::json_str(said("core-logic.looks.link.reconnecting", "core-logic.looks.link.reconnecting.named"))),
-    ]))
+    return Some(core_bus::TypedLinkShown::{
+      tone: "busy",
+      text: said("core-logic.looks.link.reconnecting", "core-logic.looks.link.reconnecting.named"),
+      detail: None,
+    })
   }
   None
 }
@@ -176,18 +172,19 @@ pub fn link_shown(link : base_codec::Json, name : String, lang : String) -> Opti
 // ── the station's update ──
 
 /// `stationUpdate`: the station's update over a chat (`overview.updates`' `station`), as its link and outbox stand
-/// (`chat`), a version let be (`dismissed`), its notice open, the viewer an owner or admin (`manager`) and the
+/// (`link`, `outbox`), a version let be (`dismissed`), its notice open, the viewer an owner or admin (`manager`) and the
 /// station's name as its workspace has it; `None` where nothing is to be said. Its `dismissible` is the core's own.
 pub fn station_update(
   overview : base_codec::Json,
-  chat : base_codec::Json,
+  link : base_codec::Json,
+  outbox : Array[core_bus::TypedOutgoing],
   dismissed : Option[String],
   open : Bool,
   manager : Bool,
   name : String,
   lang : String,
   kept : OutboxKept = no_outbox_kept(),
-) -> Option[base_codec::Json] {
+) -> Option[core_bus::TypedStationUpdateNotice] {
   let mut update : Option[base_codec::Json] = None
   for u in cl_arr(overview, "updates") {
     if cl_str(u, "id") == Some("station") {
@@ -199,7 +196,7 @@ pub fn station_update(
     Some(u) => u
     None => return None
   }
-  let offline = match cl_get(cl_get(chat, "link").unwrap_or(base_codec::Json::Null), "state") {
+  let offline = match cl_get(link, "state") {
     Some(base_codec::Json::Str(s)) => s != "online"
     _ => false
   }
@@ -210,23 +207,11 @@ pub fn station_update(
     Some(l) => if Some(l) != from { Some(l) } else { None }
     None => None
   }
-  let fs : Array[(String, base_codec::Json)] = []
-  let said = fn() -> Unit {
-    fs.push(("station", base_codec::json_str(station)))
-    match from {
-      Some(f) => fs.push(("from", base_codec::json_str(f)))
-      None => ()
-    }
-    match to {
-      Some(t) => fs.push(("to", base_codec::json_str(t)))
-      None => ()
-    }
-  }
   let state = cl_str(u, "state")
   if state == Some("updating") {
     let mut sending = false
-    for e in cl_arr(chat, "outbox") {
-      if cl_str(e, "state") == Some("sending") && kept_unsent(e, kept) {
+    for e in outbox {
+      if e.state == "sending" && kept_unsent(e, kept) {
         sending = true
       }
     }
@@ -239,37 +224,46 @@ pub fn station_update(
       }
     }
     let detail = if sending { i18n::tr(lang, "core-logic.looks.update.sending", [("progress", progress)]) } else { progress }
-    fs.push(("tone", base_codec::json_str("busy")))
-    fs.push(("label", base_codec::json_str(i18n::tr(lang, "core-logic.looks.update.updating"))))
-    fs.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.update.updating.text", [("name", station)]))))
-    fs.push(("detail", base_codec::json_str(detail)))
-    said()
-    if !offline {
+    let percent : Option[Double] = if !offline {
       match cl_get(u, "percent") {
-        Some(base_codec::Json::Num(p, _)) => {
-          let c = if p < 0.0 { 0.0 } else if p > 100.0 { 100.0 } else { p }
-          fs.push(("percent", base_codec::json_num(c)))
-        }
-        _ => ()
+        Some(base_codec::Json::Num(p, _)) => Some(if p < 0.0 { 0.0 } else if p > 100.0 { 100.0 } else { p })
+        _ => None
       }
+    } else {
+      None
     }
-    fs.push(("open", base_codec::json_bool(open)))
-    fs.push(("canUpdate", base_codec::json_bool(false)))
-    return Some(base_codec::json_obj(fs))
+    return Some(core_bus::TypedStationUpdateNotice::{
+      tone: "busy",
+      label: Some(i18n::tr(lang, "core-logic.looks.update.updating")),
+      text: i18n::tr(lang, "core-logic.looks.update.updating.text", [("name", station)]),
+      detail: Some(detail),
+      station: Some(station),
+      from,
+      to,
+      percent,
+      version: None,
+      open,
+      can_update: false,
+    })
   }
   if state == Some("failed") {
     let detail = match cl_str(u, "message") {
       Some(m) => m
       None => i18n::tr(lang, "core-logic.looks.update.retry")
     }
-    fs.push(("tone", base_codec::json_str("trouble")))
-    fs.push(("label", base_codec::json_str(i18n::tr(lang, "core-logic.looks.update.failed"))))
-    fs.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.update.failed.text", [("name", station)]))))
-    fs.push(("detail", base_codec::json_str(detail)))
-    said()
-    fs.push(("open", base_codec::json_bool(open)))
-    fs.push(("canUpdate", base_codec::json_bool(manager && !offline && can_update_station(u))))
-    return Some(base_codec::json_obj(fs))
+    return Some(core_bus::TypedStationUpdateNotice::{
+      tone: "trouble",
+      label: Some(i18n::tr(lang, "core-logic.looks.update.failed")),
+      text: i18n::tr(lang, "core-logic.looks.update.failed.text", [("name", station)]),
+      detail: Some(detail),
+      station: Some(station),
+      from,
+      to,
+      percent: None,
+      version: None,
+      open,
+      can_update: manager && !offline && can_update_station(u),
+    })
   }
   if cl_is_true(u, "newer") && can_update_station(u) && !has_auto_when(u) {
     let version = match latest {
@@ -287,18 +281,19 @@ pub fn station_update(
     } else {
       i18n::tr(lang, "core-logic.looks.update.admin")
     }
-    fs.push(("tone", base_codec::json_str("notice")))
-    fs.push(("label", base_codec::json_str(i18n::tr(lang, "core-logic.looks.update.newer"))))
-    fs.push(("text", base_codec::json_str(i18n::tr(lang, "core-logic.looks.update.newer.text", [("name", station)]))))
-    fs.push(("detail", base_codec::json_str(detail)))
-    said()
-    match version {
-      Some(v) => fs.push(("version", base_codec::json_str(v)))
-      None => ()
-    }
-    fs.push(("open", base_codec::json_bool(open)))
-    fs.push(("canUpdate", base_codec::json_bool(manager && !offline)))
-    return Some(base_codec::json_obj(fs))
+    return Some(core_bus::TypedStationUpdateNotice::{
+      tone: "notice",
+      label: Some(i18n::tr(lang, "core-logic.looks.update.newer")),
+      text: i18n::tr(lang, "core-logic.looks.update.newer.text", [("name", station)]),
+      detail: Some(detail),
+      station: Some(station),
+      from,
+      to,
+      percent: None,
+      version,
+      open,
+      can_update: manager && !offline,
+    })
   }
   None
 }
@@ -316,44 +311,39 @@ pub fn no_outbox_kept() -> OutboxKept {
   OutboxKept::{ raw_of: fn(_ : String) -> Option[base_codec::Json] { None } }
 }
 
-/// An entry as kept, read through: its shown fields first, else its kept ones.
-fn kept_field(e : base_codec::Json, kept : OutboxKept, k : String) -> Option[base_codec::Json] {
-  match cl_get(e, k) {
-    Some(v) => Some(v)
-    None => match cl_str(e, "id") {
-      Some(id) => match (kept.raw_of)(id) {
-        Some(raw) => cl_get(raw, k)
-        None => None
-      }
-      None => None
-    }
+/// A kept field of `id` read beside what is shown.
+fn kept_raw_field(id : String, kept : OutboxKept, k : String) -> Option[base_codec::Json] {
+  match (kept.raw_of)(id) {
+    Some(raw) => cl_get(raw, k)
+    None => None
   }
 }
 
-fn kept_true(e : base_codec::Json, kept : OutboxKept, k : String) -> Bool {
-  match kept_field(e, kept, k) {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
+fn kept_true(e : core_bus::TypedOutgoing, kept : OutboxKept, k : String) -> Bool {
+  match k {
+    "final" => match e.final_failed { Some(b) => b; None => match kept_raw_field(e.id, kept, k) { Some(base_codec::Json::Bool(true)) => true; _ => false } }
+    _ => match kept_raw_field(e.id, kept, k) { Some(base_codec::Json::Bool(true)) => true; _ => false }
   }
 }
 
-fn kept_unsent(e : base_codec::Json, kept : OutboxKept) -> Bool {
-  match kept_field(e, kept, "seq") {
+fn kept_unsent(e : core_bus::TypedOutgoing, kept : OutboxKept) -> Bool {
+  if e.seq.is_some() { return false }
+  match kept_raw_field(e.id, kept, "seq") {
     None | Some(base_codec::Json::Null) => true
     _ => false
   }
 }
 
 /// `outboxUnsure`: an entry that may be the station's already (its POST went out and no answer came).
-pub fn outbox_unsure(e : base_codec::Json, kept : OutboxKept) -> Bool {
-  (match kept_field(e, kept, "queued") { Some(base_codec::Json::Bool(false)) => true; _ => false }) &&
+pub fn outbox_unsure(e : core_bus::TypedOutgoing, kept : OutboxKept) -> Bool {
+  (match kept_raw_field(e.id, kept, "queued") { Some(base_codec::Json::Bool(false)) => true; _ => false }) &&
   kept_true(e, kept, "unreached") &&
-  cl_str(e, "state") == Some("failed") &&
+  e.state == "failed" &&
   !kept_true(e, kept, "final")
 }
 
 /// `outboxShown`: what may be the station's already says so (`unsure`).
-pub fn outbox_shown(outbox : Array[base_codec::Json], kept : OutboxKept) -> Array[base_codec::Json] {
+pub fn outbox_shown(outbox : Array[core_bus::TypedOutgoing], kept : OutboxKept) -> Array[core_bus::TypedOutgoing] {
   let mut any = false
   for e in outbox {
     if outbox_unsure(e, kept) {
@@ -363,27 +353,27 @@ pub fn outbox_shown(outbox : Array[base_codec::Json], kept : OutboxKept) -> Arra
   if !any {
     return outbox
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedOutgoing] = []
   for e in outbox {
-    out.push(if outbox_unsure(e, kept) { cl_with(e, "unsure", base_codec::json_bool(true)) } else { e })
+    out.push(if outbox_unsure(e, kept) { core_bus::TypedOutgoing::{ ..e, unsure: Some(true) } } else { e })
   }
   out
 }
 
 /// `outboxWaits`: while the station's update is under way (`notice`'s tone `busy`), what has not reached it waits for
 /// it, said under it (`waits`).
-pub fn outbox_waits(outbox : Array[base_codec::Json], notice : Option[base_codec::Json], kept : OutboxKept, lang : String) -> Array[base_codec::Json] {
+pub fn outbox_waits(outbox : Array[core_bus::TypedOutgoing], notice : Option[core_bus::TypedStationUpdateNotice], kept : OutboxKept, lang : String) -> Array[core_bus::TypedOutgoing] {
   let busy = match notice {
-    Some(n) => cl_str(n, "tone") == Some("busy")
+    Some(n) => n.tone == "busy"
     None => false
   }
   if !busy {
     return outbox
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedOutgoing] = []
   for e in outbox {
-    if cl_str(e, "state") == Some("sending") && kept_unsent(e, kept) {
-      out.push(cl_with(e, "waits", base_codec::json_str(i18n::tr(lang, "core-logic.looks.update.waits"))))
+    if e.state == "sending" && kept_unsent(e, kept) {
+      out.push(core_bus::TypedOutgoing::{ ..e, waits: Some(i18n::tr(lang, "core-logic.looks.update.waits")) })
     } else {
       out.push(e)
     }
@@ -393,10 +383,10 @@ pub fn outbox_waits(outbox : Array[base_codec::Json], notice : Option[base_codec
 
 /// Whether `e` failed as its station was not up for it yet, nothing of it sent: it goes by itself as the station is
 /// reached (`flush_station_offline`), so it waits, however its page shows the link (being opened, not down).
-fn outbox_awaits_station(e : base_codec::Json, kept : OutboxKept) -> Bool {
-  match cl_str(e, "error") {
+fn outbox_awaits_station(e : core_bus::TypedOutgoing, kept : OutboxKept) -> Bool {
+  match e.error {
     Some("waiting_station") | Some("station_unregistered") =>
-    cl_str(e, "state") == Some("failed") && kept_true(e, kept, "unreached") && !kept_true(e, kept, "final")
+    e.state == "failed" && kept_true(e, kept, "unreached") && !kept_true(e, kept, "final")
     _ => false
   }
 }
@@ -416,22 +406,22 @@ pub fn outbox_why(error : String, lang : String) -> String {
 /// The outbox with no code of this core's shown as why: what waits for its station says so (`outbox_held`), the rest
 /// says why in words (`outbox_why`). One its station gave no answer to (`unreached`) holds a code alone, never a
 /// station's words: one with no words of its own says none.
-pub fn outbox_worded(outbox : Array[base_codec::Json], kept : OutboxKept, lang : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+pub fn outbox_worded(outbox : Array[core_bus::TypedOutgoing], kept : OutboxKept, lang : String) -> Array[core_bus::TypedOutgoing] {
+  let out : Array[core_bus::TypedOutgoing] = []
   for e in outbox {
     if outbox_awaits_station(e, kept) {
       out.push(outbox_held([e], kept, lang)[0])
       continue
     }
-    match cl_str(e, "error") {
+    match e.error {
       Some(error) => {
         let why = outbox_why(error, lang)
         if why == error && !kept_true(e, kept, "unreached") {
           out.push(e)
         } else if why == error || why == "" {
-          out.push(cl_without(e, ["error"]))
+          out.push(core_bus::TypedOutgoing::{ ..e, error: None })
         } else {
-          out.push(cl_with(e, "error", base_codec::json_str(why)))
+          out.push(core_bus::TypedOutgoing::{ ..e, error: Some(why) })
         }
       }
       None => out.push(e)
@@ -442,17 +432,22 @@ pub fn outbox_worded(outbox : Array[base_codec::Json], kept : OutboxKept, lang :
 
 /// `outboxHeld`: while the station is taken for down, what failed as it was not reached waits for it (`waits`, sending
 /// again); one whose POST never started may still be taken back (`held`).
-pub fn outbox_held(outbox : Array[base_codec::Json], kept : OutboxKept, lang : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+pub fn outbox_held(outbox : Array[core_bus::TypedOutgoing], kept : OutboxKept, lang : String) -> Array[core_bus::TypedOutgoing] {
+  let out : Array[core_bus::TypedOutgoing] = []
   for e in outbox {
-    if cl_str(e, "state") != Some("failed") || !kept_true(e, kept, "unreached") || kept_true(e, kept, "final") {
+    if e.state != "failed" || !kept_true(e, kept, "unreached") || kept_true(e, kept, "final") {
       out.push(e)
       continue
     }
-    let left = cl_without(e, ["error", "errorCode", "unsure"])
-    let sending = cl_with(left, "state", base_codec::json_str("sending"))
-    let waits = cl_with(sending, "waits", base_codec::json_str(i18n::tr(lang, "core-logic.looks.outbox.held")))
-    out.push(if !outbox_unsure(e, kept) { cl_with(waits, "held", base_codec::json_bool(true)) } else { waits })
+    let unsure = outbox_unsure(e, kept)
+    out.push(core_bus::TypedOutgoing::{
+      ..e,
+      error: None,
+      unsure: None,
+      state: "sending",
+      waits: Some(i18n::tr(lang, "core-logic.looks.outbox.held")),
+      held: if !unsure { Some(true) } else { e.held },
+    })
   }
   out
 }

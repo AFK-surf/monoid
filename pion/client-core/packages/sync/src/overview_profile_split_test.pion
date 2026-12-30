@@ -1273,3 +1273,68 @@ test "overview profile split: fallback cursor with deleted key hands back to pr_
   ops_must(p2.length() == 1 && present::cj_string(present::cj_at(p2[0], "profile"), "id") == Some("p-2"), "page2 must return [p-2] (no dup p-0): " + base_codec::json_stringify(page2))
   o.sh.dispose()
 }
+
+test "overview profile split: shown account list uses live pc_online when reachable_dirty precedes settle" {
+  let db_ts = 1797225000000L
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "acct-ops-pd-live-online")
+  let h = match store::open_account_db(sh.sh, "acct-ops-pd-live-online") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("overview profile split: open live online: " + e.message)
+  }
+  let st1 = och_st()
+  let st2 = CH_WS + "/st2"
+  let core = ClientCore::new(CH_WS, st1, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(CH_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => panic("overview profile split: live online me")
+  }
+  core.set_viewer("lin@example.com", sub="u-alice", role="owner")
+  let raw = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw), base_codec::json_int64(1000L)])
+  core.set_choose_host(fn(_a : String) -> Bool { true }, fn() -> Int64 { 1000000L })
+  core.set_online(true)
+  core.events.rd.on_changed = fn(s : String, counts : Bool, running : Bool, connects : Bool, updates : Bool) -> Unit {
+    core.overview_readings_changed(s, counts_moved=counts, running_moved=running, connects_moved=connects, updates_moved=updates)
+  }
+  core.events.rd.on_profiles_changed = fn(s : String) -> Unit { core.overview_profile_readings_changed(s) }
+  core.attach_station_transport(st2, SimStation::new(rt).transport(), workspace=CH_WS)
+  core.note_station_link(st1, ConnectionState::Connected)
+  core.note_station_link(st2, ConnectionState::Connected)
+  let ev2 = match core.station_events(st2) { Some(ev) => ev; None => panic("overview profile split: st2 events") }
+  let mk_pool = fn(i : Int, allow_sid : String, reachable : Bool) -> base_codec::Json {
+    let base = opr_profile(i, 20 + i, db_ts, db_ts, borrowed=false)
+    present::cj_with(base, "share", base_codec::json_obj([
+      ("id", base_codec::json_str("x")),
+      ("role", base_codec::json_str("user")),
+      ("origin", base_codec::json_str("pool")),
+      ("poolName", base_codec::json_str("TestPool")),
+      ("host", base_codec::json_str("st-pool")),
+      ("allow", base_codec::json_arr([base_codec::json_str(allow_sid)])),
+      ("reachable", base_codec::json_bool(reachable)),
+    ]))
+  }
+  let p_a = mk_pool(0, "st1", false)
+  let p_b = mk_pool(1, "st2", true)
+  owf_whole(core, och_fields([p_a], och_counts(1, 0, 0)))
+  let _ = pcb_ok(sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    ev2.write_overview(b, base_codec::json_obj(och_fields([p_b], och_counts(1, 0, 0))), [])
+  }))
+  for _ in 0..<16 { core.pc_settle(CH_WS) }
+  let o = OchCore::{ core, sh, rt, ps: [p_a], sent: [] }
+  let pd0 = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(present::cj_string(present::cj_at(pd0, "station"), "station") == Some(st2), "init rep is st2: " + base_codec::json_stringify(pd0))
+
+  // Flip st1 share.reachable false -> true (sets reachable_dirty), verify st1 wins before disconnect, then disconnect without settling pc_*.
+  owf_event(o.core, "overview-patch", sab_profiles_patch(mk_pool(0, "st1", true)))
+  let pd_pre = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(present::cj_string(present::cj_at(pd_pre, "station"), "station") == Some(st1), "pre-disconnect reachable_dirty rep selects st1: " + base_codec::json_stringify(pd_pre))
+  o.core.note_station_link(st1, ConnectionState::Disconnected("gone"))
+  let pd1 = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(present::cj_string(present::cj_at(pd1, "station"), "station") == Some(st2) && present::cj_string(present::cj_at(pd1, "profile"), "id") == Some("p-1"), "live online rep selects st2: " + base_codec::json_stringify(pd1))
+  let pl1 = o.value(och_topic("profilePlaces", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(ops_place_allowed(pl1, "st1") == Some(false) && ops_place_allowed(pl1, "st2") == Some(true), "live online places select st2 share: " + base_codec::json_stringify(pl1))
+  o.sh.dispose()
+}

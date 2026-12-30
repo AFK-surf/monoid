@@ -83,6 +83,10 @@ let HISTORY_WRITER_CACHE_KIB : Int = 8192
 
 let HISTORY_WAL_PASSIVE_CKPT_BYTES : Int64 = 33554432L
 
+let HISTORY_WAL_PASSIVE_RETRY_GROWTH_BYTES : Int64 = 8388608L
+
+let HISTORY_WAL_PASSIVE_RETRY_COMMITS : Int = 16
+
 let HISTORY_WRITER_JOURNAL_SIZE_LIMIT : Int64 = 67108864L
 
 let HISTORY_PENDING_SHRINK_BYTES : Int = 262144
@@ -1507,6 +1511,8 @@ struct HistorySidecarCore {
   mut verified_tc : Int64
   mut verified_commit_gen : Int64
   mut verified_meta_crc : String
+  mut wal_ckpt_next_bytes : Int64
+  mut wal_ckpt_skip_commits : Int
   parser_tag : String
 }
 
@@ -1763,16 +1769,38 @@ fn HistorySidecarCore::run_passive_ckpt_and_release(self : HistorySidecarCore) -
   let fid = if is_real_file_path(self.db_path) { self.file_id } else { "" }
   history_with_commit_gate(fid, fn() -> Unit {
     let (rc, log, ckpt) = self.db.wal_checkpoint_passive()
-    self.record_verified_trusted_commit(record_mode3=(rc == 0 && ckpt == log))
+    let passive_done = rc == 0 && log >= 0 && ckpt == log
+    if passive_done {
+      let _ = self.db.wal_checkpoint_truncate_nowait()
+    }
+    self.record_verified_trusted_commit(record_mode3=passive_done)
   })
+  let post_wal = history_wal_size_bytes(self.db_path)
+  if post_wal < HISTORY_WAL_PASSIVE_CKPT_BYTES {
+    self.wal_ckpt_next_bytes = 0L
+    self.wal_ckpt_skip_commits = 0
+  } else {
+    self.wal_ckpt_next_bytes = post_wal + HISTORY_WAL_PASSIVE_RETRY_GROWTH_BYTES
+    self.wal_ckpt_skip_commits = HISTORY_WAL_PASSIVE_RETRY_COMMITS
+  }
   self.db.release_memory()
 }
 
 fn HistorySidecarCore::maybe_ckpt_if_wal_large(self : HistorySidecarCore) -> Unit {
   if self.closed || !is_real_file_path(self.db_path) { return }
-  if history_wal_size_bytes(self.db_path) >= HISTORY_WAL_PASSIVE_CKPT_BYTES {
-    self.run_passive_ckpt_and_release()
+  let wal_sz = history_wal_size_bytes(self.db_path)
+  if wal_sz < HISTORY_WAL_PASSIVE_CKPT_BYTES {
+    self.wal_ckpt_next_bytes = 0L
+    self.wal_ckpt_skip_commits = 0
+    return
   }
+  if self.wal_ckpt_next_bytes > 0L &&
+  wal_sz < self.wal_ckpt_next_bytes &&
+  self.wal_ckpt_skip_commits > 0 {
+    self.wal_ckpt_skip_commits = self.wal_ckpt_skip_commits - 1
+    return
+  }
+  self.run_passive_ckpt_and_release()
 }
 
 fn HistorySidecarCore::record_trusted_commit_if_stable(
@@ -3366,6 +3394,8 @@ pub fn HistorySidecarWriter::open(
           verified_tc: -1L,
           verified_commit_gen: -1L,
           verified_meta_crc: "",
+          wal_ckpt_next_bytes: 0L,
+          wal_ckpt_skip_commits: 0,
           parser_tag: HISTORY_PARSER_TAG,
         },
         main_db_path,
@@ -3501,7 +3531,11 @@ pub fn HistorySidecarWriter::wal_checkpoint_truncate_checked(self : HistorySidec
     let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
     let r = classify_history_seal_checkpoint(rc, log, ckpt, false)
     match r {
-      Ok(()) => self.record_verified_trusted_commit(record_mode3=true)
+      Ok(()) => {
+        self.core.wal_ckpt_next_bytes = 0L
+        self.core.wal_ckpt_skip_commits = 0
+        self.record_verified_trusted_commit(record_mode3=true)
+      }
       Err("seal_checkpoint_busy") => self.record_verified_trusted_commit()
       Err(_) => ()
     }
@@ -3518,15 +3552,24 @@ fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, seal
       let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
       let r = classify_history_seal_checkpoint(rc, log, ckpt, true)
       if r.is_ok() {
-        self.record_verified_trusted_commit(record_mode3=true)
+        let full_ok = rc == 0 && log >= 0 && ckpt == log
+        if full_ok {
+          self.core.wal_ckpt_next_bytes = 0L
+          self.core.wal_ckpt_skip_commits = 0
+        }
+        self.record_verified_trusted_commit(record_mode3=full_ok)
       }
       r
     })
     self.core.db.release_memory()
     return res
   }
-  if !self.sync_off && (sealed_any || history_wal_size_bytes(self.core.db_path) >= HISTORY_WAL_PASSIVE_CKPT_BYTES) {
-    self.core.run_passive_ckpt_and_release()
+  if !self.sync_off {
+    if sealed_any {
+      self.core.run_passive_ckpt_and_release()
+    } else {
+      self.core.maybe_ckpt_if_wal_large()
+    }
   }
   Ok(())
 }
@@ -3775,6 +3818,8 @@ pub fn HistorySidecarReader::open(
     verified_tc: -1L,
     verified_commit_gen: -1L,
     verified_meta_crc: "",
+    wal_ckpt_next_bytes: 0L,
+    wal_ckpt_skip_commits: 0,
     parser_tag: HISTORY_PARSER_TAG,
   }
   // Check DDL ownership before suspect check so foreign DBs never get marked suspect.
@@ -3893,6 +3938,10 @@ pub fn HistorySidecarReader::can_reuse(self : HistorySidecarReader, expected_fid
   self.core.db.iter_depth() == 0 &&
   !self.core.db.is_handle_exposed() &&
   self.core.db.opened_file_id() == Some(expected_fid)
+}
+
+pub fn HistorySidecarReader::refresh_cache_mem(self : HistorySidecarReader) -> Unit {
+  if !self.core.closed { let _ = self.core.db.refresh_cache_mem() }
 }
 
 // ── Row decoding helpers ──
@@ -4785,9 +4834,14 @@ struct HistoryBlockPacker {
   mut blk_unindexed : Bool
   blk_seen : Map[Int, Bool]
   blk_grams : Array[Int]
+  line_seen : Map[Int, Bool]
+  line_grams : Array[Int]
   staged_blocks : Array[StagedHistoryBlock]
   mut staged_postings : Int
   mut staged_rs_bytes : Int
+  mut rs_cache_rev : Int64
+  mut rs_cache_ok : Bool
+  mut rs_eval_count : Int
 }
 
 fn HistoryBlockPacker::new(
@@ -4815,9 +4869,14 @@ fn HistoryBlockPacker::new(
     blk_unindexed: false,
     blk_seen: Map::new(),
     blk_grams: [],
+    line_seen: Map::new(),
+    line_grams: [],
     staged_blocks: [],
     staged_postings: 0,
     staged_rs_bytes: 0,
+    rs_cache_rev: -1L,
+    rs_cache_ok: true,
+    rs_eval_count: 0,
   }
 }
 
@@ -4848,15 +4907,78 @@ fn HistoryBlockPacker::flush_open(self : HistoryBlockPacker) -> Unit {
   self.blk_grams.clear()
 }
 
+/// O(1) `ReadState.rev`-cached check for whether `self.state` fits within `HISTORY_MAX_READ_STATE_BYTES`.
+fn HistoryBlockPacker::state_encodable(self : HistoryBlockPacker) -> Bool {
+  if !self.uses_rs || self.state.inner.length() == 0 {
+    self.rs_cache_rev = self.state.rev
+    self.rs_cache_ok = true
+    return true
+  }
+  if self.state.rev == self.rs_cache_rev {
+    return self.rs_cache_ok
+  }
+  self.rs_eval_count = self.rs_eval_count + 1
+  let mut ok = true
+  if self.state.keys.length() > HISTORY_MAX_READ_STATE_KEYS {
+    ok = false
+  } else {
+    let mut est = 2
+    for ki in 0..<self.state.keys.length() {
+      let k = self.state.keys[ki]
+      let klen = k.length()
+      if klen > HISTORY_MAX_READ_STATE_BYTES {
+        ok = false
+        break
+      }
+      let mut key_bytes = 0
+      for i in 0..<klen {
+        let u = k.code_unit_at(i)
+        if u < 0x20 || u == 0x22 || u == 0x5C {
+          key_bytes = key_bytes + 6
+        } else if u < 0x80 {
+          key_bytes = key_bytes + 1
+        } else if u < 0x800 {
+          key_bytes = key_bytes + 2
+        } else {
+          key_bytes = key_bytes + 3
+        }
+      }
+      est = est + key_bytes + 24
+      if est > HISTORY_MAX_READ_STATE_BYTES / 2 {
+        ok = encode_read_state_bounded(self.state).is_ok()
+        break
+      }
+    }
+  }
+  self.rs_cache_rev = self.state.rev
+  self.rs_cache_ok = ok
+  ok
+}
+
 fn HistoryBlockPacker::needs_stage_flush(self : HistoryBlockPacker, is_delta : Bool) -> Bool {
   if self.staged_blocks.length() == 0 {
     return false
   }
   let max_postings = if is_delta { HISTORY_DELTA_MAX_POSTINGS } else { HISTORY_COLD_STAGE_FLUSH_POSTINGS }
   let max_blocks = if is_delta { HISTORY_DELTA_MAX_BLOCKS } else { HISTORY_COLD_STAGE_FLUSH_BLOCKS }
-  self.staged_postings >= max_postings ||
-  self.staged_blocks.length() >= max_blocks ||
-  self.staged_rs_bytes >= HISTORY_STAGE_FLUSH_RS_BYTES
+  if !(self.staged_postings >= max_postings ||
+    self.staged_blocks.length() >= max_blocks ||
+    self.staged_rs_bytes >= HISTORY_STAGE_FLUSH_RS_BYTES) {
+    return false
+  }
+  self.state_encodable()
+}
+
+fn hts_all_ascii(hts : Array[String]) -> Bool {
+  for ht in hts {
+    let b = ht.to_bytes()
+    for i in 0..<b.length() {
+      if (b[i].to_int() & 0xFF) >= 0x80 {
+        return false
+      }
+    }
+  }
+  true
 }
 
 fn HistoryBlockPacker::feed_line(
@@ -4894,6 +5016,7 @@ fn HistoryBlockPacker::feed_line(
   }
   match js_json::parse(line_str) {
     Ok(record) => {
+      let pre_ok = self.state_encodable()
       (self.parse_line)(self.runtime, record, self.state, self.entries_buf)?
       let n_entries = self.entries_buf.length()
       let hts : Array[String] = []
@@ -4913,12 +5036,18 @@ fn HistoryBlockPacker::feed_line(
         self.entries_buf.clear()
       }
       self.cur_idx = self.cur_idx + n_entries.to_int64()
-      if hts.length() == 0 {
-        return Ok(())
-      }
       let is_oversized_single = line_raw_len > HISTORY_BLOCK_MAX_RAW_BYTES
       let exceeds_gram_line_cap = total_ht_bytes > HISTORY_MAX_SINGLE_LINE_BYTES
-      if is_oversized_single {
+      let post_ok = self.state_encodable()
+      if hts.length() == 0 {
+        if self.open && self.blk_unindexed && post_ok {
+          self.blk_end = line_end_off
+          self.blk_end_entry = self.cur_idx
+          self.flush_open()
+        }
+        return Ok(())
+      }
+      if is_oversized_single || exceeds_gram_line_cap {
         self.flush_open()
         let line_rs = if self.uses_rs && pre_pairs.length() > 0 {
           encode_pairs_bounded(pre_pairs)?
@@ -4933,6 +5062,8 @@ fn HistoryBlockPacker::feed_line(
         self.blk_rs = line_rs
         self.blk_searchable = hts.length()
         self.blk_unindexed = exceeds_gram_line_cap
+        self.blk_seen.clear()
+        self.blk_grams.clear()
         if !exceeds_gram_line_cap {
           for ht in hts {
             if !add_grams_bounded(ht, self.blk_seen, self.blk_grams, 0, HISTORY_MAX_GRAMS_PER_BLOCK) {
@@ -4946,14 +5077,168 @@ fn HistoryBlockPacker::feed_line(
         self.flush_open()
         return Ok(())
       }
+      // Flush any clean open block when this line transitions `ReadState` from encodable to unencodable
+      // so the offending line starts on a fresh empty block with full 32-entry / 256 KiB runway.
+      if !post_ok && self.open && !self.blk_unindexed && self.uses_rs {
+        if pre_ok {
+          self.flush_open()
+        }
+      }
+      // Stay inside an already-open transient oversized ReadState degraded block until post-line state encodes (or 32-entry cap hits).
+      if self.open && self.blk_unindexed {
+        if self.blk_searchable + hts.length() > HISTORY_BLOCK_MAX_ENTRIES {
+          self.flush_open()
+        } else {
+          self.blk_end = line_end_off
+          self.blk_end_entry = self.cur_idx
+          self.blk_searchable = self.blk_searchable + hts.length()
+          if self.blk_searchable >= HISTORY_BLOCK_MAX_ENTRIES || post_ok {
+            self.flush_open()
+          }
+          return Ok(())
+        }
+      }
+      // Invariant: any open non-degraded block stays `blk_unindexed == false` with `blk_grams.length() <= HISTORY_MAX_GRAMS_PER_BLOCK`.
       if self.open && self.blk_searchable + hts.length() > HISTORY_BLOCK_MAX_ENTRIES {
         self.flush_open()
       }
-      if !self.open {
+      // Zero-overhead fast path: ASCII-only text preserves byte length under `lower_for_grams`, so
+      // `blk_grams.length() + total_ht_bytes <= HISTORY_MAX_GRAMS_PER_BLOCK` guarantees no overflow.
+      let fast_rem = HISTORY_MAX_GRAMS_PER_BLOCK - (if self.open { self.blk_grams.length() } else { 0 })
+      if total_ht_bytes <= fast_rem.to_int64() && hts_all_ascii(hts) {
+        if !self.open {
+          let line_rs = if self.uses_rs && pre_pairs.length() > 0 {
+            encode_pairs_bounded(pre_pairs)?
+          } else {
+            ""
+          }
+          self.open = true
+          self.blk_off = line_off
+          self.blk_end = line_end_off
+          self.blk_start_entry = line_start_idx
+          self.blk_end_entry = self.cur_idx
+          self.blk_rs = line_rs
+          self.blk_searchable = 0
+          self.blk_unindexed = false
+          self.blk_seen.clear()
+          self.blk_grams.clear()
+        }
+        for ht in hts {
+          let _ = add_grams_bounded(ht, self.blk_seen, self.blk_grams, 0, HISTORY_MAX_GRAMS_PER_BLOCK)
+        }
+        self.blk_end = line_end_off
+        self.blk_end_entry = self.cur_idx
+        self.blk_searchable = self.blk_searchable + hts.length()
+        if self.blk_searchable >= HISTORY_BLOCK_MAX_ENTRIES {
+          self.flush_open()
+        }
+        return Ok(())
+      }
+      self.line_seen.clear()
+      self.line_grams.clear()
+      let mut line_fits = true
+      for ht in hts {
+        if !add_grams_bounded(ht, self.line_seen, self.line_grams, 0, HISTORY_MAX_GRAMS_PER_BLOCK) {
+          line_fits = false
+          break
+        }
+      }
+      if !line_fits {
+        self.line_seen.clear()
+        self.line_grams.clear()
         let line_rs = if self.uses_rs && pre_pairs.length() > 0 {
-          encode_pairs_bounded(pre_pairs)?
+          match encode_pairs_bounded(pre_pairs) {
+            Ok(s) => s
+            Err("read_state_too_large") if self.open => {
+              // Transient oversized ReadState at split boundary: absorb into open block, mark unindexed, keep open until post-line state encodes.
+              self.blk_end = line_end_off
+              self.blk_end_entry = self.cur_idx
+              self.blk_searchable = self.blk_searchable + hts.length()
+              self.blk_unindexed = true
+              self.blk_seen.clear()
+              self.blk_grams.clear()
+              if self.blk_searchable >= HISTORY_BLOCK_MAX_ENTRIES || post_ok {
+                self.flush_open()
+              }
+              return Ok(())
+            }
+            Err(e) => return Err(e)
+          }
         } else {
           ""
+        }
+        self.flush_open()
+        self.open = true
+        self.blk_off = line_off
+        self.blk_end = line_end_off
+        self.blk_start_entry = line_start_idx
+        self.blk_end_entry = self.cur_idx
+        self.blk_rs = line_rs
+        self.blk_searchable = hts.length()
+        self.blk_unindexed = true
+        self.blk_seen.clear()
+        self.blk_grams.clear()
+        if self.blk_searchable >= HISTORY_BLOCK_MAX_ENTRIES || post_ok {
+          self.flush_open()
+        }
+        return Ok(())
+      }
+      let mut pre_encoded_rs : Option[String] = None
+      if self.open && self.blk_grams.length() + self.line_grams.length() > HISTORY_MAX_GRAMS_PER_BLOCK {
+        let base_grams = self.blk_grams.length()
+        let mut added = 0
+        let mut overflow = false
+        for g in self.line_grams {
+          if !self.blk_seen.contains(g) {
+            added = added + 1
+            if base_grams + added > HISTORY_MAX_GRAMS_PER_BLOCK {
+              overflow = true
+              break
+            }
+          }
+        }
+        if overflow {
+          if self.uses_rs && pre_pairs.length() > 0 {
+            match encode_pairs_bounded(pre_pairs) {
+              Ok(s) => {
+                pre_encoded_rs = Some(s)
+                self.flush_open()
+              }
+              Err("read_state_too_large") => {
+                // Transient oversized ReadState at split boundary: absorb into open block, mark unindexed, keep open until post-line state encodes.
+                self.line_seen.clear()
+                self.line_grams.clear()
+                self.blk_end = line_end_off
+                self.blk_end_entry = self.cur_idx
+                self.blk_searchable = self.blk_searchable + hts.length()
+                self.blk_unindexed = true
+                self.blk_seen.clear()
+                self.blk_grams.clear()
+                if self.blk_searchable >= HISTORY_BLOCK_MAX_ENTRIES || post_ok {
+                  self.flush_open()
+                }
+                return Ok(())
+              }
+              Err(e) => {
+                self.line_seen.clear()
+                self.line_grams.clear()
+                return Err(e)
+              }
+            }
+          } else {
+            self.flush_open()
+          }
+        }
+      }
+      let was_open = self.open
+      if !was_open {
+        let line_rs = match pre_encoded_rs {
+          Some(s) => s
+          None => if self.uses_rs && pre_pairs.length() > 0 {
+            encode_pairs_bounded(pre_pairs)?
+          } else {
+            ""
+          }
         }
         self.open = true
         self.blk_off = line_off
@@ -4965,24 +5250,23 @@ fn HistoryBlockPacker::feed_line(
         self.blk_unindexed = false
         self.blk_seen.clear()
         self.blk_grams.clear()
-      }
-      self.blk_end = line_end_off
-      self.blk_end_entry = self.cur_idx
-      self.blk_searchable = self.blk_searchable + hts.length()
-      if exceeds_gram_line_cap {
-        self.blk_unindexed = true
-        self.blk_seen.clear()
-        self.blk_grams.clear()
-      } else if !self.blk_unindexed {
-        for ht in hts {
-          if !add_grams_bounded(ht, self.blk_seen, self.blk_grams, 0, HISTORY_MAX_GRAMS_PER_BLOCK) {
-            self.blk_unindexed = true
-            self.blk_seen.clear()
-            self.blk_grams.clear()
-            break
+        for g in self.line_grams {
+          self.blk_seen.set(g, true)
+          self.blk_grams.push(g)
+        }
+      } else {
+        for g in self.line_grams {
+          if !self.blk_seen.contains(g) {
+            self.blk_seen.set(g, true)
+            self.blk_grams.push(g)
           }
         }
       }
+      self.line_seen.clear()
+      self.line_grams.clear()
+      self.blk_end = line_end_off
+      self.blk_end_entry = self.cur_idx
+      self.blk_searchable = self.blk_searchable + hts.length()
       if self.blk_searchable >= HISTORY_BLOCK_MAX_ENTRIES {
         self.flush_open()
       }
@@ -5682,6 +5966,68 @@ fn HistorySidecarWriter::catch_up_sealed_chunks(
     }
   }
   Ok(())
+}
+
+/// Returns live files (`status = 0`) in `(after_fid, max_fid]` that still have any multi-entry
+/// `unindexed = 1` block (`blocks_unindexed` partial index), ordered by `fid ASC`, bounded by `limit`.
+/// Returns `(fid, path, runtime)`.
+pub fn HistorySidecarWriter::find_multi_entry_unindexed_files(
+  self : HistorySidecarWriter,
+  after_fid : Int64,
+  max_fid : Int64,
+  limit : Int,
+  is_cancelled~ : Option[() -> Bool] = None,
+) -> Result[Array[(Int64, String, String)], String] {
+  if limit <= 0 || max_fid <= after_fid {
+    return Ok([])
+  }
+  let check_cancel = fn() -> Bool {
+    match is_cancelled {
+      Some(cf) => cf()
+      None => false
+    }
+  }
+  let _ = self.ensure_initialized(is_cancelled=is_cancelled)?;
+  self.core.run_verified_read(None, 0L, is_cancelled, fn(_meta : HistorySidecarMeta) -> Result[Array[(Int64, String, String)], String] {
+    let out : Array[(Int64, String, String)] = []
+    let mut row_err : Option[String] = None
+    match self.core.db.each_row_args_while(
+      "SELECT f.fid, f.path, f.runtime FROM blocks b JOIN files f ON b.fid = f.fid WHERE b.unindexed = 1 AND b.entry_count > 1 AND b.fid > ?1 AND b.fid <= ?2 AND f.status = 0 GROUP BY b.fid ORDER BY b.fid ASC LIMIT ?3",
+      [sql_db::SqlArg::I64(after_fid), sql_db::SqlArg::I64(max_fid), sql_db::SqlArg::I64(limit.to_int64())],
+      fn(cur : sql_db::RowCursor) -> Bool {
+        if check_cancel() {
+          row_err = Some("cancelled")
+          return false
+        }
+        let fid = match cur.strict_i64(0) {
+          Some(v) if v > 0L => v
+          _ => { row_err = Some("corrupt_file_row"); return false }
+        }
+        let path = match cur.opt_str(1) {
+          Some(s) => s
+          None => { row_err = Some("corrupt_file_row"); return false }
+        }
+        let runtime = match cur.opt_str(2) {
+          Some(s) => s
+          None => { row_err = Some("corrupt_file_row"); return false }
+        }
+        out.push((fid, path, runtime))
+        true
+      },
+    ) {
+      Ok(_) => match row_err {
+        Some(r) => Err(r)
+        None => Ok(out)
+      }
+      Err(e) => if history_is_interrupt_err(e) {
+        Err("cancelled")
+      } else if history_is_sqlite_corrupt_msg(e.message) {
+        Err("corrupt_sqlite:" + e.message)
+      } else {
+        Err(e.message)
+      }
+    }
+  })
 }
 
 /// Removes all abandoned `status = 1` staged file rows and their blocks (e.g. left by a crashed writer).

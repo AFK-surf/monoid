@@ -351,30 +351,30 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "accounts", "adbCard", "adbShare", "agentCard", "agentRates",
-  "boardDrafts", "chatJobs", "chatPeek", "chatRow",
-  "chatSubchats", "composer",
-  "connection", "devices", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts",
-  "imageNear", "job", "jobs", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
+  "accounts", "adbShare", "agentCard",
+  "chatJobs", "chatPeek", "chatRow",
+  "composer",
+  "devices", "draft", "driveBrowse", "drivePlace",
+  "filePeek", "filesTabs", "folder", "folders", "fonts",
+  "job", "jobs", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
-  "memory", "messagePeek", "net", "newChat", "notify",
+  "memory", "net", "newChat", "notify",
   "overview", "passwords", "pick", "plugin", "plugins", "prefs", "profile",
-  "profileDetail", "profileModels", "profiles",
-  "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
+  "profileDetail", "profiles",
+  "project", "projects", "resources", "rigs", "screens", "session", "sessions",
   "settings", "shareIn", "slackApp",
   "stationRates", "stationResources", "stationSearch",
-  "stations", "status", "sttSession", "terminalCard", "terminals", "thread",
-  "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
+  "stations", "terminals", "thread",
+  "vaults", "way", "workspace", "workspaceMarks",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 80;
+const R22_UNTYPED_MOST = 64;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
-const R22_CB_JSON_FN_MOST = 47;
-const R22_CB_PUB_BRIDGE_MOST = 1;
-const R22_TV_DECODE_MOST = 8;
+const R22_CB_JSON_FN_MOST = 2;
+const R22_CB_PUB_BRIDGE_MOST = 0;
+const R22_TV_DECODE_MOST = 7;
 const R22_APP_ROUNDTRIP_MOST = 1;
 const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;
 const R22_CB_PUB_RET = /-> (?:Typed|Option\[Typed|Rows\[Typed|Array\[Typed)/;

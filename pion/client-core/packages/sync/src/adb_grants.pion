@@ -4,6 +4,7 @@
 // The words and checks here are pure; `cc_adb.pion` holds them on the core.
 
 import "base_codec"
+import "core_bus"
 import "crypto"
 import "form"
 import "i18n"
@@ -490,11 +491,11 @@ fn adb_sort(items : Array[base_codec::Json], before : (base_codec::Json, base_co
 }
 
 /// The `adbCard` topic on a core that cannot lend this device's adb (`Lend.card` where `lends()` is false).
-fn adb_card_unlendable(lang : String) -> base_codec::Json {
-  base_codec::json_obj([
-    ("title", base_codec::json_str(i18n::tr(lang, "core-views.adb.card.title"))),
-    ("line", base_codec::json_str(i18n::tr(lang, "core-misc.adb.unsupported"))),
-    ("sharing", base_codec::json_bool(false)),
-    ("lendable", base_codec::json_bool(false)),
-  ])
+fn adb_card_unlendable(lang : String) -> core_bus::TypedAdbCardView {
+  core_bus::TypedAdbCardView::{
+    title: i18n::tr(lang, "core-views.adb.card.title"),
+    line: i18n::tr(lang, "core-misc.adb.unsupported"),
+    sharing: false,
+    lendable: false,
+  }
 }

@@ -5,6 +5,7 @@
 // `coldWorth` / `coldAfresh` and `present.ts` `shownStatus` (`views::shown_status`).
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "session_state"
 import "views"
@@ -444,7 +445,7 @@ pub struct ColdAgent {
 
 /// `cacheCold`: of a chat's agents, the one at rest whose prompt cache is over with a context worth going on afresh
 /// with (the largest), and in how long, at `now`, another's is over (infinite: none's to come).
-pub fn cache_cold(agents : Array[ColdAgent], now : Double, station : Bool, threshold : Option[Double], lang : String, agy_hour~ : Bool = false) -> (base_codec::Json, Double) {
+pub fn cache_cold(agents : Array[ColdAgent], now : Double, station : Bool, threshold : Option[Double], lang : String, agy_hour~ : Bool = false) -> (Option[core_bus::TypedChatCacheCold], Double) {
   let mut cold : Option[(String, Option[Double], Option[Double], Bool)] = None
   let mut next = 1.0e308 * 10.0
   for a in agents {
@@ -493,7 +494,7 @@ pub fn cache_cold(agents : Array[ColdAgent], now : Double, station : Bool, thres
     }
   }
   match cold {
-    None => (base_codec::Json::Null, next)
+    None => (None, next)
     Some((session, context, cost, afresh)) => {
       let detail = match (cost, context) {
         (Some(c), _) => i18n::tr(lang, "core-views.agent.cacheColdCostDetail", args=[("cost", money(c))])
@@ -501,12 +502,12 @@ pub fn cache_cold(agents : Array[ColdAgent], now : Double, station : Bool, thres
         (None, None) => i18n::tr(lang, "core-views.agent.cacheColdUnknownDetail")
       }
       (
-        base_codec::json_obj([
-          ("session", base_codec::json_str(session)),
-          ("status", base_codec::json_str(i18n::tr(lang, "core-views.agent.cacheColdStatus"))),
-          ("detail", base_codec::json_str(detail)),
-          ("afresh", base_codec::json_bool(afresh)),
-        ]),
+        Some(core_bus::TypedChatCacheCold::{
+          session,
+          status: i18n::tr(lang, "core-views.agent.cacheColdStatus"),
+          detail,
+          afresh,
+        }),
         next,
       )
     }

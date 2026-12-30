@@ -23,7 +23,7 @@ test "opened records keep numbers and types or return the original for the Pion 
     let a = nr_json(got)
     let b = nr_json(ref)
     om_must(protocol::json_equal(a, b) && slim_item(a) == slim_item(b), "opened row " + got)
-    om_must(protocol::json_equal(base_codec::json_arr(present::linked_chat_agents(Some(got), "zh")), base_codec::json_arr(present::linked_chat_agents(Some(ref), "zh"))), "linked agents")
+    om_must(present::linked_chat_agents(Some(got), "zh") == present::linked_chat_agents(Some(ref), "zh"), "linked agents")
   }
 }
 
@@ -219,7 +219,7 @@ test "opened children populate on cold open, update in place, and match a cold f
     let p = fresh.opened_meta
     let fallback = if seeded { 0 } else { 1 }
     om_must(items.length() == 20 && p.hits == 20 - fallback * 20 && p.misses == fallback * 20, "child hits and records " + p.hits.to_string() + "/" + p.misses.to_string())
-    om_must(co_ran(s, from, store::sql_chat_named_many()) == fallback && co_ran(s, from, store::sql_chat_records_many()) == fallback, "child fallback queries")
+    om_must(co_ran(s, from, store::sql_chat_opened_active_many()) == fallback && co_ran(s, from, store::sql_chat_opened_fallback_many()) == fallback && co_ran(s, from, store::sql_chat_named_many()) == 0 && co_ran(s, from, store::sql_chat_records_many()) == fallback, "child fallback queries")
     if !seeded { fresh.flush_all_md_stores() }
     (pack_typed_json(items), queries)
   }

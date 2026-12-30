@@ -41,7 +41,7 @@ pub enum Plan {
 
 pub let USAGE_UNIX : String = "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] [--lock <hash>] [--join | --stay] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail heap | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
 
-pub let USAGE_WINDOWS : String = "usage: stillfail start [--port N] | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail screen-service install|uninstall|status | stillfail uninstall [--purge] | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
+pub let USAGE_WINDOWS : String = "usage: stillfail start [--port N] | stillfail move <folder> | stillfail status | stillfail engine | stillfail update [--beta|--stable] | stillfail station enroll <cloud-origin> <token> [--provider comma] | stillfail station id | stillfail lock status | stillfail lock reset [--workspace <id>] | stillfail screen-service install|uninstall|status | stillfail uninstall [--purge] | stillfail [-C <repo>] worktree <args> | stillfail admin <command>"
 
 pub let USAGE_WORKTREE : String = "usage: stillfail [-C <repo>] worktree add [--detach|-d|-b <branch>|-B <branch>] <path> [<commit-ish>]"
 
@@ -676,8 +676,8 @@ pub fn plan(m : Machine, app : String, argv0 : String, args : Array[String]) -> 
   if first == "replace" {
     return replace_plan(m, app, data, args)
   }
-  // Standalone Windows CLI (~/.local/bin/stillfail.exe) lives outside <app>, so it can run uninstall directly via
-  // Windows PowerShell without touching cmd.exe or locking the release folder.
+  // Standalone Windows CLI (~/.local/bin/stillfail.exe) lives outside <app>, so it can run uninstall and move directly
+  // via Windows PowerShell without touching cmd.exe or locking the release folder.
   if m.windows && first == "uninstall" && exe_product(argv0).length() > 0 && !path_under(argv0, app) {
     if args.length() > 2 || args.length() == 2 && second != "--purge" {
       return Plan::Say("usage: stillfail uninstall [--purge]", 2)
@@ -692,8 +692,18 @@ pub fn plan(m : Machine, app : String, argv0 : String, args : Array[String]) -> 
     }
     return Plan::Run(argv, [("STILLFAIL_DATA", data)])
   }
+  if m.windows && first == "move" && exe_product(argv0).length() > 0 && !path_under(argv0, app) {
+    if args.length() != 2 || args[1].length() == 0 {
+      return Plan::Say("usage: stillfail move <folder>", 2)
+    }
+    let ps1 = app + "\\bin\\stillfail.ps1"
+    if !(m.is_file)(ps1) {
+      return Plan::Say("stillfail move: " + ps1 + " not found", 1)
+    }
+    return Plan::Run(plus(windows_powershell(m), ["-File", ps1, "move", args[1]]), [("STILLFAIL_DATA", data)])
+  }
   // Those the scripts keep: they move or remove the release this program is in.
-  if first == "uninstall" || first == "move" && !m.windows {
+  if first == "uninstall" || first == "move" {
     let script = if m.windows { app + "\\bin\\stillfail.cmd" } else { app + "/bin/stillfail" }
     return Plan::Say("stillfail " + first + ": run it as " + script + " " + first, 2)
   }

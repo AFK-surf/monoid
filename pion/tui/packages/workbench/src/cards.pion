@@ -10,6 +10,10 @@ fn options_of(message : codec::Json) -> Array[codec::Json] {
   if options.length() > 0 { options } else { list(message, "options") }
 }
 
+fn questions_of(message : codec::Json) -> Array[codec::Json] {
+  list(field(message, "card"), "questions")
+}
+
 fn message_card(message : codec::Json) -> String {
   let kind = words(field(message, "card"), "type")
   if kind == "" && options_of(message).length() > 0 { "options" } else { kind }
@@ -20,7 +24,7 @@ fn card_waits(message : codec::Json, viewer : String) -> Bool {
   let assignee = words(card, "assignee")
   !flag(field(message, "decision"), "resolved") &&
   (assignee == "" || (viewer != "" && assignee == viewer)) &&
-  (message_card(message) == "options" || message_card(message) == "text" || message_card(message) == "login" || special_card(card) != "")
+  (message_card(message) == "options" || message_card(message) == "questions" || message_card(message) == "text" || message_card(message) == "login" || special_card(card) != "")
 }
 
 fn special_card(card : codec::Json) -> String {
@@ -113,6 +117,12 @@ fn Workbench::open_card(self : Workbench, message : codec::Json) -> Array[Action
   self.overlay = Overlay::Card(number(message, "seq"))
   self.selection = 0
   self.card_picks = []
+  self.card_question = 0
+  self.card_notice = ""
+  let qs = questions_of(message)
+  let init_answers : Array[Array[Int]] = []
+  for _ in 0..<qs.length() { init_answers.push([]) }
+  self.card_answers = init_answers
   self.reset_input(first(words(card, "placeholder"), tui_words::tr("tui.ui.cards.replyPlaceholder")), false)
   if message_card(message) == "login" { self.field.placeholder = tui_words::tr("tui.ui.cards.codePlaceholder"); self.field.masked = true }
   []
@@ -124,10 +134,107 @@ pub fn Workbench::mask_card_input(self : Workbench, seq : Int64, masked : Bool) 
   if let Overlay::Card(active) = self.overlay { if active == seq { self.field.masked = masked } }
 }
 
+fn Workbench::ensure_question_answers(self : Workbench, count : Int) -> Unit {
+  if self.card_answers.length() != count {
+    let next : Array[Array[Int]] = []
+    for i in 0..<count {
+      if i < self.card_answers.length() { next.push(self.card_answers[i]) } else { next.push([]) }
+    }
+    self.card_answers = next
+  }
+  if count > 0 {
+    self.card_question = widgets::clamp(self.card_question, 0, count - 1)
+  } else {
+    self.card_question = 0
+  }
+}
+
+fn Workbench::pick_question_option(self : Workbench, q : codec::Json, qi : Int, oi : Int) -> Unit {
+  let opts = list(q, "options")
+  if oi < 0 || oi >= opts.length() || qi < 0 || qi >= self.card_answers.length() { return }
+  if flag(q, "multiple") {
+    let next : Array[Int] = []
+    let mut removed = false
+    for picked in self.card_answers[qi] {
+      if picked == oi { removed = true } else { next.push(picked) }
+    }
+    if !removed { next.push(oi) }
+    self.card_answers[qi] = next
+  } else {
+    self.card_answers[qi] = [oi]
+  }
+}
+
+fn Workbench::answered_questions_count(self : Workbench, count : Int) -> Int {
+  let mut n = 0
+  for i in 0..<count {
+    if i < self.card_answers.length() && self.card_answers[i].length() > 0 { n = n + 1 }
+  }
+  n
+}
+
+fn Workbench::submit_questions(self : Workbench, message : codec::Json) -> Array[Action] {
+  if !card_waits(message, self.viewer) { return [] }
+  let qs = questions_of(message)
+  if qs.length() == 0 { return [] }
+  self.ensure_question_answers(qs.length())
+  for qi in 0..<qs.length() {
+    if self.card_answers[qi].length() == 0 {
+      self.card_question = qi
+      self.selection = 0
+      let answered = self.answered_questions_count(qs.length())
+      self.card_notice = tui_words::fill("tui.ui.cards.questionsIncomplete", [("answered", answered.to_string()), ("total", qs.length().to_string())])
+      return []
+    }
+  }
+  let answers_json : Array[codec::Json] = []
+  for qi in 0..<qs.length() {
+    let opts = list(qs[qi], "options")
+    let picked = self.card_answers[qi]
+    let labels : Array[codec::Json] = []
+    for oi in 0..<opts.length() {
+      if picked.contains(oi) {
+        labels.push(field(opts[oi], "label"))
+        if !flag(qs[qi], "multiple") { break }
+      }
+    }
+    if labels.length() == 0 { return [] }
+    answers_json.push(codec::Json::Array(labels))
+  }
+  let params = self.decision_params(message)
+  if params.length() == 0 || number(message, "thread") <= 0L { return [] }
+  params.push(("answers", codec::Json::Array(answers_json)))
+  params.push(("serialized", codec::Json::True))
+  self.card_notice = ""
+  self.overlay = Overlay::None
+  [call("decision.answer", params)]
+}
+
 fn Workbench::card_key(self : Workbench, message : codec::Json, key : Int, mods : Int, event : input::Event) -> Array[Action] {
   if !card_waits(message, self.viewer) { self.overlay = Overlay::None; self.field.text = ""; return [] }
-  if mods != 0 && !(key == 99 && mods == 4 && message_card(message) == "login") { self.field.handle(event); return [] }
+  if mods != 0 && !(key == 99 && mods == 4 && message_card(message) == "login") && !(key == 9 && mods == 1 && message_card(message) == "questions") { self.field.handle(event); return [] }
   match message_card(message) {
+    "questions" => {
+      let qs = questions_of(message)
+      if qs.length() == 0 { return [] }
+      self.ensure_question_answers(qs.length())
+      if (key == 9 && mods == 0) || key == 57351 {
+        self.card_question = (self.card_question + 1) % qs.length()
+        self.selection = 0
+        self.card_notice = ""
+      } else if (key == 9 && mods == 1) || key == 57350 {
+        self.card_question = (self.card_question + qs.length() - 1) % qs.length()
+        self.selection = 0
+        self.card_notice = ""
+      } else {
+        let q = qs[self.card_question]
+        let count = list(q, "options").length()
+        if key == 32 { self.pick_question_option(q, self.card_question, self.selection); self.card_notice = "" }
+        else if key >= 49 && key <= 54 { self.pick_question_option(q, self.card_question, key - 49); self.card_notice = "" }
+        else if key == 13 { return self.submit_questions(message) }
+        else if key == 57352 || key == 57353 { self.selection = widgets::clamp(self.selection + (if key == 57352 { -1 } else { 1 }), 0, widgets::clamp(count - 1, 0, count)) }
+      }
+    }
     "options" => {
       let count = options_of(message).length()
       if card_multiple(message) {
@@ -183,6 +290,46 @@ fn Workbench::card_key(self : Workbench, message : codec::Json, key : Int, mods 
 fn Workbench::draw_card(self : Workbench, screen : cellbuf::ScreenBuf, area : cellbuf::Rect, message : codec::Json) -> Unit {
   let theme = self.theme
   match message_card(message) {
+    "questions" => {
+      let qs = questions_of(message)
+      if qs.length() == 0 { return }
+      self.ensure_question_answers(qs.length())
+      let qi = self.card_question
+      let q = qs[qi]
+      let options = list(q, "options")
+      let multi = flag(q, "multiple")
+      let pane = widgets::modal(screen, area, theme, tui_words::fill("tui.ui.cards.titleQuestions", [("count", qs.length().to_string())]), 76, 9 + options.length() * 2)
+      let mut tx = 0
+      for i in 0..<qs.length() {
+        let done = self.card_answers[i].length() > 0
+        let tab = (if i == qi { "›" } else { " " }) + "[\{i + 1}" + (if done { "✓" } else { " " }) + "]"
+        let tab_w = 5
+        if tx < pane.w {
+          let w = widgets::clamp(tab_w, 0, pane.w - tx)
+          let st = if i == qi { widgets::style(theme.accent, theme.selection_bg, 1) } else { widgets::style(theme.muted, theme.panel, 0) }
+          widgets::label(screen, cellbuf::Rect::new(pane.x + tx, pane.y, w, 1), 0, tab, st)
+        }
+        tx = tx + tab_w + 1
+      }
+      widgets::label(screen, pane, 1, "\{qi + 1}. " + words(q, "question"), widgets::style(theme.text, theme.panel, 1))
+      let picked = self.card_answers[qi]
+      let start = widgets::clamp(self.selection - (pane.h - 5) / 2 + 1, 0, options.length())
+      for i in start..<options.length() {
+        let y = 3 + (i - start) * 2
+        if y >= pane.h - 1 { break }
+        let active = i == self.selection
+        let is_picked = picked.contains(i)
+        let box_mark = if multi { if is_picked { "[x] " } else { "[ ] " } } else if is_picked { "(*) " } else { "( ) " }
+        widgets::label(screen, pane, y, (if active { "› " } else { "  " }) + box_mark + option_label(i, options[i]), widgets::style(theme.text, if active { theme.selection_bg } else { theme.panel }, 1))
+        widgets::label(screen, pane, y + 1, "    " + words(options[i], "detail"), widgets::style(theme.muted, theme.panel, 0))
+      }
+      if self.card_notice != "" {
+        widgets::label(screen, pane, pane.h - 1, self.card_notice, widgets::style(theme.warning_amber, theme.panel, 0))
+      } else {
+        let answered = self.answered_questions_count(qs.length())
+        widgets::label(screen, pane, pane.h - 1, tui_words::fill("tui.ui.cards.footerQuestions", [("answered", answered.to_string()), ("total", qs.length().to_string())]), widgets::style(theme.muted, theme.panel, 0))
+      }
+    }
     "options" => {
       let options = options_of(message)
       let multi = card_multiple(message)
