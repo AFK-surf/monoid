@@ -743,13 +743,15 @@ fn kind_bucket_add(
   build_hit : () -> Result[String, String],
   tie~ : Option[RankTie] = None,
 ) -> Result[Unit, String] {
-  list.count = list.count + 1
   let probe = Ranked::{ score: score, titled: titled, at: at, order: order, tie: tie.unwrap_or(RankTie::Order(order)), hit_json: "" }
   let heap = list.heap
   if heap.length() >= want && compare_ranked(probe, heap[0]) >= 0 {
+    list.count = list.count + 1
     return Ok(())
   }
-  let ranked = Ranked::{ ..probe, hit_json: build_hit()? }
+  let hit_json = build_hit()?
+  list.count = list.count + 1
+  let ranked = Ranked::{ ..probe, hit_json: hit_json }
   if heap.length() < want {
     heap.push(ranked)
     let mut i = heap.length() - 1
