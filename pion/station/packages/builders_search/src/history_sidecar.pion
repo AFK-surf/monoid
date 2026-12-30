@@ -7265,6 +7265,17 @@ fn HistorySidecarWriter::index_zst_file(
           let fid = refresh_file_dev_tx(self.core, path, existing_opt, live_meta.dev, now_ms)?;
           return Ok(HistoryIndexFileOutcome::IndexedDelta(fid, 0, rec.indexed_size))
         }
+        if can_try_zst_migrate(rec, runtime, force_rebuild, uncomp_total) {
+          let matched = verify_zst_matches_plain_rec(
+            w, f, live_meta, live_stamp, path, rec, frames, unpack_fn, is_cancelled, clock_now_ms, deadline_ms,
+          )?
+          if matched {
+            let fid = migrate_plain_file_to_zst_tx(
+              self.core, w, f, path, rec, live_meta, table_crc, now_ms, is_cancelled, clock_now_ms, deadline_ms,
+            )?
+            return Ok(HistoryIndexFileOutcome::IndexedDelta(fid, 0, rec.indexed_size))
+          }
+        }
         is_rebuild = true
       }
       None => ()

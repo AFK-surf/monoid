@@ -298,6 +298,40 @@ fn HistorySidecarUrgentQueue::push(self : HistorySidecarUrgentQueue, path : Stri
     None => ()
   }
   if self.len >= HISTORY_SIDECAR_URGENT_CAP {
+    HISTORY_SIDECAR_URGENT_OVERFLOW.store(1)
+    if !force_rebuild {
+      return
+    }
+    // Preserve `force_rebuild=true` by evicting the oldest non-force entry (if any).
+    let mut victim_off = -1
+    for off in 0..<self.len {
+      let slot = (self.head + off) % HISTORY_SIDECAR_URGENT_CAP
+      if !self.force_rebuilds[slot] {
+        victim_off = off
+        break
+      }
+    }
+    if victim_off < 0 {
+      return
+    }
+    let victim_slot = (self.head + victim_off) % HISTORY_SIDECAR_URGENT_CAP
+    let _ = self.seen.remove(self.buf[victim_slot])
+    for off in victim_off..<(self.len - 1) {
+      let dst = (self.head + off) % HISTORY_SIDECAR_URGENT_CAP
+      let src = (self.head + off + 1) % HISTORY_SIDECAR_URGENT_CAP
+      self.buf[dst] = self.buf[src]
+      self.runtimes[dst] = self.runtimes[src]
+      self.force_rebuilds[dst] = self.force_rebuilds[src]
+      self.seen.set(self.buf[dst], dst)
+    }
+    let owned = own_str(path)
+    let owned_rt = if runtime == "" { "" } else { own_str(runtime) }
+    let tail = (self.head + self.len - 1) % HISTORY_SIDECAR_URGENT_CAP
+    self.buf[tail] = owned
+    self.runtimes[tail] = owned_rt
+    self.force_rebuilds[tail] = true
+    self.seen.set(owned, tail)
+    HISTORY_SIDECAR_URGENT_PENDING.store(self.len)
     return
   }
   self.ensure_buf()
@@ -345,14 +379,18 @@ fn HistorySidecarUrgentQueue::clear(self : HistorySidecarUrgentQueue) -> Unit {
   self.len = 0
   self.seen.clear()
   HISTORY_SIDECAR_URGENT_PENDING.store(0)
+  HISTORY_SIDECAR_URGENT_OVERFLOW.store(0)
 }
 
 let HISTORY_SIDECAR_URGENT_PENDING : AtomicInt = AtomicInt::new(0)
+let HISTORY_SIDECAR_URGENT_OVERFLOW : AtomicInt = AtomicInt::new(0)
 let HISTORY_SIDECAR_URGENT_QUEUE : Mutex[HistorySidecarUrgentQueue] = Mutex::new(HistorySidecarUrgentQueue::new())
 
-/// Pure-memory O(1) bounded enqueue of a transcript path for urgent `history_sidecar` indexing.
+/// Pure-memory bounded enqueue of a transcript path for urgent `history_sidecar` indexing.
 /// Deduplicates active pending paths, upgrades empty runtime or `force_rebuild` if set later,
-/// and silently drops new items when full (zero I/O, never blocks or grows).
+/// and at the 256-entry cap sets the overflow flag: `force_rebuild=true` evicts the oldest
+/// non-force item (if any) so forced rebuilds are preserved, while ordinary items or overflows
+/// against an all-force queue are dropped cleanly (zero I/O, never blocks or grows).
 pub fn enqueue_history_sidecar_path(path : String, runtime~ : String = "", force_rebuild~ : Bool = false) -> Unit {
   if path == "" {
     return
@@ -373,6 +411,27 @@ pub fn pop_history_sidecar_urgent_item() -> Option[(String, String, Bool)] {
 
 pub fn history_sidecar_urgent_pending() -> Int {
   HISTORY_SIDECAR_URGENT_PENDING.load()
+}
+
+/// Whether at least one distinct urgent path was dropped at the 256-entry cap since the last
+/// `take_history_sidecar_urgent_overflow()` or queue reset.
+pub fn has_history_sidecar_urgent_overflow() -> Bool {
+  HISTORY_SIDECAR_URGENT_OVERFLOW.load() != 0
+}
+
+/// Atomically consumes and clears the urgent-queue overflow flag so the worker can schedule a
+/// bounded rescan to catch any paths dropped at the 256-entry cap.
+pub fn take_history_sidecar_urgent_overflow() -> Bool {
+  if HISTORY_SIDECAR_URGENT_OVERFLOW.load() == 0 {
+    return false
+  }
+  HISTORY_SIDECAR_URGENT_QUEUE.with_lock(fn(_q : HistorySidecarUrgentQueue) -> Bool {
+    let had = HISTORY_SIDECAR_URGENT_OVERFLOW.load() != 0
+    if had {
+      HISTORY_SIDECAR_URGENT_OVERFLOW.store(0)
+    }
+    had
+  })
 }
 
 pub fn clear_history_sidecar_urgent_queue() -> Unit {

@@ -494,11 +494,11 @@ pub fn ArchiveCadence::drop_left_packed_tmp(
         if now_ms > 0L && packed_left < hit_cap {
           let _ = drop_left_tmp_in(db, r.key, r.id, now_ms, stopped=fn() -> Bool { host_runtime::cancelled(t) })
           if host_runtime::cancelled(t) { return Err("archive upkeep cancelled") }
-          if let Ok(hist_files) = session_history_files(db, data, r.key, false, t=t) {
-            for hf in hist_files {
-              if hf.contains(r.id) && hf.ends_with(".jsonl") {
+          if let Ok(hist_targets) = session_history_targets_for_source(db, data, r.key, r.id, t=t) {
+            for ht in hist_targets {
+              if ht.searchable && ht.logical.ends_with(".jsonl") {
                 packed_left += 1
-                match pack_left_session(t, db, data, r.key, r.id, now_ms, self.not_carried, hf) {
+                match pack_left_session(t, db, data, r.key, r.id, now_ms, self.not_carried, ht.logical, physical_path=ht.physical, source_runtime=ht.runtime) {
                   Ok(_) => ()
                   Err(e) => left_err = Some(e)
                 }
