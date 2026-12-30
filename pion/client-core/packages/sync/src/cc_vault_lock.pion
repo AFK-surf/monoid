@@ -304,8 +304,7 @@ fn ClientCore::vault_personal_lock_checked(
   physical_equal(db0, self.db) &&
   pre.is_current(self.db)
   if ok {
-    if cache.length() >= 16 { cache.clear() }
-    cache.set(key, result)
+    map_fifo_put(cache, self.vault.personal_lock_order, 64, key, result)
   }
   (result, ok)
 }

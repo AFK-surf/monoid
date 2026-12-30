@@ -66,6 +66,7 @@ pub struct SlackSaidCacheEntry {
 /// What this run holds of the transcripts read, by `<station>\n<key>`: the account's.
 pub struct TranscriptState {
   listed_sessions_cache : Map[String, ListedOwners]
+  listed_sessions_order : Array[String]
   histories : Map[String, present::HistoryMemo]
   // each history's last use (`histories` let go of least recently used), the span of its entries whose Markdown was
   // preloaded, and the session and threads of its detail (`read_history`)
@@ -152,6 +153,7 @@ pub struct TranscriptState {
 pub fn TranscriptState::new() -> TranscriptState {
   TranscriptState::{
     listed_sessions_cache: Map::new(),
+    listed_sessions_order: [],
     histories: Map::new(),
     history_used: Map::new(),
     history_clock: 0L,
@@ -229,6 +231,7 @@ fn tk_station_of(k : String) -> String {
 /// All of it let go of with the account.
 pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
   self.listed_sessions_cache.clear()
+  self.listed_sessions_order.clear()
   self.histories.clear()
   self.history_used.clear()
   self.history_md_span.clear()
@@ -275,7 +278,7 @@ pub fn TranscriptState::clear(self : TranscriptState) -> Unit {
 /// What is held of `stations` let go of (a workspace let go of, a station's transport detached: its link's memory),
 /// every map by its key; what was asked of them answers nothing (their turns move, the others' stay).
 pub fn TranscriptState::drop_stations(self : TranscriptState, stations : Array[String]) -> Unit {
-  for st in stations { self.listed_sessions_cache.remove(st) }
+  for st in stations { map_fifo_remove(self.listed_sessions_cache, self.listed_sessions_order, st) }
   let of = fn(k : String) -> Bool { stations.contains(tk_station_of(k)) }
   for k in self.histories.keys() { if of(k) { self.histories.remove(k) } }
   for k in self.history_used.keys() { if of(k) { self.history_used.remove(k); self.history_md_span.remove(k) } }

@@ -470,6 +470,10 @@ fn is_choice_usual_pref_key(key : String) -> Bool {
   key.starts_with("choice:usual:")
 }
 
+fn is_inbox_handled_pref_key(key : String) -> Bool {
+  key == "inboxHandledSystem"
+}
+
 fn logical_pref_cache_preserved(db : sql::Sql, cache_name : String, before_gen : Int64) -> Unit {
   if db.is_read_only() {
     return
@@ -482,9 +486,10 @@ fn logical_pref_cache_preserved(db : sql::Sql, cache_name : String, before_gen :
   }
 }
 
-fn logical_pref_gen(db : sql::Sql, cache_name : String) -> Int64 {
-  let cur_gen = db.table_generation("workspace_pref")
-  if db.is_read_only() {
+fn logical_table_gen(db : sql::Sql, table : String, cache_name : String, require_trusted : Bool) -> Int64 {
+  let cur_gen = db.table_generation(table)
+  let bypass = if require_trusted { !row_cache_trusted(db) || db.is_closed() } else { db.is_read_only() }
+  if bypass {
     return cur_gen
   }
   match db.row_caches.get(cache_name) {
@@ -502,6 +507,10 @@ fn logical_pref_gen(db : sql::Sql, cache_name : String) -> Int64 {
   cur_gen
 }
 
+fn logical_pref_gen(db : sql::Sql, cache_name : String) -> Int64 {
+  logical_table_gen(db, "workspace_pref", cache_name, false)
+}
+
 /// Logical generation of vault/lock `workspace_pref` rows on `db`.
 /// Preserved across known non-vault preference writes (`heard:*`, `place:*`, `choice:*`, etc.) and fails open
 /// (returns the physical table generation) on any vault/lock write, raw SQLite write, rollback, or read-only toggle.
@@ -514,6 +523,27 @@ pub fn vault_pref_gen(db : sql::Sql) -> Int64 {
 /// (returns the physical table generation) on any `choice:usual:*` write, raw SQLite write, rollback, or read-only toggle.
 pub fn choice_usual_pref_gen(db : sql::Sql) -> Int64 {
   logical_pref_gen(db, "choice_usual_pref_gen")
+}
+
+/// Logical generation of `inboxHandledSystem` `workspace_pref` rows on `db`.
+/// Preserved across unrelated preference writes (`heard:*`, `place:*`, `choice:*`, `vault*`, etc.) and fails open
+/// (returns the physical table generation) on any `inboxHandledSystem` write, raw SQLite write, rollback, or read-only toggle.
+pub fn inbox_handled_pref_gen(db : sql::Sql) -> Int64 {
+  logical_pref_gen(db, "inbox_handled_pref_gen")
+}
+
+/// Logical generation of prefs-related `account_doc` rows on `db`.
+/// Preserved across unrelated `account_doc` writes (`me`, `notify`, `auth_epoch`, `conn_seq`, `cred:*`, `usage:*`, etc.)
+/// and fails open (returns the physical table generation) on prefs writes, raw SQLite writes, rollback, or read-only/untrusted handles.
+pub fn prefs_doc_gen(db : sql::Sql) -> Int64 {
+  logical_table_gen(db, "account_doc", "prefs_doc_gen", true)
+}
+
+/// Logical generation of `usage:*` `account_doc` rows on `db`.
+/// Preserved across unrelated `account_doc` writes (`me`, `notify`, `auth_epoch`, `prefs*`, etc.)
+/// and fails open (returns the physical table generation) on any `usage:*` write, raw SQLite write, rollback, or read-only/untrusted handles.
+pub fn usage_doc_gen(db : sql::Sql) -> Int64 {
+  logical_table_gen(db, "account_doc", "usage_doc_gen", true)
 }
 
 // A write outside a burst commits the open deferred batch as it goes (`Sql::run_typed`), writing first the positions
@@ -890,6 +920,9 @@ fn pref_written_keep(db : sql::Sql, before_gen : Int64, workspace : String, key 
   }
   if !is_choice_usual_pref_key(key) {
     logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
+  }
+  if !is_inbox_handled_pref_key(key) {
+    logical_pref_cache_preserved(db, "inbox_handled_pref_gen", before_gen)
   }
   row_cache_on_workspace_pref_write(db, before_gen, workspace, key, json)
 }

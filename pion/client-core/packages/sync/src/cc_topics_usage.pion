@@ -128,10 +128,56 @@ fn usage_topic_bool(topic : protocol::Topic, key : String) -> Bool {
   topic.param_bool(key).unwrap_or(false)
 }
 
+fn map_fifo_put[V](cache : Map[String, V], order : Array[String], cap : Int, key : String, value : V) -> Unit {
+  if cache.length() == 0 && order.length() > 0 {
+    order.clear()
+  }
+  if !cache.contains(key) {
+    while cache.length() >= cap && order.length() > 0 {
+      let oldest = order.remove(0)
+      if cache.contains(oldest) {
+        cache.remove(oldest)
+      }
+    }
+    order.push(key)
+  }
+  cache.set(key, value)
+}
+
+fn map_fifo_remove[V](cache : Map[String, V], order : Array[String], key : String) -> Unit {
+  cache.remove(key)
+  let mut i = 0
+  while i < order.length() {
+    if order[i] == key {
+      let _ = order.remove(i)
+    } else {
+      i += 1
+    }
+  }
+}
+
+fn map_fifo_remove_where[V](cache : Map[String, V], order : Array[String], pred : (String) -> Bool) -> Unit {
+  let mut i = 0
+  while i < order.length() {
+    let k = order[i]
+    if pred(k) {
+      cache.remove(k)
+      let _ = order.remove(i)
+    } else {
+      i += 1
+    }
+  }
+  for k in cache.keys() {
+    if pred(k) {
+      cache.remove(k)
+    }
+  }
+}
+
 fn usage_lru_put[V](cache : Map[String, V], key : String, entry : V) -> Unit {
   if cache.contains(key) {
     cache.remove(key)
-  } else if cache.length() >= 8 {
+  } else if cache.length() >= 32 {
     let ks = cache.keys()
     if ks.length() > 0 { cache.remove(ks[0]) }
   }
@@ -220,12 +266,12 @@ fn ClientCore::station_usage_doc_cached(
 fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_trust_gen : Bool) -> Option[UsageDocCached] {
   if can_trust_gen {
     match self.usage_memo.ws_usage_doc {
-      Some((g, w, cached)) if g.is_current(self.db) && w == ws_scope => return Some(usage_doc_ensure_index(cached))
+      Some((g, w, cached)) if g.is_current(self.db, store::usage_doc_gen(self.db)) && w == ws_scope => return Some(usage_doc_ensure_index(cached))
       _ => ()
     }
   }
-  let guard_ = store::DbGuard::new(["account_doc"], require_trusted=false)
-  if can_trust_gen { let _ = guard_.settle(self.db) }
+  let guard_ = ScopedGenGuard::new()
+  if can_trust_gen { let _ = guard_.settle(self.db, store::usage_doc_gen(self.db)) }
   match store::get_account_doc(self.db, "usage:" + ws_scope) {
     sql::SqlResult::Ok(Some(raw)) => {
       if !can_trust_gen {
@@ -235,7 +281,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
         }
       }
       let cached = self.usage_doc_make(if can_trust_gen { None } else { Some(raw) }, cctu_parse_or_null(raw))
-      self.usage_memo.ws_usage_doc = if !can_trust_gen || guard_.is_current(self.db) {
+      self.usage_memo.ws_usage_doc = if !can_trust_gen || guard_.is_current(self.db, store::usage_doc_gen(self.db)) {
         Some((guard_, ws_scope, cached))
       } else {
         None
@@ -243,7 +289,7 @@ fn ClientCore::ws_usage_doc_cached(self : ClientCore, ws_scope : String, can_tru
       Some(cached)
     }
     sql::SqlResult::Ok(None) => {
-      if can_trust_gen && guard_.is_current(self.db) {
+      if can_trust_gen && guard_.is_current(self.db, store::usage_doc_gen(self.db)) {
         let empty = self.usage_unread_entry()
         self.usage_memo.ws_usage_doc = Some((guard_, ws_scope, empty))
         Some(empty)

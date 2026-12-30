@@ -121,6 +121,7 @@ fn station_heard_write(b : sql::Burst, rows : Array[(String, String, String)]) -
   // (neither a vault, lock nor usual-choice key: the preference rows kept in memory stand but these)
   logical_pref_cache_preserved(db, "vault_pref_gen", before_gen)
   logical_pref_cache_preserved(db, "choice_usual_pref_gen", before_gen)
+  logical_pref_cache_preserved(db, "inbox_handled_pref_gen", before_gen)
   row_cache_on_opt_str_writes(db, CACHE_WORKSPACE_PREF, "workspace_pref", before_gen, marks)
   row_cache_on_opt_str_writes(db, HEARD_PRELOADED, STATION_HEARD_TABLE, heard_gen, rows)
   sql::SqlResult::Ok(())
