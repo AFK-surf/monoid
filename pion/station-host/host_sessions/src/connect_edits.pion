@@ -84,20 +84,24 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let brings = !matches_null(files) && matches_null(has)
   let eff_at = if event_at > 0L { event_at } else { now }
   let msg_ts = text_column(row, "ts")
+  let (kind, by) = (text_column(row, "author_kind"), text_column(row, "author"))
+  let eff_by = if by != "" { by } else { author }
   let mut next_text = text
+  let cur_text = text_column(last.unwrap_or(row), "text")
   if event_at > 0L && msg_ts != "" {
     let prev_ver = load_connect_edit_ver_in_tx(t, tid, msg_ts)?
     if prev_ver > event_at {
       if !brings { return Ok(false) }
-      next_text = text_column(last.unwrap_or(row), "text")
+      next_text = cur_text
     } else if event_at > prev_ver {
       // Advance even when `!brings && current_text == next_text` (e.g. A -> B -> A where E2="A" lands first).
-      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at)?
+      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by)?
     }
+  } else if event_at == 0L && msg_ts != "" && cur_text != next_text {
+    sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by)?
   }
-  if !brings && text_column(last.unwrap_or(row), "text") == next_text { return Ok(false) }
-  let (kind, by) = (text_column(row, "author_kind"), text_column(row, "author"))
-  let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, if by != "" { by } else { author }, next_text, if brings { files } else { has }, as_edited(row, last, "quotes"), eff_at)?
+  if !brings && cur_text == next_text { return Ok(false) }
+  let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, eff_by, next_text, if brings { files } else { has }, as_edited(row, last, "quotes"), eff_at)?
   Ok(true)
 }
 

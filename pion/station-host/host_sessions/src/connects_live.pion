@@ -596,8 +596,28 @@ fn handle_connect_inbound_in_db(
         }
       }
       let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
+      let card_stage_ws = if target_ws_str != "" { target_ws_str } else { home_ws_str }
+      let card_cid_head = if ev.kind == "feishu" { connect_id_head(ev.connect_id) } else { "" }
       let use_origin = is_feishu_card && is_active_card_origin_session_in_tx(t, origin_session, target_ws_str, home_ws_str)?
-      if use_origin {
+      let use_staged_origin = is_feishu_card && !use_origin && origin_session != "" && data != "" && card_stage_ws != "" &&
+      t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND ws='coming:' || ?2 LIMIT 1", [base_codec::json_str(origin_session), base_codec::json_str(card_stage_ws)])?.is_some() &&
+      (match handoff_record(handoff_in_path(data, origin_session)) {
+        Ok(Some(m)) => field(m, "state") == "prepared" && handoff_is_preserved_connect(m) && field(m, "workspace") == card_stage_ws
+        _ => false
+      })
+      if use_staged_origin {
+        target_key = origin_session
+        tid = match existing_opt {
+          Some((found_tid, _)) => found_tid
+          None => match find_staged_connect_thread_in_tx(t, data, ev.connect_id, ev.channel, ev.thread_ts, card_stage_ws, card_cid_head)? {
+            Some((staged_tid, _)) => staged_tid
+            None => match find_card_origin_thread_in_tx(t, origin_session, card_message_id)? {
+              Some(card_tid) => card_tid
+              None => return Err(sql_db::sql_error(0, "chat is moving"))
+            }
+          }
+        }
+      } else if use_origin {
         if data != "" && handoff_out_is_switching(data, origin_session) {
           return Err(sql_db::sql_error(0, "chat is moving"))
         }
@@ -628,6 +648,20 @@ fn handle_connect_inbound_in_db(
           }
         }
       } else {
+        if is_feishu_card && origin_session != "" && went != "" {
+          if t.first("SELECT 1 FROM sessions WHERE key=?1 AND ws='handed:' || ?2 LIMIT 1", [base_codec::json_str(origin_session), base_codec::json_str(card_stage_ws)])?.is_some() {
+            match t.first("SELECT station FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(origin_session)])? {
+              Some(hr) => {
+                let st = text_column(hr, "station")
+                if st != "" && !station_left(read_inbound_json_opt(None, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null()), card_stage_ws, st) {
+                  return Err(reject(went + ": " + st))
+                }
+                return Err(reject(went))
+              }
+              None => return Err(reject(went))
+            }
+          }
+        }
         match existing_opt {
           Some((found_tid, hidden_by)) => {
             tid = found_tid

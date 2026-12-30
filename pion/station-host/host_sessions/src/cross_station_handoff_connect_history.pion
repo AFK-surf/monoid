@@ -374,19 +374,24 @@ fn handoff_connect_insert_row_in_tx(
   allow_fref~ : Bool = true,
   remap_target~ : Bool = true,
   fref_id~ : String = "",
-  flush_pending~ : Bool = true,
+  flush_pending~ : Bool = false,
 ) -> Result[Unit, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let tid_s = tid.to_string()
   let floor_key = tid_s + ":_floor"
   let src_max_key = tid_s + ":_src_max"
+  let last_dst_key = tid_s + ":_last_dst"
   let opt = fn(row : base_codec::Json, k : String) -> base_codec::Json { handoff_json_opt_val(row, k) }
   let note_src_max = fn(m : Map[String, Int64], src_n : Int64) -> Unit {
     if src_n > 0L && src_n > m.get(src_max_key).unwrap_or(0L) { m.set(src_max_key, src_n) }
   }
+  let note_last_dst = fn(m : Map[String, Int64], dst_n : Int64) -> Unit {
+    if dst_n > 0L && dst_n > m.get(last_dst_key).unwrap_or(0L) { m.set(last_dst_key, dst_n) }
+  }
   let note_dedup = fn(m : Map[String, Int64], src_n : Int64, ex_n : Int64) -> Unit {
     if src_n > 0L && src_n != ex_n { m.set(tid_s + ":" + src_n.to_string(), ex_n) }
     if src_n > 0L && ex_n > src_n && ex_n > m.get(floor_key).unwrap_or(0L) { m.set(floor_key, ex_n) }
+    note_last_dst(m, ex_n)
     note_src_max(m, src_n)
   }
   if table == "entries" {
@@ -418,19 +423,46 @@ fn handoff_connect_insert_row_in_tx(
         Err(e) => return Err(e.message)
       }
     } else {
+      if src_n > 0L && entry_n_map.contains(tid_s + ":" + src_n.to_string()) {
+        if allow_fref { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+        return Ok(())
+      }
+      let floor0 = entry_n_map.get(floor_key).unwrap_or(0L)
+      if src_n > 0L && floor0 == 0L {
+        match t.first("SELECT kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, declared, options, agent_identity, from_bot, agy_text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(src_n)]) {
+          Ok(Some(ex)) => {
+            let mut same = true
+            for col in ["kind", "target", "ts", "author_kind", "author", "text", "attachments", "quotes", "notice", "card", "proposal", "change", "letter", "declared", "options", "agent_identity", "from_bot", "agy_text", "at"] {
+              if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
+            }
+            if same {
+              note_last_dst(entry_n_map, src_n)
+              note_src_max(entry_n_map, src_n)
+              if allow_fref { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+              return Ok(())
+            }
+          }
+          Ok(None) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      let last_dst = entry_n_map.get(last_dst_key).unwrap_or(0L)
       match t.first(
-        "SELECT n FROM entries WHERE thread=?1 AND (ts IS NULL OR ts='') AND COALESCE(kind,'')=COALESCE(?2,'') AND COALESCE(target,-1)=COALESCE(?3,-1) AND COALESCE(author_kind,'')=COALESCE(?4,'') AND COALESCE(author,'')=COALESCE(?5,'') AND COALESCE(text,'')=COALESCE(?6,'') AND COALESCE(attachments,'')=COALESCE(?7,'') AND COALESCE(quotes,'')=COALESCE(?8,'') AND COALESCE(notice,'')=COALESCE(?9,'') AND COALESCE(card,'')=COALESCE(?10,'') AND COALESCE(proposal,'')=COALESCE(?11,'') AND COALESCE(change,'')=COALESCE(?12,'') AND COALESCE(letter,'')=COALESCE(?13,'') AND COALESCE(declared,'')=COALESCE(?14,'') AND COALESCE(options,'')=COALESCE(?15,'') AND COALESCE(agent_identity,'')=COALESCE(?16,'') AND COALESCE(from_bot,0)=COALESCE(?17,0) AND COALESCE(agy_text,'')=COALESCE(?18,'') AND at=?19 LIMIT 1",
+        "SELECT n FROM entries WHERE thread=?1 AND (ts IS NULL OR ts='') AND COALESCE(kind,'')=COALESCE(?2,'') AND COALESCE(target,-1)=COALESCE(?3,-1) AND COALESCE(author_kind,'')=COALESCE(?4,'') AND COALESCE(author,'')=COALESCE(?5,'') AND COALESCE(text,'')=COALESCE(?6,'') AND COALESCE(attachments,'')=COALESCE(?7,'') AND COALESCE(quotes,'')=COALESCE(?8,'') AND COALESCE(notice,'')=COALESCE(?9,'') AND COALESCE(card,'')=COALESCE(?10,'') AND COALESCE(proposal,'')=COALESCE(?11,'') AND COALESCE(change,'')=COALESCE(?12,'') AND COALESCE(letter,'')=COALESCE(?13,'') AND COALESCE(declared,'')=COALESCE(?14,'') AND COALESCE(options,'')=COALESCE(?15,'') AND COALESCE(agent_identity,'')=COALESCE(?16,'') AND COALESCE(from_bot,0)=COALESCE(?17,0) AND COALESCE(agy_text,'')=COALESCE(?18,'') AND at=?19 AND n>?20 ORDER BY n ASC LIMIT 1",
         [
           tid_j, opt(row, "kind"), opt(row, "target"), opt(row, "author_kind"), opt(row, "author"), opt(row, "text"),
           opt(row, "attachments"), opt(row, "quotes"), opt(row, "notice"), opt(row, "card"), opt(row, "proposal"),
           opt(row, "change"), opt(row, "letter"), opt(row, "declared"), opt(row, "options"), opt(row, "agent_identity"),
-          opt(row, "from_bot"), opt(row, "agy_text"), opt(row, "at"),
+          opt(row, "from_bot"), opt(row, "agy_text"), opt(row, "at"), sql_db::int64_to_json(last_dst),
         ],
       ) {
         Ok(Some(ex)) => {
-          note_dedup(entry_n_map, src_n, int_column(ex, "n"))
-          if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
-          return Ok(())
+          let ex_n = int_column(ex, "n")
+          if !ins_entries.contains(ex_n) {
+            note_dedup(entry_n_map, src_n, ex_n)
+            if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+            return Ok(())
+          }
         }
         Ok(None) => ()
         Err(e) => return Err(e.message)
@@ -446,6 +478,7 @@ fn handoff_connect_insert_row_in_tx(
           if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
         }
         if same {
+          note_last_dst(entry_n_map, src_n)
           note_src_max(entry_n_map, src_n)
           if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
           return Ok(())
@@ -465,7 +498,7 @@ fn handoff_connect_insert_row_in_tx(
     handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, row_to_insert, from~, here~, link~)?
     if inserted_n > 0L {
       match t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(inserted_n)]) {
-        Ok(Some(_)) => ins_entries.push(inserted_n)
+        Ok(Some(_)) => { ins_entries.push(inserted_n); note_last_dst(entry_n_map, inserted_n) }
         Ok(None) => return Err("connect handoff row was not inserted")
         Err(e) => return Err(e.message)
       }

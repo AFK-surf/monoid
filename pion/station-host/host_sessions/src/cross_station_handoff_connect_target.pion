@@ -75,6 +75,7 @@ fn handoff_connect_unstage_in_tx(
     ))?
   }
   let exact_only = handoff_id != ""
+  let shared_replay_tids : Array[Int64] = []
   for rb in rebound {
     let tid = handoff_json_i64(rb, "thread", 0L)
     let tid_s = tid.to_string()
@@ -82,8 +83,11 @@ fn handoff_connect_unstage_in_tx(
     let il = handoff_connect_union_json(inserted_letters, undo_l, tid_s)
     handoff_connect_restore_rebound_thread_in_tx(t, session_key, rb, inserted_entries=ie, inserted_letters=il, undo_reads=undo_r, undo_mentions=undo_m, exact_only~)?
     if tid > 0L && handoff_id != "" && ix(t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [sql_db::int64_to_json(tid), k]))?.is_some() {
-      handoff_connect_replay_staged_edits_in_tx(t, handoff_id, [], only_tid=tid, only_local=true)?
+      if !shared_replay_tids.contains(tid) { shared_replay_tids.push(tid) }
     }
+  }
+  for tid in shared_replay_tids {
+    handoff_connect_replay_staged_edits_in_tx(t, handoff_id, [], only_tid=tid, only_local=true, flush_pending=false)?
   }
   handoff_connect_undo_clear_in_tx(t, handoff_id, session_key~)?
   for tid in created_tids {
@@ -123,6 +127,7 @@ fn handoff_connect_drop_in_tx(
   let k = base_codec::json_str(session_key)
   let (undo_e, undo_l, undo_r, undo_m) = handoff_connect_undo_load_in_tx(t, handoff_id)?
   let exact_only = handoff_id != ""
+  let shared_replay_tids : Array[Int64] = []
   for rb in rebound {
     let tid = handoff_json_i64(rb, "thread", 0L)
     let tid_s = tid.to_string()
@@ -130,8 +135,11 @@ fn handoff_connect_drop_in_tx(
     let il = handoff_connect_union_json(inserted_letters, undo_l, tid_s)
     handoff_connect_restore_rebound_thread_in_tx(t, session_key, rb, inserted_entries=ie, inserted_letters=il, undo_reads=undo_r, undo_mentions=undo_m, exact_only~)?
     if tid > 0L && handoff_id != "" && ix(t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [sql_db::int64_to_json(tid), k]))?.is_some() {
-      handoff_connect_replay_staged_edits_in_tx(t, handoff_id, [], only_tid=tid, only_local=true)?
+      if !shared_replay_tids.contains(tid) { shared_replay_tids.push(tid) }
     }
+  }
+  for tid in shared_replay_tids {
+    handoff_connect_replay_staged_edits_in_tx(t, handoff_id, [], only_tid=tid, only_local=true, flush_pending=false)?
   }
   handoff_connect_undo_clear_in_tx(t, handoff_id, session_key~)?
   let threads : Array[Int64] = []

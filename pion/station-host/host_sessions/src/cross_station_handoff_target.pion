@@ -721,7 +721,7 @@ fn handoff_handle_activate(
         hop_opt~, dst_e_map~, dst_l_map~, fref_id=arrived_hid,
       )?
       handoff_connect_verify_watermarks_in_tx(t, session_key, req_wms, tmap, hop_opt, fe, fl)?
-      handoff_connect_merge_edit_versions_in_tx(t, session_key, tmap, hop_opt, values(prop(request, "deltaEditVersions")))?
+      handoff_connect_merge_edit_versions_in_tx(t, session_key, tmap, hop_opt, values(prop(request, "deltaEditVersions")), touched~, now_ms~)?
       handoff_connect_activate_edits_in_tx(t, data, session_key, rec, record.unwrap_or(rec), arrived_hid, at.is_none(), cids, tmap, hop_opt, values(prop(request, "deltaStagedEdits")), touched, now_ms~)?
       final_entry_map = fe
       final_letter_map = fl

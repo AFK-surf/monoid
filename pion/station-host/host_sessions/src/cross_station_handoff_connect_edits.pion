@@ -143,7 +143,10 @@ fn handoff_connect_merge_cids_and_reply(
   if changed || all_conf {
     handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
       if changed { handoff_connect_save_all_confirmed_in_tx(t, session_key, Some(updated))? }
-      if all_conf { handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true, session_key~)? }
+      if all_conf {
+        handoff_connect_reconcile_edit_versions_in_tx(t, session_key, touched, 0L)?
+        handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true, session_key~, flush_pending=true)?
+      }
       Ok(())
     })?
     if changed && !handoff_write_json(handoff_in_path(data, session_key), updated) {
@@ -636,7 +639,8 @@ fn handoff_connect_settle_returned_in_record(
   let updated = handoff_connect_confirm_chain_hops(in_rec, cids, field(in_rec, "here"))
   if handoff_connect_all_confirmed(updated) {
     handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-      handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true, session_key=key)
+      handoff_connect_reconcile_edit_versions_in_tx(t, key, touched, 0L)?;
+      handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true, session_key=key, flush_pending=true)
     })?
     if !handoff_write_json(fpath, updated) { return Err("failed to update returned chain confirmation") }
     for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [key]) }
@@ -666,7 +670,7 @@ fn handoff_connect_activate_edits_in_tx(
   handoff_connect_apply_activate_staged_edits_in_tx(t, rec_hid, session_key, rec_before, rec_after, arrived_hid, is_direct, confirmed_ids, tmap, hop_opt, delta_edits)?
   handoff_connect_reclaim_own_out_edits_in_tx(t, data, session_key, rec_before)?
   if handoff_connect_all_confirmed(rec_after) {
-    handoff_connect_replay_staged_edits_in_tx(t, rec_hid, touched, drop_unmatched=true, session_key~, now_ms~)?
+    handoff_connect_replay_staged_edits_in_tx(t, rec_hid, touched, drop_unmatched=true, session_key~, now_ms~, flush_pending=true)?
   }
   Ok(())
 }
@@ -687,7 +691,8 @@ fn handoff_connect_self_activate_settle(
   let updated = handoff_connect_confirm_chain_hops(began, [], field(began, "here"))
   if handoff_connect_all_confirmed(updated) {
     handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-      handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true, session_key~)
+      handoff_connect_reconcile_edit_versions_in_tx(t, session_key, touched, 0L)?;
+      handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true, session_key~, flush_pending=true)
     })?
     if !handoff_write_json(handoff_in_path(data, session_key), updated) {
       return Err("failed to write self-activated handoff record")
@@ -710,14 +715,15 @@ fn handoff_connect_replay_staged_edits_in_tx(
   drop_unmatched~ : Bool = true,
   session_key~ : String = "",
   now_ms~ : Int64 = 0L,
+  flush_pending~ : Bool = false,
 ) -> Result[Unit, String] {
   if !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
   let ekey = if handoff_id != "" { handoff_connect_edit_key(handoff_id) } else { "" }
   let e_rec = if ekey != "" { ix(station_store::handed_in(t, ekey))? } else { None }
   let sess = match e_rec { Some(h) => h.session; None => "" }
   let eff_sess = if session_key != "" { session_key } else { sess }
-  // Flush local `pending_edit` rows only once all hops confirm and `deltaEditVersions` has merged.
-  if drop_unmatched && eff_sess != "" {
+  // Flush local `pending_edit` rows only once all hops confirm, `deltaEditVersions` has merged, and never on shared-room abort.
+  if flush_pending && drop_unmatched && !only_local && only_tid == 0L && eff_sess != "" {
     handoff_connect_flush_session_pending_edits_in_tx(t, eff_sess, touched, now_ms)?
   }
   let edits = match e_rec { Some(h) => values(prop(h.record, "edits")); None => return Ok(()) }

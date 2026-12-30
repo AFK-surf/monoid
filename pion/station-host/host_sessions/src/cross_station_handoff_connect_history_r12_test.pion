@@ -105,7 +105,7 @@ test "cross_station_handoff_connect_history: (r12-p0-1,2,3) connect_edit_ver, lo
     handoff_connect_replay_staged_edits_in_tx(t, "hid-p2a", [], drop_unmatched=true)
   }).is_ok(), "transfer E1 to pending_edit")
   let m_p2a = base_codec::json_obj([("n", base_codec::json_int(60)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-p2a")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(3000))])
-  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", tid, key, m_p2a, Map::new(), Map::new()) }).is_ok(), "insert m-p2a flushes E1")
+  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", tid, key, m_p2a, Map::new(), Map::new(), flush_pending=true) }).is_ok(), "insert m-p2a flushes E1")
   chh_must(edit_inbound_in_db(db, now + 500L, host_connects::ConnectInboundEvent::{ ..base_ev, message_ts: "m-p2a", text: "E2-p2a" }, "ws-1", "ws-1", data=dir, event_at=2000L) == Ok(true), "P0 #2a: E2(2000) applies after E1(1000)")
 
   // P0 #2 (b): same-author B->C->B (eventAt=0) preserved in pending_edit.
@@ -116,7 +116,7 @@ test "cross_station_handoff_connect_history: (r12-p0-1,2,3) connect_edit_ver, lo
     Ok(())
   }).is_ok(), "stash B->C->B")
   let m_bcb = base_codec::json_obj([("n", base_codec::json_int(61)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-bcb")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(100))])
-  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", tid, key, m_bcb, Map::new(), Map::new()) }).is_ok(), "flush B->C->B")
+  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", tid, key, m_bcb, Map::new(), Map::new(), flush_pending=true) }).is_ok(), "flush B->C->B")
   let mb_n = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-bcb' LIMIT 1", [sql_db::int64_to_json(tid)])
   chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(mb_n)]) == "B", "P0 #2b: B->C->B ends at B")
 
@@ -128,7 +128,7 @@ test "cross_station_handoff_connect_history: (r12-p0-1,2,3) connect_edit_ver, lo
     Ok(())
   }).is_ok(), "stash 9 edits")
   let m_9 = base_codec::json_obj([("n", base_codec::json_int(62)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-9")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(10))])
-  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", tid, key, m_9, Map::new(), Map::new()) }).is_ok(), "flush 9 edits")
+  chh_must(handoff_step(db, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", tid, key, m_9, Map::new(), Map::new(), flush_pending=true) }).is_ok(), "flush 9 edits")
   let m9_n = chh_int(db, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-9' LIMIT 1", [sql_db::int64_to_json(tid)])
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND target=?2 AND kind='edit'", [sql_db::int64_to_json(tid), sql_db::int64_to_json(m9_n)]) == 9L, "P0 #2c: all 9 edits flushed")
   chh_must(chh_text(db, "SELECT text AS v FROM merged WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(m9_n)]) == "ed-9", "P0 #2c: 9th edit wins")
@@ -157,7 +157,7 @@ test "cross_station_handoff_connect_history: (r12-p0-1,2,3) connect_edit_ver, lo
   let self_tmap = [base_codec::json_obj([("from", sql_db::int64_to_json(tid)), ("to", sql_db::int64_to_json(tid))])]
   chh_must(handoff_step(db, fn(t) {
     handoff_connect_merge_edit_versions_in_tx(t, key, self_tmap, None, ver_j)?;
-    handoff_connect_replay_staged_edits_in_tx(t, "", touched, drop_unmatched=true, session_key=key, now_ms=now + 600L)
+    handoff_connect_replay_staged_edits_in_tx(t, "", touched, drop_unmatched=true, session_key=key, now_ms=now + 600L, flush_pending=true)
   }).is_ok(), "merge deltaEditVersions then flush pending_edit")
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff=?1 AND state='pending_edit'", [base_codec::json_str(handoff_pending_edit_key(tid, "m-defer"))]) == 0L, "P0 #3: pending_edit cleared after replay")
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff=?1 AND state='pending_edit'", [base_codec::json_str(handoff_pending_edit_key(tid, "m-ver"))]) == 0L, "P0 #3: m-ver pending_edit cleared after replay")

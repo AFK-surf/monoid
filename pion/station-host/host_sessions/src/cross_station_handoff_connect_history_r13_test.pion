@@ -1,0 +1,232 @@
+// Round 13 regression tests for PR #18749 (Codex Astra persistent eleventh review — 5 P0s, 0 P1, 0 P2):
+// 1. P0 #1: `flush_pending_edits_for_ts_in_tx` preserves per-edit `at` (100/110/120), and empty-`ts`
+//    `handoff_connect_insert_row_in_tx` preserves all 3 edits of `B -> C -> B` (even at identical `at=100`)
+//    across both initial copy and full page replay.
+// 2. P0 #2: `handoff_connect_insert_row_in_tx` defaults `flush_pending=false`, so both `deltaEntries`
+//    and paged `rows` + `activate` produce identical `merged == "E2"` (ver=2000).
+// 3. P0 #3: `connect_edit_ver` stores winning `text`/`author` and reconciles `merged` while keeping
+//    attachments/quotes (including same-text `A -> B -> A` reversion via `deltaEditVersions`).
+// 4. P0 #4: aborting a multi-room shared prepare never flushes `pending_edit` in room 2; restores all
+//    rebound rooms before replaying local staged edits for live siblings.
+// 5. P0 #5: Feishu `card-` answer carrying `originSession=S` while `S` is `coming:ws` (`prepared`)
+//    delivers strictly to `S` (0 to live sibling `T`), while plain messages without `originSession`
+//    continue delivering to `T`.
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_jobs"
+import "station_mesh"
+import "station_store"
+import "station_sys"
+
+test "cross_station_handoff_connect_history: (r13-p0-1) B->C->B preserves per-edit at and survives full replay" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("chh-r13-p01-a")
+  let dir_b = csh_test_dir("chh-r13-p01-b")
+  for d in [dir_a, dir_b] { csh_write_config(d, true) }
+  let db_a = csh_test_db(dir_a)
+  let db_b = csh_test_db(dir_b)
+  for db in [db_a, db_b] { chh_ensure_extra_tables(db); r12_ensure_merged(db) }
+  let key = "feishu-1:C_R131:1.1"
+  let tid_a = chh_seed_rich_session(db_a, key, "feishu-1", "feishu:feishu-1", "C_R131", "1.1", 1)
+  let tid_b = chh_seed_rich_session(db_b, key, "feishu-1", "feishu:feishu-1", "C_R131", "1.1", 1)
+  for pair in [(db_a, tid_a), (db_b, tid_b)] {
+    chh_must(pair.0.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(pair.1)]).is_ok(), "clear entries")
+  }
+
+  // Subcase A: per-edit `at` (100/110/120) preserved on flush.
+  chh_must(handoff_step(db_a, fn(t) {
+    ix(stash_pending_edit_in_tx(t, tid_a, "m-t", "lin@example.com", "B", 100L, 0L))?;
+    ix(stash_pending_edit_in_tx(t, tid_a, "m-t", "lin@example.com", "C", 110L, 0L))?;
+    ix(stash_pending_edit_in_tx(t, tid_a, "m-t", "lin@example.com", "B", 120L, 0L))
+  }).is_ok(), "stash 100/110/120")
+  let m_t = base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-t")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(90))])
+  chh_must(handoff_step(db_a, fn(t) { handoff_connect_insert_row_in_tx(t, "entries", tid_a, key, m_t, Map::new(), Map::new(), flush_pending=true) }).is_ok(), "flush m-t")
+  chh_must(chh_text(db_a, "SELECT GROUP_CONCAT(at, ',') AS v FROM (SELECT at FROM entries WHERE thread=?1 AND kind='edit' ORDER BY n ASC)", [sql_db::int64_to_json(tid_a)]) == "100,110,120", "P0 #1: per-edit timestamps 100,110,120 preserved")
+
+  // Subcase B: extreme same-millisecond `at=100` empty-`ts` `B -> C -> B` survives copy AND full replay.
+  let rows = [
+    base_codec::json_obj([("n", base_codec::json_int(10)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-same")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(90))]),
+    base_codec::json_obj([("n", base_codec::json_int(11)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(10)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("B")), ("at", base_codec::json_int(100))]),
+    base_codec::json_obj([("n", base_codec::json_int(12)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(10)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("C")), ("at", base_codec::json_int(100))]),
+    base_codec::json_obj([("n", base_codec::json_int(13)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(10)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("B")), ("at", base_codec::json_int(100))]),
+  ]
+  let em : Map[String, Int64] = Map::new()
+  let lm : Map[String, Int64] = Map::new()
+  let ins : Array[Int64] = []
+  chh_must(handoff_step(db_b, fn(t) { for r in rows { handoff_connect_insert_row_in_tx(t, "entries", tid_b, key, r, em, lm, ins_entries=ins)? }; Ok(()) }).is_ok(), "copy B->C->B")
+  // Replay the entire page again (with fresh maps to test exact-n match).
+  let em2 : Map[String, Int64] = Map::new()
+  let lm2 : Map[String, Int64] = Map::new()
+  chh_must(handoff_step(db_b, fn(t) { for r in rows { handoff_connect_insert_row_in_tx(t, "entries", tid_b, key, r, em2, lm2)? }; Ok(()) }).is_ok(), "replay full page")
+  chh_must(chh_int(db_b, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='edit'", [sql_db::int64_to_json(tid_b)]) == 3L, "P0 #1: exactly 3 edits after copy + replay")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=10", [sql_db::int64_to_json(tid_b)]) == "B", "P0 #1: merged stays B")
+
+  // Subcase C: reused room (dst_n offset past existing rows) replays B->C->B (at=100) with empty entry_n_map -> 0 dupes.
+  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','m-pre','person','lin@example.com','pre',50)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed pre row")
+  let reused_rows = [
+    base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-reused")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(90))]),
+    base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("B")), ("at", base_codec::json_int(100))]),
+    base_codec::json_obj([("n", base_codec::json_int(3)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("C")), ("at", base_codec::json_int(100))]),
+    base_codec::json_obj([("n", base_codec::json_int(4)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("B")), ("at", base_codec::json_int(100))]),
+  ]
+  let em_r1 : Map[String, Int64] = Map::new()
+  let lm_r1 : Map[String, Int64] = Map::new()
+  let ins_r1 : Array[Int64] = []
+  chh_must(handoff_step(db_b, fn(t) { for r in reused_rows { handoff_connect_insert_row_in_tx(t, "entries", tid_b, key, r, em_r1, lm_r1, ins_entries=ins_r1)? }; Ok(()) }).is_ok(), "copy reused B->C->B")
+  let mr_n = chh_int(db_b, "SELECT n AS c FROM entries WHERE thread=?1 AND ts='m-reused' LIMIT 1", [sql_db::int64_to_json(tid_b)])
+  let cnt_before = chh_int(db_b, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND target=?2 AND kind='edit'", [sql_db::int64_to_json(tid_b), sql_db::int64_to_json(mr_n)])
+  let em_r2 : Map[String, Int64] = Map::new()
+  let lm_r2 : Map[String, Int64] = Map::new()
+  chh_must(handoff_step(db_b, fn(t) { for r in reused_rows { handoff_connect_insert_row_in_tx(t, "entries", tid_b, key, r, em_r2, lm_r2)? }; Ok(()) }).is_ok(), "replay reused B->C->B with empty map")
+  chh_must(cnt_before == 3L && chh_int(db_b, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND target=?2 AND kind='edit'", [sql_db::int64_to_json(tid_b), sql_db::int64_to_json(mr_n)]) == 3L, "P0 #1c: reused replay adds 0 dupes")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=?2", [sql_db::int64_to_json(tid_b), sql_db::int64_to_json(mr_n)]) == "B", "P0 #1c: reused merged stays B")
+
+  for db in [db_a, db_b] { db.close() }
+  for d in [dir_a, dir_b] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}
+
+test "cross_station_handoff_connect_history: (r13-p0-2,3) default no-flush parity and connect_edit_ver winning text" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("chh-r13-p023-a")
+  let dir_b = csh_test_dir("chh-r13-p023-b")
+  for d in [dir_a, dir_b] { csh_write_config(d, true) }
+  let db_a = csh_test_db(dir_a)
+  let db_b = csh_test_db(dir_b)
+  for db in [db_a, db_b] { chh_ensure_extra_tables(db); r12_ensure_merged(db) }
+  let key = "feishu-1:C_R132:2.1"
+  let tid_a = chh_seed_rich_session(db_a, key, "feishu-1", "feishu:feishu-1", "C_R132", "2.1", 1)
+  let tid_b = chh_seed_rich_session(db_b, key, "feishu-1", "feishu:feishu-1", "C_R132", "2.1", 1)
+  for pair in [(db_a, tid_a), (db_b, tid_b)] {
+    chh_must(pair.0.run("DELETE FROM entries WHERE thread=?1", [sql_db::int64_to_json(pair.1)]).is_ok(), "clear entries")
+  }
+
+  // P0 #2: default `flush_pending=false` keeps both deltaEntries and paged rows equivalent: E2(2000) beats E1(1000).
+  let m_p2 = base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-p2")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(100))])
+  let e_old = base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("E1-old")), ("at", base_codec::json_int(1000))])
+  chh_must(handoff_step(db_a, fn(t) { ix(stash_pending_edit_in_tx(t, tid_a, "m-p2", "lin@example.com", "E2-win", 2000L, 2000L)) }).is_ok(), "stash E2 on A")
+  chh_must(handoff_step(db_a, fn(t) {
+    let tmap = [base_codec::json_obj([("from", base_codec::json_int(1)), ("to", sql_db::int64_to_json(tid_a))])]
+    let _ = handoff_connect_apply_deltas_in_tx(t, key, tmap, [base_codec::json_obj([("sourceThreadId", base_codec::json_int(1)), ("row", m_p2)]), base_codec::json_obj([("sourceThreadId", base_codec::json_int(1)), ("row", e_old)])], [], [], Map::new(), Map::new())?;
+    handoff_connect_replay_staged_edits_in_tx(t, "", [], drop_unmatched=true, session_key=key, now_ms=3000L, flush_pending=true)
+  }).is_ok(), "deltaEntries + flush")
+  chh_must(chh_text(db_a, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_a)]) == "E2-win", "P0 #2: deltaEntries yields E2-win")
+  chh_must(handoff_step(db_a, fn(t) { Ok(chh_must(ix(load_connect_edit_ver_in_tx(t, tid_a, "m-p2"))? == 2000L, "P0 #2: ver=2000")) }).is_ok(), "check ver")
+
+  // P0 #3 (a): reused room B already has M(att+quotes) and E2(ver=2000); importing older E1(ver=1000) reconciles back to E2 preserving att+quotes.
+  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, quotes, at) VALUES(?1,1,'message','m-p3a','person','lin@example.com','orig','[{\"name\":\"x.png\"}]','q1',100)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed M with att+quotes")
+  chh_must(handoff_step(db_b, fn(t) { ix(advance_connect_edit_ver_in_tx(t, tid_b, "m-p3a", 2000L, session_key=key, text="E2-keep", has_text=true, author="lin@example.com")) }).is_ok(), "set ver=2000 E2-keep")
+  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, at) VALUES(?1,2,'edit',1,NULL,'person','lin@example.com','E1-stale',1000)", [sql_db::int64_to_json(tid_b)]).is_ok(), "insert stale E1")
+  chh_must(handoff_step(db_b, fn(t) { handoff_connect_reconcile_edit_versions_in_tx(t, key, [], 3000L) }).is_ok(), "reconcile p3a")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_b)]) == "E2-keep", "P0 #3a: merged restored to E2-keep")
+  chh_must(chh_text(db_b, "SELECT attachments AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_b)]) == "[{\"name\":\"x.png\"}]", "P0 #3a: attachments preserved")
+  chh_must(chh_text(db_b, "SELECT quotes AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_b)]) == "q1", "P0 #3a: quotes preserved")
+
+  // Replaying A's M + stale E1 with empty entry_n_map after reconcile adds 0 dupes and keeps E2-keep.
+  let p3a_cnt = chh_int(db_b, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND target=1 AND kind='edit'", [sql_db::int64_to_json(tid_b)])
+  let a_m = base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-p3a")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(100))])
+  let a_e1 = base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("E1-stale")), ("at", base_codec::json_int(1000))])
+  chh_must(handoff_step(db_b, fn(t) {
+    let em_rep : Map[String, Int64] = Map::new()
+    let lm_rep : Map[String, Int64] = Map::new()
+    handoff_connect_insert_row_in_tx(t, "entries", tid_b, key, a_m, em_rep, lm_rep)?;
+    handoff_connect_insert_row_in_tx(t, "entries", tid_b, key, a_e1, em_rep, lm_rep)
+  }).is_ok(), "replay A M+E1 after reconcile")
+  chh_must(chh_int(db_b, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND target=1 AND kind='edit'", [sql_db::int64_to_json(tid_b)]) == p3a_cnt, "P0 #3a: post-reconcile replay adds 0 dupes")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_b)]) == "E2-keep", "P0 #3a: merged stays E2-keep after replay")
+
+  // P0 #3 (b): A reverted A->B->A (ver=2000, text="A", hasText=true); B had E1("B", ver=1000); deltaEditVersions aligns B to "A".
+  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,10,'message','m-p3b','person','lin@example.com','A',100)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed B m-p3b")
+  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, at) VALUES(?1,11,'edit',10,NULL,'person','lin@example.com','B',1000)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed B with E1=B")
+  let tmap_b = [base_codec::json_obj([("from", base_codec::json_int(1)), ("to", sql_db::int64_to_json(tid_b))])]
+  let dv = [base_codec::json_obj([("sourceThreadId", base_codec::json_int(1)), ("ts", base_codec::json_str("m-p3b")), ("ver", base_codec::json_int(2000)), ("hasText", base_codec::json_bool(true)), ("text", base_codec::json_str("A")), ("author", base_codec::json_str("lin@example.com"))])]
+  chh_must(handoff_step(db_b, fn(t) { handoff_connect_merge_edit_versions_in_tx(t, key, tmap_b, None, dv, touched=[], now_ms=3000L) }).is_ok(), "merge dv A->B->A")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=10", [sql_db::int64_to_json(tid_b)]) == "A", "P0 #3b: B aligned to A")
+
+  for db in [db_a, db_b] { db.close() }
+  for d in [dir_a, dir_b] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}
+
+test "cross_station_handoff_connect_history: (r13-p0-4,5) shared abort preserves pending_edit and coming originSession Feishu card" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r13-p04")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  r12_ensure_merged(db)
+  let now = 1700000000000L
+  let sk = "feishu-1:C_R134:4.1"
+  let sib = "sib-r134"
+  let tid1 = chh_seed_rich_session(db, sk, "feishu-1", "feishu:feishu-1", "C_R134", "4.1", 1)
+  let tid2 = match station_store::open_thread(db, "feishu:feishu-1", "C_R134B", "4.2", Some("lin@example.com"), 1000L) { Ok(id) => id; Err(e) => panic(e.message) }
+  chh_must(db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, workspace, token, created_at, last_active_at, ws) VALUES(?1,'feishu-1','thread','claude','prof-1',0,'/tmp/s','tok-sib',1000,1000,'ws-1')", [base_codec::json_str(sib)]).is_ok(), "seed sibling")
+  chh_must(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'feishu-1',1000,NULL),(?3,?2,'feishu-1',1000,NULL),(?3,?4,'feishu-1',1000,NULL)", [sql_db::int64_to_json(tid1), base_codec::json_str(sib), sql_db::int64_to_json(tid2), base_codec::json_str(sk)]).is_ok(), "bind sibling + sk")
+  chh_must(db.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(sk)]).is_ok(), "stage sk coming")
+
+  // P0 #4: room 2 has local pending_edit for m-r2; staging m-r2 (flush_pending=false) + abort keeps pending_edit intact with 0 orphan edits.
+  chh_must(handoff_step(db, fn(t) {
+    ix(stash_pending_edit_in_tx(t, tid2, "m-r2", "lin@example.com", "r2-edited", 200L, 2000L))?;
+    ix(handoff_connect_stash_edit_in_tx(t, "hid-r13", sk, tid1, "m-1", "lin@example.com", "r1-local", 150L))?;
+    let m2 = base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-r2")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("r2-orig")), ("at", base_codec::json_int(100))])
+    handoff_connect_insert_row_in_tx(t, "entries", tid2, sk, m2, Map::new(), Map::new(), ins_entries=[], fref_id="hid-r13")?;
+    handoff_connect_undo_merge_in_tx(t, "hid-r13", sk, tid2, [1L], [])
+  }).is_ok(), "stage m-r2 + undo")
+  let rebound = [
+    base_codec::json_obj([("thread", sql_db::int64_to_json(tid1)), ("wasExclusive", base_codec::json_bool(false))]),
+    base_codec::json_obj([("thread", sql_db::int64_to_json(tid2)), ("wasExclusive", base_codec::json_bool(false))]),
+  ]
+  chh_must(handoff_step(db, fn(t) { handoff_connect_unstage_in_tx(t, sk, "ws-1", base_codec::json_obj([("ws", base_codec::json_str("ws-1"))]), rebound, [], handoff_id="hid-r13") }).is_ok(), "unstage multi-room")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff=?1 AND state='pending_edit'", [base_codec::json_str(handoff_pending_edit_key(tid2, "m-r2"))]) == 1L, "P0 #4: pending_edit preserved after abort")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='edit'", [sql_db::int64_to_json(tid2)]) == 0L, "P0 #4: zero orphan edit on room 2")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text='r1-local'", [sql_db::int64_to_json(tid1)]) == 1L, "P0 #4: room 1 local edit replayed for live sibling")
+
+  // P0 #5: Feishu card answer with originSession=S while S is coming:ws (prepared) delivers strictly to S (0 to live sibling T).
+  let ws = "ws-a"
+  let desc = base_codec::json_obj([("kind", base_codec::json_str("feishu")), ("workspace", base_codec::json_str(ws)), ("mode", base_codec::json_str("multi-session"))])
+  let data5 = rc_test_dir("chh-r13-p05-feishu")
+  let db5 = cei_open_db(data5)
+  hma_write_aliases(data5, [("hub-bot@hub.ws-a", "hub-bot", desc)])
+  hma_seed_session(db5, data5, "s-orig", "hub-bot@hub.ws-a", "coming:" + ws)
+  hma_seed_session(db5, data5, "s-live-t", "hub-bot@hub.ws-a", ws)
+  debug_assert(
+    db5.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'feishu:T_DEMO','CDEMO','913.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-orig','hub-bot@hub.ws-a',100,NULL);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-live-t','hub-bot@hub.ws-a',150,NULL);",
+    ).is_ok(),
+    "seed coming S + live T",
+  )
+  chh_must(handoff_write_json(handoff_in_path(data5, "s-orig"), base_codec::json_obj([
+    ("handoffId", base_codec::json_str("hid-p5")),
+    ("state", base_codec::json_str("prepared")),
+    ("preserveSession", base_codec::json_bool(true)),
+    ("workspace", base_codec::json_str(ws)),
+  ])), "seed prepared in-*.json for S")
+  let card_req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")), ("workspace", base_codec::json_str(ws)),
+    ("connect", base_codec::json_str("hub-bot@hub")), ("described", desc),
+    ("event", base_codec::json_obj([("type", base_codec::json_str("message")), ("message", base_codec::json_obj([
+      ("channel", base_codec::json_str("CDEMO")), ("threadTs", base_codec::json_str("913.1")),
+      ("ts", base_codec::json_str("card-100")), ("user", base_codec::json_str("lin@example.com")),
+      ("text", base_codec::json_str("card reply")), ("originSession", base_codec::json_str("s-orig")),
+    ]))])),
+  ])
+  chh_must(handle_connect_event_db(db5, data5, "st-B", Some(ws), now, station_mesh::HUB_PEER, ws, card_req, imported=None, resolved_local=None).is_ok(), "P0 #5: deliver card-100")
+  chh_must(chh_int(db5, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s-orig'", []) == 1L, "P0 #5: S received 1 delivery")
+  chh_must(chh_int(db5, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s-live-t'", []) == 0L, "P0 #5: sibling T received 0 deliveries")
+
+  let plain_req = base_codec::json_obj([
+    ("method", base_codec::json_str("connect.event")), ("workspace", base_codec::json_str(ws)),
+    ("connect", base_codec::json_str("hub-bot@hub")), ("described", desc),
+    ("event", base_codec::json_obj([("type", base_codec::json_str("message")), ("message", base_codec::json_obj([
+      ("channel", base_codec::json_str("CDEMO")), ("threadTs", base_codec::json_str("913.1")),
+      ("ts", base_codec::json_str("plain-101")), ("user", base_codec::json_str("lin@example.com")),
+      ("text", base_codec::json_str("plain reply")),
+    ]))])),
+  ])
+  chh_must(handle_connect_event_db(db5, data5, "st-B", Some(ws), now + 10L, station_mesh::HUB_PEER, ws, plain_req, imported=None, resolved_local=None).is_ok(), "deliver plain-101")
+  chh_must(chh_int(db5, "SELECT COUNT(*) AS c FROM deliveries WHERE session='s-live-t'", []) == 1L, "P0 #5: plain msg still delivered to T")
+
+  for d in [db, db5] { d.close() }
+  for d in [dir, data5] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}

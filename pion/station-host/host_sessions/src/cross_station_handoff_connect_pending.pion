@@ -21,29 +21,66 @@ fn load_connect_edit_ver_in_tx(t : sql_db::Db, tid : Int64, ts : String) -> Resu
   }
 }
 
-/// Monotonically advances `connect_edit_ver:<tid>:<ts>` to `max(prev, event_at)`.
+/// Monotonically advances `connect_edit_ver:<tid>:<ts>` to `max(prev, event_at)` and optionally
+/// records the winning text/author so merged state stays aligned even across reversion / skew.
 fn advance_connect_edit_ver_in_tx(
   t : sql_db::Db,
   tid : Int64,
   ts : String,
   event_at : Int64,
   session_key~ : String = "",
+  text~ : String = "",
+  has_text~ : Bool = false,
+  author~ : String = "",
 ) -> Result[Unit, sql_db::SqlError] {
   if tid <= 0L || ts == "" || event_at <= 0L { return Ok(()) }
+  let vkey = handoff_connect_edit_ver_key(tid, ts)
   let prev = load_connect_edit_ver_in_tx(t, tid, ts)?
-  if event_at <= prev { return Ok(()) }
-  let rec = base_codec::json_obj([
+  if event_at < prev { return Ok(()) }
+  if event_at == prev {
+    if !has_text || !t.has_schema("table", "handed_in")? { return Ok(()) }
+    match station_store::handed_in(t, vkey)? {
+      Some(h) if h.state == HANDOFF_CONNECT_EDIT_VER_STATE && !(prop(h.record, "hasText") is Bool(true)) => {
+        let next = with_key(with_key(with_key(h.record, "hasText", base_codec::json_bool(true)), "text", base_codec::json_str(text)), "author", base_codec::json_str(author))
+        return station_store::handed_in_keep(t, vkey, h.session, HANDOFF_CONNECT_EDIT_VER_STATE, record=next)
+      }
+      _ => return Ok(())
+    }
+  }
+  let fields : Array[(String, base_codec::Json)] = [
     ("tid", sql_db::int64_to_json(tid)),
     ("ts", base_codec::json_str(ts)),
     ("ver", sql_db::int64_to_json(event_at)),
-  ])
-  station_store::handed_in_keep(t, handoff_connect_edit_ver_key(tid, ts), session_key, HANDOFF_CONNECT_EDIT_VER_STATE, record=rec)
+  ]
+  if has_text {
+    fields.push(("hasText", base_codec::json_bool(true)))
+    fields.push(("text", base_codec::json_str(text)))
+    fields.push(("author", base_codec::json_str(author)))
+  }
+  station_store::handed_in_keep(t, vkey, session_key, HANDOFF_CONNECT_EDIT_VER_STATE, record=base_codec::json_obj(fields))
 }
 
-/// Exports `connect_edit_ver` rows for all active and home threads of `session_key` so
-/// downstream hops inherit monotonic edit version watermarks (including `A -> B -> A` reversions).
-fn handoff_connect_read_edit_versions_in_tx(t : sql_db::Db, session_key : String) -> Result[Array[base_codec::Json], String] {
-  if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok([]) }
+/// Keeps an existing `connect_edit_ver` record's winning text in sync when a non-Hub edit
+/// (`event_at == 0L`) genuinely changes the message text (without altering `ver`).
+fn sync_connect_edit_ver_text_if_present_in_tx(
+  t : sql_db::Db,
+  tid : Int64,
+  ts : String,
+  text : String,
+  author : String,
+) -> Result[Unit, sql_db::SqlError] {
+  if tid <= 0L || ts == "" || !t.has_schema("table", "handed_in")? { return Ok(()) }
+  let vkey = handoff_connect_edit_ver_key(tid, ts)
+  let h = match station_store::handed_in(t, vkey)? {
+    Some(row) if row.state == HANDOFF_CONNECT_EDIT_VER_STATE => row
+    _ => return Ok(())
+  }
+  if handoff_json_i64(h.record, "ver", 0L) <= 0L { return Ok(()) }
+  let next = with_key(with_key(with_key(h.record, "hasText", base_codec::json_bool(true)), "text", base_codec::json_str(text)), "author", base_codec::json_str(author))
+  station_store::handed_in_keep(t, vkey, h.session, HANDOFF_CONNECT_EDIT_VER_STATE, record=next)
+}
+
+fn handoff_connect_session_thread_ids_in_tx(t : sql_db::Db, session_key : String) -> Result[Array[Int64], String] {
   let owned_tids : Array[Int64] = []
   let seen_t : Map[Int64, Bool] = Map::new()
   let add_t = fn(tid : Int64) -> Unit { if tid > 0L && !seen_t.contains(tid) { seen_t.set(tid, true); owned_tids.push(tid) } }
@@ -55,6 +92,14 @@ fn handoff_connect_read_edit_versions_in_tx(t : sql_db::Db, session_key : String
     Ok(rs) => { for r in rs { add_t(int_column(r, "id")) } }
     Err(e) => return Err(e.message)
   }
+  Ok(owned_tids)
+}
+
+/// Exports `connect_edit_ver` rows for all active and home threads of `session_key` so
+/// downstream hops inherit monotonic edit version watermarks (including `A -> B -> A` reversions).
+fn handoff_connect_read_edit_versions_in_tx(t : sql_db::Db, session_key : String) -> Result[Array[base_codec::Json], String] {
+  if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok([]) }
+  let owned_tids = handoff_connect_session_thread_ids_in_tx(t, session_key)?
   let out : Array[base_codec::Json] = []
   for otid in owned_tids {
     let rows = match t.all(
@@ -70,34 +115,81 @@ fn handoff_connect_read_edit_versions_in_tx(t : sql_db::Db, session_key : String
       let ts = field(rec, "ts")
       let ver = handoff_json_i64(rec, "ver", 0L)
       if tid <= 0L || ts == "" || ver <= 0L { continue }
-      out.push(base_codec::json_obj([
+      let fields : Array[(String, base_codec::Json)] = [
         ("sourceThreadId", sql_db::int64_to_json(tid)),
         ("ts", base_codec::json_str(ts)),
         ("ver", sql_db::int64_to_json(ver)),
-      ]))
+      ]
+      if prop(rec, "hasText") is Bool(true) {
+        fields.push(("hasText", base_codec::json_bool(true)))
+        fields.push(("text", base_codec::json_str(field(rec, "text"))))
+        fields.push(("author", base_codec::json_str(field(rec, "author"))))
+      }
+      out.push(base_codec::json_obj(fields))
     }
   }
   Ok(out)
 }
 
+/// Aligns `merged` text on every active/home thread of `session_key` with its recorded winning
+/// `connect_edit_ver` text (appending an edit row via `edit_message_in_tx` so attachments/quotes stay intact).
+fn handoff_connect_reconcile_edit_versions_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  touched : Array[Int64],
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let owned_tids = handoff_connect_session_thread_ids_in_tx(t, session_key)?
+  for otid in owned_tids {
+    let rows = match t.all(
+      "SELECT record FROM handed_in WHERE handoff LIKE ?1 AND state='connect_edit_ver' ORDER BY handoff ASC",
+      [base_codec::json_str("connect_edit_ver:" + otid.to_string() + ":%")],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    for r in rows {
+      let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
+      if !(prop(rec, "hasText") is Bool(true)) || handoff_json_i64(rec, "ver", 0L) <= 0L { continue }
+      let tid = handoff_json_i64(rec, "tid", 0L)
+      let ts = field(rec, "ts")
+      if tid <= 0L || ts == "" { continue }
+      let orig = match ix(t.first("SELECT n, ts, author_kind, author, text, attachments, quotes, at FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)]))? {
+        Some(mr) => mr
+        None => continue
+      }
+      let eff_now = if now_ms > 0L { now_ms } else { int_column(orig, "at") }
+      let win_text = field(rec, "text")
+      let win_author = field(rec, "author")
+      if ix(edit_message_in_tx(t, tid, orig, win_text, eff_now, author=win_author, event_at=0L))? {
+        if !touched.contains(tid) { touched.push(tid) }
+      }
+    }
+  }
+  Ok(())
+}
+
 /// Monotonically merges `deltaEditVersions` into the target station's `connect_edit_ver` store
-/// before replaying staged edits during `session.handoff.activate`.
+/// and reconciles `merged` state against all recorded winning versions before replaying staged edits.
 fn handoff_connect_merge_edit_versions_in_tx(
   t : sql_db::Db,
   session_key : String,
   tmap : Array[base_codec::Json],
   hop_opt : Option[base_codec::Json],
   vers : Array[base_codec::Json],
+  touched~ : Array[Int64] = [],
+  now_ms~ : Int64 = 0L,
 ) -> Result[Unit, String] {
-  if vers.length() == 0 { return Ok(()) }
   for v in vers {
     let dst_tid = handoff_connect_map_edit_dst_tid(v, tmap, hop_opt)
     let ts = field(v, "ts")
     let ver = handoff_json_i64(v, "ver", 0L)
     if dst_tid <= 0L || ts == "" || ver <= 0L { continue }
-    ix(advance_connect_edit_ver_in_tx(t, dst_tid, ts, ver, session_key=session_key))?
+    let has_text = prop(v, "hasText") is Bool(true)
+    ix(advance_connect_edit_ver_in_tx(t, dst_tid, ts, ver, session_key=session_key, text=field(v, "text"), has_text~, author=field(v, "author")))?
   }
-  Ok(())
+  handoff_connect_reconcile_edit_versions_in_tx(t, session_key, touched, now_ms)
 }
 
 /// Durably and losslessly stashes an edit whose target message (`kind='message' AND ts=?`) has not
@@ -183,7 +275,9 @@ fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, en
   let mut applied = false
   for ed in edits {
     let ea = handoff_json_i64(ed, "eventAt", 0L)
-    if edit_message_in_tx(t, tid, orig, field(ed, "text"), now, author=field(ed, "author"), event_at=ea)? {
+    let ed_at = handoff_json_i64(ed, "at", 0L)
+    let eff_now = if ed_at > 0L { ed_at } else { now }
+    if edit_message_in_tx(t, tid, orig, field(ed, "text"), eff_now, author=field(ed, "author"), event_at=ea)? {
       applied = true
     }
   }
@@ -200,17 +294,7 @@ fn handoff_connect_flush_session_pending_edits_in_tx(
   now_ms : Int64,
 ) -> Result[Unit, String] {
   if session_key == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
-  let owned_tids : Array[Int64] = []
-  let seen_t : Map[Int64, Bool] = Map::new()
-  let add_t = fn(tid : Int64) -> Unit { if tid > 0L && !seen_t.contains(tid) { seen_t.set(tid, true); owned_tids.push(tid) } }
-  match t.all("SELECT DISTINCT thread FROM thread_sessions WHERE session=?1 AND left_at IS NULL", [base_codec::json_str(session_key)]) {
-    Ok(rs) => { for r in rs { add_t(int_column(r, "thread")) } }
-    Err(e) => return Err(e.message)
-  }
-  match t.all("SELECT id FROM threads WHERE home=?1", [base_codec::json_str(session_key)]) {
-    Ok(rs) => { for r in rs { add_t(int_column(r, "id")) } }
-    Err(e) => return Err(e.message)
-  }
+  let owned_tids = handoff_connect_session_thread_ids_in_tx(t, session_key)?
   for otid in owned_tids {
     let rows = match t.all(
       "SELECT record FROM handed_in WHERE handoff LIKE ?1 AND state='pending_edit' ORDER BY handoff ASC",
