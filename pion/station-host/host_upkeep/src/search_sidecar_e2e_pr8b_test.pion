@@ -1,0 +1,741 @@
+// PR8B end-to-end tests for candidate-direct message search traversal:
+// parity (>256 multi-page + true 0-cand), mid-search Refreshed/Drifted, and P1-1..P1-8 regressions.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "sql_db"
+import "station_sys"
+
+fn sse_pr8b_create_scope_tables(db : sql_db::Db) -> Unit {
+  debug_assert(
+    db.exec(
+      "CREATE TABLE search_scope_meta (id INTEGER PRIMARY KEY CHECK(id = 1), version INTEGER NOT NULL, thread_after INTEGER, thread_through INTEGER, threads_done INTEGER NOT NULL, member_after INTEGER, member_through INTEGER, members_done INTEGER NOT NULL);" +
+      "CREATE TABLE search_scope_sessions_dirty (k TEXT PRIMARY KEY);" +
+      "CREATE TABLE search_scope_members_dirty (k TEXT PRIMARY KEY);" +
+      "CREATE TABLE search_scope_threads_dirty (k INTEGER PRIMARY KEY);" +
+      "CREATE TABLE search_scope_threads (kind INTEGER NOT NULL, ws TEXT NOT NULL, thread INTEGER NOT NULL, PRIMARY KEY (kind, ws, thread));" +
+      "CREATE TABLE search_scope_orphans (thread INTEGER PRIMARY KEY);" +
+      "INSERT INTO search_scope_meta VALUES(1,1,NULL,NULL,1,NULL,NULL,1);",
+    ).is_ok(),
+    "create scope tables",
+  )
+}
+
+test "search sidecar e2e pr8b: candidate-direct parity (bounded/unbounded, multi-page, visibility, delta, attachments, empty)" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("pr8b-cand-parity")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s_mine','ember','thread','claude','cc','/work','s_mine','Mine',1,1,'mine');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s_other','ember','thread','claude','cc','/work','s_other','Other',1,1,'other');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws,archived_at) VALUES('s_arch','ember','thread','claude','cc','/work','s_arch','Arch',1,1,'mine',500);",
+    ).is_ok(),
+    "seed extra sessions",
+  )
+  for t in 1..<301 {
+    let sess = if t % 17 == 0 { "s_other" } else if t % 13 == 0 { "s_arch" } else { "s_mine" }
+    debug_assert(
+      db.run(
+        "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,?3,1,?4)",
+        [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(t.to_string()), base_codec::json_str("Thread " + t.to_string()), base_codec::json_str(sess)],
+      ).is_ok(),
+      "insert pr8b thread",
+    )
+    debug_assert(
+      db.run(
+        "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)",
+        [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(sess)],
+      ).is_ok(),
+      "insert pr8b thread_session",
+    )
+    let body = if t <= 280 {
+      if t % 3 == 0 { "pr8bword secondtok t=" + t.to_string() } else { "pr8bword only t=" + t.to_string() }
+    } else {
+      "filler only t=" + t.to_string()
+    }
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, body, "[]", (t * 10).to_int64())
+  }
+  let _ = sse_build_sidecar(db, path)
+  let fid0 = sql_db::file_id_of(path)
+  let rc0 = SearchReadConn::new()
+  let sc0 = match rc0.acquire_sidecar(dir) { Some(d) => d; None => panic("acquire_sidecar 0") }
+  for bounded in [true, false] {
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let empty_step = builders_search::ReadingStepper::new(
+      dir, "/", Some(["message"]), asker, false, builders_search::terms("zzz_true_empty_pr8b"), 300, 0,
+      until_ms=if bounded { Some(999999L) } else { None }, now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=Some(sc0), expected_main_file_id=fid0,
+    )
+    let _ = sqlite_ffi::take_meter_json(take=true)
+    for _ in 0..<200 {
+      match empty_step.step(db, client) {
+        builders_search::ReadStepResult::Finished => break
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic("empty failed: " + e)
+      }
+    }
+    let snap = sqlite_ffi::take_meter_json(take=true)
+    let ec = srt_meter_calls_matching(snap, "SELECT id FROM threads") + srt_meter_calls_matching(snap, "search_scope_page")
+    debug_assert(empty_step.sidecar_telemetry().0 == "hit" && ec == 0L, "true empty skips threads")
+    debug_assert(empty_step.scope_pending, "P1-8: missing search_scope_meta sets scope_pending on 0-cand direct")
+    debug_assert(sse_hit_keys("[" + empty_step.result_raw().join(",") + "]").length() == 0, "true empty 0 hits")
+  }
+  rc0.close()
+  sse_add_entry(db, 290L, 2L, "message", None, "pr8bword secondtok deltahits", "[]", 9001L)
+  debug_assert(
+    db.exec("UPDATE entries SET attachments = '[{\"name\":\"pr8battach.pdf\"}]' WHERE thread = 295 AND n = 1").is_ok(),
+    "update attachment",
+  )
+  let fid = sql_db::file_id_of(path)
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("acquire_sidecar") }
+  let run_pair = fn(query : String, bounded : Bool, archived : Bool) -> (Array[String], Int64, String) {
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let words = builders_search::terms(query)
+    let sc_step = builders_search::ReadingStepper::new(
+      dir, "/", Some(["message"]), asker, archived, words, 300, 0,
+      until_ms=if bounded { Some(999999L) } else { None }, now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=Some(sc_db), expected_main_file_id=fid,
+    )
+    let _ = sqlite_ffi::take_meter_json(take=true)
+    for _ in 0..<2000 {
+      match sc_step.step(db, client) {
+        builders_search::ReadStepResult::Finished => break
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic("sc failed: " + e)
+      }
+    }
+    let snap = sqlite_ffi::take_meter_json(take=true)
+    let calls = srt_meter_calls_matching(snap, "SELECT id FROM threads") + srt_meter_calls_matching(snap, "search_scope_page")
+    let ref_step = builders_search::ReadingStepper::new(
+      dir, "/", Some(["message"]), asker, archived, words, 300, 0,
+      prefilter=false,
+      until_ms=if bounded { Some(999999L) } else { None }, now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=None, expected_main_file_id=fid,
+    )
+    for _ in 0..<2000 {
+      match ref_step.step(db, client) {
+        builders_search::ReadStepResult::Finished => break
+        builders_search::ReadStepResult::Yielded => ()
+        builders_search::ReadStepResult::Failed(e) => panic("ref failed: " + e)
+      }
+    }
+    let got_raw = sc_step.result_raw().join(",")
+    let want_raw = ref_step.result_raw().join(",")
+    debug_assert(got_raw == want_raw, "parity mismatch q=" + query + " bounded=" + bounded.to_string() + " archived=" + archived.to_string())
+    (sse_hit_keys("[" + got_raw + "]"), calls, sc_step.sidecar_telemetry().0)
+  }
+
+  for bounded in [true, false] {
+    let (h0, c0, s0) = run_pair("zzz_empty_pr8b_999", bounded, false)
+    debug_assert(s0 == "hit" && h0.length() == 0 && c0 == 0L, "empty skips threads scan: c=" + c0.to_string())
+    let (h1, c1, s1) = run_pair("pr8bword", bounded, false)
+    debug_assert(s1 == "hit" && h1.length() > 200 && c1 == 0L, "multi-page skips threads scan: n=" + h1.length().to_string())
+    let (h2, c2, s2) = run_pair("pr8bword secondtok", bounded, false)
+    debug_assert(s2 == "hit" && h2.length() > 60 && c2 == 0L, "multi-word parity: n=" + h2.length().to_string())
+    let (h3, _, s3) = run_pair("pr8bword", bounded, true)
+    debug_assert(s3 == "hit" && h3.length() > 0, "archived parity")
+    let (h4, _, s4) = run_pair("deltahits", bounded, false)
+    debug_assert(s4 == "hit" && h4 == ["m:290:2"], "delta row parity")
+    let (h5, _, s5) = run_pair("pr8battach", bounded, false)
+    debug_assert(s5 == "hit" && h5 == ["m:295:1"], "attachment_changes parity")
+  }
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e pr8b: mid-search Refreshed and Drifted on candidate-direct mode keep 0 dupes and 0 misses" (w : World) {
+  station_sys::set_world(w)
+  let run_case = fn(bounded : Bool, do_drift : Bool) -> Unit {
+    let dir = sse_tmp("pr8b-mid-" + bounded.to_string() + "-" + do_drift.to_string())
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db)
+    debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s_mid','ember','thread','claude','cc','/work','s_mid','Mid',1,1,'mine');").is_ok(), "seed mid session")
+    for t in 1..<21 {
+      debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,?3,1,'s_mid')", [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(t.to_string()), base_codec::json_str("T" + t.to_string())]).is_ok(), "t")
+      debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s_mid','ember',1)", [sql_db::int64_to_json(t.to_int64())]).is_ok(), "ts")
+    }
+    let long_tid = if bounded { 18L } else { 2L }
+    let other_tids = if bounded { [10L, 4L] } else { [10L, 19L] }
+    for n in 1..<400 {
+      let is_hit = n == 5 || n == 70 || n == 135 || n == 200 || n == 265 || n == 330
+      sse_add_entry(db, long_tid, n.to_int64(), "message", None, if is_hit { "midpr8b initial_long_" + n.to_string() } else { "filler " + n.to_string() }, "[]", n.to_int64())
+    }
+    sse_add_entry(db, other_tids[0], 1L, "message", None, "midpr8b initial_o0", "[]", 500L)
+    sse_add_entry(db, other_tids[1], 1L, "message", None, "midpr8b initial_o1", "[]", 510L)
+    sse_add_entry(db, 15L, 1L, "message", None, "unrelated filler 15", "[]", 520L)
+    sse_add_entry(db, 7L, 1L, "message", None, "unrelated filler 7", "[]", 530L)
+    let _ = sse_build_sidecar(db, path)
+
+    let rc = SearchReadConn::new()
+    let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("acquire_sidecar") }
+    let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+    let fid = sql_db::file_id_of(path)
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let stepper = builders_search::ReadingStepper::new(
+      dir, "/", Some(["message"]), asker, false, builders_search::terms("midpr8b"), 100, 0,
+      until_ms=if bounded { Some(999999L) } else { None }, now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=Some(sc_db), expected_main_file_id=fid,
+    )
+    if bounded { debug_assert(stepper.step(db, client) is Yielded, "bounded P9 before threads") }
+    let mut injected = false
+    for _ in 0..<500 {
+      match stepper.step(db, client) {
+        builders_search::ReadStepResult::Yielded => {
+          if !injected {
+            injected = true
+            sse_add_entry(ext_db, 15L, 2L, "message", None, "midpr8b gap15", "[]", 900L)
+            sse_add_entry(ext_db, 7L, 2L, "message", None, "midpr8b gap7", "[]", 910L)
+            if do_drift { debug_assert(ext_db.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1").is_ok(), "bump epoch") }
+          }
+        }
+        builders_search::ReadStepResult::Finished => break
+        builders_search::ReadStepResult::Failed(e) => panic("stepper failed: " + e)
+      }
+    }
+    debug_assert(injected, "injected mid-search write")
+    let keys = srt_sorted_keys(sse_hit_keys("[" + stepper.result_raw().join(",") + "]"))
+    let status = stepper.sidecar_telemetry().0
+    let want = if bounded {
+      ["m:10:1", "m:15:2", "m:18:135", "m:18:200", "m:18:265", "m:18:330", "m:18:5", "m:18:70", "m:4:1", "m:7:2"]
+    } else {
+      ["m:10:1", "m:15:2", "m:19:1", "m:2:135", "m:2:200", "m:2:265", "m:2:330", "m:2:5", "m:2:70", "m:7:2"]
+    }
+    if do_drift {
+      debug_assert(status == "fallback:snapshot_changed", "drift fallback status, got " + status)
+      debug_assert(keys == want, "drift keys: " + keys.join(","))
+    } else {
+      debug_assert(status == "hit", "refresh keeps hit, got " + status)
+      debug_assert(keys == want, "refresh keys: " + keys.join(","))
+    }
+    ext_db.close()
+    rc.close()
+    db.close()
+    sse_cleanup(dir)
+  }
+  run_case(true, false)
+  run_case(true, true)
+  run_case(false, false)
+  run_case(false, true)
+}
+
+test "search sidecar e2e pr8b: P1-1 final P3 refresh/drift catches thread 257 on asc and desc" (w : World) {
+  station_sys::set_world(w)
+  let run_p11 = fn(bounded : Bool, do_drift : Bool) -> Unit {
+    let dir = sse_tmp("pr8b-p11-" + bounded.to_string() + "-" + do_drift.to_string())
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db)
+    debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('sp11','ember','thread','claude','cc','/work','sp11','S',1,1,'mine')").is_ok(), "sess")
+    for t in 1..<258 {
+      debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,?3,1,'sp11')", [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(t.to_string()), base_codec::json_str("T" + t.to_string())]).is_ok(), "thread")
+      debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'sp11','ember',1)", [sql_db::int64_to_json(t.to_int64())]).is_ok(), "ts")
+      let body = if t <= 256 { "p11needle ok" } else { "filler 257" }
+      sse_add_entry(db, t.to_int64(), 1L, "message", None, body, "[]", t.to_int64())
+    }
+    let _ = sse_build_sidecar(db, path)
+    let rc = SearchReadConn::new()
+    let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("sc") }
+    let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+    let fid = sql_db::file_id_of(path)
+    let client = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let stepper = builders_search::ReadingStepper::new(
+      dir, "/", Some(["message"]), asker, false, builders_search::terms("p11needle"), 300, 0,
+      until_ms=if bounded { Some(999999L) } else { None }, now_ms=fn() -> Int64 { 1000L },
+      sidecar_db=Some(sc_db), expected_main_file_id=fid,
+    )
+    // Exact final P3 yield index:
+    // - bounded (win_size=32): P9 (1) + 7 P2 yields at 32..224 + final P3 at 256 = 9
+    // - unbounded (win_size=128): 1 P2 yield at 128 + final P3 at 256 = 2
+    let win_sz = if bounded { 32 } else { 128 }
+    let p2s = (256 - 1) / win_sz
+    let target_yield = (if bounded { 1 } else { 0 }) + p2s + 1
+    let mut yields = 0
+    let mut injected = false
+    let mut finished = false
+    for _ in 0..<40 {
+      match stepper.step(db, client) {
+        builders_search::ReadStepResult::Yielded => {
+          yields = yields + 1
+          if yields == target_yield && !injected {
+            injected = true
+            let extra_tid = if bounded { 0L } else { 257L }
+            if bounded {
+              debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(0,'chat','','0','T0',1,'sp11');INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(0,'sp11','ember',1);").is_ok(), "t0")
+            }
+            sse_add_entry(ext_db, extra_tid, 2L, "message", None, "p11needle tail", "[]", 999L)
+            if do_drift { debug_assert(ext_db.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1").is_ok(), "bump") }
+          }
+        }
+        builders_search::ReadStepResult::Finished => {
+          finished = true
+          break
+        }
+        builders_search::ReadStepResult::Failed(e) => panic("p11 failed: " + e)
+      }
+    }
+    debug_assert(injected && finished && !stepper.truncated_threads, "p11 injected at real final P3 and finished")
+    let keys = sse_hit_keys("[" + stepper.result_raw().join(",") + "]")
+    let want_key = if bounded { "m:0:2" } else { "m:257:2" }
+    debug_assert(keys.contains(want_key) && keys.length() == 257, "p11 exact 257 incl " + want_key + ", got " + keys.length().to_string())
+    ext_db.close()
+    rc.close()
+    db.close()
+    sse_cleanup(dir)
+  }
+  run_p11(false, false)
+  run_p11(false, true)
+  run_p11(true, false)
+  run_p11(true, true)
+}
+
+test "search sidecar e2e pr8b: P1-2 empty window P2 revalidation catches thread 129 and P1-5 clears thread_win" (w : World) {
+  station_sys::set_world(w)
+  // P1-2: 1..128 are ws='other' (all Skip -> empty window, win_used_sidecar=false),
+  // 129 is ws='mine' filler (NOT a candidate yet), 130 is existing candidate so first P2 pauses at idx=128.
+  let dir = sse_tmp("pr8b-p12")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  debug_assert(
+    db.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('sa','ember','thread','claude','cc','/work','sa','A',1,1,'other');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('sv','ember','thread','claude','cc','/work','sv','V',1,1,'mine');",
+    ).is_ok(),
+    "sess",
+  )
+  for t in 1..<131 {
+    let s = if t <= 128 { "sa" } else { "sv" }
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,?3,1,?4)", [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(t.to_string()), base_codec::json_str("T" + t.to_string()), base_codec::json_str(s)]).is_ok(), "t")
+    debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'ember',1)", [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(s)]).is_ok(), "ts")
+    let body = if t <= 128 { "p12needle other" } else if t == 130 { "p12needle live130" } else { "filler 129" }
+    sse_add_entry(db, t.to_int64(), 1L, "message", None, body, "[]", t.to_int64())
+  }
+  let _ = sse_build_sidecar(db, path)
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("sc") }
+  let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let fid = sql_db::file_id_of(path)
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let stepper = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("p12needle"), 50, 0,
+    sidecar_db=Some(sc_db), expected_main_file_id=fid,
+  )
+  debug_assert(stepper.step(db, client) is Yielded, "P2 after 128 skipped other-ws candidates while 130 remains")
+  // At first P2 pause, make thread 129 (between cursor=128 and queued=130) a valid visible hit!
+  sse_add_entry(ext_db, 129L, 2L, "message", None, "p12needle live129", "[]", 999L)
+  for _ in 0..<20 {
+    match stepper.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("p12: " + e)
+    }
+  }
+  let k12 = sse_hit_keys("[" + stepper.result_raw().join(",") + "]")
+  debug_assert(k12 == ["m:129:2", "m:130:1"], "P1-2 P2 reval caught thread 129 before 130, got " + k12.join(","))
+  ext_db.close()
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+
+  // P1-5: 2 candidate threads in the same window; during P1 on thread 1, move thread 2 to ws='other' (touched=[]).
+  let dir5 = sse_tmp("pr8b-p15")
+  let path5 = dir5 + "/stillfail.db"
+  let db5 = match sql_db::Db::create(path5) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db5)
+  debug_assert(
+    db5.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/work','s1','One',1,1,'mine');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s2','ember','thread','claude','cc','/work','s2','Two',1,1,'mine');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','T1',1,'s1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(2,'chat','','2','T2',1,'s2');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s2','ember',1);",
+    ).is_ok(),
+    "seed p15",
+  )
+  for n in 1..<400 {
+    let hit = n == 5 || n == 70 || n == 135 || n == 200 || n == 265 || n == 330
+    sse_add_entry(db5, 1L, n.to_int64(), "message", None, if hit { "p15needle t1" } else { "filler" }, "[]", n.to_int64())
+  }
+  sse_add_entry(db5, 2L, 1L, "message", None, "p15needle t2", "[]", 500L)
+  let _ = sse_build_sidecar(db5, path5)
+  let rc5 = SearchReadConn::new()
+  let sc5 = match rc5.acquire_sidecar(dir5) { Some(d) => d; None => panic("sc5") }
+  let ext5 = match sql_db::Db::attach(path5, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let fid5 = sql_db::file_id_of(path5)
+  let client5 = builders_core::ShellClient::new()
+  let asker5 = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let st5 = builders_search::ReadingStepper::new(
+    dir5, "/", Some(["message"]), asker5, false, builders_search::terms("p15needle"), 50, 0,
+    sidecar_db=Some(sc5), expected_main_file_id=fid5,
+  )
+  debug_assert(st5.step(db5, client5) is Yielded, "P1 inside thread 1")
+  debug_assert(ext5.exec("UPDATE sessions SET ws = 'other' WHERE key = 's2'").is_ok(), "move s2 to other ws")
+  for _ in 0..<20 {
+    match st5.step(db5, client5) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("p15: " + e)
+    }
+  }
+  let k5 = sse_hit_keys("[" + st5.result_raw().join(",") + "]")
+  debug_assert(!k5.contains("m:2:1"), "P1-5 must exclude thread 2 after ws change, got " + k5.join(","))
+  ext5.close()
+  rc5.close()
+  db5.close()
+  sse_cleanup(dir5)
+}
+
+test "search sidecar e2e pr8b: P1-3/P1-4 keep original st.end on drift and ignore behind-cursor refresh" (w : World) {
+  station_sys::set_world(w)
+  let dir = sse_tmp("pr8b-p134")
+  let path = dir + "/stillfail.db"
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db)
+  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/work','s1','One',1,1,'mine')").is_ok(), "s1")
+  for tid in [1L, 5L, 10L, 15L] {
+    debug_assert(db.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,?3,1,'s1')", [sql_db::int64_to_json(tid), base_codec::json_str(tid.to_string()), base_codec::json_str("T" + tid.to_string())]).is_ok(), "t")
+    debug_assert(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s1','ember',1)", [sql_db::int64_to_json(tid)]).is_ok(), "ts")
+  }
+  sse_add_entry(db, 1L, 1L, "message", None, "p134needle t1", "[]", 10L)
+  sse_add_entry(db, 5L, 1L, "message", None, "filler 5", "[]", 20L)
+  for n in 1..<399 {
+    let hit = n == 70 || n == 135 || n == 200 || n == 265 || n == 330
+    sse_add_entry(db, 10L, n.to_int64(), "message", None, if hit { "p134needle t10" } else { "filler" }, "[]", 100L + n.to_int64())
+  }
+  sse_add_entry(db, 15L, 1L, "message", None, "p134needle t15", "[]", 900L)
+  let _ = sse_build_sidecar(db, path)
+  let rc = SearchReadConn::new()
+  let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("sc") }
+  let ext_db = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let fid = sql_db::file_id_of(path)
+  let client = builders_core::ShellClient::new()
+  let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let stepper = builders_search::ReadingStepper::new(
+    dir, "/", Some(["message"]), asker, false, builders_search::terms("p134needle"), 100, 0,
+    sidecar_db=Some(sc_db), expected_main_file_id=fid,
+  )
+  debug_assert(stepper.step(db, client) is Yielded, "P1 inside thread 10 (after thread 1 finished)")
+  sse_add_entry(ext_db, 10L, 400L, "message", None, "p134needle oob400", "[]", 999L)
+  sse_add_entry(ext_db, 5L, 2L, "message", None, "p134needle gap5", "[]", 998L)
+  debug_assert(ext_db.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1").is_ok(), "drift")
+  for _ in 0..<30 {
+    match stepper.step(db, client) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("p134: " + e)
+    }
+  }
+  let ks = srt_sorted_keys(sse_hit_keys("[" + stepper.result_raw().join(",") + "]"))
+  debug_assert(!ks.contains("m:10:400"), "P1-4 excludes oob n=400, got " + ks.join(","))
+  debug_assert(ks == ["m:10:135", "m:10:200", "m:10:265", "m:10:330", "m:10:70", "m:15:1", "m:1:1", "m:5:2"], "exact p134 keys: " + ks.join(","))
+  ext_db.close()
+  rc.close()
+  db.close()
+  sse_cleanup(dir)
+}
+
+test "search sidecar e2e pr8b: P1-6 big Int64 thread IDs incl scope_page, P1-7 real P3 & drift deadlines, P1-8 recheck, P2 direct refresh" (w : World) {
+  station_sys::set_world(w)
+  // P1-6: direct mode AND scope_page fallback with 9007199254740992 & 9007199254740993.
+  let dir6 = sse_tmp("pr8b-p16")
+  let path6 = dir6 + "/stillfail.db"
+  let db6 = match sql_db::Db::create(path6) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db6)
+  sse_pr8b_create_scope_tables(db6)
+  debug_assert(db6.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s6','ember','thread','claude','cc','/work','s6','Big',1,1,'mine')").is_ok(), "s6")
+  let big1 = 9007199254740992L
+  let big2 = 9007199254740993L
+  for tid in [big1, big2] {
+    debug_assert(db6.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,'B',1,'s6')", [sql_db::int64_to_json(tid), base_codec::json_str(tid.to_string())]).is_ok(), "t")
+    debug_assert(db6.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s6','ember',1)", [sql_db::int64_to_json(tid)]).is_ok(), "ts")
+    debug_assert(db6.run("INSERT INTO search_scope_threads(kind,ws,thread) VALUES(1,'mine',?1)", [sql_db::int64_to_json(tid)]).is_ok(), "sst")
+    sse_add_entry(db6, tid, 1L, "message", None, "p16needle big", "[]", 10L)
+  }
+  let _ = sse_build_sidecar(db6, path6)
+  let rc6 = SearchReadConn::new()
+  let sc6 = match rc6.acquire_sidecar(dir6) { Some(d) => d; None => panic("sc6") }
+  let asker6 = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  for use_sc in [true, false] {
+    for bounded in [false, true] {
+      let cl6 = builders_core::ShellClient::new()
+      let st6 = builders_search::ReadingStepper::new(
+        dir6, "/", Some(["message"]), asker6, false, builders_search::terms("p16needle"), 10, 0,
+        until_ms=if bounded { Some(999999L) } else { None }, now_ms=fn() -> Int64 { 1000L },
+        sidecar_db=if use_sc { Some(sc6) } else { None }, expected_main_file_id=sql_db::file_id_of(path6),
+      )
+      let mut fin6 = false
+      for _ in 0..<25 {
+        match st6.step(db6, cl6) {
+          builders_search::ReadStepResult::Finished => { fin6 = true; break }
+          builders_search::ReadStepResult::Yielded => ()
+          builders_search::ReadStepResult::Failed(e) => panic("p16: " + e)
+        }
+      }
+      let k6 = srt_sorted_keys(sse_hit_keys("[" + st6.result_raw().join(",") + "]"))
+      debug_assert(fin6 && k6 == ["m:9007199254740992:1", "m:9007199254740993:1"], "P1-6 use_sc=" + use_sc.to_string() + " b=" + bounded.to_string() + " got " + k6.join(","))
+    }
+  }
+  rc6.close()
+  db6.close()
+  sse_cleanup(dir6)
+
+  // P1-7 & P1-7b: flip virtual clock ONLY AFTER real P3 Yielded (clean tail + drift with 99->100 crossing at ThreadsNextPage).
+  for do_drift in [false, true] {
+    let dir7 = sse_tmp("pr8b-p17-" + do_drift.to_string())
+    let path7 = dir7 + "/stillfail.db"
+    let db7 = match sql_db::Db::create(path7) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db7)
+    debug_assert(db7.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s7','ember','thread','claude','cc','/work','s7','S7',1,1,'mine')").is_ok(), "s7")
+    debug_assert(db7.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','T1',1,'s7')", []).is_ok(), "t1")
+    debug_assert(db7.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s7','ember',1)", []).is_ok(), "ts1")
+    sse_add_entry(db7, 1L, 1L, "message", None, "p17needle only", "[]", 10L)
+    let _ = sse_build_sidecar(db7, path7)
+    let rc7 = SearchReadConn::new()
+    let sc7 = match rc7.acquire_sidecar(dir7) { Some(d) => d; None => panic("sc7") }
+    let ext7 = match sql_db::Db::attach(path7, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+    let cl7 = builders_core::ShellClient::new()
+    let asker7 = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let mut after_p3 = false
+    let mut post_p3_calls = 0
+    let st7 = builders_search::ReadingStepper::new(
+      dir7, "/", Some(["message"]), asker7, false, builders_search::terms("p17needle"), 10, 0,
+      until_ms=Some(100L),
+      now_ms=fn() -> Int64 {
+        if !after_p3 { return 50L }
+        post_p3_calls = post_p3_calls + 1
+        // Once past real P3, cross straight onto the deadline (100 == until_ms) so ThreadsNextPage
+        // enters `self.threads_expired()` with `cand_drifted_tail == true`!
+        100L
+      },
+      sidecar_db=Some(sc7),
+      expected_main_file_id=sql_db::file_id_of(path7),
+    )
+    let mut yields7 = 0
+    let mut fin7 = false
+    for _ in 0..<20 {
+      match st7.step(db7, cl7) {
+        builders_search::ReadStepResult::Yielded => {
+          yields7 = yields7 + 1
+          if yields7 == 2 {
+            after_p3 = true
+            if do_drift { debug_assert(ext7.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1").is_ok(), "drift p17b") }
+          }
+        }
+        builders_search::ReadStepResult::Finished => { fin7 = true; break }
+        builders_search::ReadStepResult::Failed(e) => panic("p17: " + e)
+      }
+    }
+    let raw7 = st7.result_raw().join(",")
+    let k7 = sse_hit_keys("[" + raw7 + "]")
+    debug_assert(fin7 && k7 == ["m:1:1"], "P1-7 drift=" + do_drift.to_string() + " must return m:1:1, got " + k7.join(","))
+    debug_assert(!st7.truncated_threads && !raw7.contains("\"more\":true"), "P1-7 drift=" + do_drift.to_string() + " must not truncate: " + raw7)
+    if do_drift { debug_assert(post_p3_calls >= 1, "P1-7b hit deadline check in ThreadsNextPage") }
+    ext7.close()
+    rc7.close()
+    db7.close()
+    sse_cleanup(dir7)
+  }
+
+  // P1-5b: observer on `SAVEPOINT search_messages` moves thread 129 to ws='other' strictly AFTER window
+  // metadata was read and BEFORE `pin_snapshot_rev` runs -> `win_stale_meta` drops cached `win` and excludes 129.
+  let dir5b = sse_tmp("pr8b-p15b")
+  let path5b = dir5b + "/stillfail.db"
+  let db5b = match sql_db::Db::create(path5b) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db5b)
+  debug_assert(
+    db5b.exec(
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s1','ember','thread','claude','cc','/work','s1','One',1,1,'mine');" +
+      "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s129','ember','thread','claude','cc','/work','s129','T129',1,1,'mine');" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','T1',1,'s1');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','ember',1);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(129,'chat','','129','T129',1,'s129');" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(129,'s129','ember',1);",
+    ).is_ok(),
+    "seed p15b",
+  )
+  sse_add_entry(db5b, 1L, 1L, "message", None, "p15bneedle t1", "[]", 10L)
+  sse_add_entry(db5b, 129L, 1L, "message", None, "p15bneedle t129", "[]", 20L)
+  let _ = sse_build_sidecar(db5b, path5b)
+  let rc5b = SearchReadConn::new()
+  let sc5b = match rc5b.acquire_sidecar(dir5b) { Some(d) => d; None => panic("sc5b") }
+  let ext5b = match sql_db::Db::attach(path5b, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let mut fired5b = false
+  db5b.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    if !fired5b && sql.contains("SAVEPOINT search_messages") {
+      fired5b = true
+      debug_assert(ext5b.exec("UPDATE sessions SET ws = 'other' WHERE key = 's129'").is_ok(), "move s129 before pin")
+    }
+  }))
+  let cl5b = builders_core::ShellClient::new()
+  let asker5b = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let st5b = builders_search::ReadingStepper::new(dir5b, "/", Some(["message"]), asker5b, false, builders_search::terms("p15bneedle"), 50, 0, sidecar_db=Some(sc5b), expected_main_file_id=sql_db::file_id_of(path5b))
+  let mut fin5b = false
+  for _ in 0..<20 { if st5b.step(db5b, cl5b) is Finished { fin5b = true; break } }
+  db5b.set_query_observer(None)
+  let k5b = sse_hit_keys("[" + st5b.result_raw().join(",") + "]")
+  debug_assert(fin5b && fired5b && k5b == ["m:1:1"], "P1-5b observer must drop stale win and return only m:1:1, got " + k5b.join(","))
+  ext5b.close()
+  rc5b.close()
+  db5b.close()
+  sse_cleanup(dir5b)
+
+  // P1-8: ready 0-cand -> scope_pending=false; dirty at P2 boundary after 128th of 257 candidates -> true.
+  let dir8 = sse_tmp("pr8b-p18")
+  let path8 = dir8 + "/stillfail.db"
+  let db8 = match sql_db::Db::create(path8) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(db8)
+  sse_pr8b_create_scope_tables(db8)
+  debug_assert(db8.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('s8','ember','thread','claude','cc','/work','s8','S8',1,1,'mine');").is_ok(), "s8")
+  for t in 1..<258 {
+    debug_assert(db8.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,?3,1,'s8')", [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(t.to_string()), base_codec::json_str("T" + t.to_string())]).is_ok(), "t8")
+    debug_assert(db8.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'s8','ember',1)", [sql_db::int64_to_json(t.to_int64())]).is_ok(), "ts8")
+    sse_add_entry(db8, t.to_int64(), 1L, "message", None, "p18only here", "[]", t.to_int64())
+  }
+  let _ = sse_build_sidecar(db8, path8)
+  let rc8 = SearchReadConn::new()
+  let sc8 = match rc8.acquire_sidecar(dir8) { Some(d) => d; None => panic("sc8") }
+  let ext8 = match sql_db::Db::attach(path8, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let fid8 = sql_db::file_id_of(path8)
+  let asker8 = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let cl8a = builders_core::ShellClient::new()
+  let st8a = builders_search::ReadingStepper::new(dir8, "/", Some(["message"]), asker8, false, builders_search::terms("p18zerocands"), 10, 0, sidecar_db=Some(sc8), expected_main_file_id=fid8)
+  for _ in 0..<20 { if st8a.step(db8, cl8a) is Finished { break } }
+  debug_assert(st8a.sidecar_telemetry().0 == "hit" && !st8a.scope_pending, "P1-8 ready 0-cand")
+  // Mid-page P2 dirtying: 257 short candidates; at first P2 yield (after 128), dirty search_scope_threads_dirty.
+  let cl8b = builders_core::ShellClient::new()
+  let st8b = builders_search::ReadingStepper::new(dir8, "/", Some(["message"]), asker8, false, builders_search::terms("p18only"), 300, 0, sidecar_db=Some(sc8), expected_main_file_id=fid8)
+  let mut dirtied = false
+  for _ in 0..<20 {
+    match st8b.step(db8, cl8b) {
+      builders_search::ReadStepResult::Yielded => {
+        if !dirtied {
+          dirtied = true
+          debug_assert(ext8.exec("INSERT INTO search_scope_threads_dirty VALUES(1)").is_ok(), "dirty p18 at P2")
+        }
+      }
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Failed(e) => panic("p18b: " + e)
+    }
+  }
+  debug_assert(dirtied && st8b.scope_pending, "P1-8 detects dirty scope_meta after mid-page P2 refresh advanced snap_dv")
+  ext8.close()
+  rc8.close()
+  db8.close()
+  sse_cleanup(dir8)
+
+  // Direct-mode P2 refresh on 130 visible unskipped candidates (`Some(["message"])`).
+  let dirp = sse_tmp("pr8b-p2direct")
+  let pathp = dirp + "/stillfail.db"
+  let dbp = match sql_db::Db::create(pathp) { Ok(d) => d; Err(e) => panic(e.message) }
+  sse_init_db(dbp)
+  debug_assert(dbp.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('sp2','ember','thread','claude','cc','/work','sp2','SP2',1,1,'mine')").is_ok(), "sp2")
+  for t in 1..<131 {
+    debug_assert(dbp.run("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(?1,'chat','',?2,?3,1,'sp2')", [sql_db::int64_to_json(t.to_int64()), base_codec::json_str(t.to_string()), base_codec::json_str("T" + t.to_string())]).is_ok(), "tp2")
+    debug_assert(dbp.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,'sp2','ember',1)", [sql_db::int64_to_json(t.to_int64())]).is_ok(), "tsp2")
+    let body = if t <= 129 { "p2dneedle ok" } else { "filler 130" }
+    sse_add_entry(dbp, t.to_int64(), 1L, "message", None, body, "[]", t.to_int64())
+  }
+  let _ = sse_build_sidecar(dbp, pathp)
+  let rcp = SearchReadConn::new()
+  let scp = match rcp.acquire_sidecar(dirp) { Some(d) => d; None => panic("scp") }
+  let extp = match sql_db::Db::attach(pathp, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+  let clp = builders_core::ShellClient::new()
+  let askerp = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+  let stp = builders_search::ReadingStepper::new(dirp, "/", Some(["message"]), askerp, false, builders_search::terms("p2dneedle"), 200, 0, sidecar_db=Some(scp), expected_main_file_id=sql_db::file_id_of(pathp))
+  debug_assert(stp.step(dbp, clp) is Yielded, "P2 direct pause at 128")
+  sse_add_entry(extp, 130L, 2L, "message", None, "p2dneedle live", "[]", 999L)
+  for _ in 0..<20 {
+    match stp.step(dbp, clp) {
+      builders_search::ReadStepResult::Finished => break
+      builders_search::ReadStepResult::Yielded => ()
+      builders_search::ReadStepResult::Failed(e) => panic("p2d: " + e)
+    }
+  }
+  let kp = sse_hit_keys("[" + stp.result_raw().join(",") + "]")
+  debug_assert(stp.sidecar_telemetry().0 == "hit" && kp.contains("m:130:2") && kp.length() == 130, "P2 direct exact 130 hits")
+  extp.close()
+  rcp.close()
+  dbp.close()
+  sse_cleanup(dirp)
+}
+
+test "search sidecar e2e pr8b: P1-7c 5-block P1 drift with 99,99,100 clock vs real remaining thread" (w : World) {
+  station_sys::set_world(w)
+  let run_p17c = fn(with_remaining : Bool) -> Unit {
+    let dir = sse_tmp("pr8b-p17c-" + with_remaining.to_string())
+    let path = dir + "/stillfail.db"
+    let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
+    sse_init_db(db)
+    debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,title,created_at,last_active_at,ws) VALUES('sc','ember','thread','claude','cc','/work','sc','SC',1,1,'mine')").is_ok(), "sc")
+    if with_remaining {
+      debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(0,'chat','','0','T0',1,'sc');INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(0,'sc','ember',1);").is_ok(), "t0")
+      sse_add_entry(db, 0L, 1L, "message", None, "p17cneedle rem0", "[]", 1L)
+    }
+    debug_assert(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,title,created_at,home) VALUES(1,'chat','','1','T1',1,'sc');INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'sc','ember',1);").is_ok(), "t1")
+    for n in [1, 65, 129, 193, 257] {
+      sse_add_entry(db, 1L, n.to_int64(), "message", None, "p17cneedle h" + n.to_string(), "[]", n.to_int64())
+    }
+    let _ = sse_build_sidecar(db, path)
+    let rc = SearchReadConn::new()
+    let sc_db = match rc.acquire_sidecar(dir) { Some(d) => d; None => panic("sc") }
+    let ext = match sql_db::Db::attach(path, wait_ms=250) { Ok(d) => d; Err(e) => panic(e.message) }
+    let cl = builders_core::ShellClient::new()
+    let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
+    let mut after_p1 = false
+    let mut post_ticks = 0
+    let st = builders_search::ReadingStepper::new(
+      dir, "/", Some(["message"]), asker, false, builders_search::terms("p17cneedle"), 50, 0,
+      until_ms=Some(100L),
+      now_ms=fn() -> Int64 {
+        if !after_p1 { return 50L }
+        post_ticks = post_ticks + 1
+        if post_ticks <= 2 { 99L } else { 100L }
+      },
+      sidecar_db=Some(sc_db),
+      expected_main_file_id=sql_db::file_id_of(path),
+    )
+    // Bounded with 5-block thread 1: yield 1 = P9 (Memory), yield 2 = P1 inside thread 1 after 4 blocks!
+    let mut yields = 0
+    let mut fin = false
+    for _ in 0..<30 {
+      match st.step(db, cl) {
+        builders_search::ReadStepResult::Yielded => {
+          yields = yields + 1
+          if yields == 2 {
+            after_p1 = true
+            debug_assert(ext.exec("UPDATE search_sidecar_epoch SET epoch = epoch + 1").is_ok(), "drift p17c")
+          }
+        }
+        builders_search::ReadStepResult::Finished => { fin = true; break }
+        builders_search::ReadStepResult::Failed(e) => panic("p17c: " + e)
+      }
+    }
+    let raw = st.result_raw().join(",")
+    let ks = srt_sorted_keys(sse_hit_keys("[" + raw + "]"))
+    debug_assert(fin && ks == ["m:1:1", "m:1:129", "m:1:193", "m:1:257", "m:1:65"], "P1-7c rem=" + with_remaining.to_string() + " exact 5 hits, got " + ks.join(","))
+    if with_remaining {
+      debug_assert(st.truncated_threads && raw.contains("\"more\":true"), "P1-7c control with remaining thread 0 must truncate: " + raw)
+    } else {
+      debug_assert(!st.truncated_threads && !raw.contains("\"more\":true"), "P1-7c no remaining thread must NOT truncate: " + raw)
+    }
+    ext.close()
+    rc.close()
+    db.close()
+    sse_cleanup(dir)
+  }
+  run_p17c(false)
+  run_p17c(true)
+}

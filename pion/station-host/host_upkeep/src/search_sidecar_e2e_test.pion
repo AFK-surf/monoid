@@ -770,7 +770,7 @@ test "search sidecar e2e: P2 same-connection append refreshes candidates and sca
   let client = builders_core::ShellClient::new()
   let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
   let stepper = builders_search::ReadingStepper::new(
-    dir, "/", Some(["message"]), asker, false, builders_search::terms("windowneedle"), 10, 0,
+    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("windowneedle"), 10, 0,
     sidecar_db=rc.acquire_sidecar(dir), expected_main_file_id=sql_db::file_id_of(path),
   )
   debug_assert(stepper.step(db, client) is Yielded, "P2 after 128 quiet threads")
@@ -1016,7 +1016,7 @@ test "search sidecar e2e: external append between P2 windows refreshes candidate
   let client = builders_core::ShellClient::new()
   let asker = builders_search::Asker::{ workspace: "mine", home: false, scopes: [] }
   let stepper = builders_search::ReadingStepper::new(
-    dir, "/", Some(["message"]), asker, false, builders_search::terms("extwindowneedle"), 10, 0,
+    dir, "/", Some(["chat", "message"]), asker, false, builders_search::terms("extwindowneedle"), 10, 0,
     sidecar_db=rc.acquire_sidecar(dir), expected_main_file_id=sql_db::file_id_of(path),
   )
   debug_assert(stepper.step(db, client) is Yielded, "P2 after 128 quiet threads")
@@ -1091,9 +1091,9 @@ test "search sidecar e2e: small candidate threads are scanned in their window's 
   let (ref_keys, ref_sp, ref_released, _) = run(None)
   debug_assert(status == "hit", "sidecar hit, got " + status)
   debug_assert(sp == released && ref_sp == ref_released, "every savepoint released")
-  // The same window reads as with no sidecar, plus thread 7's blocks in 2 P1 steps of SIDECAR_STEP_BLOCKS;
-  // the six small threads were scanned inside their window's savepoint, none of their own.
-  debug_assert(sp == ref_sp + 2L, "block savepoints for the long thread alone: got " + sp.to_string() + ", no sidecar " + ref_sp.to_string())
+  // Candidate-direct mode skips the scope_page savepoint (-1), plus thread 7's blocks in 2 P1 steps of
+  // SIDECAR_STEP_BLOCKS; the six small threads were scanned inside their window's savepoint, none of their own.
+  debug_assert(sp == ref_sp + 1L, "block savepoints for the long thread alone (minus skipped scope_page): got " + sp.to_string() + ", no sidecar " + ref_sp.to_string())
   debug_assert(srt_sorted_keys(keys) == srt_sorted_keys(ref_keys), "parity: got=" + keys.join(",") + " want=" + ref_keys.join(","))
   debug_assert(keys.length() == 9 + 7, "hits: " + keys.length().to_string())
   rc.close()
