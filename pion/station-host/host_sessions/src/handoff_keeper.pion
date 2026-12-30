@@ -119,11 +119,11 @@ fn handoff_routes(
 
 /// Whose the threads of a move are that did not go as asked.
 enum HandoffStand {
-  // Its target's, or gone on from there: it went.
+  // One of them at least is its target's: it went, and those that were this station's still went there too now.
   There
   // Others', none of them its target's: only that one can say whether they went by it, or without it.
   Elsewhere
-  // This station's, each that was switched too: that was taken back.
+  // This station's, none of them its target's: it did not go.
   Here
   // Their keeper did not say.
   Untold
@@ -139,19 +139,21 @@ fn handoff_threads_ours(here : String, threads : Array[base_codec::Json], read :
   Ok(())
 }
 
-/// How the move of `threads` from `here` to `to` stands, as `routes` say. `refused`: their keeper would not switch one more, which was not
-/// this station's any more. So the move does not go, and `threads` are those that it switched before that one.
-fn handoff_threads_stand(here : String, to : String, threads : Array[base_codec::Json], routes : HandoffRoutes, refused~ : Bool = false) -> HandoffStand {
-  let there : Array[(String, String)] = []
-  let mut ours = false
+/// How the move of `threads` from `here` to `to` stands, as `routes` say. Once one of them is the target's it only goes forward: what
+/// people said in that one since is there alone, where the chat may have begun with it (`run_handoff_verify_prepared_job`). To take it back
+/// would lose that. So each that is this station's still goes there now too.
+fn handoff_threads_stand(here : String, to : String, threads : Array[base_codec::Json], routes : HandoffRoutes) -> HandoffStand {
+  let ours : Array[(String, String)] = []
+  let mut there = false
+  let mut unknown = false
   for th in threads {
     let (ch, tts) = (field(th, "channel"), field(th, "threadTs"))
     match (routes.read)(ch, tts) {
-      Ok(at) => if at == to { there.push((ch, tts)) } else if at == here || at == "" { ours = true }
+      Ok(at) => if at == to { there = true } else if at == here { ours.push((ch, tts)) } else if at == "" { unknown = true }
       Err(_) => return HandoffStand::Untold
     }
   }
-  if !refused && !ours { return if there.length() > 0 { HandoffStand::There } else { HandoffStand::Elsewhere } }
-  for one in there { if (routes.switch)(one.0, one.1, here, to).is_err() { return HandoffStand::Untold } }
-  HandoffStand::Here
+  if !there { return if ours.length() > 0 || unknown { HandoffStand::Here } else { HandoffStand::Elsewhere } }
+  for one in ours { if (routes.switch)(one.0, one.1, to, here).is_err() { return HandoffStand::Untold } }
+  HandoffStand::There
 }

@@ -394,6 +394,8 @@ fn handle_connect_inbound_in_db(
   hub_relay_key : Option[station_store::HubRelayDedupKey] = None,
   hub_dup~ : Array[Bool] = [],
   console_only~ : Option[Bool] = None,
+  // (what it is refused with should its thread just have gone on from here: `THREAD_WENT`. "": it came by no route)
+  went~ : String = "",
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
@@ -655,9 +657,7 @@ fn handle_connect_inbound_in_db(
                       _ => ()
                     }
                     restore_session_conversation_in_tx(t, target_key, target_ws_str, home_ws_str, now)?
-                    if hidden_by == "manual" {
-                      let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
-                    }
+                    if hidden_by == "manual" { let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)? }
                     if !matches_null(sql_db::row_val(jrow, "left_at")) {
                       let _ = t.run_projects_live_thread("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(tid), base_codec::json_str(target_key)], tid)?
                     }
@@ -693,11 +693,10 @@ fn handle_connect_inbound_in_db(
                 }
               }
               None => {
+                if went != "" && thread_just_went(t, tid, ev.connect_id, cid_head, now)? { return Err(reject(went)) }
                 if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
                 if !ensure_session_in_tx()? { return Ok(false) }
-                if hidden_by == "manual" {
-                  let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)?
-                }
+                if hidden_by == "manual" { let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)? }
                 let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
               }
             }

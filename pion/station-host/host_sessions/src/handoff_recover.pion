@@ -149,7 +149,7 @@ struct HandoffsRecovered {
   mut remaining : Int
 }
 
-/// How the move of a platform's threads that `rec` says stands. Once they are the target's it only goes forward: its session is
+/// How the move of a platform's threads that `rec` says stands. Once one is the target's it only goes forward: its session is
 /// let go of here, which its record says then (`activating`), and the target is told. Where they went on from there meanwhile, what is owed
 /// goes after them (`handoff_taker_of`): it is over once a station took it, or its target and each that has one of them now say that
 /// nobody there is to have it. (What this station has to say of itself is for its sessions actor, as that settles it.)
@@ -168,7 +168,8 @@ fn handoff_recover_threads(
       Here => HandoffFound::Aborted
       // (a new keeper of theirs may have heard who has them from that station alone, which keeps what it has till theirs answers)
       Untold => HandoffFound::Left
-      Elsewhere => match ask_fn(field(rec, "workspace"), to, handoff_abort_request(field(rec, "workspace"), field(rec, "handoffId"), "")) {
+      // (by its session too: the name of the hand-over alone may be kept there no more)
+      Elsewhere => match ask_fn(field(rec, "workspace"), to, with_key(handoff_abort_request(field(rec, "workspace"), field(rec, "handoffId"), ""), "session", prop(rec, "targetSession"))) {
         Ok(said) => if prop(said, "active") is Bool(true) { HandoffFound::Went } else { HandoffFound::Aborted }
         Err(_) => HandoffFound::Left
       }

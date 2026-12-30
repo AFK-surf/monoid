@@ -211,7 +211,7 @@ fn PeerConnectRouteJob::hand(self : PeerConnectRouteJob, forwards : PeerForwards
   if !kept { self.ended(false) }
 }
 
-fn PeerConnectRouteJob::answered(self : PeerConnectRouteJob, w : World, rep : host_mesh::PeerReply, again : Bool, forwards : PeerForwards, cache : host_plugins::CompiledSchedCache) -> Unit {
+fn PeerConnectRouteJob::answered(self : PeerConnectRouteJob, w : World, rep : host_mesh::PeerReply, again : Bool, forwards : PeerForwards, cache : host_plugins::CompiledSchedCache, reads~ : Option[IndexStop] = None) -> Unit {
   if host_runtime::cancelled(self.stop) { self.ended(rep.result.is_ok()); return }
   let placed_by_policy = self.hand_to != "" && self.next is Policy(_, _, _)
   if !again && !placed_by_policy && self.handed_to() != station_mesh::HUB_PEER && connect_event_asked_again(rep, self.asked()) { self.hand(forwards, again=true); return }
@@ -219,7 +219,7 @@ fn PeerConnectRouteJob::answered(self : PeerConnectRouteJob, w : World, rep : ho
     inflight_add(self.connect_id, self.hand_to, -1)
     self.handed(w, rep, cache)
   } else {
-    self.passed_on(w, rep, forwards, cache)
+    self.passed_on(w, rep, forwards, cache, reads)
   }
 }
 
@@ -278,9 +278,23 @@ fn PeerConnectRouteJob::run(self : PeerConnectRouteJob, w : World, forwards : Pe
   self.fresh(w, forwards, cache)
 }
 
-// The station its thread is with answered `rep`.
-fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : host_mesh::PeerReply, forwards : PeerForwards, cache : host_plugins::CompiledSchedCache) -> Unit {
+// The station its thread is with by now, as this one keeps its route. None: that cannot be read.
+fn PeerConnectRouteJob::routed_now(self : PeerConnectRouteJob, reads : Option[IndexStop]) -> Option[String] {
+  let db = match stopped_store_open(self.data, 5000, reads) { Ok(d) => d; Err(_) => return None }
+  let at = handoff_own_route(db, self.here, self.connect_id, self.ev.channel, self.routed_ts)
+  db.close()
+  match at { Ok(st) if !index_stop_said(reads) => Some(st); _ => None }
+}
+
+// The station its thread is with answered `rep`. Where it says that the thread just went on from there, the message is handed on to where that
+// is by now, in the thread's same turn: what was said after it comes there after it.
+fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : host_mesh::PeerReply, forwards : PeerForwards, cache : host_plugins::CompiledSchedCache, reads : Option[IndexStop]) -> Unit {
   let dest = self.existing_target
+  let went = rep.result is Err(e) && e == THREAD_WENT
+  if went && self.routed_now(reads) is Some(at) && at != dest {
+    PeerConnectRouteJob::{ ..self, existing_target: at, unconfirmed: false }.run(w, forwards, cache)
+    return
+  }
   let akey = away_key_of(self.ws, self.connect_id, self.ev.channel, self.ev.thread_ts)
   let mut refused = false
   let mut refused_reason = ""
@@ -290,7 +304,7 @@ fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : h
     Err(e) => {
       if dest != station_mesh::HUB_PEER {
         io_eprintln(w, "connect.event forward to " + dest + " failed: " + e)
-        if e.starts_with(CONNECT_REFUSED) { refused_reason = refused_reason_of(e) }
+        refused_reason = if went { e } else { refused_reason_of(e) }
         refused = self.unconfirmed && connect_refused_outright(rep)
       }
       false
@@ -303,9 +317,11 @@ fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : h
     PeerConnectRouteJob::{ ..self, existing_target: "", unconfirmed: false, dropping: true }.fresh(w, forwards, cache)
     return
   }
+  // (the route did not follow its thread yet: nothing is told where the platform gives the message again)
+  let comes_again = went && self.ev.ack.is_some()
   if ok {
     away_told_clear(akey)
-  } else if self.is_message && (workspace_channel(self.ev) || away_told_should_post(akey, self.is_mention)) {
+  } else if self.is_message && !comes_again && (workspace_channel(self.ev) || away_told_should_post(akey, self.is_mention)) {
     let words = host_upkeep::config_lang(w, self.data)
     let notice = if refused_reason != "" {
       refused_error_notice(words, refused_reason)
@@ -313,7 +329,7 @@ fn PeerConnectRouteJob::passed_on(self : PeerConnectRouteJob, w : World, rep : h
       let st_name = station_display_name(self.plane, self.ws, dest)
       "⚠️ " + words.tr("station.connect.stationAway", [("station", st_name)])
     }
-    post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused=refused_reason != "")
+    post_connect_route_notice(w, self.stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.ev.channel, self.ev.thread_ts, notice, self.groups, refused=refused_reason != "" && !went)
   }
   self.told(ok, ok)
   // (a pin not yet taken, taken now: kept)
