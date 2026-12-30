@@ -373,14 +373,6 @@ pub struct CloudManaged {
   pub sleep_mode : String
 }
 
-pub fn cloud_managed_eq(a : Option[CloudManaged], b : Option[CloudManaged]) -> Bool {
-  match (a, b) {
-    (None, None) => true
-    (Some(x), Some(y)) => x.id == y.id && x.pool == y.pool && x.sleep_mode == y.sleep_mode
-    _ => false
-  }
-}
-
 pub fn parse_cloud_managed(raw : Option[base_codec::Json]) -> Option[CloudManaged] {
   match raw {
     Some(v) if v is base_codec::Json::Obj(_) => {

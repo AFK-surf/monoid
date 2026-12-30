@@ -33,7 +33,10 @@ test "cloud managed: zero-byte omission, round-trip, invalid field tolerance, an
   assert_true(persisted.contains("\"managed\""))
   assert_true(!persisted.contains("future_flag"))
   match parse_cloud_state(persisted) {
-    Ok(reloaded) => assert_true(cloud_managed_eq(reloaded.managed, with_managed.managed))
+    Ok(reloaded) => match (reloaded.managed, with_managed.managed) {
+      (Some(a), Some(b)) => assert_true(a.id == b.id && a.pool == b.pool && a.sleep_mode == b.sleep_mode)
+      _ => panic("expected managed after reload")
+    }
     Err(e) => panic("reload failed: " + e)
   }
 
@@ -73,18 +76,6 @@ test "cloud managed: zero-byte omission, round-trip, invalid field tolerance, an
     }
     Err(e) => panic("parse defaults_raw failed: " + e)
   }
-
-  // Equality helper checks all fields.
-  assert_true(cloud_managed_eq(None, None))
-  assert_true(!cloud_managed_eq(None, Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "auto" })))
-  assert_true(cloud_managed_eq(
-    Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "auto" }),
-    Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "auto" }),
-  ))
-  assert_true(!cloud_managed_eq(
-    Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "auto" }),
-    Some(CloudManaged::{ id: "a", pool: "platform", sleep_mode: "always_on" }),
-  ))
 
   // State frame sets, updates, persists, and clears `managed`.
   match write_state("/cm", st, fs) { Ok(_) => (); Err(e) => panic(e) }
