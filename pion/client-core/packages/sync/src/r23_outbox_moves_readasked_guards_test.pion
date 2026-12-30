@@ -1339,12 +1339,19 @@ test "keep_moved_event guard: normal move counts chat write; rollback, read-only
     }
   })
   let p3 = omr_parse("{\"session\":\"sess-mv-3\",\"station\":\"st2\",\"thread\":23,\"there\":103}")
-  let r3 = omr_ok(sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p3) }), "move ro")
+  let r3 = sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p3) })
   hook_a[0] = None
   omr_must(!armed_a[0], "move mid-write ro hook fired")
-  omr_must(r3.is_some(), "mv-3 returned payload")
+  omr_must(r3 is sql::SqlResult::Err(_), "mv-3 tainted by mid-write read-only must fail and roll back")
   omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mid-write read-only tainted untracked with 0L")
   db_a.set_read_only(false)
+  let mv3_moved = omr_ok(store::get_moved(db_a, OMR_ST, "sess-mv-3"), "check mv-3 moved")
+  omr_must(mv3_moved.is_none(), "mv-3 must not record moved entry after tainted rollback")
+  let mv3_rows = omr_ok(
+    db_a.all("SELECT id FROM chat WHERE station = ? AND session = ?", params=[base_codec::json_str(OMR_ST), base_codec::json_str("sess-mv-3")]),
+    "check mv-3 chat row",
+  )
+  omr_must(mv3_rows.length() == 1, "mv-3 chat row must remain after tainted rollback")
 
   // 6. Mid-write rollback_soon inside deferred batch -> taints untracked with 0L
   omr_seed_chat(db_a, OMR_ST, "mv-rb", "sess-mv-rb", 25, 0, None, 1)
@@ -1822,7 +1829,7 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   core_c.local_outbox.online = false
   let _ = omr_ok(db_c.flush_soon(), "flush after online call_chat_read swap")
 
-  // 13. P1-2: existing read-asked entry closed after reading `meta` returns `Ok((false, []))` and skips `note_read_asked`.
+  // 13. P1-2: existing read-asked entry closed after reading `meta` returns `Err` and skips `note_read_asked`.
   omr_seed_chat(db_c, OMR_ST, "p-ex", "p-ex", 23, 1, Some("done"), 3)
   let _ = omr_ok(core_c.show_read_asked_ids(OMR_ST, 23, 3), "seed existing read-asked p-ex")
   let _ = omr_ok(db_c.flush_soon(), "flush p-ex")
@@ -1835,10 +1842,10 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
       db_c.close()
     }
   })
-  let (shown_ex, ids_ex) = omr_ok(core_c.show_read_asked_ids(OMR_ST, 23, 9), "existing entry close after meta read")
+  let res_ex = core_c.show_read_asked_ids(OMR_ST, 23, 9)
   hook_c[0] = None
   omr_must(!armed_c[0], "existing entry close hook fired")
-  omr_must(!shown_ex && ids_ex.length() == 0, "existing entry close returned Ok((false, []))")
+  omr_must(res_ex is sql::SqlResult::Err(_), "existing entry close returned Err")
   omr_must(core_c.events.woke.reads_asked.get(23).is_none(), "existing entry close skipped note_read_asked")
   omr_must(omr_count_thread_read(core_c) == 0, "existing entry close emitted no ThreadReadChanged")
 

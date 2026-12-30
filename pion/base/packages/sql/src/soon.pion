@@ -130,7 +130,7 @@ fn Sql::stop_soon_timer(self : Sql) -> Unit {
 /// Roll back and clear the pending deferred batch, cancelling its timer and callbacks.
 pub fn Sql::rollback_soon(self : Sql) -> Unit {
   if !self.soon_open { return }
-  self.do_rollback_soon(count_loss=self.soon_outer_dirty)
+  self.do_rollback_soon(count_loss=self.soon_outer_dirty || self.savepoint_depth > 0)
 }
 
 fn Sql::do_rollback_soon(self : Sql, count_loss : Bool = true) -> Unit {

@@ -3104,6 +3104,7 @@ test "unified tx guards: empty batch soon_losses skips true empty and counts ree
     } else if trigger == "SAVEPOINT burst_1" {
       let _ = unwrap_sql(d.in_soon_tx(schedule, fn(_ : Burst) -> SqlResult[Unit] {
         let _ = unwrap_sql(b.begin())
+        let _ = unwrap_sql(b.commit())
         SqlResult::Ok(())
       }))
     } else if trigger == "ROLLBACK TO SAVEPOINT burst_1" {
@@ -3124,5 +3125,17 @@ test "unified tx guards: empty batch soon_losses skips true empty and counts ree
     if d.soon_rollback_count() != 1L {
       panic("reentrant write during " + trigger + " must bump soon_losses on rollback")
     }
+  }
+  // 3) Calling rollback_soon while a savepoint is active bumps soon_losses even before soon_outer_dirty is set.
+  let s_sp = Stand::new()
+  let d_sp = unwrap_sql(Sql::open(s_sp.shell, "ug_sp_rb"))
+  let b_sp = Burst::new(d_sp)
+  let r_sp = d_sp.in_soon_tx(schedule, fn(_ : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b_sp.begin())
+    d_sp.rollback_soon()
+    SqlResult::Ok(())
+  })
+  if r_sp is SqlResult::Ok(_) || d_sp.has_soon_open() || d_sp.soon_rollback_count() != 1L {
+    panic("rollback_soon with active savepoint must fail batch and bump soon_losses")
   }
 }

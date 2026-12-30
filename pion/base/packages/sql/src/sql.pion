@@ -730,7 +730,7 @@ pub fn Sql::observe_writes(self : Sql, f : (String) -> Unit) -> Unit {
 
 fn Sql::clear_rolled_back_soon(self : Sql) -> Unit {
   if !self.soon_open { return }
-  let had_write = self.soon_outer_dirty
+  let had_write = self.soon_outer_dirty || self.savepoint_depth > 0
   self.soon_open = false
   self.soon_outer_dirty = false
   self.soon_before_commit.clear()
