@@ -456,9 +456,19 @@ test "presets_view: strictly newer merge, forward, gone_kept trim, ownerless cla
   b2_assert_eq(uploads.length(), 1)
   b2_assert_eq(uploads[0].1.id, "f-1")
   let bd_view = project_board_drafts(dm.drafts, "alice")
-  let bd_items = j_arr(bd_view, "drafts")
-  b2_assert_eq(bd_items.length(), 2)
-  b2_assert_eq(j_str(bd_items[0], "id"), "draft-2") // newest `at` first!
+  b2_assert_eq(bd_view.drafts.length(), 2)
+  b2_assert_eq(bd_view.drafts.items[0].id, "draft-2") // newest `at` first!
+  b2_assert(bd_view.drafts.items[0].files is None)
+  b2_assert(bd_view.drafts.items[0].encoding is None)
+  b2_assert_eq(bd_view.drafts.items[1].id, "draft-1")
+  match bd_view.drafts.items[1].files {
+    Some(fs) => {
+      b2_assert_eq(fs.length(), 1)
+      b2_assert_eq(fs.items[0].id, "f-1")
+      b2_assert_eq(fs.items[0].name, "spec.md")
+    }
+    None => panic("expected files on draft-1")
+  }
 }
 
 // ---------------------------------------------------------------------------

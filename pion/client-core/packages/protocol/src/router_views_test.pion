@@ -900,3 +900,60 @@ test "router views: connection normalizes unkeyed to Value+Delta against fixed w
     _ => rv_must(false, "expected native TypedView::Connection update")
   }
 }
+
+test "boardDrafts off-bus normalizes to Value + unkeyed Delta (no view tag) while native bus stays TypedView::BoardDrafts" {
+  rv_must(wire_delta_view("boardDrafts", false), "boardDrafts must normalize unkeyed")
+  rv_must(wire_delta_view("boardDrafts", true), "boardDrafts must normalize keyed")
+  let make_drafts = fn(title0 : String) -> core_bus::TypedView {
+    core_bus::TypedView::BoardDrafts(core_bus::TypedBoardDraftsView::{
+      drafts: core_bus::Rows::of([
+        core_bus::TypedBoardDraft::{
+          id: "d1",
+          title: title0,
+          station: "ws1/st1",
+          station_name: "Willow",
+          files: Some(core_bus::Rows::of([core_bus::TypedBoardFile::{ id: "f1", name: "spec.md" }])),
+          encoding: Some(1L),
+        },
+        core_bus::TypedBoardDraft::{
+          id: "d2",
+          title: "Second task with longer body text",
+          station: "ws1/st2",
+          station_name: "Maple",
+          files: None,
+          encoding: None,
+        },
+      ]),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_drafts("First task")]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "boardDrafts" }, fn(_) { () })
+  let req = "{\"id\":1,\"subscribe\":{\"topic\":\"boardDrafts\",\"scope\":\"ws1\"}}"
+  let wire1 = match r.handle_wire(req) {
+    Some((text, _)) => text
+    None => panic("missing boardDrafts wire response")
+  }
+  rv_must(!wire1.contains("\"view\":"), "off-bus boardDrafts must not include view tag: " + wire1)
+  let want1 = rv_parse_json("{\"id\":1,\"value\":{\"drafts\":[{\"id\":\"d1\",\"title\":\"First task\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"files\":[{\"id\":\"f1\",\"name\":\"spec.md\"}],\"encoding\":1},{\"id\":\"d2\",\"title\":\"Second task with longer body text\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\"}]}}")
+  rv_must(json_equal(rv_parse_json(wire1), want1), "boardDrafts initial frame mismatch: " + wire1)
+  let val1 = base_codec::json_get(want1, "value").unwrap_or(base_codec::Json::Null)
+  cur[0] = make_drafts("First task updated")
+  let want2 = rv_parse_json("{\"drafts\":[{\"id\":\"d1\",\"title\":\"First task updated\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"files\":[{\"id\":\"f1\",\"name\":\"spec.md\"}],\"encoding\":1},{\"id\":\"d2\",\"title\":\"Second task with longer body text\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\"}]}")
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(val1, ops)
+      rv_must(json_equal(replayed, want2), "unkeyed boardDrafts apply delta replay mismatch")
+    }
+    other => rv_must(false, "expected unkeyed Delta on boardDrafts update: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, Topic::{ name: "boardDrafts", params: [("scope", base_codec::json_str("ws1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::BoardDrafts(v))) => rv_must(v.drafts.length() == 2 && v.drafts.items[0].title == "First task updated", "native boardDrafts view mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::BoardDrafts")
+  }
+}

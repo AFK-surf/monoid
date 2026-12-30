@@ -1,0 +1,137 @@
+// A person's unstarted tasks of a workspace's 待派发 (`boardDrafts`, `shared/shapes/prefs.ts` `BoardDraftsView`), as
+// the core makes it and the app reads it, whole (`view_pipe.pion`). `files` and `encoding` are omitted when `None`,
+// accept omitted or explicit `null` on decode (matching `shape_conform.pion` `SchTy::Opt`), and `encoding` is exact
+// `Int64` via `read_opt_exact_i64` (tightened to `i64::MAX = 9223372036854775807`, rejecting fractions and overflow).
+
+import "json"
+
+#derive(Eq)
+pub struct TypedBoardFile {
+  pub id : String
+  pub name : String
+}
+
+pub impl json::WriteJson for TypedBoardFile {
+  fn write_json(self : TypedBoardFile, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"name\":")
+    json::write_json_string(sb, self.name)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedBoardFile {
+  fn read_json(r : json::Reader) -> Result[TypedBoardFile, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut name : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => id = Some(json::at_key(r.read_string(), k)?)
+        "name" => name = Some(json::at_key(r.read_string(), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+    Ok(TypedBoardFile::{ id, name })
+  }
+}
+
+#derive(Eq)
+pub struct TypedBoardDraft {
+  pub id : String
+  pub title : String
+  pub station : String
+  pub station_name : String
+  pub files : Option[Rows[TypedBoardFile]]
+  pub encoding : Option[Int64]
+}
+
+pub impl json::WriteJson for TypedBoardDraft {
+  fn write_json(self : TypedBoardDraft, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"title\":")
+    json::write_json_string(sb, self.title)
+    sb.write_string(",\"station\":")
+    json::write_json_string(sb, self.station)
+    sb.write_string(",\"stationName\":")
+    json::write_json_string(sb, self.station_name)
+    match self.files {
+      Some(fs) => {
+        sb.write_string(",\"files\":")
+        fs.write_json(sb)
+      }
+      None => ()
+    }
+    match self.encoding {
+      Some(enc) => {
+        sb.write_string(",\"encoding\":")
+        enc.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedBoardDraft {
+  fn read_json(r : json::Reader) -> Result[TypedBoardDraft, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut title : Option[String] = None
+    let mut station : Option[String] = None
+    let mut station_name : Option[String] = None
+    let mut files : Option[Rows[TypedBoardFile]] = None
+    let mut encoding : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => id = Some(json::at_key(r.read_string(), k)?)
+        "title" => title = Some(json::at_key(r.read_string(), k)?)
+        "station" => station = Some(json::at_key(r.read_string(), k)?)
+        "stationName" => station_name = Some(json::at_key(r.read_string(), k)?)
+        "files" => files = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), k)?) }
+        "encoding" => encoding = read_opt_exact_i64(r, k)?
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let title = match title { Some(v) => v; None => return Err(r.missing_key("title")) }
+    let station = match station { Some(v) => v; None => return Err(r.missing_key("station")) }
+    let station_name = match station_name { Some(v) => v; None => return Err(r.missing_key("stationName")) }
+    Ok(TypedBoardDraft::{ id, title, station, station_name, files, encoding })
+  }
+}
+
+#derive(Eq)
+pub struct TypedBoardDraftsView {
+  pub drafts : Rows[TypedBoardDraft]
+}
+
+pub impl json::WriteJson for TypedBoardDraftsView {
+  fn write_json(self : TypedBoardDraftsView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"drafts\":")
+    self.drafts.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedBoardDraftsView {
+  fn read_json(r : json::Reader) -> Result[TypedBoardDraftsView, json::DecodeError] {
+    r.begin_object()?
+    let mut drafts : Option[Rows[TypedBoardDraft]] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "drafts" => drafts = Some(json::at_key(Rows::read_json(r), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let drafts = match drafts { Some(v) => v; None => return Err(r.missing_key("drafts")) }
+    Ok(TypedBoardDraftsView::{ drafts })
+  }
+}

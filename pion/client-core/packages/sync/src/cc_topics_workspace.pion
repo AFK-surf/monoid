@@ -462,11 +462,11 @@ fn ClientCore::evaluate_accounts_topic(self : ClientCore, id : Int64, topic : pr
 /// The `boardDrafts` topic.
 fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
-    return Some(protocol::CoreEvent::Value(id, views::project_board_drafts([], ""), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::BoardDrafts(views::project_board_drafts([], ""))))
   }
   let ws = topic.param_str("scope").unwrap_or("")
   match self.board_drafts_value(ws) {
-    Ok(v) => Some(protocol::CoreEvent::Value(id, v, None))
+    Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::BoardDrafts(v)))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
 }
