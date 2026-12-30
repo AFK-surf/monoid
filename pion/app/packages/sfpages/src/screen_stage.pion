@@ -16,6 +16,11 @@ import "view"
 // and its wheel do on it, each at its moment (on_drag, on_menu, on_wheel, on_pointer_moved).
 
 ///|
+/// The enclosing frame can take a tap to dismiss its floating sidebar. The stage owns the whole
+/// gesture, so these taps never reach the window's tap observer.
+pub let screen_tap_lent : view::Lent[() -> Bool] = view::Lent::new()
+
+///|
 /// How far a finger goes before it is a move, not a tap (Android's touch slop, 8 dp); how long it is held still for a
 /// long press; how soon after a tap a finger down again drags (ViewConfiguration's).
 // moved to 00_init_order.pion: screen_slop
@@ -1837,7 +1842,10 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
       let tapped = g.direct_tap
       g.direct_tap = Option::None
       match g.mode {
-        // 左键 held from its button: a tap lets it go (where the trackpad points, or where it is)
+        0 if !called_off && stage.lent(screen_tap_lent) is Some(dismiss) && dismiss() => {
+          (g.tap_off)()
+          g.tap_open = false
+        }
         // 左键 held from its button: a tap lets it go (where the trackpad points, or where it is)
         0 if !called_off && locked && g.drives =>
         if g.pad {

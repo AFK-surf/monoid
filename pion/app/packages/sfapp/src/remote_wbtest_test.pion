@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
@@ -66,6 +67,90 @@ fn remote_phone_new(t : ui::Tester) -> Unit {
 /// Whether 远程's band's 新建 (a desktop's sidebar's, over its list) is seen.
 fn remote_band_new_seen(t : ui::Tester) -> Bool {
   collections::arr_any(t.all(.Button), fn(b) { b.label == "连接远程" && !b.hidden })
+}
+
+///|
+/// A desktop under the floating list on an iPad mini. Record what the remote computer receives.
+fn remote_touch_preview(direct : Bool) -> (ui::Tester, Array[String]) {
+  let base = fixture_app("place-remote-folders")
+  let inputs : Array[String] = []
+  let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    let topic = (base.topic_read)(name, params)
+    guard direct && name == "prefs" && topic.value is Some(codec::Json::Object(o)) else { return topic }
+    let prefs = o.copy()
+    prefs.set("screenTouch", codec::Json::String("direct"))
+    sfbase::Topic::{ ..topic, value: Some(codec::Json::Object(prefs)) }
+  }, call: fn(name, params, done) {
+    if name == "screen.input" {
+      inputs.push(settings::text(settings::field(Some(params), "input"), "kind"))
+    }
+    (base.call)(name, params, done)
+  } }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1133.0, h=744.0, platform=1, pointing=.Finger, native=.Finger, loc="src/sfapp/remote_wbtest_test.pion:89")
+  t.post(hostapi::system_channel, "{\"size_class\":{\"width\":\"regular\",\"height\":\"regular\"}}")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  for id in t.stream_ids() { t.stream_shows(id, 1000.0, 1280, 720) }
+  t.draw()
+  press_button(t, "远程")
+  t.run_for(ui::move_most_ms)
+  if !sfdesk::wide.peeking.get() { panic("no floating list") }
+  (t, inputs)
+}
+
+///|
+test "touch sidebar: the first tap on the remote desktop dismisses the list and only the next clicks" {
+  for direct in [false, true] {
+    let (t, inputs) = remote_touch_preview(direct)
+    t.tap(816.0, 372.0)
+    t.run_for(ui::move_most_ms)
+    if sfdesk::wide.peeking.get() || remote_band_new_seen(t) || !inputs.is_empty() {
+      panic("first tap: list=\{sfdesk::wide.peeking.get()}, input=\{inputs.join(",")}, direct=\{direct}")
+    }
+    t.tap(816.0, 372.0)
+    if inputs != ["down", "up"] { panic("second tap: \{inputs.join(",")}, direct=\{direct}") }
+  }
+}
+
+///|
+test "touch sidebar: a remote drag, canceled press or pinch leaves the list open" {
+  for direct in [false, true] {
+    let (t, inputs) = remote_touch_preview(direct)
+    // Direct touch drags with the button down. The trackpad just moves the pointer.
+    t.drag(816.0, 372.0, 700.0, 372.0)
+    if !sfdesk::wide.peeking.get() || !inputs.contains("move") || inputs.contains("down") != direct {
+      panic("drag: \{inputs.join(",")}, direct=\{direct}")
+    }
+    inputs.clear()
+    t.touch(0, 816.0, 372.0)
+    t.touch(3, 816.0, 372.0)
+    if !sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("a canceled touch acted as a tap") }
+    // Spread two fingers, then lift both. Neither release is a tap.
+    t.touch(0, 750.0, 372.0)
+    t.touch(4, 850.0, 372.0)
+    t.touch(5, 950.0, 372.0)
+    t.touch(6, 950.0, 372.0)
+    t.touch(2, 750.0, 372.0)
+    if !sfdesk::wide.peeking.get() || inputs.contains("down") { panic("a pinch acted as a tap") }
+    inputs.clear()
+    t.tap(816.0, 372.0)
+    if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("the next tap should only dismiss the list") }
+  }
+}
+
+///|
+test "touch sidebar: the list closes or docks during a remote press, then the next tap clicks" {
+  for dock in [false, true] {
+    let (t, inputs) = remote_touch_preview(false)
+    t.touch(0, 816.0, 372.0)
+    if dock { sfdesk::sidebar_toggle() }
+    sfdesk::wide.peeking.set(false)
+    t.draw()
+    t.touch(2, 816.0, 372.0)
+    t.run_for(ui::move_most_ms)
+    if !inputs.is_empty() { panic("the release clicked through, dock=\{dock}") }
+    t.tap(816.0, 372.0)
+    if inputs != ["down", "up"] { panic("lost the next click, dock=\{dock}") }
+  }
 }
 
 ///|

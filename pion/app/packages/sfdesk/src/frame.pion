@@ -1245,7 +1245,19 @@ fn whole_of(s : String) -> Option[Int] {
 /// started outside while the sidebar was free, before a menu closes or a title loses focus.
 fn side_peek_taps(v : view::View, src : sfbase::Source) -> Unit {
   let previous : signals::Ref[Option[(Int, Int)]] = signals::ref_new(None)
-  let outside = signals::ref_new(false)
+  // A press that starts outside still belongs to the sidebar if it docks or closes before
+  // release. Match only that press so a drag or cancellation cannot take the next tap.
+  let outside_press : signals::Ref[Option[Int]] = signals::ref_new(None)
+  let dismiss = fn() {
+    guard outside_press.v == Some(v.window_downs()) else { return false }
+    outside_press.v = None
+    if wide.peeking.get() && !side_peek_held() {
+      wide.peeking.set(false)
+    }
+    true
+  }
+  // The remote screen recognizes its own taps. Give it the same check before it sends a click.
+  v.lends(sfpages::screen_tap_lent, dismiss) |> ignore
   v.reacts(fn() {
     if wide.peeking.get() && !sf::pointer_rests() {
       Some((v.window_downs(), v.window_taps()))
@@ -1255,18 +1267,17 @@ fn side_peek_taps(v : view::View, src : sfbase::Source) -> Unit {
   }, fn(event) {
     let last = previous.v
     previous.v = event
-    guard (last, event) is (Some((downs_was, taps_was)), Some((downs, taps))) else {
-      outside.v = false
-      return
-    }
+    guard (last, event) is (Some((downs_was, taps_was)), Some((downs, taps))) else { return }
     if downs != downs_was {
       let (x, _) = v.window_down_point()
       // Stay clear of both the visible list and the saved sidebar width (Inbox can differ).
       let right = rail_left() - bar_gap_now() + place_side_w(src, v.window_w())
-      outside.v = x >= right && x >= bar_in_now() + rail_closed_w + wide.side_w.get() && !side_peek_held()
+      if x >= right && x >= bar_in_now() + rail_closed_w + wide.side_w.get() && !side_peek_held() {
+        outside_press.v = Some(downs)
+      }
     }
-    if taps != taps_was && outside.v && !side_peek_held() {
-      wide.peeking.set(false)
+    if taps != taps_was {
+      dismiss() |> ignore
     }
   })
 }
