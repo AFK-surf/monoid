@@ -601,3 +601,151 @@ test "retry_wait_r16 2: project_pending_held_row overwrites stale held_turn only
   db.close()
   hsa_cleanup(dir)
 }
+
+fn ho_assert_out_held(w : World, data : String, id : String, want_step : String, want_held : Bool, want_drop_owed : Option[Bool] = None) -> Unit {
+  let raw = match fs_read(w, out_meta(data, id)) { Ok(t) => t; Err(e) => panic(id + " missing out meta: " + e) }
+  let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(e) => panic(id + " bad out meta json: " + e) }
+  ho_check(jstr(j, "step") == want_step, id + " step=" + jstr(j, "step") + " want=" + want_step + " raw=" + raw)
+  match base_codec::json_get(j, "held") {
+    Some(Bool(b)) => ho_check(b == want_held, id + " held=" + b.to_string() + " want=" + want_held.to_string() + " raw=" + raw)
+    _ => panic(id + " held missing or not bool: " + raw)
+  }
+  match want_drop_owed {
+    Some(true) => match base_codec::json_get(j, "dropOwed") {
+      Some(Bool(true)) => ()
+      _ => panic(id + " dropOwed must be true: " + raw)
+    }
+    Some(false) => match base_codec::json_get(j, "dropOwed") {
+      None => ()
+      _ => panic(id + " dropOwed must be absent: " + raw)
+    }
+    None => ()
+  }
+}
+
+fn ho_seed_held_station(tag : String, keys : Array[String]) -> (String, String) {
+  let data = ch_upkeep_tmpdir(tag)
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let mut first_ws = ""
+  let mut tid = 1
+  for k in keys {
+    let ws_dir = data + "/room-" + k
+    if first_ws == "" { first_ws = ws_dir }
+    ho_check(station_sys::mkdir_p(ws_dir), "ws dir")
+    ho_check(station_sys::write_file_atomic(ws_dir + "/a.txt", "pass1".to_bytes()), "seed file")
+    match db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','cc',?2,?3,1,1,'ws-1')", [base_codec::json_str(k), base_codec::json_str(ws_dir), base_codec::json_str("t-" + k)]) { Ok(_) => (); Err(e) => panic("session " + k + ": " + e.message) }
+    ho_check(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(?1,'chat','CHAT',?2,1,?3)", [base_codec::json_int(tid), base_codec::json_str(tid.to_string()), base_codec::json_str(k)]).is_ok(), "thread")
+    ho_check(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)", [base_codec::json_int(tid), base_codec::json_str(k)]).is_ok(), "join")
+    tid += 1
+  }
+  db.close()
+  (data, first_ws)
+}
+
+test "handover: hand_over writes explicit held boolean at every out/<id>.json write point across failure matrix" (w : World) {
+  station_sys::set_world(w)
+  let cases : Array[(String, Array[String], String, Bool, Bool)] = [
+    ("begin-drop-ok", ["s1"], "begin", true, false),
+    ("begin-drop-err", ["s1"], "begin", false, false),
+    ("place1-drop-ok", ["s1"], "place1", true, false),
+    ("hold-none-drop-ok", ["s1"], "hold_first", true, false),
+    ("hold-all-err", ["s1"], "hold_all", true, false),
+    ("hold-partial-drop-ok", ["s1", "s2"], "hold_second", true, true),
+    ("place2-drop-ok", ["s1"], "place2", true, true),
+    ("place2-drop-err", ["s1"], "place2", false, true),
+  ]
+  for c in cases {
+    let (tag, keys, fail_at, drop_ok, want_failed_held) = c
+    let (data, ws_dir) = ho_seed_held_station("held-" + tag, keys)
+    let id = "ho-" + tag
+    let mut saw_begin = false
+    let mut saw_pass1_file = false
+    let mut saw_held_cb = false
+    let mut saw_pass2_file = false
+    let mut saw_place1 = false
+    let mut saw_place2 = false
+    let mut drop_calls = 0
+    let released : Array[String] = []
+    let ask = fn(req : base_codec::Json, _body : Option[String]) -> Result[base_codec::Json, String] {
+      let m = jstr(req, "method")
+      if m == "handover.begin" {
+        saw_begin = true
+        ho_assert_out_held(w, data, id, "files", false)
+        if fail_at == "begin" { return Err("no room") }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("rowsBody", base_codec::json_bool(true))]))
+      } else if m == "handover.lacking" {
+        Ok(base_codec::json_obj([("lacking", jget(req, "hashes"))]))
+      } else if m == "handover.place" {
+        let is_held = match base_codec::json_get(req, "held") { Some(Bool(b)) => b; _ => panic(id + " place missing held") }
+        if !is_held {
+          saw_place1 = true
+          ho_assert_out_held(w, data, id, "files", false)
+          if fail_at == "place1" { return Err("place1 failed") }
+        } else {
+          saw_place2 = true
+          ho_assert_out_held(w, data, id, "files", true)
+          if fail_at == "place2" { return Err("place2 failed") }
+        }
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      } else if m == "handover.drop" {
+        drop_calls += 1
+        if drop_ok { Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) } else { Err("drop unreachable") }
+      } else {
+        Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+      }
+    }
+    let ask_file = sent_plain(fn(_req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] {
+      let _ = f.close()
+      if saw_held_cb {
+        saw_pass2_file = true
+        ho_assert_out_held(w, data, id, "files", true)
+      } else {
+        saw_pass1_file = true
+        ho_assert_out_held(w, data, id, "files", false)
+      }
+      Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+    })
+    let hooks = HandoverHooks::{
+      hold: fn(k : String) -> Bool {
+        if fail_at == "hold_first" { return false }
+        if fail_at == "hold_second" && k == "s2" { return false }
+        true
+      },
+      release: fn(k : String) -> Unit { released.push(k) },
+      release_stopped: fn(_k : String) -> Unit { () },
+      changed: fn(_ks : Array[String]) -> Unit { () },
+    }
+    let hold_all : Option[(Array[String]) -> Result[Unit, String]] = if fail_at == "hold_all" {
+      Some(fn(_ks : Array[String]) -> Result[Unit, String] { Err("busy") })
+    } else {
+      None
+    }
+    let told = HandoverTold::{
+      stage: fn(_s : String, _d : Int64, _t : Int64) -> Unit { () },
+      held: fn() -> Unit {
+        saw_held_cb = true
+        ho_assert_out_held(w, data, id, "held", true)
+        ho_check(station_sys::write_file_atomic(ws_dir + "/b.txt", "pass2".to_bytes()), "pass2 file")
+      },
+      left: fn(_s : String) -> Unit { () },
+    }
+    let o = HandOut::{
+      data, here: "st-a", home: "ws-1", id, to: "st-c", to_name: "Station C",
+      ws: "ws-1", keys, lang: config_lang(w, data), stopped_for: "", no_history: true,
+    }
+    ho_check(hand_over(w, o, hooks, ask, ask_file, hold_all=hold_all, told=Some(told)).is_err(), id + " must fail")
+    ho_check(saw_begin && drop_calls == 1, id + " begin+drop ran")
+    ho_assert_out_held(w, data, id, "failed", want_failed_held, want_drop_owed=Some(!drop_ok))
+    if fail_at == "begin" {
+      ho_check(!saw_pass1_file && !saw_held_cb && released.length() == 0, id + " stopped before pass1 files and hold")
+    } else if fail_at == "place1" || fail_at == "hold_first" || fail_at == "hold_all" {
+      ho_check(saw_pass1_file && saw_place1 && !saw_held_cb && released.length() == 0, id + " saw pass1 file, not held")
+    } else if fail_at == "hold_second" {
+      ho_check(saw_pass1_file && saw_place1 && !saw_held_cb && released.join(",") == "s1", id + " released partial hold s1")
+    } else {
+      ho_check(saw_pass1_file && saw_place1 && saw_held_cb && saw_pass2_file && saw_place2 && released.join(",") == "s1", id + " saw pass1+held+pass2+release")
+    }
+    ch_upkeep_cleanup(data)
+  }
+}
