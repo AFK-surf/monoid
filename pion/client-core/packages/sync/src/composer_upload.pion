@@ -1074,7 +1074,7 @@ fn ClientCore::composer_upload(
             }
             UploadOut::Unreached => failed(protocol::CoreError::{ code: "mesh", message: "" }, true)
           }
-        }, stands=stands, request_wrote_k=self.station_upload_writer_of(st), may_retry=may_retry, part_gate_k=Some(part_gate_k))
+        }, stands=stands, request_wrote_k=self.station_upload_writer_of(st), may_retry=may_retry, part_gate_k=Some(part_gate_k), upload_trace=self.client_reports.begin_upload_file(st, "composer", src.size))
       }
       if wait_size {
         self.composer_measure_once_k(id, fenced, type_, name, fn(_sz : Option[(Int, Int)]) -> Unit { go_parts() })
