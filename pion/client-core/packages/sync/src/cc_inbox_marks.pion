@@ -333,10 +333,16 @@ struct InboxSystemInputs {
 
 fn ClientCore::inbox_system_inputs(self : ClientCore, now : Int64) -> InboxSystemInputs {
   let (prompts, asks) = self.own_lock_prompts()
-  let pairing = if prompts.length() > 0 {
-    present::cj_arr(views::project_lock_prompts(prompts, [], now), "pairing")
-  } else { [] }
-  InboxSystemInputs::{ pairing, pending: self.pending_approvals_of_all(), asks }
+  let lp = protocol::view_as_json(core_bus::TypedView::LockPrompts(core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of(if prompts.length() > 0 { views::project_lock_pairing(prompts, now) } else { [] }),
+    asks: core_bus::Rows::of(asks),
+    pending_approvals: core_bus::Rows::of(self.pending_approvals_of_all()),
+  }))
+  InboxSystemInputs::{
+    pairing: present::cj_arr(lp, "pairing"),
+    pending: present::cj_arr(lp, "pendingApprovals"),
+    asks: present::cj_arr(lp, "asks"),
+  }
 }
 
 /// Collects the system items answered in place for `ws`: device pairing, pending approvals and vault key asks (no

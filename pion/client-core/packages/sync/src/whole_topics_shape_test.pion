@@ -2647,3 +2647,102 @@ test "notify typed view matches NotifyView shape and evaluate_notify_topic emits
     _ => panic("expected CoreEvent::View(TypedView::Notify)")
   }
 }
+
+test "whole topics: LockPromptsView matches its shape byte for byte" {
+  let empty = core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of([]),
+    asks: core_bus::Rows::of([]),
+    pending_approvals: core_bus::Rows::of([]),
+  }
+  ans_is("LockPromptsView", "lockPrompts", core_bus::TypedView::LockPrompts(empty), "empty", full=true)
+  let empty_wire = core_bus::view_text(core_bus::TypedView::LockPrompts(empty)).1
+  let empty_shaped = base_codec::json_stringify(present::as_shaped("LockPromptsView", cst_parse(empty_wire)))
+  if empty_wire != empty_shaped {
+    panic("lockPrompts empty mismatch:\nwire:   " + empty_wire + "\nshaped: " + empty_shaped)
+  }
+
+  let full = core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of([
+      core_bus::TypedLockPairing::{
+        device: "dev-1",
+        name: "Lin",
+        email: "lin@example.com",
+        kind: "app",
+        label: "Pixel 9",
+        code: "482915",
+        device_text: "Pixel 9",
+        device_code: Some("K7M-4PX"),
+        build: Some("0.1.12345"),
+        own_request: Some(true),
+        will_sign: Some(true),
+        handover_vaults: Some(core_bus::Rows::of([
+          core_bus::TypedLockPromptVault::{ id: "v1", name: "Keys", vault_scope: "personal", items: 5L, workspace: "ws1", workspace_name: "Studio" },
+        ])),
+        role_text: Some("admin"),
+        workspaces: core_bus::Rows::of([
+          core_bus::TypedLockPromptWorkspace::{ id: "ws1", name: "Studio", emoji: Some("🌲"), icon: Some("i1") },
+        ]),
+        created_at: 1700000000L,
+        time: Some(core_bus::Fields::of([
+          core_bus::TypedStampEntry::{
+            key: "created_at",
+            stamp: core_bus::TypedStamp::{ at: 1700000000000.0, ago: "1m", full: "full", until: "u", past: true },
+          },
+        ])),
+        until: 1700000300000L,
+        until_text: "14:05 前有效",
+      },
+    ]),
+    asks: core_bus::Rows::of([
+      core_bus::TypedVaultKeyAsk::{
+        workspace: "ws1",
+        workspace_name: "Studio",
+        vault: "v1",
+        vault_name: "Keys",
+        device: "dev-2",
+        sub: Some("u2"),
+        box: Some("b2"),
+        device_text: "MacBook Air",
+        device_code: Some("M5J-TK5"),
+        owner_name: Some("Kai"),
+        owner_email: Some("kai@example.com"),
+        is_own_device: Some(false),
+        vault_scope: Some("workspace"),
+        vault_items: Some(4294967295L),
+        safe_mode: Some(true),
+        at: 1700000100L,
+        at_text: "3 分钟前",
+      },
+    ]),
+    pending_approvals: core_bus::Rows::of([
+      core_bus::TypedLockPendingApproval::{
+        id: "pend-1",
+        device: "dev-3",
+        name: "Mei",
+        email: "mei@example.com",
+        kind: "app",
+        label: "iPad",
+        device_text: "iPad",
+        device_code: Some("ZZZ-111"),
+        own_request: Some(true),
+        will_sign: Some(true),
+        handover_vaults: Some(core_bus::Rows::of([
+          core_bus::TypedLockPromptVault::{ id: "v2", name: "Team", vault_scope: "workspace", items: 0L, workspace: "ws1", workspace_name: "Studio" },
+        ])),
+        role_text: Some("member"),
+        workspaces: core_bus::Rows::of([
+          core_bus::TypedLockPromptWorkspace::{ id: "ws1", name: "Studio", emoji: None, icon: None },
+        ]),
+        created_at: 1700000050L,
+        expires_at: 1700086450000L,
+        until_text: "12月12日 14:05 前有效",
+      },
+    ]),
+  }
+  ans_is("LockPromptsView", "lockPrompts", core_bus::TypedView::LockPrompts(full), "full", full=true)
+  let full_wire = core_bus::view_text(core_bus::TypedView::LockPrompts(full)).1
+  let full_shaped = base_codec::json_stringify(present::as_shaped("LockPromptsView", cst_parse(full_wire)))
+  if full_wire != full_shaped {
+    panic("lockPrompts full mismatch:\nwire:   " + full_wire + "\nshaped: " + full_shaped)
+  }
+}

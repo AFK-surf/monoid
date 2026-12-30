@@ -135,6 +135,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::LockDraft(_)) => "lockDraft;" + head.stringify()
     Some(core_bus::TypedView::LockLive(_)) => "lockLive;" + head.stringify()
     Some(core_bus::TypedView::ShareIn(_)) => "shareIn;" + head.stringify()
+    Some(core_bus::TypedView::LockPrompts(_)) => "lockPrompts;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -2247,6 +2248,38 @@ test "typed_rekey at middle index preserves newest-first order matching typed_he
   }
   if typed_by_mark.length() + typed_other.length() != typed_heads.length() {
     panic("index length mismatch after middle typed_rekey")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "lockPrompts typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let ls = client.subscribe("lockPrompts")
+  let l_raw = "{\"pairing\":[{\"device\":\"dev-1\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"kind\":\"app\",\"label\":\"Pixel 9\",\"code\":\"482915\",\"deviceText\":\"Pixel 9\",\"deviceCode\":\"K7M-4PX\",\"build\":\"0.1.10587\",\"ownRequest\":true,\"willSign\":true,\"handoverVaults\":[{\"id\":\"v1\",\"name\":\"Vault\",\"scope\":\"personal\",\"items\":5,\"workspace\":\"ws1\",\"workspaceName\":\"WS\"}],\"workspaces\":[{\"id\":\"ws1\",\"name\":\"WS\",\"emoji\":\"🌲\"}],\"created_at\":1700000000,\"until\":1700000300000,\"untilText\":\"14:05 前有效\"}],\"asks\":[],\"pendingApprovals\":[{\"id\":\"p1\",\"device\":\"dev-2\",\"name\":\"Kai\",\"email\":\"kai@example.com\",\"kind\":\"app\",\"label\":\"Mac\",\"deviceText\":\"Mac\",\"ownRequest\":false,\"willSign\":false,\"workspaces\":[],\"created_at\":100,\"expiresAt\":86400100,\"untilText\":\"12月12日 14:05 前有效\"}]}"
+  guard core_bus::view_read("lockPrompts", l_raw) is Some(core_bus::TypedView::LockPrompts(l_snap)) else { panic("bad lockPrompts view") }
+  if !core_bus::view_is_sensitive(core_bus::TypedView::LockPrompts(l_snap)) { panic("lockPrompts must be sensitive") }
+  let l_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ls.id.to_int64(), core_bus::TypedView::LockPrompts(l_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(l_mark, Option::None) { panic("lockPrompts not taken") }
+  guard ls.value is Some(l_head) else { panic("no lockPrompts value") }
+  guard l_head is codec::Json::String(ltag) && ltag.starts_with("view ") else { panic("expected lockPrompts view_mark head") }
+  if tw_rows(ls.value) != "lockPrompts;" + l_head.stringify() { panic("tw_rows lockPrompts") }
+  match typed_of(l_head) {
+    Some(core_bus::TypedView::LockPrompts(v)) => {
+      if !physical_equal(v, l_snap) || v.pairing.length() != 1 || v.pending_approvals.length() != 1 || v.pairing.items[0].code != "482915" {
+        panic("lockPrompts mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::LockPrompts(v))
+      if tname != "lockPrompts" || wire != l_raw { panic("lockPrompts wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("lockPrompts", wire), Some(core_bus::TypedView::LockPrompts(v))) {
+        panic("lockPrompts wire round-trip")
+      }
+    }
+    _ => panic("lockPrompts not found by head")
   }
   tw_off()
   serve_end()

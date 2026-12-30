@@ -348,7 +348,7 @@ fn signed_in_prompts(v : view::View, src : sfbase::Source) -> Unit {
       Some(w) => {
         let core = sfbase::settings_core(src, w)
         // (free: no sheet of the app's up, nothing presented)
-        Some((w.id, (core.topic)("lockPrompts", collections::ordered_map_new()).get().value, !sheet_open(), !sf::presenting()))
+        Some((w.id, settings::lock_prompts_now(core), !sheet_open(), !sf::presenting()))
       }
       Option::None => None
     }
@@ -356,8 +356,8 @@ fn signed_in_prompts(v : view::View, src : sfbase::Source) -> Unit {
     // (while a new device's code is shown here to be read off this one, the screen stays on: gone dark as the person
     // types it there, this device could not ask them as the code comes back, not in front)
     let pairing = match said {
-      Some((_, prompts, _, _)) => !settings::items(prompts, "pairing").is_empty()
-      None => false
+      Some((_, Some(lp), _, _)) => !lp.pairing.items.is_empty()
+      _ => false
     }
     sfbase::keep_awake_by("lock-pair", pairing)
     match (said, sfbase::workspace_in_view(src).0) {

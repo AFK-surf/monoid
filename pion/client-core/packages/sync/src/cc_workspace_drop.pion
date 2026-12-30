@@ -327,12 +327,7 @@ fn ClientCore::purge_workspace_memory(self : ClientCore, ws : String, stations :
     let pr = self.lock_pairing_prompts[i]
     let mut targets_dropped = false
     for j in 0..<pr.workspaces.length() {
-      let wj = pr.workspaces[j]
-      let wid = match wj {
-        base_codec::Json::Str(s) => s
-        _ => j_str(wj, "id")
-      }
-      if wid == ws {
+      if pr.workspaces[j].id == ws {
         targets_dropped = true
         break
       }
