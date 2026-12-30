@@ -1235,5 +1235,226 @@ class EvictReachlessManifestsTests(unittest.TestCase):
             self.assertEqual(ci_core_reach.evict_reachless_manifests(Path(tmp) / "absent"), 0)
 
 
+
+class AppReachBundleTests(unittest.TestCase):
+    def _snap(self, pkg: str, tests: list[str], *, verified: bool = True) -> bytes:
+        return json.dumps({
+            "format": "reach-snap-v1",
+            "hash_mode": "noline-v1",
+            "verified": verified,
+            "packages": [{
+                "package": pkg,
+                "stable_id": f"packages/{pkg}",
+                "env_fp": "e" * 64,
+                "tests": [{"name": n, "fp": "a" * 64} for n in tests],
+            }],
+        }).encode("utf-8")
+
+    def _populate_external(self, root: Path, *, traces: tuple[str, ...] = ("a.trace", "b.trace"), tapes: tuple[str, ...] = ("t1.trace",)) -> None:
+        for rel in (ci_core_reach.UI_CHECK_TEXTREC, *ci_core_reach.APP_ASSETS_NATIVE):
+            p = root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"ext:{rel}\n")
+        for name in traces:
+            p = root / "pion/app/e2e/traces" / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"trace:{name}\n")
+        for name in tapes:
+            p = root / "pion/app/e2e/tapes" / name
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"tape:{name}\n")
+
+    def _make_bundle(self, spec: ci_core_reach.BundleSpec, bundle_dir: Path, root: Path, *, verified: bool = True) -> None:
+        for rel in spec.files:
+            if rel == "meta.json":
+                continue
+            target = bundle_dir / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            pkg = "sfapp_realsize" if "realsize/" in rel else ("sfreplay_flows" if "replay_flows/" in rel else "sfapp")
+            target.write_bytes(self._snap(pkg, ["t0"], verified=verified))
+        ci_core_reach.bundle_write_meta(spec, bundle_dir, root)
+
+    def _zip_bundle(self, spec: ci_core_reach.BundleSpec, src: Path, dst_zip: Path) -> str:
+        with zipfile.ZipFile(dst_zip, "w", zipfile.ZIP_DEFLATED) as z:
+            for rel in spec.files:
+                z.writestr(rel, (src / rel).read_bytes())
+        return "sha256:" + hashlib.sha256(dst_zip.read_bytes()).hexdigest()
+
+    def test_trusted_app_run_matrix(self) -> None:
+        base = {
+            "id": 99,
+            "run_attempt": 1,
+            "event": "merge_group",
+            "head_branch": "gh-readonly-queue/main/pr-1-abc",
+            "status": "completed",
+            "conclusion": "success",
+            "head_sha": SHA,
+            "path": ".github/workflows/pion-ui.yml",
+            "head_repository": {"full_name": REPO},
+        }
+        # merge_group and push:main accepted (including in_progress / queued).
+        for run in (
+            base,
+            {**base, "status": "in_progress", "conclusion": None},
+            {**base, "status": "queued", "conclusion": None},
+            {**base, "event": "push", "head_branch": "main"},
+            {**base, "event": "push", "head_branch": "main", "status": "in_progress", "conclusion": None},
+            {**base, "event": "push", "head_branch": "main", "status": "queued", "conclusion": None},
+        ):
+            with self.subTest(accept=(run["event"], run["head_branch"], run["status"])):
+                self.assertTrue(ci_core_reach._is_trusted_app_run(run, REPO, SHA, ci_core_reach.mq.WORKFLOW_PATH))
+
+        # ui-check stays strict merge_group-only.
+        self.assertFalse(ci_core_reach._is_queue_run({**base, "event": "push", "head_branch": "main"}, REPO, SHA, ci_core_reach.mq.WORKFLOW_PATH))
+
+        # pull_request, non-main push, workflow_dispatch, schedule, retry, fork, wrong sha, wrong workflow, failure rejected.
+        for change in (
+            {"event": "pull_request", "head_branch": "feat/x"},
+            {"event": "push", "head_branch": "feat/x"},
+            {"event": "push", "head_branch": "main-backup"},
+            {"event": "push", "head_branch": None},
+            {"event": "push", "head_branch": 123},
+            {"event": "workflow_dispatch", "head_branch": "main"},
+            {"event": "schedule", "head_branch": "main"},
+            {"run_attempt": 2},
+            {"run_attempt": True},
+            {"head_repository": {"full_name": "fork/app"}},
+            {"head_repository": None},
+            {"head_sha": OLD},
+            {"path": ".github/workflows/other.yml"},
+            {"status": "completed", "conclusion": "failure"},
+            {"status": "completed", "conclusion": "cancelled"},
+        ):
+            with self.subTest(reject=change):
+                self.assertFalse(ci_core_reach._is_trusted_app_run({**base, **change}, REPO, SHA, ci_core_reach.mq.WORKFLOW_PATH))
+
+    def test_take_bundle_accepts_push_main_for_app_but_not_ui_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            src = Path(tmp) / "src"
+            dest = Path(tmp) / "dest"
+            self._populate_external(root)
+            self._make_bundle(ci_core_reach.APP_SMOKE_SPEC, src, root)
+            zpath = Path(tmp) / "smoke.zip"
+            digest = self._zip_bundle(ci_core_reach.APP_SMOKE_SPEC, src, zpath)
+            raw_zip = zpath.read_bytes()
+            name = f"app-smoke-reach-linux-x64-{PIN}"
+            runs = {
+                10: {
+                    "id": 10, "run_attempt": 1, "event": "push", "head_branch": "main",
+                    "status": "completed", "conclusion": "success", "head_sha": SHA,
+                    "path": ".github/workflows/pion-ui.yml", "head_repository": {"full_name": REPO},
+                },
+            }
+            artifacts = [{"name": name, "expired": False, "digest": digest,
+                          "workflow_run": {"id": 10, "head_sha": SHA},
+                          "archive_download_url": "https://example.com/smoke.zip"}]
+
+            def get(api, path, token, deadline):
+                if "/actions/artifacts?" in path:
+                    return {"artifacts": artifacts}
+                if "/commits?" in path:
+                    return [{"sha": SHA, "parents": []}]
+                return runs[int(path.rsplit("/", 1)[-1])]
+
+            took = ci_core_reach.take_bundle(
+                dest, REPO, SHA, name, "tok", "https://api.example.com",
+                get=get, download=lambda url, tok, out, dl: out.write_bytes(raw_zip),
+            )
+            self.assertEqual(took, (10, SHA))
+            ci_core_reach.bundle_check(ci_core_reach.APP_SMOKE_SPEC, dest)
+
+            # Same push:main run must be rejected for ui-check.
+            ui_name = f"ui-check-reach-linux-x64-{PIN}"
+            artifacts[0]["name"] = ui_name
+            ui_dest = Path(tmp) / "ui-dest"
+            self.assertIsNone(ci_core_reach.take_bundle(
+                ui_dest, REPO, SHA, ui_name, "tok", "https://api.example.com",
+                get=get, download=lambda url, tok, out, dl: out.write_bytes(raw_zip),
+            ))
+            self.assertFalse(ui_dest.exists())
+
+    def test_app_smoke_prepare_drops_snapshot_on_external_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            src = Path(tmp) / "src"
+            dst = Path(tmp) / "dst"
+            self._populate_external(root)
+            self._make_bundle(ci_core_reach.APP_SMOKE_SPEC, src, root)
+
+            self.assertEqual(ci_core_reach.bundle_prepare_baseline(ci_core_reach.APP_SMOKE_SPEC, src, dst, root), [])
+            self.assertTrue((dst / "sfapp/default.json").is_file())
+
+            # Mutating text-mac.textrec drops sfapp/default.json.
+            textrec = root / ci_core_reach.UI_CHECK_TEXTREC
+            textrec.write_text("changed textrec\n")
+            notes = ci_core_reach.bundle_prepare_baseline(ci_core_reach.APP_SMOKE_SPEC, src, dst, root)
+            self.assertTrue(any("textrec" in n for n in notes))
+            self.assertFalse((dst / "sfapp/default.json").exists())
+
+            # Restoring textrec and mutating sfapp_assets_native drops sfapp/default.json.
+            textrec.write_text(f"ext:{ci_core_reach.UI_CHECK_TEXTREC}\n")
+            asset = root / ci_core_reach.APP_ASSETS_NATIVE[0]
+            asset.write_text("changed font\n")
+            notes2 = ci_core_reach.bundle_prepare_baseline(ci_core_reach.APP_SMOKE_SPEC, src, dst, root)
+            self.assertTrue(any("sfapp_assets_native" in n for n in notes2))
+            self.assertFalse((dst / "sfapp/default.json").exists())
+
+            # Missing asset also drops sfapp/default.json.
+            asset.unlink()
+            notes3 = ci_core_reach.bundle_prepare_baseline(ci_core_reach.APP_SMOKE_SPEC, src, dst, root)
+            self.assertTrue(any("sfapp_assets_native" in n for n in notes3))
+            self.assertFalse((dst / "sfapp/default.json").exists())
+
+    def test_app_realsize_prepare_isolates_trace_and_asset_invalidations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            src = Path(tmp) / "src"
+            dst = Path(tmp) / "dst"
+            self._populate_external(root)
+            self._make_bundle(ci_core_reach.APP_REALSIZE_SPEC, src, root)
+
+            self.assertEqual(ci_core_reach.bundle_prepare_baseline(ci_core_reach.APP_REALSIZE_SPEC, src, dst, root), [])
+            for rel in ci_core_reach.APP_REALSIZE_SNAPSHOTS:
+                self.assertTrue((dst / rel).is_file(), rel)
+
+            # Mutating a trace drops only replay_flows/*; realsize/* remains intact.
+            tr = root / "pion/app/e2e/traces/a.trace"
+            tr.write_text("mutated trace\n")
+            notes = ci_core_reach.bundle_prepare_baseline(ci_core_reach.APP_REALSIZE_SPEC, src, dst, root)
+            self.assertTrue(any("trace/tape" in n for n in notes))
+            for rel in ci_core_reach.APP_REALSIZE_MAIN_FILES:
+                self.assertTrue((dst / rel).is_file(), rel)
+            for rel in ci_core_reach.APP_REALSIZE_REPLAY_FILES:
+                self.assertFalse((dst / rel).exists(), rel)
+
+            # Adding a new tape file also drops replay_flows/* while keeping realsize/*.
+            tr.write_text("trace:a.trace\n")
+            extra_tape = root / "pion/app/e2e/tapes/new-tape.trace"
+            extra_tape.write_text("new\n")
+            notes_add = ci_core_reach.bundle_prepare_baseline(ci_core_reach.APP_REALSIZE_SPEC, src, dst, root)
+            self.assertTrue(any("trace/tape" in n for n in notes_add))
+            for rel in ci_core_reach.APP_REALSIZE_MAIN_FILES:
+                self.assertTrue((dst / rel).is_file(), rel)
+            for rel in ci_core_reach.APP_REALSIZE_REPLAY_FILES:
+                self.assertFalse((dst / rel).exists(), rel)
+
+            # Deleting an existing trace file also drops replay_flows/*.
+            extra_tape.unlink()
+            tr.unlink()
+            notes_del = ci_core_reach.bundle_prepare_baseline(ci_core_reach.APP_REALSIZE_SPEC, src, dst, root)
+            self.assertTrue(any("trace/tape" in n for n in notes_del))
+            for rel in ci_core_reach.APP_REALSIZE_REPLAY_FILES:
+                self.assertFalse((dst / rel).exists(), rel)
+
+            # Mutating sfapp_assets_native drops both realsize/* and replay_flows/*.
+            tr.write_text("trace:a.trace\n")
+            (root / ci_core_reach.APP_ASSETS_NATIVE[1]).write_text("changed font\n")
+            notes_asset = ci_core_reach.bundle_prepare_baseline(ci_core_reach.APP_REALSIZE_SPEC, src, dst, root)
+            self.assertTrue(any("sfapp_assets_native" in n for n in notes_asset))
+            for rel in ci_core_reach.APP_REALSIZE_SNAPSHOTS:
+                self.assertFalse((dst / rel).exists(), rel)
+
+
 if __name__ == "__main__":
     unittest.main()

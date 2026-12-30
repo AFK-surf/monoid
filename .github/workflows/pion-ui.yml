@@ -3132,6 +3132,10 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_smoke == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
+    # (PR / MQ / main push read the trusted app-smoke reach bundle artifact)
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -3223,6 +3227,20 @@ jobs:
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
+      - name: Start taking the trusted app-smoke reach bundle (PR / merge_group / main push)
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.run_attempt == 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_smoke_build_only == 'true' && '--build-only' || '' }}
+        run: |
+          if [ -n "$BUILD_ONLY" ]; then
+            exit 0
+          fi
+          rm -rf "$RUNNER_TEMP/app-smoke-reach" "$RUNNER_TEMP/app-smoke-reach.commits" "$RUNNER_TEMP/app-smoke-reach.log"
+          nohup setsid env -u GITHUB_ENV timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take-bundle \
+            "$RUNNER_TEMP/app-smoke-reach" "app-smoke-reach-linux-x64-${{ steps.pin.outputs.pion_sha }}" \
+            > "$RUNNER_TEMP/app-smoke-reach.log" 2>&1 < /dev/null &
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
         uses: actions/cache/restore@v6
@@ -3268,12 +3286,35 @@ jobs:
       # copy + double SHA-256 barrier; stillfail and sfstorybook run at nice -n 5 in parallel to fill idle cores
       # during sfapp's link phase without starving sfapp's critical path)
       - name: Run stillfail, sfstorybook & sfapp smoke + core UI craftsmanship suites (1/1)
+        id: run-smoke
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_smoke_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           time bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+          python3 -B pion/app/scripts/ci_core_reach.py heal-manifests "${PION_CACHE_DIR:-$HOME/.cache/pion/cas}" || true
+          REACH_IN="$RUNNER_TEMP/app-smoke-reach-in"
+          REACH_OUT="$RUNNER_TEMP/app-smoke-reach-out"
+          rm -rf "$REACH_IN" "$REACH_OUT"
+          REACH_WRITE=0
+          sfapp_reach_args=()
+          if [ -z "$BUILD_ONLY" ] && [ "${GITHUB_RUN_ATTEMPT:-1}" = "1" ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; }; then
+              REACH_WRITE=1
+              mkdir -p "$REACH_OUT/sfapp"
+              sfapp_reach_args+=(--write-reach-dir "$REACH_OUT/sfapp")
+            fi
+            if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; }; then
+              cat "$RUNNER_TEMP/app-smoke-reach.log" 2>/dev/null || true
+              if [ -d "$RUNNER_TEMP/app-smoke-reach" ] && python3 -B pion/app/scripts/ci_core_reach.py bundle-prepare app-smoke "$RUNNER_TEMP/app-smoke-reach" "$REACH_IN"; then
+                if [ -f "$REACH_IN/sfapp/default.json" ]; then
+                  echo "Using app-smoke reach baseline: $RUNNER_TEMP/app-smoke-reach"
+                  sfapp_reach_args+=(--affected-from-dir "$REACH_IN/sfapp")
+                fi
+              fi
+            fi
+          fi
           T0="$(date +%s)"
           (
             set -euo pipefail
@@ -3342,6 +3383,7 @@ jobs:
               --include-file toast_said_wbtest_test.pion \
               --include-file chat_window_folded_wbtest_test.pion \
               --include-file-substr monoid_link \
+              ${sfapp_reach_args[@]+"${sfapp_reach_args[@]}"} \
               --chunk-size 16 --jobs 4
             echo "sfapp_smoke: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sfapp_smoke.txt"
           ) > "$RUNNER_TEMP/sfapp_smoke.log" 2>&1 &
@@ -3360,6 +3402,14 @@ jobs:
           test "$RC_STILLFAIL" -eq 0
           test "$RC_SFSTORYBOOK" -eq 0
           test "$RC_SFAPP" -eq 0
+          if [ "$REACH_WRITE" -eq 1 ]; then
+            if python3 -B pion/app/scripts/ci_core_reach.py bundle-meta app-smoke "$REACH_OUT" &&
+              python3 -B pion/app/scripts/ci_core_reach.py bundle-check app-smoke "$REACH_OUT"; then
+              echo "keep_reach=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning title=app-smoke reach bundle not kept::validation failed"
+            fi
+          fi
 
       - name: Check sfapp cache save budget (main / workflow_dispatch)
         id: save-budget
@@ -3382,6 +3432,17 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-sfapp-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
+
+      - name: Upload app-smoke reach bundle (1 day)
+        if: (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.run_attempt == 1 && steps.run-smoke.outcome == 'success' && steps.run-smoke.outputs.keep_reach == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: app-smoke-reach-linux-x64-${{ steps.pin.outputs.pion_sha }}
+          path: ${{ runner.temp }}/app-smoke-reach-out
+          retention-days: 1
+          overwrite: true
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -4061,6 +4122,10 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && (needs.plan.outputs.ui_suites == 'true' || needs.plan.outputs.ui_realsize == 'true'))) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ${{ github.event_name != 'pull_request' && github.repository == 'AFK-surf/monoid' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != '' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) != 'off' && (vars.L4ES_PION_UI_RUNNER || vars.L4ES_LINUX_RUNNER) || 'ubuntu-24.04' }}
     timeout-minutes: 3
+    # (PR / MQ / main push read the trusted app-realsize reach bundle artifact)
+    permissions:
+      actions: read
+      contents: read
     env:
       PION_CACHE_MAX_MB: "1024"
     steps:
@@ -4150,6 +4215,20 @@ jobs:
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
+      - name: Start taking the trusted app-realsize reach bundle (PR / merge_group / main push)
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.run_attempt == 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
+        run: |
+          if [ -n "$BUILD_ONLY" ]; then
+            exit 0
+          fi
+          rm -rf "$RUNNER_TEMP/app-realsize-reach" "$RUNNER_TEMP/app-realsize-reach.commits" "$RUNNER_TEMP/app-realsize-reach.log"
+          nohup setsid env -u GITHUB_ENV timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take-bundle \
+            "$RUNNER_TEMP/app-realsize-reach" "app-realsize-reach-linux-x64-${{ steps.pin.outputs.pion_sha }}" \
+            > "$RUNNER_TEMP/app-realsize-reach.log" 2>&1 < /dev/null &
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
         uses: actions/cache/restore@v6
@@ -4194,12 +4273,33 @@ jobs:
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
       - name: Run sfapp_realsize layout & budget gates (1/1) + graduated motion judge (60/120fps)
+        id: run-realsize
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
           set -euo pipefail
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           time bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
+          python3 -B pion/app/scripts/ci_core_reach.py heal-manifests "${PION_CACHE_DIR:-$HOME/.cache/pion/cas}" || true
+          REACH_IN="$RUNNER_TEMP/app-realsize-reach-in"
+          REACH_OUT="$RUNNER_TEMP/app-realsize-reach-out"
+          rm -rf "$REACH_IN" "$REACH_OUT"
+          realsize_reach_args=()
+          if [ -z "$BUILD_ONLY" ] && [ "${GITHUB_RUN_ATTEMPT:-1}" = "1" ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; }; then
+              mkdir -p "$REACH_OUT/realsize"
+              realsize_reach_args+=(--write-reach-dir "$REACH_OUT/realsize")
+            fi
+            if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; }; then
+              cat "$RUNNER_TEMP/app-realsize-reach.log" 2>/dev/null || true
+              if [ -d "$RUNNER_TEMP/app-realsize-reach" ] && python3 -B pion/app/scripts/ci_core_reach.py bundle-prepare app-realsize "$RUNNER_TEMP/app-realsize-reach" "$REACH_IN"; then
+                if [ -n "$(find "$REACH_IN/realsize" -maxdepth 1 -name '*.json' -print -quit 2>/dev/null)" ]; then
+                  echo "Using app-realsize reach baseline (realsize): $RUNNER_TEMP/app-realsize-reach"
+                  realsize_reach_args+=(--affected-from-dir "$REACH_IN/realsize")
+                fi
+              fi
+            fi
+          fi
           T0="$(date +%s)"
           # All sfapp_realsize tests run on every push with 0 known-red in one shared worker pool
           # beside the graduated 60/120fps motion judge gates; realsize-weights.json starts the heavy
@@ -4211,7 +4311,8 @@ jobs:
             --motion-fps 60,120 \
             --motion-chunk-size 1 \
             --motion-include-file bar_places_kept_test.pion \
-            --motion-include-file medium_switch_corners_test.pion
+            --motion-include-file medium_switch_corners_test.pion \
+            ${realsize_reach_args[@]+"${realsize_reach_args[@]}"}
           echo "Phase sfapp_realsize (1/1) + motion (60+120fps): $(( $(date +%s) - T0 ))s"
 
       - name: Check CAS save budget
@@ -4245,12 +4346,52 @@ jobs:
       # (after the save: its tests' objects stay out of the realsize slot; pack-ci drops SSA, test binaries and links,
       # keeping the native objects this job used within PION_CACHE_MAX_MB, so the app packages sfapp_realsize built are reused here)
       - name: Run sfreplay_flows motion judge at 60 and 120 fps
+        id: run-replay-motion
         if: github.event_name != 'schedule'
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
           # Only realsize runs on ordinary UI pull requests. Keep its previous half there.
           MOTION_SHARD: ${{ needs.plan.outputs.ui_realsize == 'true' && needs.plan.outputs.ui_suites != 'true' && '2/2' || '2,3,4/4' }}
-        run: '[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/ci_run_replay_motion.sh "$MOTION_SHARD"'
+        run: |
+          set -euo pipefail
+          if [ -n "$BUILD_ONLY" ]; then
+            exit 0
+          fi
+          REACH_IN="$RUNNER_TEMP/app-realsize-reach-in"
+          REACH_OUT="$RUNNER_TEMP/app-realsize-reach-out"
+          REACH_WRITE=0
+          replay_reach_args=()
+          if [ "${GITHUB_RUN_ATTEMPT:-1}" = "1" ]; then
+            if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ]; }; then
+              REACH_WRITE=1
+              mkdir -p "$REACH_OUT/replay_flows"
+              replay_reach_args+=(--write-reach-dir "$REACH_OUT/replay_flows")
+            fi
+            if [ -n "$(find "$REACH_IN/replay_flows" -maxdepth 1 -name '*.json' -print -quit 2>/dev/null)" ]; then
+              echo "Using app-realsize reach baseline (replay_flows): $REACH_IN/replay_flows"
+              replay_reach_args+=(--affected-from-dir "$REACH_IN/replay_flows")
+            fi
+          fi
+          [ -n "$BUILD_ONLY" ] || sh pion/app/scripts/ci_run_replay_motion.sh "$MOTION_SHARD" ${replay_reach_args[@]+"${replay_reach_args[@]}"}
+          if [ "$REACH_WRITE" -eq 1 ]; then
+            if python3 -B pion/app/scripts/ci_core_reach.py bundle-meta app-realsize "$REACH_OUT" &&
+              python3 -B pion/app/scripts/ci_core_reach.py bundle-check app-realsize "$REACH_OUT"; then
+              echo "keep_reach=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning title=app-realsize reach bundle not kept::validation failed"
+            fi
+          fi
+
+      - name: Upload app-realsize reach bundle (1 day)
+        if: (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.run_attempt == 1 && steps.run-realsize.outcome == 'success' && steps.run-replay-motion.outcome == 'success' && steps.run-replay-motion.outputs.keep_reach == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: app-realsize-reach-linux-x64-${{ steps.pin.outputs.pion_sha }}
+          path: ${{ runner.temp }}/app-realsize-reach-out
+          retention-days: 1
+          overwrite: true
 
       - name: Warn if job exceeded 60s budget
         if: always()
