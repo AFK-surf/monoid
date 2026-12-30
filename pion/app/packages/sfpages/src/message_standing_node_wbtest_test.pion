@@ -159,6 +159,71 @@ test "each notice's row says how its agent stands and offers one way on where a 
 }
 
 ///|
+test "quota notice: one reason for staying here, both clocks and any offer elsewhere" {
+  sf::set_words(sfbase::fill)
+  let why = "当前对话固定在本站，未自动换站"
+  let when = "预计 01-03 01:00 恢复，将于 01-01 14:00 自动重试"
+  let m = nt_msg(words="额度用完了", failed=true, state="refill", then=when, note=why, retry=true, detail=why)
+  let sw = core_bus::TypedChatSwitchStation::{
+    ..st_switch(),
+    reason: "rate_limit",
+    handoff_skip_reason: Some("single_station"),
+    reset_at: Some(134040000L),
+    retry_at: Some(8040000L),
+  }
+  let row = standing_of(Some(m), Some(sw), nt_view())
+  if row.title != m.notice_words || row.goes != when || row.note != why + "\nMaple 还有 84% 额度，可以现在过去接着做" || row.clock != .RetriesAndRefills(8040000.0, 134040000.0) {
+    panic(st_line(row))
+  }
+  let here = core_bus::TypedChatSwitchStation::{ ..sw, reason: "limit", targets: core_bus::Rows::of([]) }
+  let only = standing_of(Some(m), Some(here), nt_view())
+  if only.note != why || only.main.is_some() || notice_detail_said(m) != "" { panic(st_line(only)) }
+  let plain = nt_msg(words=m.notice_words, failed=true, state="refill", then=when, retry=true)
+  let bare = core_bus::TypedChatSwitchStation::{ ..here, handoff_skip_reason: Option::None }
+  for pair in [(m, here, why), (plain, bare, "")] {
+    let view = sfbase::ChatView::{ ..nt_view(), switch_station: Some(pair.1) }
+    let draw = fn(v : sfbase::ChatView) {
+      let t = nt_new(390.0, nt_src(now=fn() { 0.0 }), fn() { pair.0 }, view=fn() { v }, platform=2, comma=true)
+      nt_drawn(t)
+    }
+    let shown = draw(view)
+    let reason = if pair.2 == "" { "" } else { " | " + pair.2 }
+    if shown != m.notice_words + " | 134 分钟后重试 · 1 天 13 小时后恢复" + reason + " | 停止等待" { panic(shown) }
+    let without = draw(nt_view())
+    if !without.contains("01-03") || !without.contains("01-01") || !without.contains(pair.2) { panic(without) }
+  }
+  let old = nt_msg(words=m.notice_words, failed=true, state="refill")
+  let fallback = standing_of(Some(old), Some(here), nt_view())
+  if fallback.note != "已固定在当前 station，未自动切换" { panic(st_line(fallback)) }
+}
+
+///|
+test "quota notice: a stopped row shows the reset clock or the manual fallback" {
+  let reset = "预计 01-03 01:00 恢复"
+  for when in [reset, "恢复时间暂时未知，请稍后手动重试"] {
+    let m = nt_msg(words="额度用完了", failed=true, state="stopped", then=when)
+    let t = nt_new(390.0, nt_src(), fn() { m }, platform=2, comma=true)
+    if !nt_says(t, when) || nt_says(t, "停止等待") { panic(nt_drawn(t)) }
+  }
+  let sw = core_bus::TypedChatSwitchStation::{ ..st_switch(), reset_at: Some(134040000L), targets: core_bus::Rows::of([]) }
+  for from_switch in [true, false] {
+    let m = nt_msg(words="额度用完了", failed=true, state="stopped", then=reset, at=if from_switch { 0.0 } else { 134040000.0 })
+    let view = sfbase::ChatView::{ ..nt_view(), switch_station: if from_switch { Some(sw) } else { Option::None } }
+    let t = nt_new(390.0, nt_src(now=fn() { 0.0 }), fn() { m }, view=fn() { view }, platform=2, comma=true)
+    if !nt_says(t, "1 天 13 小时后恢复") || nt_drawn(t).contains("01-03") || nt_says(t, "停止等待") { panic(nt_drawn(t)) }
+  }
+}
+
+///|
+test "quota notice: the fact still opens to its time and provider error" {
+  let m = nt_msg(words="额度用完了", failed=true, detail="429 Too Many Requests")
+  let t = nt_new(390.0, nt_src(), fn() { m }, platform=2, comma=true)
+  if !nt_says(t, m.notice_words) || nt_says(t, m.notice_detail) { panic(nt_drawn(t)) }
+  nt_press(t, m.notice_words)
+  if !nt_says(t, "1 分钟前") || !nt_says(t, m.notice_detail) { panic(nt_drawn(t)) }
+}
+
+///|
 test "a row's title is its notice's words alone, a link in them its own words" {
   for pair in [
     ("没有链接", "没有链接"),

@@ -57,6 +57,19 @@ test("every key of the table is a station key every language says alike", () => 
   assert.ok(Object.keys(TABLE).length >= 60, String(Object.keys(TABLE).length));
 });
 
+test("quota notices use the time as a clock fallback and the note for the reason alone", () => {
+  for (const key of ["station.notice.rateLimitWhen", "station.notice.rateLimitWithWhy"]) {
+    const { words, then, note, external } = TABLE[key]!;
+    assert.equal(external, true);
+    assert.equal(words, "core-views.notice.rateLimit");
+    assert.equal(then, "core-views.notice.rateLimitWhenNote");
+    assert.equal(note, key === "station.notice.rateLimitWithWhy" ? "why" : undefined);
+    for (const lang of LANGS) {
+      assert.equal(part(lang, "core-views.json")[then], "{when}", lang + " " + key);
+    }
+  }
+});
+
 test("what the table says of a key is only what a client knows", () => {
   const wrong: string[] = [];
   for (const [key, entry] of Object.entries(TABLE)) {
