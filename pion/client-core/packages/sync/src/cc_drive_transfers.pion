@@ -4,8 +4,10 @@
 // answers 404, and has none), told as they change (`drive-transfers`). A read keeps what was told while it was out.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
+import "json"
 import "protocol"
 import "views"
 
@@ -374,7 +376,7 @@ fn ClientCore::evaluate_drive_transfers_topic(self : ClientCore, id : Int64, top
     let held = if self.station_read_open(address) { self.drive_transfers_now(address) } else { None }
     rows.push((stations[i].0, stations[i].1, held))
   }
-  Some(protocol::CoreEvent::Value(id, views::project_drive_transfers(ws, rows, lang=self.lang), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::DriveTransfers(views::project_drive_transfers(ws, rows, lang=self.lang))))
 }
 
 /// A transfer stopped or taken up again (`run`'s `cancel` / `retry`): `POST /drive/transfers/<id>/<action>` of the
@@ -434,8 +436,14 @@ fn ClientCore::drive_transfer_answered(self : ClientCore, id : Int64, station : 
         names.set(s.0, s.1)
       }
       match transfer {
-        base_codec::Json::Obj(_) =>
-        self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("transfer", views::drive_transfer_shown(transfer, station, names, lang=self.lang))]), None))
+        base_codec::Json::Obj(_) => {
+          let shown = views::drive_transfer_shown(transfer, station, names, lang=self.lang)
+          let shown_json = match base_codec::json_parse(core_bus::strip_null_fields(json::to_string(shown))) {
+            base_codec::JsonParseResult::Ok(j) => j
+            base_codec::JsonParseResult::Err(_) => base_codec::json_null()
+          }
+          self.reply_later(protocol::CoreEvent::Ok(id, base_codec::json_obj([("transfer", shown_json)]), None))
+        }
         _ => self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "io", message: i18n::tr(self.lang, "station.core.requestFailed", [("status", status.to_string())]) }))
       }
     } else {

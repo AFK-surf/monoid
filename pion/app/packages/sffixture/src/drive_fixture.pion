@@ -148,7 +148,11 @@ pub fn fixture_drive_topic(f : Fixture, name : String, params : collections::Ord
       Some(codec::Json::Object(collections::ordered_map_from_array(pairs)))
     }
     "driveTransfers" =>
-    Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("transfers", codec::Json::Array(fix_transfers.copy()))])))
+    Some(fix_view_json(core_bus::TypedView::DriveTransfers(core_bus::TypedDriveTransfersView::{
+      supported: true,
+      loaded: true,
+      transfers: core_bus::Rows::of(fix_transfers.copy()),
+    })))
     "drive" =>
     if f.mode == "drive-loading" {
       Option::None
@@ -187,7 +191,33 @@ pub fn fix_transfer(params : codec::Json) -> Unit {
   })
   let title = collections::arr_get(names, 0).unwrap_or("")
   let way = sfbase::dv_name(sfbase::dv_absolute(settings::text(to, "root"), settings::text(to, "path")))
-  collections::arr_insert(fix_transfers, 0, codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("t\{fix_transfers.length() + 1}")), ("station", codec::Json::String(settings::text(to, "station"))), ("stationName", codec::Json::String("Maple")), ("fromStation", codec::Json::String(settings::text(from, "station"))), ("fromStationName", codec::Json::String("Willow")), ("fromRoot", codec::Json::String(settings::text(from, "root"))), ("fromPath", codec::Json::String(settings::text(from, "path"))), ("names", codec::Json::Array(collections::arr_map(names, fn(n) { codec::Json::String(n) }))), ("toRoot", codec::Json::String(settings::text(to, "root"))), ("toPath", codec::Json::String(settings::text(to, "path"))), ("toText", codec::Json::String("Maple › " + way)), ("title", codec::Json::String(title)), ("move", (if settings::flag(p, "move") { codec::Json::True } else { codec::Json::False })), ("state", codec::Json::String("copying")), ("active", codec::Json::True), ("progress", codec::Json::Number(Double::from_bits(0x3FD851EB851EB852UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x418819A668000000UL.reinterpret_as_int64()), Option::None)), ("copied", codec::Json::Number(Double::from_bits(0x417250EF10000000UL.reinterpret_as_int64()), Option::None)), ("count", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("files", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("statusText", codec::Json::String("18.3 MB / 48.2 MB")), ("createdAt", codec::Json::Number(Double::from_bits(0x427A14D67A300000UL.reinterpret_as_int64()), Option::None))])))
+  collections::arr_insert(fix_transfers, 0, core_bus::TypedDriveTransferShown::{
+    id: "t\{fix_transfers.length() + 1}",
+    station: settings::text(to, "station"),
+    station_name: "Maple",
+    from_station: settings::text(from, "station"),
+    from_station_name: "Willow",
+    from_root: settings::text(from, "root"),
+    from_path: settings::text(from, "path"),
+    names: core_bus::Rows::of(names),
+    to_root: settings::text(to, "root"),
+    to_path: settings::text(to, "path"),
+    to_text: "Maple › " + way,
+    title,
+    is_move: settings::flag(p, "move"),
+    state: "copying",
+    active: true,
+    progress: 0.38,
+    total: 50541773L,
+    copied: 19205873L,
+    count: 1L,
+    files: 1L,
+    current: Option::None,
+    status_text: "18.3 MB / 48.2 MB",
+    error: Option::None,
+    created_at: 1792300000000L,
+    ended_at: Option::None,
+  })
 }
 
 ///|

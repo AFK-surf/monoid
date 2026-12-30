@@ -94,6 +94,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Hub(_)) => "hub;" + head.stringify()
     Some(core_bus::TypedView::Doing(_)) => "doing;" + head.stringify()
     Some(core_bus::TypedView::Downloads(_)) => "downloads;" + head.stringify()
+    Some(core_bus::TypedView::DriveTransfers(_)) => "driveTransfers;" + head.stringify()
     Some(core_bus::TypedView::ConnectFlow(_)) => "connectFlow;" + head.stringify()
     Some(core_bus::TypedView::ProfileFlow(_)) => "profileFlow;" + head.stringify()
     Some(core_bus::TypedView::SlackTokens(_)) => "slackTokens;" + head.stringify()
@@ -1093,6 +1094,39 @@ test "adbCard typed view: native view_mark head round-trips through typed_of pre
       }
     }
     _ => panic("adbCard not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "driveTransfers typed view: native view_mark head round-trips through typed_of preserving omitted optionals and move rename" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("driveTransfers", params=collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))]))
+  let raw = "{\"supported\":true,\"loaded\":true,\"transfers\":[{\"id\":\"t1\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\",\"fromStation\":\"ws1/st1\",\"fromStationName\":\"Willow\",\"fromRoot\":\"/src\",\"fromPath\":\"sub\",\"names\":[\"a.png\",\"b.png\"],\"toRoot\":\"/dst\",\"toPath\":\"out\",\"toText\":\"Maple › out\",\"title\":\"a.png + 2\",\"move\":true,\"state\":\"copying\",\"active\":true,\"progress\":0.25,\"total\":4096,\"copied\":1024,\"count\":2,\"files\":2,\"statusText\":\"1.0 KB / 4.0 KB\",\"createdAt\":1792300000000}]}"
+  guard core_bus::view_read("driveTransfers", raw) is Some(core_bus::TypedView::DriveTransfers(snap)) else { panic("bad driveTransfers view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::DriveTransfers(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("driveTransfers not taken") }
+  guard s.value is Some(head) else { panic("no driveTransfers value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  let head_text = head.stringify()
+  if tw_rows(s.value) != "driveTransfers;" + head_text { panic("tw_rows driveTransfers") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::DriveTransfers(v)) => {
+      if !physical_equal(v, snap) || v.transfers.length() != 1 || !v.transfers.items[0].is_move {
+        panic("driveTransfers mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::DriveTransfers(v))
+      if tname != "driveTransfers" || wire != raw {
+        panic("driveTransfers wire semantics wrong: " + wire)
+      }
+      if !core_bus::same_view(core_bus::view_read("driveTransfers", wire), Some(core_bus::TypedView::DriveTransfers(v))) {
+        panic("driveTransfers wire round-trip")
+      }
+    }
+    _ => panic("driveTransfers not found by head")
   }
   tw_off()
   serve_end()

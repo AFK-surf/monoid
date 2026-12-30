@@ -312,3 +312,28 @@ test "adb_card_view_of is live non-lasting, decodes wire JSON, reads native mark
   if adb_card_view_of(Some(tt_codec("{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":\"false\",\"lendable\":true}"))) is Some(_) { panic("wrong sharing type accepted") }
   if adb_card_view_of(Option::None) is Some(_) || adb_card_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "drive_transfers_of reads native mark, last_said, and wire JSON (move rename, omitted and null optionals)" {
+  let raw = "{\"supported\":true,\"loaded\":true,\"transfers\":[{\"id\":\"t1\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\",\"fromStation\":\"ws1/st1\",\"fromStationName\":\"Willow\",\"fromRoot\":\"/src\",\"fromPath\":\"sub\",\"names\":[\"a.png\",\"b.png\"],\"toRoot\":\"/dst\",\"toPath\":\"out\",\"toText\":\"Maple › out\",\"title\":\"a.png + 2\",\"move\":true,\"state\":\"failed\",\"active\":false,\"progress\":0.5,\"total\":4096,\"copied\":2048,\"count\":2,\"files\":2,\"current\":\"b.png\",\"statusText\":\"failed\",\"error\":\"disk full\",\"createdAt\":1792300000000,\"endedAt\":1792300000500}]}"
+  guard drive_transfers_of(Some(tt_codec(raw))) is Some(a) else { panic("wire driveTransfers not decoded") }
+  if !a.supported || !a.loaded || a.transfers.length() != 1 { panic("top fields") }
+  let tr = a.transfers.items[0]
+  if tr.id != "t1" || !tr.is_move || tr.files != 2L || tr.names.length() != 2 || tr.current != Some("b.png") || tr.error != Some("disk full") || tr.ended_at != Some(1792300000500L) {
+    panic("row fields")
+  }
+  let mark = codec::Json::String("driveTransfers mark 1")
+  guard core_bus::view_read("driveTransfers", raw) is Some(view) else { panic("driveTransfers view_read") }
+  guard dl_marked(mark, view, fn() { drive_transfers_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "driveTransfers", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = drive_transfers_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  let omitted = "{\"supported\":false,\"loaded\":true,\"transfers\":[{\"id\":\"t2\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\",\"fromStation\":\"ws1/st2\",\"fromStationName\":\"Maple\",\"fromRoot\":\"/r\",\"fromPath\":\"\",\"names\":[\"x.txt\"],\"toRoot\":\"/d\",\"toPath\":\"\",\"toText\":\"Maple › d\",\"title\":\"x.txt\",\"move\":false,\"state\":\"queued\",\"active\":true,\"progress\":0.0,\"total\":0,\"copied\":0,\"count\":1,\"files\":1,\"statusText\":\"queued\",\"createdAt\":1}]}"
+  guard drive_transfers_of(Some(tt_codec(omitted))) is Some(b) && !b.supported && b.transfers.length() == 1 && !b.transfers.items[0].is_move && b.transfers.items[0].current is None && b.transfers.items[0].error is None && b.transfers.items[0].ended_at is None else {
+    panic("omitted optionals")
+  }
+  if drive_transfers_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete driveTransfers accepted") }
+  if drive_transfers_of(Option::None) is Some(_) || drive_transfers_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

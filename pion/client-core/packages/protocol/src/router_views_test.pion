@@ -641,3 +641,93 @@ test "router views: chatSubchats normalizes unkeyed to Value+Delta, deltas keyed
     _ => rv_must(false, "expected native TypedView::ChatSubchats update")
   }
 }
+
+fn rv_dt_row(id : String, station : String, state : String, copied : Int64, error : Option[String]) -> core_bus::TypedDriveTransferShown {
+  core_bus::TypedDriveTransferShown::{
+    id, station, station_name: "Maple", from_station: "ws1/st1", from_station_name: "Willow",
+    from_root: "/src", from_path: "sub", names: core_bus::Rows::of(["a.png"]),
+    to_root: "/dst", to_path: "out", to_text: "Maple › out", title: "a.png",
+    is_move: false, state, active: state == "copying", progress: copied.to_double() / 4096.0,
+    total: 4096L, copied, count: 1L, files: 1L, current: None,
+    status_text: if error.is_some() { "failed" } else { "copying" }, error, created_at: 100L, ended_at: None,
+  }
+}
+
+fn rv_dt(rows : Array[core_bus::TypedDriveTransferShown], supported : Bool, loaded : Bool) -> core_bus::TypedView {
+  core_bus::TypedView::DriveTransfers(core_bus::TypedDriveTransfersView::{ supported, loaded, transfers: core_bus::Rows::of(rows) })
+}
+
+fn rv_dt_topic() -> Topic {
+  Topic::{ name: "driveTransfers", params: [("workspace", base_codec::json_str("ws1"))] }
+}
+
+test "router views: driveTransfers normalizes unkeyed to Value+Delta, deltas keyed by transfers, and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let rows0 = fn() { [rv_dt_row("t1", "ws1/st2", "copying", 1024L, None), rv_dt_row("t1", "ws1/st1", "copying", 512L, None)] }
+  let cur = [rv_dt(rows0(), true, true)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "driveTransfers" }, fn(_) { () })
+  // 1. Unkeyed first frame is Value without `"view"` tag and with None optionals omitted.
+  let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.handle(CoreRequest::Subscribe(1L, rv_dt_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, j0), "unkeyed first value")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+      rv_must(!wire.contains("\"current\"") && !wire.contains("\"error\"") && !wire.contains("\"endedAt\""), "None optionals omitted: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first")
+  }
+  // 2. Identical update is silent.
+  cur[0] = rv_dt(rows0(), true, true)
+  rv_must(r.refresh_sub(1L) is None, "identical unkeyed update is silent")
+  // 3. Updating copied emits unkeyed Delta.
+  let rows1 = fn() { [rv_dt_row("t1", "ws1/st2", "copying", 2048L, None), rv_dt_row("t1", "ws1/st1", "copying", 512L, None)] }
+  cur[0] = rv_dt(rows1(), true, true)
+  let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply_keyed(j0, ops), j1), "unkeyed delta matches")
+    _ => rv_must(false, "expected unkeyed Delta on progress update")
+  }
+  // 4. Keyed subscription emits composite-key Delta on `transfers` keyed by ["station","id"] even when both stations share id "t1".
+  rv_must(r.handle(CoreRequest::Subscribe(2L, rv_dt_topic(), true, None, None, SubGen::none())) is Some(CoreEvent::Value(2L, _, None)), "keyed first Value")
+  let rows2 = fn() { [rv_dt_row("t1", "ws1/st2", "failed", 2048L, Some("disk full")), rv_dt_row("t1", "ws1/st1", "copying", 512L, None)] }
+  cur[0] = rv_dt(rows2(), true, true)
+  let j2 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply_keyed(j1, ops)
+      rv_must(json_equal(replayed, j2), "keyed driveTransfers delta matches")
+      let op_wire = base_codec::json_stringify(base_codec::json_arr(ops))
+      let expected_path = base_codec::json_arr([base_codec::json_str("transfers")])
+      let expected_key = base_codec::json_arr([base_codec::json_str("station"), base_codec::json_str("id")])
+      let expected_patch = base_codec::json_arr([base_codec::json_str("ws1/st2"), base_codec::json_str("t1")])
+      let mut found_patch = false
+      for i in 0..<ops.length() {
+        let p = base_codec::json_get(ops[i], "path")
+        let k = base_codec::json_get(ops[i], "key")
+        let pk = base_codec::json_get(ops[i], "patch")
+        if p is Some(pv) && k is Some(kv) && pk is Some(pkv) && json_equal(pv, expected_path) && json_equal(kv, expected_key) && json_equal(pkv, expected_patch) {
+          found_patch = true
+        }
+      }
+      rv_must(found_patch, "expected composite-key patch on [\"ws1/st2\",\"t1\"]: " + op_wire)
+      rv_must(op_wire.contains("disk full") && !op_wire.contains("ws1/st1"), "keyed delta touches only ws1/st2 t1: " + op_wire)
+    }
+    _ => rv_must(false, "expected keyed Delta on transfer failure")
+  }
+  // 5. Native bus (`typed_whole`) keeps `TypedView::DriveTransfers`.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, rv_dt_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::DriveTransfers(v))) => rv_must(v.transfers.length() == 2 && v.transfers.items[0].error == Some("disk full"), "native first TypedView")
+    _ => rv_must(false, "expected native TypedView::DriveTransfers first")
+  }
+  cur[0] = rv_dt(rows2(), true, false)
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::DriveTransfers(v))) => rv_must(!v.loaded, "native update stays TypedView")
+    _ => rv_must(false, "expected native TypedView::DriveTransfers update")
+  }
+}
