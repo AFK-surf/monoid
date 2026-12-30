@@ -339,57 +339,81 @@ fn cmft_infer_runtime(db : sql_db::Db, cfg : base_codec::Json, data : String, ac
   preferred
 }
 
+/// Pick a runtime, profile, and model for a CMFT dispatch target.
+/// - `runtime == "acp"`: requires exactly one bound enabled profile serving the model.
+/// - Non-empty `bound`: restricts selection strictly to the bound profiles; fails closed rather than escaping to
+///   unbound accounts.
+/// - Non-empty `runtime`: requires a known runtime and an enabled account in scope supporting it; prefers accounts
+///   serving `model`, else drops `model` within the same runtime, and fails closed rather than falling back to
+///   another runtime.
+/// - Empty `runtime` and empty/none `bound`: defaults to the first non-ACP account's first runtime with `model: None`.
 fn cmft_pick_with(db : sql_db::Db, cfg : base_codec::Json, data : String, accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], choose : (String, Option[String], Array[String]) -> String) -> Result[CmftPick, String] {
   let snap = ProfileStatusSnapshot::load(db)
   let bound_ids = bound.unwrap_or([])
   if runtime == "acp" {
     if bound_ids.length() == 1 {
       for account in accounts {
-        if account.id == bound_ids[0] && cmft_serves(snap,cfg,data,account,runtime,model) {
-          return Ok(CmftPick::{runtime:runtime,profile:account.id,model:model,pinned:true,profiles:Some(bound_ids)})
+        if account.id == bound_ids[0] && cmft_serves(snap, cfg, data, account, runtime, model) {
+          return Ok(CmftPick::{ runtime: runtime, profile: account.id, model: model, pinned: true, profiles: Some(bound_ids) })
         }
       }
     }
     return Err("The ACP connect must bind one enabled profile that serves its model in the home workspace")
   }
+  let scoped_accounts = if bound_ids.length() > 0 {
+    let matched : Array[CmftAccount] = []
+    for a in accounts {
+      if bound_ids.contains(a.id) { matched.push(a) }
+    }
+    matched
+  } else {
+    accounts
+  }
   let pick_from = fn(rt : String, pool : Array[CmftAccount], m : Option[String]) -> CmftPick {
-    let fits : Array[String] = []
-    for a in pool { if bound_ids.contains(a.id) { fits.push(a.id) } }
-    let listed = if fits.length() > 0 { fits } else { let all : Array[String] = []; for a in pool { all.push(a.id) }; all }
-    let id = if fits.length() == 1 { fits[0] } else { choose(rt, m, listed) }
+    let listed : Array[String] = []
+    for a in pool { listed.push(a.id) }
+    let id = if bound_ids.length() > 0 && listed.length() == 1 { listed[0] } else { choose(rt, m, listed) }
     let kept = if bound_ids.length() > 0 { Some(bound_ids) } else { None }
     CmftPick::{ runtime: rt, profile: id, model: m, pinned: bound_ids.length() == 1 && bound_ids[0] == id, profiles: kept }
   }
-  if station_drivers::runtime_kind_from_str(runtime).is_some() {
-    let bound_rt : Array[CmftAccount] = []
-    let all_rt : Array[CmftAccount] = []
-    for a in accounts {
-      if a.runtimes.contains(runtime) {
-        all_rt.push(a)
-        if bound_ids.length() > 0 && bound_ids.contains(a.id) { bound_rt.push(a) }
-      }
+  if runtime != "" {
+    if station_drivers::runtime_kind_from_str(runtime).is_none() {
+      return Err("unknown runtime '" + runtime + "' for cmft.dispatch")
     }
-    let rt_candidates = if bound_rt.length() > 0 { bound_rt } else { all_rt }
+    let rt_candidates : Array[CmftAccount] = []
+    for a in scoped_accounts {
+      if a.runtimes.contains(runtime) { rt_candidates.push(a) }
+    }
+    if rt_candidates.length() == 0 {
+      if bound_ids.length() > 0 {
+        return Err("no bound enabled " + runtime + " profile is available in this workspace for cmft.dispatch")
+      }
+      return Err("no enabled " + runtime + " profile is available in this workspace for cmft.dispatch")
+    }
     let fits_model : Array[CmftAccount] = []
     for a in rt_candidates {
       if cmft_serves(snap, cfg, data, a, runtime, model) { fits_model.push(a) }
     }
     if fits_model.length() > 0 { return Ok(pick_from(runtime, fits_model, model)) }
-    if rt_candidates.length() > 0 { return Ok(pick_from(runtime, rt_candidates, None)) }
+    return Ok(pick_from(runtime, rt_candidates, None))
   }
-  for a in accounts {
+  for a in scoped_accounts {
     if a.runtimes.length() == 0 { continue }
     let rt = a.runtimes[0]
     if rt == "acp" { continue }
     let fits : Array[CmftAccount] = []
-    for c in accounts { if c.runtimes.contains(rt) { fits.push(c) } }
+    for c in scoped_accounts { if c.runtimes.contains(rt) { fits.push(c) } }
     return Ok(pick_from(rt, fits, None))
+  }
+  if bound_ids.length() > 0 {
+    return Err("no bound enabled agent profile is available in this workspace for cmft.dispatch")
   }
   Err("no enabled agent profile is available in this workspace for cmft.dispatch")
 }
 
-/// `pickRuntimeAndProfile`: the target's runtime on an account that runs its model, else one that runs the runtime
-/// (its model dropped), else the first account's first runtime; among the accounts it binds where it binds any.
+/// `pickRuntimeAndProfile`: delegates to `cmft_pick_with` using `select_profile` to choose among candidate accounts.
+/// Fails closed when an explicit `runtime` or non-empty `bound` profile pool has no enabled matching account in scope,
+/// and only falls back to the first non-ACP account's first runtime when both `runtime` and `bound` are unspecified.
 fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], new_chat~ : Bool = true) -> Result[CmftPick, String] {
   cmft_pick_with(db, cfg, owner.data, accounts, runtime, model, bound, fn(rt : String, m : Option[String], listed : Array[String]) -> String {
     match select_profile(w, db, owner, rt, m, ws, listed, [], false, new_chat~) { Ok(p) => p.id; Err(_) => listed[0] }

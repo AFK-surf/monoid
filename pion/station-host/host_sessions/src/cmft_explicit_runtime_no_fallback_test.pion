@@ -1,0 +1,116 @@
+import "base_codec"
+import "host_http"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+// Regression tests ensuring CMFT explicit runtime and explicit bound profile pools fail closed
+// rather than silently falling back to another runtime or escaping to unbound accounts.
+
+fn cnf_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
+
+test "cmft_pick_with fails closed on unavailable explicit runtime, disabled bound profile, and unknown runtime; preserves unbound default" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/host-sessions-cmft-no-fallback-" + host_shim::pid().to_string()
+  cnf_check(station_sys::mkdir_p(dir), "mkdir")
+  let cfg_str = "{\"profiles\":[" +
+  "{\"id\":\"p-claude-1\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"enabled\":true,\"home\":\"" + dir + "/h-claude\"}," +
+  "{\"id\":\"p-agy-1\",\"runtime\":\"agy\",\"runtimes\":[\"agy\"],\"enabled\":false,\"home\":\"" + dir + "/h-agy-1\"}," +
+  "{\"id\":\"p-agy-2\",\"runtime\":\"agy\",\"runtimes\":[\"agy\"],\"enabled\":true,\"home\":\"" + dir + "/h-agy-2\"}" +
+  "],\"connects\":[]}"
+  let cfg = match base_codec::json_parse(cfg_str) { Ok(j) => j; Err(_) => panic("parse cfg") }
+  let st = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  let first_choose = fn(_rt : String, _m : Option[String], listed : Array[String]) -> String { listed[0] }
+
+  // (a) Explicit runtime="agy" when station only has enabled claude account -> Err, never falls back to claude.
+  let claude_only_str = "{\"profiles\":[" +
+  "{\"id\":\"p-claude-1\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"enabled\":true,\"home\":\"" + dir + "/h-claude\"}" +
+  "],\"connects\":[]}"
+  let claude_only_cfg = match base_codec::json_parse(claude_only_str) { Ok(j) => j; Err(_) => panic("parse claude_only_cfg") }
+  let claude_only_accounts = cmft_accounts_with(claude_only_cfg, Some("ws-1"), Some("ws-1"), fn(_id : String) -> Bool { true })
+  cnf_check(claude_only_accounts.length() == 1, "1 enabled claude account")
+  match cmft_pick_with(db, claude_only_cfg, dir, claude_only_accounts, "agy", Some("gemini-4-neon"), None, first_choose) {
+    Ok(p) => panic("expected Err for unavailable explicit agy runtime, got " + p.runtime + "/" + p.profile)
+    Err(e) => cnf_check(e.contains("no enabled agy profile"), "unexpected error for missing agy: " + e)
+  }
+
+  // (b) Explicit bound=["p-agy-1"] is disabled while p-agy-2 (same runtime) and p-claude-1 are enabled -> Err, never escapes.
+  let mixed_accounts = cmft_accounts_with(cfg, Some("ws-1"), Some("ws-1"), fn(_id : String) -> Bool { true })
+  cnf_check(mixed_accounts.length() == 2, "2 enabled accounts (p-claude-1, p-agy-2); p-agy-1 disabled")
+  match cmft_pick_with(db, cfg, dir, mixed_accounts, "agy", None, Some(["p-agy-1"]), first_choose) {
+    Ok(p) => panic("expected Err when bound p-agy-1 is disabled, got " + p.runtime + "/" + p.profile)
+    Err(e) => cnf_check(e.contains("bound") && e.contains("agy"), "unexpected error for disabled bound agy: " + e)
+  }
+  // Also verify bound=["p-agy-1"] with empty runtime="" never escapes to unbound p-agy-2 or p-claude-1.
+  match cmft_pick_with(db, cfg, dir, mixed_accounts, "", None, Some(["p-agy-1"]), first_choose) {
+    Ok(p) => panic("expected Err when bound p-agy-1 is disabled with empty runtime, got " + p.runtime + "/" + p.profile)
+    Err(e) => cnf_check(e.contains("bound"), "unexpected error for disabled bound empty runtime: " + e)
+  }
+
+  // (c) Unknown non-empty runtime="unknown-rt" -> Err, never falls back to accounts[0].
+  match cmft_pick_with(db, claude_only_cfg, dir, claude_only_accounts, "unknown-rt", None, None, first_choose) {
+    Ok(p) => panic("expected Err for unknown runtime, got " + p.runtime + "/" + p.profile)
+    Err(e) => cnf_check(e.contains("unknown runtime"), "unexpected error for unknown runtime: " + e)
+  }
+
+  // (d) Truly unbound runtime="" and bound=None -> selects accounts[0] (claude, model=None).
+  match cmft_pick_with(db, claude_only_cfg, dir, claude_only_accounts, "", None, None, first_choose) {
+    Ok(p) => cnf_check(p.runtime == "claude" && p.profile == "p-claude-1" && p.model.is_none() && !p.pinned && p.profiles.is_none(), "unbound default pick mismatch")
+    Err(e) => panic("expected Ok for unbound default pick, got Err: " + e)
+  }
+
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "cmft_dispatch fails closed and inserts no session row when connect binds agy on claude-only station" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-dispatch-no-fb-" + host_shim::pid().to_string()
+  cnf_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[" +
+  "{\"id\":\"p-claude-1\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"enabled\":true,\"home\":\"" + data + "/h-claude\",\"models\":[\"claude-sonnet-5-5\"]}" +
+  "],\"connects\":[" +
+  "{\"id\":\"comma-agy\",\"kind\":\"comma\",\"enabled\":true,\"workspace\":\"ws-1\",\"bind\":{\"runtime\":\"agy\"},\"comma\":{\"server\":\"https://comma.example\",\"token\":\"tok-1\"}}" +
+  "]}"
+  cnf_check(station_sys::write_file_mode(data + "/config.json", cfg_text.to_bytes(), 420, false), "write config")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  cnf_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  // (e) End-to-end cmft_dispatch: bind={"runtime":"agy"} on claude-only station -> Err and zero sessions inserted.
+  scope(w, fn(s : Scope) -> Unit {
+    let res = cmft_dispatch(
+      w,
+      s,
+      engine,
+      db,
+      owner,
+      "comma-agy",
+      "ws-1",
+      "https://comma.example",
+      "{\"id\":\"nf-1\",\"thread_key\":\"cmft:router:no-fallback\",\"text\":\"hello\"}",
+    )
+    match res {
+      Ok(_) => panic("expected cmft_dispatch to fail closed when bound agy runtime is unavailable")
+      Err(e) => cnf_check(e.contains("no enabled agy profile"), "unexpected cmft_dispatch error: " + e)
+    }
+    let any_row = match db.first("SELECT key, runtime FROM sessions LIMIT 1", []) {
+      Ok(r) => r
+      Err(e) => panic("query sessions: " + e.message)
+    }
+    cnf_check(any_row.is_none(), "sessions table must remain empty when cmft_dispatch fails closed")
+  })
+
+  engine.close()
+  admin.stop()
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

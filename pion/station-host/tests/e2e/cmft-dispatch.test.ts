@@ -566,22 +566,25 @@ test("CMFT v2 live World/SessionEngine loop: deliver_pending->cmft_ready restart
     assert.deepEqual(w3b.result, { ok: true, chat_key: workerKey });
     assert.equal(readSession(workerKey).profile, "p-codex");
 
-    // Unavailable pool [p-pool-a, p-pool-b] -> borrows p-opus unpinned while keeping pool list.
+    // Unavailable pool [p-pool-a, p-pool-b] -> fails closed without escaping to unbound p-opus; stays on p-codex until pool re-enables.
     workerBind = { runtime: "claude", model: "claude-opus-5-5", profiles: ["p-pool-a", "p-pool-b"] };
     writeConfig();
     const w4 = await comma.request("cmft.dispatch", { id: "w4", thread_key: "cmft:worker:p1:a1:s1", text: "Pool off" });
     assert.deepEqual(w4.result, { ok: true, chat_key: workerKey });
     ws = readSession(workerKey);
-    assert.equal(ws.profile, "p-opus");
-    assert.equal(ws.profile_pinned, 0);
-    assert.deepEqual(JSON.parse(ws.profiles), ["p-pool-a", "p-pool-b"]);
+    assert.equal(ws.runtime, "codex");
+    assert.equal(ws.profile, "p-codex");
 
-    // Pool re-enabled -> moves straight back onto [p-pool-a, p-pool-b].
+    // Pool re-enabled -> converges straight onto [p-pool-a, p-pool-b].
     poolEnabled = true;
     writeConfig();
     const w5 = await comma.request("cmft.dispatch", { id: "w5", thread_key: "cmft:worker:p1:a1:s1", text: "Pool back" });
     assert.deepEqual(w5.result, { ok: true, chat_key: workerKey });
-    assert.ok(["p-pool-a", "p-pool-b"].includes(readSession(workerKey).profile));
+    ws = readSession(workerKey);
+    assert.equal(ws.runtime, "claude");
+    assert.ok(["p-pool-a", "p-pool-b"].includes(ws.profile));
+    assert.equal(ws.profile_pinned, 0);
+    assert.deepEqual(JSON.parse(ws.profiles), ["p-pool-a", "p-pool-b"]);
 
     // workerBind cleared -> converges to Router `bind` (p-opus / high).
     workerBind = undefined;
