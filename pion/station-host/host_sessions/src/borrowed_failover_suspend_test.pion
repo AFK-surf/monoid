@@ -108,8 +108,8 @@ test "borrowed_failover_suspend: unsupported, auth and open failure wait for bot
     if reason == "open" {
       engine.tr.drain()
       let frames : Array[String] = []
-      (engine.tr.as_transport().set_on_frame)(fn(frame) {
-        match base_codec::json_get(frame.head, "changes") {
+      (engine.tr.as_transport().set_on_frame)(fn(said) {
+        match base_codec::json_get(said, "changes") {
           Some(rows) => frames.push(base_codec::json_stringify(rows))
           None => ()
         }

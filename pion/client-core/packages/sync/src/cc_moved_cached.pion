@@ -113,7 +113,7 @@ fn ClientCore::moved_stations_uncached(self : ClientCore, origins : Array[(Strin
 /// `store::moved_stations_for(self.db, origins)`'s answer (each origin `station + "\u{1}" + session` that moved, to
 /// where it is now), of what is held where `moved` stands as it was read and the rest asked by key; `failed[0]` set
 /// where it could not be read.
-fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String, String)], failed : Option[Array[Bool]] = None) -> Map[String, String] {
+fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String, String)], failed : Option[Array[Bool]] = None, extra_stations~ : Array[String] = []) -> Map[String, String] {
   if origins.length() == 0 {
     return Map::new()
   }
@@ -143,7 +143,7 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
   let found : Map[String, Option[String]] = Map::new()
   let by_key : Array[(String, String)] = []
   if store::row_cache_trusted(self.db) {
-    if !self.moved_snapshots_read(missing) {
+    if !self.moved_snapshots_read(missing, extra_stations~) {
       moved_failed(failed)
       return Map::new()
     }
@@ -188,34 +188,61 @@ fn ClientCore::moved_stations_cached(self : ClientCore, origins : Array[(String,
   out
 }
 
-/// The stations of `pairs` not held yet read whole where they hold few moves (one statement for them all), held as
-/// `moved` stands now; false where they could not be read.
-fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, String)]) -> Bool {
+/// The stations of `pairs` not held yet read whole where they hold few moves (adding `extra_stations` only while
+/// remaining capacity fits `MOVED_STATIONS_HELD`); falls back to `pairs`' stations alone if a widened read fails.
+fn ClientCore::moved_snapshots_read(self : ClientCore, pairs : Array[(String, String)], extra_stations~ : Array[String] = []) -> Bool {
   let cache = self.moved_cache
-  let ask : Array[String] = []
+  let req : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   for pair in pairs {
-    if cache.stations.contains(pair.0) || seen.contains(pair.0) {
-      continue
-    }
+    if cache.stations.contains(pair.0) || seen.contains(pair.0) { continue }
     seen.set(pair.0, true)
-    ask.push(pair.0)
+    req.push(pair.0)
   }
-  if ask.length() == 0 {
-    return true
+  if req.length() == 0 { return true }
+  let ask = req.copy()
+  for st in extra_stations {
+    if cache.stations.length() + ask.length() >= MOVED_STATIONS_HELD { break }
+    if cache.stations.contains(st) || seen.contains(st) { continue }
+    seen.set(st, true)
+    ask.push(st)
   }
-  match store::moved_station_snapshots(self.db, ask) {
-    sql::SqlResult::Ok(read) => {
-      if cache.stations.length() + ask.length() > MOVED_STATIONS_HELD {
-        cache.stations = Map::new()
+  let (saved_ask, got) = match store::moved_station_snapshots(self.db, ask) {
+    sql::SqlResult::Ok(read) => (ask, read)
+    sql::SqlResult::Err(_) => if ask.length() > req.length() {
+      match store::moved_station_snapshots(self.db, req) {
+        sql::SqlResult::Ok(read) => (req, read)
+        sql::SqlResult::Err(_) => return false
       }
-      for st in ask {
-        if cache.stations.length() < MOVED_STATIONS_HELD {
-          cache.stations.set(st, read.get(st).unwrap_or(None))
-        }
-      }
-      true
+    } else { return false }
+  }
+  if cache.stations.length() + saved_ask.length() > MOVED_STATIONS_HELD { cache.stations = Map::new() }
+  for st in saved_ask {
+    if cache.stations.length() < MOVED_STATIONS_HELD { cache.stations.set(st, got.get(st).unwrap_or(None)) }
+  }
+  true
+}
+
+/// All `(station, session)` rows for `stations` (in SQLite `BINARY` order) when every requested station is already
+/// held untruncated in `moved_cache` at the current `moved` generation on `db` (same handle as `self.db`).
+fn ClientCore::moved_rows_if_held(self : ClientCore, db : sql::Sql, stations : Array[String]) -> Option[(Int64, Array[(String, String)])] {
+  if !physical_equal(db, self.db) || !self.moved_cache_usable() || !self.moved_cache.guard_.same_epoch(db) || !self.moved_cache.guard_.is_current(db) { return None }
+  let cache = self.moved_cache
+  let uniq : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for st in stations {
+    if seen.contains(st) { continue }
+    seen.set(st, true)
+    if !(cache.stations.get(st) is Some(Some(_))) { return None }
+    uniq.push(st)
+  }
+  uniq.sort()
+  let out : Array[(String, String)] = []
+  for st in uniq {
+    match cache.stations.get(st) {
+      Some(Some(of)) => { let ss = of.keys(); ss.sort(); for s in ss { out.push((st, s)) } }
+      _ => return None
     }
-    sql::SqlResult::Err(_) => false
   }
+  Some((cache.guard_.gen_at(0), out))
 }

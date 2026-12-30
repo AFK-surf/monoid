@@ -131,9 +131,81 @@ fn overview_profile_install(db : sql::Sql, names : Map[String, Bool], defs : Map
 }
 
 let STATION_PROFILE_PUT : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["pid", "json"])
+// LIMIT -1 OFFSET 0 materializes u (O(M log N) PK lookup) while keeping the UPDATE prefix for sql_write_target_table.
+let STATION_PROFILE_BATCH_SET_JSON : String =
+"UPDATE station_profile SET json = u.js FROM (SELECT json_extract(j.value, '$[0]') AS ord, json_extract(j.value, '$[1]') AS js FROM json_each(?1) AS j LIMIT -1 OFFSET 0) AS u WHERE station_profile.address = ?2 AND station_profile.ord = u.ord"
+let STATION_PROFILE_BATCH_SET_PID_JSON : String =
+"UPDATE station_profile SET pid = u.pid, json = u.js FROM (SELECT json_extract(j.value, '$[0]') AS ord, json_extract(j.value, '$[1]') AS pid, json_extract(j.value, '$[2]') AS js FROM json_each(?1) AS j LIMIT -1 OFFSET 0) AS u WHERE station_profile.address = ?2 AND station_profile.ord = u.ord"
+let STATION_PROFILE_BATCH_PUT : String =
+"INSERT INTO station_profile (address, ord, pid, json) SELECT ?1, json_extract(j.value, '$[0]'), json_extract(j.value, '$[1]'), json_extract(j.value, '$[2]') FROM json_each(?2) AS j WHERE true ON CONFLICT(address, ord) DO UPDATE SET pid = excluded.pid, json = excluded.json WHERE station_profile.pid IS NOT excluded.pid OR station_profile.json IS NOT excluded.json"
 
 pub fn sql_station_profile_put() -> String {
   STATION_PROFILE_PUT
+}
+
+pub fn sql_station_profile_batch_set_json() -> String {
+  STATION_PROFILE_BATCH_SET_JSON
+}
+
+pub fn sql_station_profile_batch_set_pid_json() -> String {
+  STATION_PROFILE_BATCH_SET_PID_JSON
+}
+
+pub fn sql_station_profile_batch_put() -> String {
+  STATION_PROFILE_BATCH_PUT
+}
+
+fn write_profile_slot_bucket(
+  b : sql::Burst,
+  address : sql::SqlParam,
+  rows : Array[(Int, Option[String], String)],
+  with_pid : Bool,
+  put : Bool,
+) -> sql::SqlResult[Int] {
+  if rows.length() == 0 { return sql::SqlResult::Ok(0) }
+  if rows.length() == 1 {
+    let (ord_i, id, text) = rows[0]
+    let ord = sql::SqlParam::Int(ord_i)
+    let json = sql::SqlParam::Text(text)
+    if !with_pid {
+      return b.run_typed("UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?", params=[json, address, ord])
+    }
+    let pid = match id { Some(k) => sql::SqlParam::Text(k); None => sql::SqlParam::Null }
+    if put {
+      return b.run_typed(STATION_PROFILE_PUT, params=[address, ord, pid, json])
+    }
+    return b.run_typed("UPDATE station_profile SET pid = ?, json = ? WHERE address = ? AND ord = ?", params=[pid, json, address, ord])
+  }
+  let step = sql::chunk_most()
+  let mut changed = 0
+  let mut start = 0
+  while start < rows.length() {
+    let stop = if start + step < rows.length() { start + step } else { rows.length() }
+    let chunk : Array[base_codec::Json] = Array::with_capacity(stop - start)
+    for i in start..<stop {
+      let (ord, id, text) = rows[i]
+      if with_pid {
+        let pid = match id { Some(k) => base_codec::json_str(k); None => base_codec::json_null() }
+        chunk.push(base_codec::json_arr([base_codec::json_int(ord), pid, base_codec::json_str(text)]))
+      } else {
+        chunk.push(base_codec::json_arr([base_codec::json_int(ord), base_codec::json_str(text)]))
+      }
+    }
+    let payload = sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(chunk)))
+    let wrote = if put {
+      b.run_typed(STATION_PROFILE_BATCH_PUT, params=[address, payload])
+    } else if with_pid {
+      b.run_typed(STATION_PROFILE_BATCH_SET_PID_JSON, params=[payload, address])
+    } else {
+      b.run_typed(STATION_PROFILE_BATCH_SET_JSON, params=[payload, address])
+    }
+    match wrote {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => changed += n
+    }
+    start = stop
+  }
+  sql::SqlResult::Ok(changed)
 }
 
 // Previous slots are supplied only for this handle and the same committed generation.
@@ -149,6 +221,9 @@ fn write_profile_slots(b : sql::Burst, station : String, value : base_codec::Jso
       sql::SqlResult::Ok(n) => changed += n
     }
   }
+  let same_pid : Array[(Int, Option[String], String)] = []
+  let diff_pid : Array[(Int, Option[String], String)] = []
+  let puts : Array[(Int, Option[String], String)] = []
   // On reconnect, bind each profile to the same guarded statement. An equal slot keeps its derived rows.
   for i in 0..<ps.length() {
     if i < old.length() && physical_equal(old[i].value, ps[i]) { continue }
@@ -160,20 +235,15 @@ fn write_profile_slots(b : sql::Burst, station : String, value : base_codec::Jso
       }
     }
     if i < old.length() && text == old[i].text { continue }
-    let pid = match id { Some(k) => sql::SqlParam::Text(k); None => sql::SqlParam::Null }
-    let json = sql::SqlParam::Text(text)
-    let ord = sql::SqlParam::Int(i)
-    let wrote = if i < old.length() {
+    if i < old.length() {
       // Naming pid in SET makes SQLite maintain station_profile_pid even when the key is unchanged.
-      if id == old[i].id {
-        b.run_typed("UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?", params=[json, address, ord])
-      } else {
-        b.run_typed("UPDATE station_profile SET pid = ?, json = ? WHERE address = ? AND ord = ?", params=[pid, json, address, ord])
-      }
+      if id == old[i].id { same_pid.push((i, id, text)) } else { diff_pid.push((i, id, text)) }
     } else {
-      b.run_typed(STATION_PROFILE_PUT, params=[address, ord, pid, json])
+      puts.push((i, id, text))
     }
-    match wrote {
+  }
+  for bucket in [(same_pid, false, false), (diff_pid, true, false), (puts, true, true)] {
+    match write_profile_slot_bucket(b, address, bucket.0, bucket.1, bucket.2) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(n) => changed += n
     }

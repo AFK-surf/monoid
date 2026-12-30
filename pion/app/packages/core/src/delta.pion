@@ -191,17 +191,23 @@ pub fn apply_delta(value : codec::Json, ops : Array[codec::Json]) -> codec::Json
   }
   let mut root = Cow::Shared(value)
   let mut i = 0
+  let mut skip_run_until = 0
   while i < n {
     match ops[i] {
       codec::Json::Object(o) =>
       match collections::ordered_map_get_mapkey(o, "path") {
         Some(codec::Json::Array(path)) => {
-          let drops = drop_run(ops, i, o)
-          if drops > 1 {
-            let (next, _) = cow_drop_run(root, path, 0, collections::array_slice_clamp(ops, i, i + drops), o)
-            root = next
-            i += drops
-            continue
+          if i >= skip_run_until {
+            let (run_len, has_shift) = keyed_run(ops, i, o)
+            if run_len > 1 && has_shift {
+              let (next, _) = cow_keyed_run(root, path, 0, ops, i, run_len, o)
+              root = next
+              i += run_len
+              continue
+            }
+            if run_len > 1 {
+              skip_run_until = i + run_len
+            }
           }
           let build_index = should_build_index(ops, i, o)
           let (next, _) = cow_apply_op(root, o, path, 0, build_index)
@@ -217,30 +223,50 @@ pub fn apply_delta(value : codec::Json, ops : Array[codec::Json]) -> codec::Json
 }
 
 ///|
-/// How many ops from `at` (`first`, its own) are unambiguous keyed drops at the same path by the same key:
-/// ops also carrying `remove` or `set` are excluded because object descent rules treat them specially.
-fn drop_run(ops : Array[codec::Json], at : Int, first : collections::OrderedMap[String, codec::Json]) -> Int {
-  guard collections::ordered_map_get_mapkey(first, "drop") is Some(_) &&
-  !collections::ordered_map_contains_mapkey(first, "remove") &&
-  !collections::ordered_map_contains_mapkey(first, "set") &&
+/// Whether `op` shifts array order under `apply_keyed` priority (`drop`, `move`, or `put` carrying `before`).
+fn is_shift_keyed_op(o : collections::OrderedMap[String, codec::Json]) -> Bool {
+  collections::ordered_map_get_mapkey(o, "drop") is Some(_) ||
+  (collections::ordered_map_get_mapkey(o, "patch") is Option::None &&
+    (collections::ordered_map_get_mapkey(o, "move") is Some(_) ||
+      (collections::ordered_map_get_mapkey(o, "put") is Some(_) &&
+        collections::ordered_map_contains_mapkey(o, "before"))))
+}
+
+///|
+/// Whether `op` is a valid keyed list op excluded from special object `remove`/`set` descent rules.
+fn is_keyed_run_op(o : collections::OrderedMap[String, codec::Json]) -> Bool {
+  !collections::ordered_map_contains_mapkey(o, "remove") &&
+  !collections::ordered_map_contains_mapkey(o, "set") &&
+  (collections::ordered_map_get_mapkey(o, "drop") is Some(_) ||
+    collections::ordered_map_get_mapkey(o, "patch") is Some(_) ||
+    collections::ordered_map_get_mapkey(o, "move") is Some(_) ||
+    collections::ordered_map_get_mapkey(o, "put") is Some(_))
+}
+
+///|
+/// Length and `has_shift` flag of consecutive unambiguous keyed ops from `at` sharing `first`'s `path` and `key`.
+fn keyed_run(ops : Array[codec::Json], at : Int, first : collections::OrderedMap[String, codec::Json]) -> (Int, Bool) {
+  guard is_keyed_run_op(first) &&
   collections::ordered_map_get_mapkey(first, "key") is Some(codec::Json::Array(_)) else {
-    return 0
+    return (0, false)
   }
   let key = collections::ordered_map_get_mapkey(first, "key")
   let path = collections::ordered_map_get_mapkey(first, "path")
+  let mut has_shift = is_shift_keyed_op(first)
   let mut n = 1
   while at + n < ops.length() {
     guard ops[at + n] is codec::Json::Object(o) &&
-    collections::ordered_map_get_mapkey(o, "drop") is Some(_) &&
-    !collections::ordered_map_contains_mapkey(o, "remove") &&
-    !collections::ordered_map_contains_mapkey(o, "set") &&
+    is_keyed_run_op(o) &&
     collections::ordered_map_get_mapkey(o, "key") == key &&
     collections::ordered_map_get_mapkey(o, "path") == path else {
       break
     }
+    if !has_shift && is_shift_keyed_op(o) {
+      has_shift = true
+    }
     n += 1
   }
-  n
+  (n, has_shift)
 }
 
 ///|
@@ -274,8 +300,79 @@ fn should_build_index(ops : Array[codec::Json], at : Int, cur : collections::Ord
 }
 
 ///|
-/// Apply a consecutive run of unambiguous keyed `drop` ops at `path` in a single O(N + K) pass.
-fn cow_drop_run(node : Cow, path : Array[codec::Json], depth : Int, run : Array[codec::Json], first : collections::OrderedMap[String, codec::Json]) -> (Cow, Bool) {
+/// Apply `ops[from..end]` at the leaf via `cow_apply_op`, batching consecutive `drop` ops in O(N + K).
+fn cow_keyed_fallback(node : Cow, path : Array[codec::Json], depth : Int, ops : Array[codec::Json], from : Int, end : Int, already_changed : Bool) -> (Cow, Bool) {
+  let mut cur = node
+  let mut changed = already_changed
+  for let mut k = from; k < end; k = k + 1 {
+    guard ops[k] is codec::Json::Object(o) else { continue }
+    if collections::ordered_map_get_mapkey(o, "drop") is Some(_) &&
+    collections::ordered_map_get_mapkey(o, "key") is Some(codec::Json::Array(fields)) {
+      let mut j = k + 1
+      while j < end {
+        guard ops[j] is codec::Json::Object(no) &&
+        collections::ordered_map_get_mapkey(no, "drop") is Some(_) else { break }
+        j += 1
+      }
+      if j - k >= 2 {
+        let src = match cur {
+          .Arr(ca) => {
+            ca.flush_children()
+            ca.items
+          }
+          .Shared(codec::Json::Array(list)) => list
+          _ => {
+            k = j - 1
+            continue
+          }
+        }
+        let counts : collections::OrderedMap[String, Int] = collections::ordered_map_with_capacity_str(j - k)
+        for let mut m = k; m < j; m = m + 1 {
+          guard ops[m] is codec::Json::Object(mo) &&
+          collections::ordered_map_get_mapkey(mo, "drop") is Some(dk) else { continue }
+          let ks = json_key_text(dk)
+          counts.set(ks, collections::ordered_map_get_mapkey(counts, ks).unwrap_or(0) + 1)
+        }
+        let out : Array[codec::Json] = Array::with_capacity(src.length())
+        let mut dropped = false
+        for item in src {
+          let ks = key_text(item, fields)
+          match collections::ordered_map_get_mapkey(counts, ks) {
+            Some(c) if c > 0 => {
+              counts.set(ks, c - 1)
+              dropped = true
+            }
+            _ => out.push(item)
+          }
+        }
+        if dropped {
+          changed = true
+          cur = match cur {
+            .Arr(ca) => {
+              ca.items = out
+              ca.invalidate_index()
+              cur
+            }
+            _ => .Arr(cow_arr_new(out))
+          }
+        }
+        k = j - 1
+        continue
+      }
+    }
+    let (next, c) = cow_apply_op(cur, o, path, depth, should_build_index(ops, k, o))
+    cur = next
+    if c {
+      changed = true
+    }
+  }
+  (cur, changed)
+}
+
+///|
+/// Apply a consecutive run of unambiguous keyed ops containing at least one shift at `path` in a single O(N + K) pass.
+fn cow_keyed_run(node : Cow, path : Array[codec::Json], depth : Int, ops : Array[codec::Json], start : Int, count : Int, first : collections::OrderedMap[String, codec::Json]) -> (Cow, Bool) {
+  let end = start + count
   if depth == path.length() {
     let fields = match collections::ordered_map_get_mapkey(first, "key") {
       Some(codec::Json::Array(f)) => f
@@ -289,52 +386,224 @@ fn cow_drop_run(node : Cow, path : Array[codec::Json], depth : Int, run : Array[
       .Shared(codec::Json::Array(list)) => list
       _ => return (node, false)
     }
-    let counts : collections::OrderedMap[String, Int] = collections::ordered_map_with_capacity_str(run.length())
-    for op in run {
-      guard op is codec::Json::Object(o) && collections::ordered_map_get_mapkey(o, "drop") is Some(k) else { continue }
-      let ks = json_key_text(k)
-      counts.set(ks, collections::ordered_map_get_mapkey(counts, ks).unwrap_or(0) + 1)
+    let existing_idx = match node {
+      .Arr(ca) =>
+      match (ca.key_fields, ca.key_index) {
+        (Some(kf), Some(idx)) if kf == fields => Some(idx)
+        _ => Option::None
+      }
+      _ => if src.length() >= keyed_at_least { keyed_at_lookup(src, fields) } else { Option::None }
     }
-    if counts.is_empty() {
-      return (node, false)
-    }
-    let out : Array[codec::Json] = Array::with_capacity(src.length())
-    let mut dropped = false
-    for item in src {
-      let ks = key_text(item, fields)
-      match collections::ordered_map_get_mapkey(counts, ks) {
-        Some(c) if c > 0 => {
-          counts.set(ks, c - 1)
-          dropped = true
+    if existing_idx is Some(existing) {
+      let mut any_hit = false
+      for let mut k = start; k < end; k = k + 1 {
+        guard ops[k] is codec::Json::Object(o) else { continue }
+        match (collections::ordered_map_get_mapkey(o, "drop"), collections::ordered_map_get_mapkey(o, "patch"), collections::ordered_map_get_mapkey(o, "move")) {
+          (Some(dk), _, _) =>
+          if collections::ordered_map_contains_mapkey(existing, json_key_text(dk)) {
+            any_hit = true
+            break
+          }
+          (None, Some(pk), _) =>
+          if collections::ordered_map_get_mapkey(o, "ops") is Some(codec::Json::Array(_)) &&
+          collections::ordered_map_contains_mapkey(existing, json_key_text(pk)) {
+            any_hit = true
+            break
+          }
+          (None, None, Some(mk)) =>
+          if collections::ordered_map_contains_mapkey(existing, json_key_text(mk)) {
+            any_hit = true
+            break
+          }
+          (None, None, None) =>
+          if collections::ordered_map_get_mapkey(o, "put") is Some(_) {
+            any_hit = true
+            break
+          }
         }
-        _ => out.push(item)
+      }
+      if !any_hit {
+        return (node, false)
       }
     }
-    if !dropped {
+    let n = src.length()
+    let cap = n + count
+    let vals : Array[codec::Json] = Array::with_capacity(cap)
+    let keys : Array[String] = Array::with_capacity(cap)
+    let prev : Array[Int] = Array::with_capacity(cap)
+    let next : Array[Int] = Array::with_capacity(cap)
+    let pos : collections::OrderedMap[String, Int] = collections::ordered_map_with_capacity_str(cap)
+    let mut head = if n > 0 { 0 } else { -1 }
+    let mut tail = n - 1
+    for let mut i = 0; i < n; i = i + 1 {
+      let ks = key_text(src[i], fields)
+      if collections::ordered_map_contains_mapkey(pos, ks) {
+        return cow_keyed_fallback(node, path, depth, ops, start, end, false)
+      }
+      pos.set(ks, i)
+      vals.push(src[i])
+      keys.push(ks)
+      prev.push(i - 1)
+      next.push(if i + 1 < n { i + 1 } else { -1 })
+    }
+    let unlink = fn(id : Int) {
+      let p = prev[id]
+      let nx = next[id]
+      if p >= 0 { next[p] = nx } else { head = nx }
+      if nx >= 0 { prev[nx] = p } else { tail = p }
+      prev[id] = -1
+      next[id] = -1
+    }
+    let link_before = fn(id : Int, bid : Int) {
+      if bid < 0 {
+        prev[id] = tail
+        next[id] = -1
+        if tail >= 0 { next[tail] = id } else { head = id }
+        tail = id
+      } else {
+        let p = prev[bid]
+        prev[id] = p
+        next[id] = bid
+        if p >= 0 { next[p] = id } else { head = id }
+        prev[bid] = id
+      }
+    }
+    let before_id = fn(op : collections::OrderedMap[String, codec::Json], exclude : Int) -> Int {
+      match collections::ordered_map_get_mapkey(op, "before") {
+        Option::None | Some(codec::Json::Null) => -1
+        Some(b) => match collections::ordered_map_get_mapkey(pos, json_key_text(b)) {
+          Some(bid) if bid != exclude => bid
+          _ => -1
+        }
+      }
+    }
+    let mut live = n
+    let mut changed = false
+    let mut dup = false
+    let mut fallback_at = end
+    let materialize = fn(warm : Bool) -> (Cow, Bool) {
+      let out : Array[codec::Json] = Array::with_capacity(live)
+      let out_idx : Option[collections::OrderedMap[String, Int]] = if warm && live >= keyed_at_least {
+        Some(collections::ordered_map_with_capacity_str(live))
+      } else {
+        Option::None
+      }
+      let mut cur = head
+      while cur >= 0 {
+        if out_idx is Some(m) {
+          m.set(keys[cur], out.length())
+        }
+        out.push(vals[cur])
+        cur = next[cur]
+      }
+      match node {
+        .Arr(ca) => {
+          ca.items = out
+          match out_idx {
+            Some(m) => {
+              ca.key_fields = Some(fields)
+              ca.key_index = Some(m)
+              ca.index_owned = true
+            }
+            Option::None => ca.invalidate_index()
+          }
+          (node, true)
+        }
+        _ => {
+          let ca = match out_idx {
+            Some(m) => cow_arr_new(out, key_fields=Some(fields), key_index=Some(m), index_owned=true)
+            Option::None => cow_arr_new(out)
+          }
+          (.Arr(ca), true)
+        }
+      }
+    }
+    for let mut k = start; k < end; k = k + 1 {
+      guard ops[k] is codec::Json::Object(o) else { continue }
+      match (collections::ordered_map_get_mapkey(o, "drop"), collections::ordered_map_get_mapkey(o, "patch"), collections::ordered_map_get_mapkey(o, "move")) {
+        (Some(dk), _, _) => {
+          let ks = json_key_text(dk)
+          if collections::ordered_map_get_mapkey(pos, ks) is Some(id) {
+            unlink(id)
+            pos.remove(ks)
+            live -= 1
+            changed = true
+          }
+        }
+        (None, Some(pk), _) => {
+          let ks = json_key_text(pk)
+          if collections::ordered_map_get_mapkey(o, "ops") is Some(codec::Json::Array(inner)) &&
+          collections::ordered_map_get_mapkey(pos, ks) is Some(id) {
+            let now = apply_delta(vals[id], inner)
+            vals[id] = now
+            changed = true
+            let new_ks = key_text(now, fields)
+            if new_ks != ks {
+              pos.remove(ks)
+              keys[id] = new_ks
+              if collections::ordered_map_contains_mapkey(pos, new_ks) {
+                dup = true
+                fallback_at = k + 1
+                break
+              }
+              pos.set(new_ks, id)
+            }
+          }
+        }
+        (None, None, Some(mk)) => {
+          if collections::ordered_map_get_mapkey(pos, json_key_text(mk)) is Some(id) {
+            unlink(id)
+            link_before(id, before_id(o, id))
+            changed = true
+          }
+        }
+        (None, None, None) => {
+          guard collections::ordered_map_get_mapkey(o, "put") is Some(item) else { continue }
+          let ks = key_text(item, fields)
+          changed = true
+          match collections::ordered_map_get_mapkey(pos, ks) {
+            Some(id) => {
+              vals[id] = item
+              if collections::ordered_map_contains_mapkey(o, "before") {
+                unlink(id)
+                link_before(id, before_id(o, id))
+              }
+            }
+            Option::None => {
+              let id = vals.length()
+              vals.push(item)
+              keys.push(ks)
+              prev.push(-1)
+              next.push(-1)
+              link_before(id, before_id(o, -1))
+              pos.set(ks, id)
+              live += 1
+            }
+          }
+        }
+      }
+    }
+    if !changed {
       return (node, false)
     }
-    return match node {
-      .Arr(ca) => {
-        ca.items = out
-        ca.invalidate_index()
-        (node, true)
+    if dup {
+      let (mat, _) = materialize(false)
+      return if fallback_at < end {
+        cow_keyed_fallback(mat, path, depth, ops, fallback_at, end, true)
+      } else {
+        (mat, true)
       }
-      _ => (.Arr(cow_arr_new(out)), true)
     }
+    return materialize(true)
   }
   match node {
     .Shared(codec::Json::Array(a)) =>
     match index_of(path[depth]) {
       Some(i) if i < a.length() => {
-        let (child, changed) = cow_drop_run(.Shared(a[i]), path, depth + 1, run, first)
-        if !changed {
-          return (node, false)
-        }
+        let (child, changed) = cow_keyed_run(.Shared(a[i]), path, depth + 1, ops, start, count, first)
+        if !changed { return (node, false) }
         let ca = cow_arr_new(a.copy())
-        match child {
-          .Shared(j) => ca.items[i] = j
-          _ => ca.children.set(i, child)
-        }
+        match child { .Shared(j) => ca.items[i] = j, _ => ca.children.set(i, child) }
         (.Arr(ca), true)
       }
       _ => (node, false)
@@ -343,18 +612,10 @@ fn cow_drop_run(node : Cow, path : Array[codec::Json], depth : Int, run : Array[
     match index_of(path[depth]) {
       Some(i) if i < ca.items.length() => {
         let cur = collections::ordered_map_get_mapkey(ca.children, i).unwrap_or(.Shared(ca.items[i]))
-        let (child, changed) = cow_drop_run(cur, path, depth + 1, run, first)
-        if !changed {
-          return (node, false)
-        }
+        let (child, changed) = cow_keyed_run(cur, path, depth + 1, ops, start, count, first)
+        if !changed { return (node, false) }
         ca.invalidate_index()
-        match child {
-          .Shared(j) => {
-            ca.items[i] = j
-            ca.children.remove(i)
-          }
-          _ => ca.children.set(i, child)
-        }
+        match child { .Shared(j) => { ca.items[i] = j; ca.children.remove(i) }, _ => ca.children.set(i, child) }
         (node, true)
       }
       _ => (node, false)
@@ -364,16 +625,11 @@ fn cow_drop_run(node : Cow, path : Array[codec::Json], depth : Int, run : Array[
       codec::Json::String(k) =>
       match collections::ordered_map_get_mapkey(m, k) {
         Some(inner) => {
-          let (child, changed) = cow_drop_run(.Shared(inner), path, depth + 1, run, first)
-          if !changed {
-            return (node, false)
-          }
+          let (child, changed) = cow_keyed_run(.Shared(inner), path, depth + 1, ops, start, count, first)
+          if !changed { return (node, false) }
           let c = m.copy()
           let children : collections::OrderedMap[String, Cow] = collections::ordered_map_new_str()
-          match child {
-            .Shared(j) => c.set(k, j)
-            _ => children.set(k, child)
-          }
+          match child { .Shared(j) => c.set(k, j), _ => children.set(k, child) }
           (.Obj(c, children), true)
         }
         Option::None => (node, false)
@@ -387,17 +643,9 @@ fn cow_drop_run(node : Cow, path : Array[codec::Json], depth : Int, run : Array[
         (node, false)
       } else {
         let cur = collections::ordered_map_get_mapkey(children, k).unwrap_or(.Shared(collections::opt_unwrap(collections::ordered_map_get_mapkey(m, k))))
-        let (child, changed) = cow_drop_run(cur, path, depth + 1, run, first)
-        if !changed {
-          return (node, false)
-        }
-        match child {
-          .Shared(j) => {
-            m.set(k, j)
-            children.remove(k)
-          }
-          _ => children.set(k, child)
-        }
+        let (child, changed) = cow_keyed_run(cur, path, depth + 1, ops, start, count, first)
+        if !changed { return (node, false) }
+        match child { .Shared(j) => { m.set(k, j); children.remove(k) }, _ => children.set(k, child) }
         (node, true)
       }
       _ => (node, false)
@@ -874,7 +1122,7 @@ fn js_array_index(s : String) -> Option[Int64] {
 ///   non-finite `Number` (`Infinity`, `NaN`, e.g. `1e400`) formats as `"null"` just like JS `JSON.stringify`.
 /// - `Object` enumerates ECMAScript array-index keys in ascending numeric order followed by remaining keys in
 ///   insertion order (`OrdinaryOwnPropertyKeys`).
-/// So `key_index`, `cow_drop_run`, `key_match`, `same_key`, and `KeyedField` all share one exact equivalence relation.
+/// So `key_index`, `cow_keyed_run`, `key_match`, `same_key`, and `KeyedField` all share one exact equivalence relation.
 fn json_key_text(j : codec::Json) -> String {
   match j {
     codec::Json::Null => "null"
@@ -1200,5 +1448,5 @@ fn keyed_at_keep(list : Array[codec::Json], fields : Array[codec::Json], at : Op
   if keyed_ats.length() >= keyed_ats_most {
     collections::arr_remove(keyed_ats, 0) |> ignore
   }
-  keyed_ats.push(KeyedAt::{ list: list, fields: fields, at: at })
+  keyed_ats.push(KeyedAt::{ list: list, fields: fields.copy(), at: at })
 }

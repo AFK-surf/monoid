@@ -216,6 +216,8 @@ export const PARAMS: Record<string, string> = {
   "org.createProvisionKey": "org:string name:string mode?:string workspace?:string pool?:string days?:number",
   "org.device_request.create": "workspace:string org?:string reason:string duration_hours:number",
   "org.device_request.mine": "workspace:string org?:string",
+  "org.sso.start": "account?:string workspace?:string org:string redirect_uri?:string",
+  "org.sso.finish": "account?:string workspace?:string org:string code:string state:string iss?:string",
   "workspace.create": "name?:string invite_code?:string",
   "workspace.deviceCheck": "workspace:string",
   "workspace.rename": "workspace:string name?:string emoji?:string icon?:string",
@@ -252,5 +254,9 @@ export const PARAMS: Record<string, string> = {
   "account.removePicture": "",
   "account.referral": "",
   "account.claimReferral": "code:string",
+  "account.billing": "",
+  "account.billingCheckout": "plan:string interval:string return_url?:string expected_env?:string expected_amount_cents?:number expected_currency?:string expected_attempt_id?:string",
+  "account.billingPortal": "return_url?:string",
+  "account.billingSync": "session_id?:string cancel?:boolean attempt_id?:string",
   "auth.identityToken": "audience:string nonce:string",
 };

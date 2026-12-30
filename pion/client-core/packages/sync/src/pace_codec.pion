@@ -14,6 +14,10 @@ struct PaceTailReq {
   prefix : String
 }
 
+let PACE_CACHE_NUM_KEYS : Array[String] = [
+  "totalIn", "cacheRead", "cont", "drop", "dropHot", "dropTtl", "dropSwitch", "expTok", "lostTok",
+]
+
 fn pace_round6(x : Double) -> Double {
   (x * 1000000.0).round() / 1000000.0
 }
@@ -35,75 +39,62 @@ fn pace_int_opt(v : base_codec::Json) -> Option[Int] {
   }
 }
 
+fn pace_opt_int(v : Option[base_codec::Json]) -> Option[Int] {
+  match v {
+    Some(n) => pace_int_opt(n)
+    None => None
+  }
+}
+
+fn pace_opt_num(v : Option[base_codec::Json]) -> Option[Double] {
+  match v {
+    Some(n) => pace_num_opt(n)
+    None => None
+  }
+}
+
+fn pace_opt_str(v : Option[base_codec::Json]) -> Option[String] {
+  match v {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => None
+  }
+}
+
 fn pace_encode_window_tuple(w : base_codec::Json) -> Option[base_codec::Json] {
-  let mut got_used_percent : Option[base_codec::Json] = None
-  let mut got_resets_at : Option[base_codec::Json] = None
-  let mut got_minutes : Option[base_codec::Json] = None
-  let mut got_scope : Option[base_codec::Json] = None
-  let mut got_label : Option[base_codec::Json] = None
-  let mut got_kind : Option[base_codec::Json] = None
-  let mut got_group : Option[base_codec::Json] = None
-  if w is base_codec::Json::Obj(fields) {
-    for pair in fields {
-      match pair.0 {
-        "usedPercent" => if got_used_percent.is_none() { got_used_percent = Some(pair.1) }
-        "resetsAt" => if got_resets_at.is_none() { got_resets_at = Some(pair.1) }
-        "minutes" => if got_minutes.is_none() { got_minutes = Some(pair.1) }
-        "scope" => if got_scope.is_none() { got_scope = Some(pair.1) }
-        "label" => if got_label.is_none() { got_label = Some(pair.1) }
-        "kind" => if got_kind.is_none() { got_kind = Some(pair.1) }
-        "group" => if got_group.is_none() { got_group = Some(pair.1) }
-        _ => ()
-      }
-    }
+  let used_percent = match pace_opt_num(base_codec::json_get(w, "usedPercent")) {
+    Some(n) => n
+    None => return None
   }
-  let used_percent = match got_used_percent {
-    Some(base_codec::Json::Num(n, _)) => n
-    _ => return None
+  let resets_at = match pace_opt_num(base_codec::json_get(w, "resetsAt")) {
+    Some(n) => base_codec::json_num(n)
+    None => base_codec::json_null()
   }
-  let resets_at = match got_resets_at {
-    Some(base_codec::Json::Num(n, _)) => base_codec::json_num(n)
-    _ => base_codec::json_null()
+  let minutes = match pace_opt_num(base_codec::json_get(w, "minutes")) {
+    Some(n) => base_codec::json_num(n)
+    None => base_codec::json_null()
   }
-  let minutes = match got_minutes {
-    Some(base_codec::Json::Num(n, _)) => base_codec::json_num(n)
-    _ => base_codec::json_null()
+  let win_scope = match pace_opt_str(base_codec::json_get(w, "scope")) {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
   }
-  let win_scope = match got_scope {
-    Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
-    _ => base_codec::json_null()
-  }
-  let label = match got_label {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-  let kind = match got_kind {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
-  let group = match got_group {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
+  let label = pace_opt_str(base_codec::json_get(w, "label"))
+  let kind = pace_opt_str(base_codec::json_get(w, "kind"))
+  let group = pace_opt_str(base_codec::json_get(w, "group"))
   let out = [base_codec::json_num(used_percent), resets_at, minutes, win_scope]
-  if group.is_some() {
-    out.push(match label { Some(s) => base_codec::json_str(s); None => base_codec::json_null() })
-    out.push(match kind { Some(s) => base_codec::json_str(s); None => base_codec::json_null() })
-    out.push(base_codec::json_str(group.unwrap_or("")))
-  } else if kind.is_some() {
-    out.push(match label { Some(s) => base_codec::json_str(s); None => base_codec::json_null() })
-    out.push(base_codec::json_str(kind.unwrap_or("")))
-  } else if label.is_some() {
-    out.push(base_codec::json_str(label.unwrap_or("")))
+  let tail_len = if group.is_some() { 3 } else if kind.is_some() { 2 } else if label.is_some() { 1 } else { 0 }
+  let opt = [label, kind, group]
+  for i in 0..<tail_len {
+    out.push(match opt[i] { Some(s) => base_codec::json_str(s); None => base_codec::json_null() })
   }
   Some(base_codec::json_arr(out))
 }
 
 fn pace_decode_window_tuple(t : base_codec::Json) -> Option[base_codec::Json] {
   let xs = match t {
-    base_codec::Json::Arr(a) if a.length() >= 4 && a.length() <= 7 => a
+    base_codec::Json::Arr(a) => a
     _ => return None
   }
+  if xs.length() < 4 || xs.length() > 7 { return None }
   let used_percent = match pace_num_opt(xs[0]) {
     Some(n) => n
     None => return None
@@ -124,22 +115,14 @@ fn pace_decode_window_tuple(t : base_codec::Json) -> Option[base_codec::Json] {
     _ => return None
   }
   let fields : Array[(String, base_codec::Json)] = []
-  if xs.length() > 4 {
-    match xs[4] {
-      base_codec::Json::Str(s) => fields.push(("label", base_codec::json_str(s)))
-      _ => ()
-    }
-  }
-  if xs.length() > 5 {
-    match xs[5] {
-      base_codec::Json::Str(s) => fields.push(("kind", base_codec::json_str(s)))
-      _ => ()
-    }
-  }
-  if xs.length() > 6 {
-    match xs[6] {
-      base_codec::Json::Str(s) => fields.push(("group", base_codec::json_str(s)))
-      _ => ()
+  let opt_keys = ["label", "kind", "group"]
+  for i in 0..<opt_keys.length() {
+    let idx = 4 + i
+    if xs.length() > idx {
+      match xs[idx] {
+        base_codec::Json::Str(s) => fields.push((opt_keys[i], base_codec::json_str(s)))
+        _ => ()
+      }
     }
   }
   fields.push(("scope", win_scope))
@@ -150,49 +133,24 @@ fn pace_decode_window_tuple(t : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 fn pace_encode_profile_tuple(p : base_codec::Json) -> (Array[base_codec::Json], Array[base_codec::Json]) {
-  let mut got_quotas : Option[base_codec::Json] = None
-  let mut got_spend : Option[base_codec::Json] = None
-  if p is base_codec::Json::Obj(fields) {
-    for pair in fields {
-      match pair.0 {
-        "quotas" => if got_quotas.is_none() { got_quotas = Some(pair.1) }
-        "spend" => if got_spend.is_none() { got_spend = Some(pair.1) }
-        _ => ()
-      }
-    }
-  }
   let q_rows : Array[(Int, base_codec::Json)] = []
-  match got_quotas {
+  match base_codec::json_get(p, "quotas") {
     Some(base_codec::Json::Arr(xs)) => {
       for q in xs {
-        let mut got_hour : Option[base_codec::Json] = None
-        let mut got_at : Option[base_codec::Json] = None
-        let mut got_windows : Option[base_codec::Json] = None
-        if q is base_codec::Json::Obj(fields) {
-          for pair in fields {
-            match pair.0 {
-              "hour" => if got_hour.is_none() { got_hour = Some(pair.1) }
-              "at" => if got_at.is_none() { got_at = Some(pair.1) }
-              "windows" => if got_windows.is_none() { got_windows = Some(pair.1) }
-              _ => ()
-            }
-          }
-        }
-        match (got_hour, got_at, got_windows) {
-          (Some(hv), Some(av), Some(base_codec::Json::Arr(ws))) => {
-            match (pace_int_opt(hv), pace_num_opt(av)) {
-              (Some(h), Some(at)) => {
-                let wt : Array[base_codec::Json] = []
-                for w in ws {
-                  match pace_encode_window_tuple(w) {
-                    Some(enc) => wt.push(enc)
-                    None => ()
-                  }
-                }
-                q_rows.push((h, base_codec::json_arr([base_codec::json_int(h), base_codec::json_num(at), base_codec::json_arr(wt)])))
+        match (
+          pace_opt_int(base_codec::json_get(q, "hour")),
+          pace_opt_num(base_codec::json_get(q, "at")),
+          base_codec::json_get(q, "windows"),
+        ) {
+          (Some(h), Some(at), Some(base_codec::Json::Arr(ws))) => {
+            let wt : Array[base_codec::Json] = []
+            for w in ws {
+              match pace_encode_window_tuple(w) {
+                Some(enc) => wt.push(enc)
+                None => ()
               }
-              _ => ()
             }
+            q_rows.push((h, base_codec::json_arr([base_codec::json_int(h), base_codec::json_num(at), base_codec::json_arr(wt)])))
           }
           _ => ()
         }
@@ -205,30 +163,16 @@ fn pace_encode_profile_tuple(p : base_codec::Json) -> (Array[base_codec::Json], 
   for r in q_sorted { quotas.push(r.1) }
 
   let s_rows : Array[(Int, String, base_codec::Json)] = []
-  match got_spend {
+  match base_codec::json_get(p, "spend") {
     Some(base_codec::Json::Arr(xs)) => {
       for s in xs {
-        let mut got_hour : Option[base_codec::Json] = None
-        let mut got_scope : Option[base_codec::Json] = None
-        let mut got_weight : Option[base_codec::Json] = None
-        if s is base_codec::Json::Obj(fields) {
-          for pair in fields {
-            match pair.0 {
-              "hour" => if got_hour.is_none() { got_hour = Some(pair.1) }
-              "scope" => if got_scope.is_none() { got_scope = Some(pair.1) }
-              "weight" => if got_weight.is_none() { got_weight = Some(pair.1) }
-              _ => ()
-            }
-          }
-        }
-        match (got_hour, got_scope, got_weight) {
-          (Some(hv), Some(base_codec::Json::Str(sc)), Some(wv)) => {
-            match (pace_int_opt(hv), pace_num_opt(wv)) {
-              (Some(h), Some(w)) => {
-                s_rows.push((h, sc, base_codec::json_arr([base_codec::json_int(h), base_codec::json_str(sc), base_codec::json_num(pace_round6(w))])))
-              }
-              _ => ()
-            }
+        match (
+          pace_opt_int(base_codec::json_get(s, "hour")),
+          pace_opt_str(base_codec::json_get(s, "scope")),
+          pace_opt_num(base_codec::json_get(s, "weight")),
+        ) {
+          (Some(h), Some(sc), Some(w)) => {
+            s_rows.push((h, sc, base_codec::json_arr([base_codec::json_int(h), base_codec::json_str(sc), base_codec::json_num(pace_round6(w))])))
           }
           _ => ()
         }
@@ -246,9 +190,10 @@ fn pace_encode_profile_tuple(p : base_codec::Json) -> (Array[base_codec::Json], 
 
 fn pace_decode_compact_profile(t : base_codec::Json) -> Option[base_codec::Json] {
   let pair = match t {
-    base_codec::Json::Arr(a) if a.length() == 2 => a
+    base_codec::Json::Arr(a) => a
     _ => return None
   }
+  if pair.length() != 2 { return None }
   let raw_q = match pair[0] {
     base_codec::Json::Arr(a) => a
     _ => return None
@@ -260,9 +205,10 @@ fn pace_decode_compact_profile(t : base_codec::Json) -> Option[base_codec::Json]
   let quotas : Array[base_codec::Json] = []
   for q in raw_q {
     let qx = match q {
-      base_codec::Json::Arr(a) if a.length() == 3 => a
+      base_codec::Json::Arr(a) => a
       _ => return None
     }
+    if qx.length() != 3 { return None }
     let hour = match pace_int_opt(qx[0]) { Some(i) => i; None => return None }
     let at = match pace_num_opt(qx[1]) { Some(n) => n; None => return None }
     let raw_ws = match qx[2] { base_codec::Json::Arr(a) => a; _ => return None }
@@ -282,9 +228,10 @@ fn pace_decode_compact_profile(t : base_codec::Json) -> Option[base_codec::Json]
   let spend : Array[base_codec::Json] = []
   for s in raw_s {
     let sx = match s {
-      base_codec::Json::Arr(a) if a.length() == 3 => a
+      base_codec::Json::Arr(a) => a
       _ => return None
     }
+    if sx.length() != 3 { return None }
     let hour = match pace_int_opt(sx[0]) { Some(i) => i; None => return None }
     let sp_scope = match sx[1] { base_codec::Json::Str(st) => st; _ => return None }
     let weight = match pace_num_opt(sx[2]) { Some(n) => n; None => return None }
@@ -305,14 +252,14 @@ fn pace_encode_speed_list(list : Option[base_codec::Json]) -> Array[base_codec::
   match list {
     Some(base_codec::Json::Arr(xs)) => {
       for r in xs {
-        match (base_codec::json_get(r, "at"), base_codec::json_get(r, "model"), base_codec::json_get(r, "output"), base_codec::json_get(r, "ms")) {
-          (Some(av), Some(base_codec::Json::Str(m)), Some(ov), Some(mv)) => {
-            match (pace_int_opt(av), pace_num_opt(ov), pace_num_opt(mv)) {
-              (Some(at), Some(o), Some(ms)) => {
-                rows.push((at, m, base_codec::json_arr([base_codec::json_int(at), base_codec::json_str(m), base_codec::json_num(o), base_codec::json_num(ms)])))
-              }
-              _ => ()
-            }
+        match (
+          pace_opt_int(base_codec::json_get(r, "at")),
+          pace_opt_str(base_codec::json_get(r, "model")),
+          pace_opt_num(base_codec::json_get(r, "output")),
+          pace_opt_num(base_codec::json_get(r, "ms")),
+        ) {
+          (Some(at), Some(m), Some(o), Some(ms)) => {
+            rows.push((at, m, base_codec::json_arr([base_codec::json_int(at), base_codec::json_str(m), base_codec::json_num(o), base_codec::json_num(ms)])))
           }
           _ => ()
         }
@@ -337,9 +284,10 @@ fn pace_decode_speed_list(list : Option[base_codec::Json]) -> Option[Array[base_
   let out : Array[base_codec::Json] = []
   for r in xs {
     let rx = match r {
-      base_codec::Json::Arr(a) if a.length() == 4 => a
+      base_codec::Json::Arr(a) => a
       _ => return None
     }
+    if rx.length() != 4 { return None }
     let at = match pace_int_opt(rx[0]) { Some(i) => i; None => return None }
     let model = match rx[1] { base_codec::Json::Str(s) => s; _ => return None }
     let output = match pace_num_opt(rx[2]) { Some(n) => n; None => return None }
@@ -359,79 +307,28 @@ fn pace_encode_cache_list(list : Option[base_codec::Json]) -> Array[base_codec::
   match list {
     Some(base_codec::Json::Arr(xs)) => {
       for r in xs {
-        let mut got_at : Option[base_codec::Json] = None
-        let mut got_model : Option[base_codec::Json] = None
-        let mut got_runtime : Option[base_codec::Json] = None
-        let mut got_total_in : Option[base_codec::Json] = None
-        let mut got_cache_read : Option[base_codec::Json] = None
-        let mut got_cont : Option[base_codec::Json] = None
-        let mut got_drop : Option[base_codec::Json] = None
-        let mut got_drop_hot : Option[base_codec::Json] = None
-        let mut got_drop_ttl : Option[base_codec::Json] = None
-        let mut got_drop_switch : Option[base_codec::Json] = None
-        let mut got_exp_tok : Option[base_codec::Json] = None
-        let mut got_lost_tok : Option[base_codec::Json] = None
-        let mut got_penalty_usd : Option[base_codec::Json] = None
-        if r is base_codec::Json::Obj(fields) {
-          for pair in fields {
-            match pair.0 {
-              "at" => if got_at.is_none() { got_at = Some(pair.1) }
-              "model" => if got_model.is_none() { got_model = Some(pair.1) }
-              "runtime" => if got_runtime.is_none() { got_runtime = Some(pair.1) }
-              "totalIn" => if got_total_in.is_none() { got_total_in = Some(pair.1) }
-              "cacheRead" => if got_cache_read.is_none() { got_cache_read = Some(pair.1) }
-              "cont" => if got_cont.is_none() { got_cont = Some(pair.1) }
-              "drop" => if got_drop.is_none() { got_drop = Some(pair.1) }
-              "dropHot" => if got_drop_hot.is_none() { got_drop_hot = Some(pair.1) }
-              "dropTtl" => if got_drop_ttl.is_none() { got_drop_ttl = Some(pair.1) }
-              "dropSwitch" => if got_drop_switch.is_none() { got_drop_switch = Some(pair.1) }
-              "expTok" => if got_exp_tok.is_none() { got_exp_tok = Some(pair.1) }
-              "lostTok" => if got_lost_tok.is_none() { got_lost_tok = Some(pair.1) }
-              "penaltyUsd" => if got_penalty_usd.is_none() { got_penalty_usd = Some(pair.1) }
-              _ => ()
-            }
-          }
-        }
-        match (
-          got_at,
-          got_model,
-          got_runtime,
-          got_total_in,
-          got_cache_read,
-          got_cont,
-          got_drop,
-          got_drop_hot,
-          got_drop_ttl,
-          got_drop_switch,
-          got_exp_tok,
-          got_lost_tok,
+        let (at, model, rt) = match (
+          pace_opt_int(base_codec::json_get(r, "at")),
+          pace_opt_str(base_codec::json_get(r, "model")),
+          pace_opt_str(base_codec::json_get(r, "runtime")),
         ) {
-          (
-            Some(av), Some(base_codec::Json::Str(model)), Some(base_codec::Json::Str(rt)),
-            Some(v3), Some(v4), Some(v5), Some(v6), Some(v7), Some(v8), Some(v9), Some(v10), Some(v11),
-          ) => {
-            match (
-              pace_int_opt(av), pace_num_opt(v3), pace_num_opt(v4), pace_num_opt(v5), pace_num_opt(v6),
-              pace_num_opt(v7), pace_num_opt(v8), pace_num_opt(v9), pace_num_opt(v10), pace_num_opt(v11),
-            ) {
-              (Some(at), Some(n3), Some(n4), Some(n5), Some(n6), Some(n7), Some(n8), Some(n9), Some(n10), Some(n11)) => {
-                let tup = [
-                  base_codec::json_int(at), base_codec::json_str(model), base_codec::json_str(rt),
-                  base_codec::json_num(n3), base_codec::json_num(n4), base_codec::json_num(n5),
-                  base_codec::json_num(n6), base_codec::json_num(n7), base_codec::json_num(n8),
-                  base_codec::json_num(n9), base_codec::json_num(n10), base_codec::json_num(n11),
-                ]
-                match got_penalty_usd {
-                  Some(base_codec::Json::Num(pen, _)) => tup.push(base_codec::json_num(pace_round6(pen)))
-                  _ => ()
-                }
-                rows.push((at, rt, model, base_codec::json_arr(tup)))
-              }
-              _ => ()
-            }
-          }
-          _ => ()
+          (Some(a), Some(m), Some(t)) => (a, m, t)
+          _ => continue
         }
+        let tup = [base_codec::json_int(at), base_codec::json_str(model), base_codec::json_str(rt)]
+        let mut ok = true
+        for k in PACE_CACHE_NUM_KEYS {
+          match pace_opt_num(base_codec::json_get(r, k)) {
+            Some(n) => tup.push(base_codec::json_num(n))
+            None => { ok = false; break }
+          }
+        }
+        if !ok { continue }
+        match pace_opt_num(base_codec::json_get(r, "penaltyUsd")) {
+          Some(pen) => tup.push(base_codec::json_num(pace_round6(pen)))
+          None => ()
+        }
+        rows.push((at, rt, model, base_codec::json_arr(tup)))
       }
     }
     _ => ()
@@ -457,51 +354,38 @@ fn pace_decode_cache_list(list : Option[base_codec::Json]) -> Option[Array[base_
   let out : Array[base_codec::Json] = []
   for r in xs {
     let rx = match r {
-      base_codec::Json::Arr(a) if a.length() == 12 || a.length() == 13 => a
+      base_codec::Json::Arr(a) => a
       _ => return None
     }
+    if rx.length() != 12 && rx.length() != 13 { return None }
     let at = match pace_int_opt(rx[0]) { Some(i) => i; None => return None }
     let model = match rx[1] { base_codec::Json::Str(s) => s; _ => return None }
     let rt = match rx[2] { base_codec::Json::Str(s) => s; _ => return None }
-    match (
-      pace_num_opt(rx[3]), pace_num_opt(rx[4]), pace_num_opt(rx[5]), pace_num_opt(rx[6]),
-      pace_num_opt(rx[7]), pace_num_opt(rx[8]), pace_num_opt(rx[9]), pace_num_opt(rx[10]), pace_num_opt(rx[11]),
-    ) {
-      (Some(n3), Some(n4), Some(n5), Some(n6), Some(n7), Some(n8), Some(n9), Some(n10), Some(n11)) => {
-        let fields = [
-          ("at", base_codec::json_int(at)),
-          ("model", base_codec::json_str(model)),
-          ("runtime", base_codec::json_str(rt)),
-          ("totalIn", base_codec::json_num(n3)),
-          ("cacheRead", base_codec::json_num(n4)),
-          ("cont", base_codec::json_num(n5)),
-          ("drop", base_codec::json_num(n6)),
-          ("dropHot", base_codec::json_num(n7)),
-          ("dropTtl", base_codec::json_num(n8)),
-          ("dropSwitch", base_codec::json_num(n9)),
-          ("expTok", base_codec::json_num(n10)),
-          ("lostTok", base_codec::json_num(n11)),
-        ]
-        if rx.length() == 13 {
-          match pace_num_opt(rx[12]) {
-            Some(pen) => fields.push(("penaltyUsd", base_codec::json_num(pen)))
-            None => return None
-          }
-        }
-        out.push(base_codec::json_obj(fields))
+    let fields : Array[(String, base_codec::Json)] = [
+      ("at", base_codec::json_int(at)),
+      ("model", base_codec::json_str(model)),
+      ("runtime", base_codec::json_str(rt)),
+    ]
+    for i in 0..<PACE_CACHE_NUM_KEYS.length() {
+      match pace_num_opt(rx[3 + i]) {
+        Some(n) => fields.push((PACE_CACHE_NUM_KEYS[i], base_codec::json_num(n)))
+        None => return None
       }
-      _ => return None
     }
+    if rx.length() == 13 {
+      match pace_num_opt(rx[12]) {
+        Some(pen) => fields.push(("penaltyUsd", base_codec::json_num(pen)))
+        None => return None
+      }
+    }
+    out.push(base_codec::json_obj(fields))
   }
   Some(out)
 }
 
 /// Encodes a canonical PaceView JSON into the deterministic `compact=1` tuple JSON (omitting empty profiles, sorted keys).
 fn encode_pace_compact(view : base_codec::Json) -> base_codec::Json {
-  let from_hour = match base_codec::json_get(view, "fromHour") {
-    Some(v) => pace_int_opt(v).unwrap_or(0)
-    None => 0
-  }
+  let from_hour = pace_opt_int(base_codec::json_get(view, "fromHour")).unwrap_or(0)
   let p_pairs : Array[(String, base_codec::Json)] = []
   match base_codec::json_get(view, "profiles") {
     Some(base_codec::Json::Obj(fields)) => {
@@ -535,10 +419,7 @@ fn encode_pace_compact(view : base_codec::Json) -> base_codec::Json {
 
 /// Unpacks a `compact=1` full response or persisted compact JSON into a canonical PaceView JSON.
 fn decode_pace_compact(said : base_codec::Json) -> Option[base_codec::Json] {
-  match base_codec::json_get(said, "compact") {
-    Some(v) if pace_int_opt(v) == Some(1) => ()
-    _ => return None
-  }
+  if pace_opt_int(base_codec::json_get(said, "compact")) != Some(1) { return None }
   let raw_profiles = match base_codec::json_get(said, "profiles") {
     Some(base_codec::Json::Obj(fields)) => fields
     _ => return None
@@ -567,32 +448,18 @@ fn decode_pace_compact(said : base_codec::Json) -> Option[base_codec::Json] {
 /// Whether `decode_pace_compact` takes `said` (`Some`), read the way it reads it but making nothing: what is kept of a
 /// station's pace is held as it was written and decoded only as one asks it whole (`cc_profile_pace.pion` `pace_whole`).
 fn pace_compact_ok(said : base_codec::Json) -> Bool {
-  match base_codec::json_get(said, "compact") {
-    Some(v) if pace_int_opt(v) == Some(1) => ()
-    _ => return false
-  }
-  match base_codec::json_get(said, "profiles") {
-    Some(base_codec::Json::Obj(fields)) => {
-      for f in fields {
-        if !pace_compact_profile_ok(f.1) {
-          return false
-        }
-      }
-    }
-    _ => return false
-  }
-  pace_speed_list_ok(base_codec::json_get(said, "speedHours")) && pace_speed_list_ok(base_codec::json_get(said, "speedQuarters")) &&
-  pace_cache_list_ok(base_codec::json_get(said, "cacheHours")) && pace_cache_list_ok(base_codec::json_get(said, "cacheQuarters"))
+  !(pace_inspect_cold(said) is PaceInspect::Invalid)
 }
 
 /// `pace_decode_window_tuple`'s `Some`.
 fn pace_window_tuple_ok(t : base_codec::Json) -> Bool {
-  match t {
-    base_codec::Json::Arr(xs) if xs.length() >= 4 && xs.length() <= 7 =>
-    pace_num_opt(xs[0]).is_some() && pace_null_or_num(xs[1]) && pace_null_or_num(xs[2]) &&
-    (match xs[3] { base_codec::Json::Null => true; base_codec::Json::Str(_) => true; _ => false })
-    _ => false
+  let xs = match t {
+    base_codec::Json::Arr(a) => a
+    _ => return false
   }
+  if xs.length() < 4 || xs.length() > 7 { return false }
+  pace_num_opt(xs[0]).is_some() && pace_null_or_num(xs[1]) && pace_null_or_num(xs[2]) &&
+  (match xs[3] { base_codec::Json::Null => true; base_codec::Json::Str(_) => true; _ => false })
 }
 
 fn pace_null_or_num(v : base_codec::Json) -> Bool {
@@ -603,160 +470,45 @@ fn pace_null_or_num(v : base_codec::Json) -> Bool {
   }
 }
 
-/// `pace_decode_compact_profile`'s `Some`.
-fn pace_compact_profile_ok(t : base_codec::Json) -> Bool {
-  let pair = match t {
-    base_codec::Json::Arr(a) if a.length() == 2 => a
-    _ => return false
-  }
-  let (raw_q, raw_s) = match (pair[0], pair[1]) {
-    (base_codec::Json::Arr(q), base_codec::Json::Arr(s)) => (q, s)
-    _ => return false
-  }
-  for q in raw_q {
-    match q {
-      base_codec::Json::Arr(qx) if qx.length() == 3 => {
-        if pace_int_opt(qx[0]).is_none() || pace_num_opt(qx[1]).is_none() {
-          return false
+fn pace_max_row_key(list : Option[base_codec::Json], allow_arr : Bool, key : String, cur : Int) -> Int {
+  let mut best = cur
+  match list {
+    Some(base_codec::Json::Arr(xs)) => {
+      for r in xs {
+        let h_opt = match r {
+          base_codec::Json::Arr(rx) => if allow_arr && rx.length() >= 1 { pace_int_opt(rx[0]) } else { None }
+          base_codec::Json::Obj(_) => if key.length() > 0 { pace_opt_int(base_codec::json_get(r, key)) } else { None }
+          _ => None
         }
-        match qx[2] {
-          base_codec::Json::Arr(ws) => {
-            for w in ws {
-              if !pace_window_tuple_ok(w) {
-                return false
-              }
-            }
-          }
-          _ => return false
+        match h_opt {
+          Some(h) => if h > best { best = h }
+          None => ()
         }
       }
-      _ => return false
     }
+    _ => ()
   }
-  for s in raw_s {
-    match s {
-      base_codec::Json::Arr(sx) if sx.length() == 3 => {
-        if pace_int_opt(sx[0]).is_none() || pace_num_opt(sx[2]).is_none() {
-          return false
-        }
-        match sx[1] { base_codec::Json::Str(_) => (); _ => return false }
-      }
-      _ => return false
-    }
-  }
-  true
-}
-
-/// `pace_decode_speed_list`'s `Some`.
-fn pace_speed_list_ok(list : Option[base_codec::Json]) -> Bool {
-  let xs = match list {
-    None => return true
-    Some(base_codec::Json::Arr(a)) => a
-    _ => return false
-  }
-  for r in xs {
-    match r {
-      base_codec::Json::Arr(rx) if rx.length() == 4 => {
-        if pace_int_opt(rx[0]).is_none() || pace_num_opt(rx[2]).is_none() || pace_num_opt(rx[3]).is_none() {
-          return false
-        }
-        match rx[1] { base_codec::Json::Str(_) => (); _ => return false }
-      }
-      _ => return false
-    }
-  }
-  true
-}
-
-/// `pace_decode_cache_list`'s `Some`.
-fn pace_cache_list_ok(list : Option[base_codec::Json]) -> Bool {
-  let xs = match list {
-    None => return true
-    Some(base_codec::Json::Arr(a)) => a
-    _ => return false
-  }
-  for r in xs {
-    match r {
-      base_codec::Json::Arr(rx) if rx.length() == 12 || rx.length() == 13 => {
-        if pace_int_opt(rx[0]).is_none() {
-          return false
-        }
-        match (rx[1], rx[2]) { (base_codec::Json::Str(_), base_codec::Json::Str(_)) => (); _ => return false }
-        for i in 3..<rx.length() {
-          if pace_num_opt(rx[i]).is_none() {
-            return false
-          }
-        }
-      }
-      _ => return false
-    }
-  }
-  true
+  best
 }
 
 /// Extracts `(from_hour, max_hour, max_quarter)` bounds from a canonical or compact PaceView JSON.
 fn pace_bounds(view : base_codec::Json) -> (Int, Int, Int) {
-  let from_hour = match base_codec::json_get(view, "fromHour") {
-    Some(v) => pace_int_opt(v).unwrap_or(0)
-    None => 0
-  }
+  let from_hour = pace_opt_int(base_codec::json_get(view, "fromHour")).unwrap_or(0)
   let mut max_hour = from_hour
   let mut max_quarter = (from_hour + 184) * 4
   match base_codec::json_get(view, "profiles") {
     Some(base_codec::Json::Obj(fields)) => {
       for f in fields {
         match f.1 {
-          base_codec::Json::Arr(pair) if pair.length() == 2 => {
-            match pair[0] {
-              base_codec::Json::Arr(qs) => {
-                for q in qs {
-                  match q {
-                    base_codec::Json::Arr(qx) if qx.length() >= 1 => {
-                      match pace_int_opt(qx[0]) { Some(h) if h > max_hour => max_hour = h; _ => () }
-                    }
-                    _ => ()
-                  }
-                }
-              }
-              _ => ()
-            }
-            match pair[1] {
-              base_codec::Json::Arr(sp) => {
-                for s in sp {
-                  match s {
-                    base_codec::Json::Arr(sx) if sx.length() >= 1 => {
-                      match pace_int_opt(sx[0]) { Some(h) if h > max_hour => max_hour = h; _ => () }
-                    }
-                    _ => ()
-                  }
-                }
-              }
-              _ => ()
+          base_codec::Json::Arr(pair) => {
+            if pair.length() == 2 {
+              max_hour = pace_max_row_key(Some(pair[0]), true, "", max_hour)
+              max_hour = pace_max_row_key(Some(pair[1]), true, "", max_hour)
             }
           }
           base_codec::Json::Obj(_) => {
-            match base_codec::json_get(f.1, "quotas") {
-              Some(base_codec::Json::Arr(qs)) => {
-                for q in qs {
-                  match base_codec::json_get(q, "hour") {
-                    Some(hv) => match pace_int_opt(hv) { Some(h) if h > max_hour => max_hour = h; _ => () }
-                    None => ()
-                  }
-                }
-              }
-              _ => ()
-            }
-            match base_codec::json_get(f.1, "spend") {
-              Some(base_codec::Json::Arr(sp)) => {
-                for s in sp {
-                  match base_codec::json_get(s, "hour") {
-                    Some(hv) => match pace_int_opt(hv) { Some(h) if h > max_hour => max_hour = h; _ => () }
-                    None => ()
-                  }
-                }
-              }
-              _ => ()
-            }
+            max_hour = pace_max_row_key(base_codec::json_get(f.1, "quotas"), false, "hour", max_hour)
+            max_hour = pace_max_row_key(base_codec::json_get(f.1, "spend"), false, "hour", max_hour)
           }
           _ => ()
         }
@@ -765,34 +517,10 @@ fn pace_bounds(view : base_codec::Json) -> (Int, Int, Int) {
     _ => ()
   }
   for key in ["speedHours", "cacheHours"] {
-    match base_codec::json_get(view, key) {
-      Some(base_codec::Json::Arr(xs)) => {
-        for r in xs {
-          let h_opt = match r {
-            base_codec::Json::Arr(rx) if rx.length() >= 1 => pace_int_opt(rx[0])
-            base_codec::Json::Obj(_) => match base_codec::json_get(r, "at") { Some(v) => pace_int_opt(v); None => None }
-            _ => None
-          }
-          match h_opt { Some(h) if h > max_hour => max_hour = h; _ => () }
-        }
-      }
-      _ => ()
-    }
+    max_hour = pace_max_row_key(base_codec::json_get(view, key), true, "at", max_hour)
   }
   for key in ["speedQuarters", "cacheQuarters"] {
-    match base_codec::json_get(view, key) {
-      Some(base_codec::Json::Arr(xs)) => {
-        for r in xs {
-          let q_opt = match r {
-            base_codec::Json::Arr(rx) if rx.length() >= 1 => pace_int_opt(rx[0])
-            base_codec::Json::Obj(_) => match base_codec::json_get(r, "at") { Some(v) => pace_int_opt(v); None => None }
-            _ => None
-          }
-          match q_opt { Some(q) if q > max_quarter => max_quarter = q; _ => () }
-        }
-      }
-      _ => ()
-    }
+    max_quarter = pace_max_row_key(base_codec::json_get(view, key), true, "at", max_quarter)
   }
   (from_hour, max_hour, max_quarter)
 }
@@ -817,10 +545,7 @@ fn pace_merge_array_window(
   }
   let mut trim = false
   for r in prev_arr {
-    let v = match base_codec::json_get(r, key) {
-      Some(n) => pace_int_opt(n).unwrap_or(-1)
-      None => -1
-    }
+    let v = pace_opt_int(base_codec::json_get(r, key)).unwrap_or(-1)
     if v < lo || v >= hi {
       trim = true
       break
@@ -831,10 +556,7 @@ fn pace_merge_array_window(
   }
   let out : Array[base_codec::Json] = []
   for r in prev_arr {
-    let v = match base_codec::json_get(r, key) {
-      Some(n) => pace_int_opt(n).unwrap_or(-1)
-      None => -1
-    }
+    let v = pace_opt_int(base_codec::json_get(r, key)).unwrap_or(-1)
     if v >= lo && v < hi {
       out.push(r)
     }
@@ -854,7 +576,7 @@ fn pace_profile_in_range(p : base_codec::Json, lo : Int, hi : Int) -> Bool {
   match base_codec::json_get(p, "quotas") {
     Some(base_codec::Json::Arr(qs)) => {
       for q in qs {
-        let h = match base_codec::json_get(q, "hour") { Some(v) => pace_int_opt(v).unwrap_or(-1); None => -1 }
+        let h = pace_opt_int(base_codec::json_get(q, "hour")).unwrap_or(-1)
         if h < lo || h >= hi { return false }
       }
     }
@@ -863,7 +585,7 @@ fn pace_profile_in_range(p : base_codec::Json, lo : Int, hi : Int) -> Bool {
   match base_codec::json_get(p, "spend") {
     Some(base_codec::Json::Arr(sp)) => {
       for s in sp {
-        let h = match base_codec::json_get(s, "hour") { Some(v) => pace_int_opt(v).unwrap_or(-1); None => -1 }
+        let h = pace_opt_int(base_codec::json_get(s, "hour")).unwrap_or(-1)
         if h < lo || h >= hi { return false }
       }
     }
@@ -876,9 +598,9 @@ fn merge_pace_tail(prev : base_codec::Json, said : base_codec::Json, req_tail : 
   let req = match req_tail { Some(r) => r; None => return PaceMerge::Refetch }
   let old_profiles = match pace_fields(prev, "profiles") { Some(f) => f; None => return PaceMerge::Refetch }
   let tail_fields = match pace_fields(said, "profiles") { Some(f) => f; None => return PaceMerge::Refetch }
-  if (match base_codec::json_get(said, "fromHour") { Some(v) => pace_int_opt(v); None => None }) != Some(req.from_hour) ||
-  (match base_codec::json_get(said, "sinceHour") { Some(v) => pace_int_opt(v); None => None }) != Some(req.since_hour) ||
-  (match base_codec::json_get(said, "sinceQuarter") { Some(v) => pace_int_opt(v); None => None }) != Some(req.since_quarter) ||
+  if pace_opt_int(base_codec::json_get(said, "fromHour")) != Some(req.from_hour) ||
+  pace_opt_int(base_codec::json_get(said, "sinceHour")) != Some(req.since_hour) ||
+  pace_opt_int(base_codec::json_get(said, "sinceQuarter")) != Some(req.since_quarter) ||
   j_str(said, "prefix") != req.prefix {
     return PaceMerge::Refetch
   }
@@ -905,9 +627,7 @@ fn merge_pace_tail(prev : base_codec::Json, said : base_codec::Json, req_tail : 
           let (nq, _) = pace_merge_array_window(base_codec::json_get(prev_p, "quotas"), [], req.from_hour, req.since_hour, "hour")
           let (ns, _) = pace_merge_array_window(base_codec::json_get(prev_p, "spend"), [], req.from_hour, req.since_hour, "hour")
           profiles_same = false
-          let q_len = match nq { base_codec::Json::Arr(a) => a.length(); _ => 0 }
-          let s_len = match ns { base_codec::Json::Arr(a) => a.length(); _ => 0 }
-          if q_len > 0 || s_len > 0 {
+          if pace_arr_len(nq) > 0 || pace_arr_len(ns) > 0 {
             out_profiles.push((id, base_codec::json_obj([("quotas", nq), ("spend", ns)])))
           }
         }
@@ -922,9 +642,7 @@ fn merge_pace_tail(prev : base_codec::Json, said : base_codec::Json, req_tail : 
           out_profiles.push((id, prev_p))
         } else {
           profiles_same = false
-          let q_len = match nq { base_codec::Json::Arr(a) => a.length(); _ => 0 }
-          let s_len = match ns { base_codec::Json::Arr(a) => a.length(); _ => 0 }
-          if q_len > 0 || s_len > 0 {
+          if pace_arr_len(nq) > 0 || pace_arr_len(ns) > 0 {
             out_profiles.push((id, base_codec::json_obj([("quotas", nq), ("spend", ns)])))
           }
         }
@@ -934,8 +652,8 @@ fn merge_pace_tail(prev : base_codec::Json, said : base_codec::Json, req_tail : 
   for f in tail_fields {
     if old_seen.contains(f.0) { continue }
     let dec = match pace_decode_compact_profile(f.1) { Some(d) => d; None => return PaceMerge::Refetch }
-    let q_len = match base_codec::json_get(dec, "quotas") { Some(base_codec::Json::Arr(a)) => a.length(); _ => 0 }
-    let s_len = match base_codec::json_get(dec, "spend") { Some(base_codec::Json::Arr(a)) => a.length(); _ => 0 }
+    let q_len = match base_codec::json_get(dec, "quotas") { Some(v) => pace_arr_len(v); None => 0 }
+    let s_len = match base_codec::json_get(dec, "spend") { Some(v) => pace_arr_len(v); None => 0 }
     if q_len > 0 || s_len > 0 {
       profiles_same = false
       out_profiles.push((f.0, dec))
@@ -951,8 +669,7 @@ fn merge_pace_tail(prev : base_codec::Json, said : base_codec::Json, req_tail : 
   let (ch, ch_same) = pace_merge_array_window(base_codec::json_get(prev, "cacheHours"), t_ch, req.from_hour, req.since_hour, "at")
   let (cq, cq_same) = pace_merge_array_window(base_codec::json_get(prev, "cacheQuarters"), t_cq, from_quarter, req.since_quarter, "at")
   let rev = j_str(said, "rev")
-  let prev_fh = match base_codec::json_get(prev, "fromHour") { Some(v) => pace_int_opt(v); None => None }
-  if profiles_same && prev_fh == Some(req.from_hour) && sh_same && sq_same && ch_same && cq_same {
+  if profiles_same && pace_opt_int(base_codec::json_get(prev, "fromHour")) == Some(req.from_hour) && sh_same && sq_same && ch_same && cq_same {
     return PaceMerge::Kept(prev, rev, false)
   }
   let fields : Array[(String, base_codec::Json)] = [("profiles", base_codec::json_obj(out_profiles))]
@@ -1139,13 +856,6 @@ fn pace_canon_speed(list : Option[base_codec::Json]) -> Option[Array[base_codec:
 fn pace_canon_cache(list : Option[base_codec::Json]) -> Option[Array[base_codec::Json]] {
   match pace_decode_cache_list(list) {
     Some(xs) => Some(pace_encode_cache_list(Some(base_codec::json_arr(xs))))
-    None => None
-  }
-}
-
-fn pace_opt_int(v : Option[base_codec::Json]) -> Option[Int] {
-  match v {
-    Some(n) => pace_int_opt(n)
     None => None
   }
 }

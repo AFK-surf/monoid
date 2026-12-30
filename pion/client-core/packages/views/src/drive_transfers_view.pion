@@ -2,6 +2,7 @@
 // a person asked into the drives of a workspace's stations, as each station says them, newest first.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 /// What is held of one station's transfers (`Held`): whether it has them (false for a station from before), and each
@@ -42,10 +43,6 @@ fn dt_num(j : base_codec::Json, k : String) -> Double {
     Some(base_codec::Json::Num(n, _)) => if n == n && n - n == 0.0 { n } else { 0.0 }
     _ => 0.0
   }
-}
-
-fn dt_int(n : Double) -> base_codec::Json {
-  base_codec::json_int64(n.to_int64())
 }
 
 fn dt_obj(j : base_codec::Json, k : String) -> base_codec::Json {
@@ -106,7 +103,7 @@ fn workspace_of_address(address : String) -> String {
 }
 
 /// A transfer as the list shows it (`shown`): `names` the workspace's station names by id.
-pub fn drive_transfer_shown(x : base_codec::Json, address : String, names : Map[String, String], lang : String = "zh") -> base_codec::Json {
+pub fn drive_transfer_shown(x : base_codec::Json, address : String, names : Map[String, String], lang : String = "zh") -> core_bus::TypedDriveTransferShown {
   let ws = workspace_of_address(address)
   let here = station_id_of(address)
   let from = dt_obj(x, "from")
@@ -171,52 +168,42 @@ pub fn drive_transfer_shown(x : base_codec::Json, address : String, names : Map[
   } else {
     first
   }
-  let name_values : Array[base_codec::Json] = []
-  for i in 0..<file_names.length() {
-    name_values.push(base_codec::json_str(file_names[i]))
-  }
   let id = match base_codec::json_get(x, "id") {
     Some(base_codec::Json::Str(s)) => s
     Some(v) => base_codec::json_stringify(v)
     None => ""
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(id)),
-    ("station", base_codec::json_str(address)),
-    ("stationName", base_codec::json_str(here_name)),
-    ("fromStation", base_codec::json_str(ws + "/" + from_id)),
-    ("fromStationName", base_codec::json_str(name_of(from_id))),
-    ("fromRoot", base_codec::json_str(match dt_str(from, "root") { Some(s) => s; None => "" })),
-    ("fromPath", base_codec::json_str(match dt_str(from, "path") { Some(s) => s; None => "" })),
-    ("names", base_codec::json_arr(name_values)),
-    ("toRoot", base_codec::json_str(to_root)),
-    ("toPath", base_codec::json_str(to_path)),
-    ("toText", base_codec::json_str(here_name + " › " + into)),
-    ("title", base_codec::json_str(title)),
-    ("move", base_codec::json_bool(moved)),
-    ("state", base_codec::json_str(state)),
-    ("active", base_codec::json_bool(active)),
-    ("progress", base_codec::json_num(progress)),
-    ("total", dt_int(total)),
-    ("copied", dt_int(copied)),
-    ("count", dt_int(count)),
-    ("files", dt_int(dt_num(x, "files"))),
-  ]
-  match dt_str(x, "current") {
-    Some(c) => out.push(("current", base_codec::json_str(c)))
-    None => ()
+  let ended_at = match base_codec::json_get(x, "endedAt") {
+    Some(base_codec::Json::Num(n, _)) => Some(n.to_int64())
+    _ => None
   }
-  out.push(("statusText", base_codec::json_str(status_text)))
-  match error {
-    Some(e) => out.push(("error", base_codec::json_str(e)))
-    None => ()
+  core_bus::TypedDriveTransferShown::{
+    id,
+    station: address,
+    station_name: here_name,
+    from_station: ws + "/" + from_id,
+    from_station_name: name_of(from_id),
+    from_root: match dt_str(from, "root") { Some(s) => s; None => "" },
+    from_path: match dt_str(from, "path") { Some(s) => s; None => "" },
+    names: core_bus::Rows::of(file_names),
+    to_root,
+    to_path,
+    to_text: here_name + " › " + into,
+    title,
+    is_move: moved,
+    state,
+    active,
+    progress,
+    total: total.to_int64(),
+    copied: copied.to_int64(),
+    count: count.to_int64(),
+    files: dt_num(x, "files").to_int64(),
+    current: dt_str(x, "current"),
+    status_text,
+    error,
+    created_at: dt_num(x, "createdAt").to_int64(),
+    ended_at,
   }
-  out.push(("createdAt", dt_int(dt_num(x, "createdAt"))))
-  match base_codec::json_get(x, "endedAt") {
-    Some(base_codec::Json::Num(n, _)) => out.push(("endedAt", dt_int(n)))
-    _ => ()
-  }
-  base_codec::json_obj(out)
 }
 
 /// The `driveTransfers` topic (`transfersView`): every station's, newest first; `stations` the workspace's stations by
@@ -225,12 +212,12 @@ pub fn project_drive_transfers(
   ws : String,
   stations : Array[(String, String, Option[DriveTransfersHeld])],
   lang : String = "zh",
-) -> base_codec::Json {
+) -> core_bus::TypedDriveTransfersView {
   let names : Map[String, String] = Map::new()
   for i in 0..<stations.length() {
     names.set(stations[i].0, stations[i].1)
   }
-  let shown : Array[(Double, base_codec::Json)] = []
+  let shown : Array[(Double, core_bus::TypedDriveTransferShown)] = []
   let mut supported = false
   let mut loaded = false
   for i in 0..<stations.length() {
@@ -249,7 +236,7 @@ pub fn project_drive_transfers(
     }
   }
   // newest first, those made at once in the order held (a stable sort, as `Array.prototype.sort`)
-  let ordered : Array[base_codec::Json] = []
+  let ordered : Array[core_bus::TypedDriveTransferShown] = []
   let taken : Array[Bool] = []
   for _ in 0..<shown.length() {
     taken.push(false)
@@ -264,9 +251,9 @@ pub fn project_drive_transfers(
     taken[best] = true
     ordered.push(shown[best].1)
   }
-  base_codec::json_obj([
-    ("supported", base_codec::json_bool(supported)),
-    ("loaded", base_codec::json_bool(loaded)),
-    ("transfers", base_codec::json_arr(ordered)),
-  ])
+  core_bus::TypedDriveTransfersView::{
+    supported,
+    loaded,
+    transfers: core_bus::Rows::of(ordered),
+  }
 }

@@ -492,7 +492,7 @@ test "agent_screens rebinds live screen Peek to new m().ts when a block is reuse
   reset()
   let href = "https://still.fail/o/ws/st1/screen/sc1"
   let s = fn(x : String) { codec::Json::String(x) }
-  let card_json = codec::Json::Object(collections::ordered_map_from_array([("kind", s("browser")), ("title", s("Chrome")), ("line", s("st1")), ("gone", codec::Json::False), ("peek", codec::Json::True), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(800.0, Option::None))]))
+  let card_json = codec::Json::Object(collections::ordered_map_from_array([("kind", s("browser")), ("title", s("Chrome")), ("line", s("st1")), ("link", s("/w/ws1/s/st1/screen/sc1")), ("gone", codec::Json::False), ("peek", codec::Json::True), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(800.0, Option::None))]))
   let card_topic = sfbase::Topic::{ value: Some(card_json), error: Option::None, version: 1 }
   let base_src = src_of_reuse()
   let next_call = signals::ref_new(0)

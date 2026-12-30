@@ -1348,3 +1348,181 @@ test "大屏, at 60 and 120 frames a second: a chat's window closed by its own b
     if !collections::arr_iter(told).any(fn(m) { !m.contains("\"window\"") && m.contains("s-c1") && m.contains("\"end\":true") }) { panic("\{at}: its page here never told its end: \{cw_listed(told)}") }
   }
 }
+
+///|
+fn cw_has_focus_seq(calls : Array[Made], from : Int, session : String, seq : Double) -> Bool {
+  for i in from..<calls.length() {
+    guard calls[i].name == "client.focus" else { continue }
+    guard settings::field(Some(calls[i].params), "window") is Option::None else { continue }
+    guard settings::field(Some(calls[i].params), "chat") is Some(chat) else { continue }
+    if settings::text(Some(chat), "session") == session &&
+    settings::field(Some(chat), "end") is Some(codec::Json::True) &&
+    settings::number(Some(chat), "endSeq") == seq &&
+    settings::number(Some(chat), "seen") == seq {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn cw_has_any_focus_seq(calls : Array[Made], from : Int, session : String, seq : Double) -> Bool {
+  for i in from..<calls.length() {
+    guard calls[i].name == "client.focus" else { continue }
+    guard settings::field(Some(calls[i].params), "window") is Option::None else { continue }
+    guard settings::field(Some(calls[i].params), "chat") is Some(chat) else { continue }
+    if settings::text(Some(chat), "session") == session &&
+    (settings::number(Some(chat), "endSeq") == seq || settings::number(Some(chat), "seen") == seq) {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn cw_count_chat_read_seq(calls : Array[Made], from : Int, seq : Double) -> Int {
+  let mut n = 0
+  for i in from..<calls.length() {
+    if calls[i].name == "chat.read" && settings::number(Some(calls[i].params), "seq") == seq {
+      n += 1
+    }
+  }
+  n
+}
+
+///|
+test "大屏, at 60 and 120 frames a second: the first window hidden while a new message arrives, then shown again without scrolling, re-reports client.focus with the new endSeq and seen" {
+  for fps in [60.0, 120.0] {
+    for mode in ["window", "app", "multi"] {
+      let at = "\{fps} fps (\{mode})"
+      let calls : Array[Made] = []
+      let clock : signals::Ref[Double] = signals::ref_new(0.0)
+      let base_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+      new_run()
+      sffixture::fix_clock.v = Some(fn() { clock.v })
+      let base = sffixture::fixture("chat")
+      let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+        calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+        (base.call)(name, params, done)
+      } }
+      base_ref.v = Some(src)
+      sfbase::open_chat(cw_chat)
+      let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, windows_beside=mode != "app", loc="src/sfapp/window_chat_wbtest_test.pion@stillfail")
+      t.set_frame_period(1000.0 / fps)
+      t.set_window_beside_size(1, 960.0, 780.0)
+      t.run_for(ui::move_most_ms)
+      if mode == "multi" {
+        // Open another chat in its own window so app_state stays visible when window 0 hides and returns.
+        let other = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c2", title: "安卓构建与冒烟测试", station_name: "Willow" }
+        sfbase::chat_window_open(src, other) |> ignore
+        t.run_for(ui::move_most_ms)
+        let other_wid = t.windows_beside()[0].0
+        t.set_window_state(other_wid, true, true)
+        t.run_for(ui::move_most_ms)
+      }
+      // Hide main window (wid == 0)
+      if mode == "app" {
+        t.app_state(false, false)
+      } else {
+        t.set_window_state(0, false, false)
+      }
+      t.run_for(ui::move_most_ms)
+      let hidden_from = calls.length()
+      // A new message arrives while window 0 is hidden and lays out.
+      sffixture::fix_later(fix_said_ms, fn() {
+        let extra = collections::ordered_map_from_array([("ts", codec::Json::String("hidden171")), ("said", codec::Json::True)])
+        sffixture::fix_chat("s-c1").sent.push(sffixture::msg(171, "person", sffixture::by_person("安娜"), "隐藏期间的新消息", "刚刚", extra))
+      })
+      sffixture::fix_clock_set(clock, clock.v + fix_said_ms)
+      t.run_for(ui::move_most_ms)
+      t.run_for(600.0)
+      if cw_has_any_focus_seq(calls, hidden_from, "s-c1", 171.0) {
+        sffixture::fix_clock.v = Option::None
+        panic("\{at}: marked new message 171 read (endSeq or seen) while window 0 was hidden: \{cw_listed(cw_focus(calls, hidden_from))}")
+      }
+      // Show main window again without scrolling.
+      let shown_from = calls.length()
+      if mode == "app" {
+        t.app_state(true, true)
+      } else {
+        t.set_window_state(0, true, true)
+      }
+      t.run_for(ui::move_most_ms)
+      sffixture::fix_clock.v = Option::None
+      if !cw_has_focus_seq(calls, shown_from, "s-c1", 171.0) {
+        panic("\{at}: restoring window 0 visibility did not re-report client.focus with endSeq=171 and seen=171: \{cw_listed(cw_focus(calls, shown_from))}")
+      }
+    }
+  }
+}
+
+///|
+test "大屏, at 60 and 120 frames a second: quiet side chat holds chat.read while hidden or visible-unfocused, sends once on focus, and deduplicates refocus" {
+  for fps in [60.0, 120.0] {
+    let at = "\{fps} fps"
+    let calls : Array[Made] = []
+    let clock : signals::Ref[Double] = signals::ref_new(0.0)
+    new_run()
+    sffixture::fix_clock.v = Some(fn() { clock.v })
+    let base = sffixture::fixture("chat")
+    let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+      (base.call)(name, params, done)
+    } }
+    let t = ui::Tester::new(fn(c) {
+      sf::begin(c) |> ignore
+      sf::set_comma_look(true)
+      c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+    }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let tips = sf::TipLayer::new(fn() { Some(root) })
+      root.box(fn(f) {
+        f.grow(.Is(1.0), loc="src/sfapp/window_chat_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfapp/window_chat_wbtest_test.pion@stillfail") |> ignore
+        sfpages::side_quiet(f)
+        sfpages::chat_page_body_node(f, src, cw_chat, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+      }, loc="src/sfapp/window_chat_wbtest_test.pion@stillfail")
+      |> ignore
+      sf::presented_nodes(root, loc="src/sfapp/window_chat_wbtest_test.pion@stillfail")
+    }, w=960.0, h=800.0, windows_beside=true, loc="src/sfapp/window_chat_wbtest_test.pion@stillfail")
+    t.set_frame_period(1000.0 / fps)
+    t.run_for(ui::move_most_ms)
+    // Hide window 0 while new message 171 arrives.
+    t.set_window_state(0, false, false)
+    t.run_for(ui::move_most_ms)
+    let from = calls.length()
+    sffixture::fix_later(fix_said_ms, fn() {
+      let extra = collections::ordered_map_from_array([("ts", codec::Json::String("quiet171")), ("said", codec::Json::True)])
+      sffixture::fix_chat("s-c1").sent.push(sffixture::msg(171, "person", sffixture::by_person("安娜"), "侧边隐藏消息", "刚刚", extra))
+    })
+    sffixture::fix_clock_set(clock, clock.v + fix_said_ms)
+    t.run_for(ui::move_most_ms)
+    t.run_for(600.0)
+    if cw_count_chat_read_seq(calls, from, 171.0) != 0 {
+      sffixture::fix_clock.v = Option::None
+      panic("\{at}: quiet side chat sent chat.read(171) while hidden")
+    }
+    // Visible but unfocused: still must NOT send chat.read(171).
+    t.set_window_state(0, true, false)
+    t.run_for(ui::move_most_ms)
+    if cw_count_chat_read_seq(calls, from, 171.0) != 0 {
+      sffixture::fix_clock.v = Option::None
+      panic("\{at}: quiet side chat sent chat.read(171) while visible but unfocused")
+    }
+    // Focused: must send chat.read(171) exactly once.
+    t.set_window_state(0, true, true)
+    t.run_for(ui::move_most_ms)
+    if cw_count_chat_read_seq(calls, from, 171.0) != 1 {
+      sffixture::fix_clock.v = Option::None
+      panic("\{at}: quiet side chat expected 1 chat.read(171) on focus, got \{cw_count_chat_read_seq(calls, from, 171.0)}")
+    }
+    // Unfocus then refocus without new messages: must NOT duplicate chat.read(171).
+    t.set_window_state(0, true, false)
+    t.run_for(ui::move_most_ms)
+    t.set_window_state(0, true, true)
+    t.run_for(ui::move_most_ms)
+    sffixture::fix_clock.v = Option::None
+    if cw_count_chat_read_seq(calls, from, 171.0) != 1 {
+      panic("\{at}: quiet side chat duplicated chat.read(171) on refocus: \{cw_count_chat_read_seq(calls, from, 171.0)}")
+    }
+  }
+}

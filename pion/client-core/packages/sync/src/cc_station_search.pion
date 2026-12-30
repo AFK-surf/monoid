@@ -255,21 +255,20 @@ fn ClientCore::drop_station_searches(self : ClientCore, owns : (String) -> Bool)
 /// What a station is asked for a search (`#search`): `GET /search?q=&kinds=&limit=&archived=1&again=1`.
 fn station_search_path(topic : protocol::Topic, again : Bool) -> String {
   let params : Array[String] = ["q=" + encode_uri_component(topic_text(topic, "q"))]
-  match topic.param("kind") {
-    Some(base_codec::Json::Str(k)) => params.push("kinds=" + encode_uri_component(k))
-    _ => ()
+  match topic.param_str("kind") {
+    Some(k) => params.push("kinds=" + encode_uri_component(k))
+    None => ()
   }
-  match topic.param("limit") {
-    Some(base_codec::Json::Num(n, _)) => params.push("limit=" + n.to_int().to_string())
-    _ => ()
+  match topic.param_num("limit") {
+    Some(n) => params.push("limit=" + n.to_int().to_string())
+    None => ()
   }
-  match topic.param("offset") {
-    Some(base_codec::Json::Num(n, _)) if n > 0.0 => params.push("offset=" + n.to_int64().to_string())
-    _ => ()
+  match topic.param_num("offset") {
+    Some(n) => if n > 0.0 { params.push("offset=" + n.to_int64().to_string()) }
+    None => ()
   }
-  match topic.param("archived") {
-    Some(base_codec::Json::Bool(true)) => params.push("archived=1")
-    _ => ()
+  if topic.param_bool("archived") == Some(true) {
+    params.push("archived=1")
   }
   if again {
     params.push("again=1")

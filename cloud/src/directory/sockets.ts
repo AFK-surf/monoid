@@ -12,8 +12,9 @@ import type { AccountEvent, Role, StationEvent } from "../types";
 import { isSocketOpen, sendIfOpen } from "../ws-send";
 import { stationDueFrom } from "../station-due";
 import { DirectoryOutbox, type Target } from "./outbox";
+import { canPlatformStationUseHub } from "./l4es";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk } from "./types";
+import { CLOSE, EVENTS_PROTOCOLS, LIST, MANAGERS, OUTBOX_MAX_DELAY, REVOCATION_DAYS, SILENT_MS, sockets, type Attachment, type Delivery, type OutboxKind, type PersonLockAsk, type ScopedFrame } from "./types";
 
 // ── notifications, deliveries, sockets, and presence ────────────────────
 
@@ -100,6 +101,61 @@ export async function readPersonalLockWithRetry(
   throw lastErr;
 }
 
+function frameWorkspaceId(raw: string): string | null {
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const ev = parsed as AccountEvent;
+    switch (ev.type) {
+      case "workspace":
+        return typeof ev.id === "string" ? ev.id : null;
+      case "workspaces":
+        return ev.entry && typeof ev.entry === "object" && !Array.isArray(ev.entry) && typeof ev.entry.id === "string"
+          ? ev.entry.id
+          : null;
+      case "feedback":
+      case "org_intervention":
+        return typeof ev.workspace === "string" ? ev.workspace : null;
+      case "personal_lock":
+      case "classic":
+      case "experimental":
+      case "login_sessions":
+      case "release":
+      case "relays":
+      case "admin":
+      case "org":
+        return null;
+      default: {
+        // Exhaustive check so new AccountEvent types carrying a workspace cannot silently bypass SSO filtering.
+        const _exhaustive: never = ev;
+        void _exhaustive;
+        return null;
+      }
+    }
+  } catch {
+    // Non-JSON frame.
+  }
+  return null;
+}
+
+function sendPartitionedToPrimary(list: WebSocket[], frames: string[], scopedFrames: ScopedFrame[]): void {
+  for (const ws of list) {
+    const att = ws.deserializeAttachment() as { sub?: string; sid?: string } | null;
+    let open = true;
+    for (const frame of frames) {
+      if (!sendIfOpen(ws, frame)) {
+        open = false;
+        break;
+      }
+    }
+    if (!open || scopedFrames.length === 0 || att?.sid === undefined) continue;
+    for (const sf of scopedFrames) {
+      if (!sf.sids.includes(att.sid)) continue;
+      if (!sendIfOpen(ws, sf.frame)) break;
+    }
+  }
+}
+
 export class DirectorySockets {
   #db: DirectoryDb;
   #host: DirectoryHost;
@@ -147,10 +203,10 @@ export class DirectorySockets {
     const frames = events.map(serializeAccountEvent);
     for (const sub of new Set(subs)) {
       this.deliver("account", sub, { frames });
-      for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {
-        for (const frame of frames) {
-          if (!sendIfOpen(ws, frame)) break;
-        }
+      const primary = this.#db.ctx.getWebSockets(`sub:${sub}`);
+      if (primary.length > 0) {
+        const partitioned = this.#partitionAccountFrames(sub, frames);
+        sendPartitionedToPrimary(primary, partitioned.frames, partitioned.scopedFrames);
       }
     }
   }
@@ -162,12 +218,10 @@ export class DirectorySockets {
   tellEphemeral(subs: Iterable<string>, ...events: AccountEvent[]): void {
     const frames = events.map(serializeAccountEvent);
     for (const sub of new Set(subs)) {
-      for (const ws of this.#db.ctx.getWebSockets(`sub:${sub}`)) {
-        for (const frame of frames) {
-          if (!sendIfOpen(ws, frame)) break;
-        }
-      }
-      this.#deliverEphemeral("account", sub, frames);
+      const partitioned = this.#partitionAccountFrames(sub, frames);
+      const primary = this.#db.ctx.getWebSockets(`sub:${sub}`);
+      if (primary.length > 0) sendPartitionedToPrimary(primary, partitioned.frames, partitioned.scopedFrames);
+      this.#deliverEphemeral("account", sub, partitioned.frames, undefined, partitioned.scopedFrames);
     }
   }
 
@@ -186,10 +240,11 @@ export class DirectorySockets {
    * says is read again as the socket reconnects). Each outbox delivery is a write and a delete, and a release told to
    * every object wrote and deleted a row each, holding every answer of this object behind them.
    */
-  #deliverEphemeral(kind: "account" | "station", key: string, frames: string[], knownGen?: number): void {
+  #deliverEphemeral(kind: "account" | "station", key: string, frames: string[], knownGen?: number, scopedFrames: ScopedFrame[] = []): void {
     const gen = knownGen ?? (this.#db.one("SELECT gen FROM live WHERE kind = ? AND key = ?", kind, key)?.gen as number | undefined);
     if (gen === undefined) return;
-    const p: Promise<void> = this.#host.send(kind, key, { frames }).then(
+    const payload: Delivery = scopedFrames.length > 0 ? { frames, scopedFrames } : { frames };
+    const p: Promise<void> = this.#host.send(kind, key, payload).then(
       (said) => {
         // It holds no socket: out of `live`, unless one opened since (a newer gen).
         if (!said.live) {
@@ -265,14 +320,27 @@ export class DirectorySockets {
           const bodies = group.map((r) => JSON.parse(r.body as string) as Delivery);
           const beta = [...bodies].reverse().find((b) => b.beta !== undefined)?.beta;
           const rawFrames = bodies.flatMap((b) => b.frames ?? []);
-          const body: Delivery = this.#db.enterprise.mergeOutboxBodies?.(kind, bodies) ?? {
-            frames: kind === "account" ? this.#authorizeAccountFrames(key, rawFrames) : rawFrames,
-            ...(beta === undefined ? {} : { beta }),
-            // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
-            // Made as it is sent, so the station need not ask for it.
-            ...(bodies.some((b) => b.capsChanged) ? { capsChanged: true as const } : {}),
-            ...(bodies.some((b) => b.state) || (kind === "station" && previous > 0) ? { state: true as const, frame: this.frame(key) } : {}),
-          };
+          const merged = this.#db.enterprise.mergeOutboxBodies?.(kind, bodies) ?? null;
+          let body: Delivery;
+          if (merged) {
+            body = merged;
+          } else if (kind === "account") {
+            const partitioned = this.#partitionAccountFrames(key, rawFrames);
+            body = {
+              frames: partitioned.frames,
+              ...(partitioned.scopedFrames.length > 0 ? { scopedFrames: partitioned.scopedFrames } : {}),
+              ...(beta === undefined ? {} : { beta }),
+            };
+          } else {
+            body = {
+              frames: rawFrames,
+              ...(beta === undefined ? {} : { beta }),
+              // Tried again, a station is told its state too: what was told late is then followed by all of it as it is.
+              // Made as it is sent, so the station need not ask for it.
+              ...(bodies.some((b) => b.capsChanged) ? { capsChanged: true as const } : {}),
+              ...(bodies.some((b) => b.state) || (kind === "station" && previous > 0) ? { state: true as const, frame: this.frame(key) } : {}),
+            };
+          }
           for (const item of bodies) {
             if (item.clearScheduleDueThrough !== undefined) {
               body.clearScheduleDueThrough = Math.max(body.clearScheduleDueThrough ?? 0, item.clearScheduleDueThrough);
@@ -365,6 +433,37 @@ export class DirectorySockets {
       }
       return sanitized;
     });
+  }
+
+  /**
+   * Splits authorized account frames into unrestricted frames and SSO-scoped frames restricted to verified session ids.
+   * Refresh-only `{ type: "workspaces" }` hints carry no workspace id and always reach every session.
+   */
+  #partitionAccountFrames(sub: string, rawFrames: string[]): { frames: string[]; scopedFrames: ScopedFrame[] } {
+    const authorized = this.#authorizeAccountFrames(sub, rawFrames);
+    const verifiedByWs = new Map<string, string[] | null>();
+    const verifiedOf = (ws: string): string[] | null => {
+      if (verifiedByWs.has(ws)) return verifiedByWs.get(ws)!;
+      const list = this.#db.enterprise.verifiedSidsForWorkspace?.(sub, ws) ?? null;
+      verifiedByWs.set(ws, list);
+      return list;
+    };
+    const frames: string[] = [];
+    const scopedFrames: ScopedFrame[] = [];
+    for (const frame of authorized) {
+      const ws = frameWorkspaceId(frame);
+      if (!ws) {
+        frames.push(frame);
+        continue;
+      }
+      const verified = verifiedOf(ws);
+      if (verified === null) {
+        frames.push(frame);
+      } else if (verified.length > 0) {
+        scopedFrames.push({ frame, sids: verified });
+      }
+    }
+    return { frames, scopedFrames };
   }
 
   /** Expire a short-lived ActivityKit credential even if the phone never reconnects. */
@@ -706,7 +805,32 @@ export class DirectorySockets {
     const told = relays(this.#db.relays(this.#host.meshRelays()), true);
     const ours = told.relay_urls.map(sameUrl);
     const theirs = (raw: unknown) => parseRelays(raw).filter((u) => !ours.includes(sameUrl(u)));
-    const hub = this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
+    let managed: ReturnType<DirectoryDb["one"]>;
+    for (const w of found) {
+      const candidate = this.#db.one(
+        "SELECT id, pool, sleep_mode FROM managed_stations WHERE workspace = ? AND station = ? LIMIT 1",
+        w.workspace,
+        station,
+      );
+      if (candidate?.pool === "platform") {
+        managed = candidate;
+        break;
+      }
+      if (!managed && candidate) managed = candidate;
+    }
+    // Platform cloud stations receive Hub routing ONLY when bound to a single workspace with an explicit
+    // workspace-level cloud_stations grant, `platform_hub_opt_in = 1`, Hub enabled, and unexpired grant.
+    const hub = managed?.pool === "platform"
+      ? (found.length === 1 && canPlatformStationUseHub(
+            this.#db,
+            found[0]!.workspace as string,
+            station,
+            nowSeconds(),
+            (ws, hubEn) => Boolean(this.#host.hubUrlForWorkspace(ws, hubEn)),
+          )
+          ? this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>)
+          : null)
+      : this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);
     const [home, ...joined] = found.map(({ access, vault, relays: wsRelays, ways_off, hub_enabled: _hubEnabled, rig, enrolled_by, workspace_emoji, workspace_icon, ...row }) => {
       const garden = rig !== 1 && access !== "oneway" && this.#host.lockAllowsStation(row.workspace as string, station) ? this.#host.stationGardenFor(row.workspace as string) : null;
       return {
@@ -755,6 +879,13 @@ export class DirectorySockets {
       lock,
       workspaces: joined,
       ...(hub ? { hub } : {}),
+      ...(managed ? {
+        managed: {
+          id: managed.id as string,
+          pool: managed.pool === "platform" ? "platform" : "workspace",
+          sleep_mode: managed.sleep_mode === "always_on" ? "always_on" : "auto",
+        },
+      } : {}),
     });
   }
 

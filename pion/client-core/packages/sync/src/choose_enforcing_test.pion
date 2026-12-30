@@ -95,6 +95,8 @@ fn ce_workspace(n : Int) -> Unit {
     let _ = core.host_page_parts(pcs_address(i))
     let _ = core.station_last_seen(pcs_address(i))
   }
+  // Clear write-through station_model_head so this check keeps exercising the cold cut-read path.
+  mt_run(core.db, "DELETE FROM station_model_head")
   let start = shell.ran.length()
   let page = ce_page(core, topic)
   let reads = overview_reads(shell, start)

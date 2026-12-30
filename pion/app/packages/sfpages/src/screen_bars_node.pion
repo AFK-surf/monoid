@@ -1828,7 +1828,12 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
   let sub_s = sfbase::hold(s.src, scope_, "screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(s.station))]; collections::ordered_map_from_array(pairs) }))
   let in_browser = fn() { s.screen.starts_with("browser:") || settings::text(s.state, "kind") == "browser" }
   let displays = fn(said : Option[codec::Json]) { collections::arr_filter(settings::items(said, "screens"), fn(sc) { settings::text(Some(sc), "kind") != "browser" }) }
-  let running = fn(said : Option[codec::Json]) { collections::arr_filter(settings::items(said, "terminals"), fn(t) { !settings::flag(Some(t), "ended") }) }
+  let running = fn(said : Option[core_bus::TypedTerminalsView]) {
+    match said {
+      Some(tv) => collections::arr_filter(tv.terminals.items.to_array(), fn(t) { !t.ended })
+      None => []
+    }
+  }
   let whole = fn() {
     let ts = sub_t.get()
     let ss = sub_s.get()
@@ -1836,9 +1841,10 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
   }
   // (somewhere to go other than what is shown)
   let elsewhere = fn() {
-    let tval = sfbase::cap_said(sub_t.get())
+    let tval = sfbase::terminals_said(sub_t.get())
     let sval = sfbase::cap_said(sub_s.get())
-    settings::flag(tval, "open") || !running(tval).is_empty() || sfbase::new_tab_offered(sub_s.get()) ||
+    let can_term_now = match tval { Some(tv) => tv.open, None => false }
+    can_term_now || !running(tval).is_empty() || sfbase::new_tab_offered(sub_s.get()) ||
     (!in_browser() && !settings::user_browser_ids(sval).is_empty()) ||
     collections::arr_any(displays(sval), fn(sc) { settings::text(Some(sc), "id") != s.screen })
   }
@@ -1855,7 +1861,7 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
       }
       return
     }
-    let tval = sfbase::cap_said(sub_t.untracked())
+    let tval = sfbase::terminals_said(sub_t.untracked())
     let sval = sfbase::cap_said(sub_s.untracked())
     let stop_watch : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
     let released = signals::ref_new(false)
@@ -1881,7 +1887,7 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
     }
     let others = displays(sval)
     let user_ids = settings::user_browser_ids(sval)
-    let can_term = settings::flag(tval, "open")
+    let can_term = match tval { Some(tv) => tv.open, None => false }
     let can_browse = sfbase::new_tab_offered(sub_s.untracked())
     let menu_items : Array[Option[sf::MenuItem]] = []
     for sc in others {
@@ -1913,18 +1919,23 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
         menu_items.push(Option::None)
       }
       for t in open_terms {
-        let tv = Some(t)
-        let tid = settings::text(tv, "id")
-        let cwd = settings::text(tv, "cwd")
-        menu_items.push(Some(sf::menu_item_of(terminal_title(tv), icon="terminal", fn() {
+        let tid = t.id
+        let cwd = t.cwd
+        menu_items.push(Some(sf::menu_item_of(terminal_title(t), icon="terminal", fn() {
           let cur_t = sub_t.untracked()
           release_once()
-          go_page(.Terminal(sfbase::TerminalAt::{ station: s.station, terminal: tid, watch: !settings::flag(cur_t.value, "open"), cwd: cwd }))
+          let watch = match sfbase::terminals_view(cur_t.value) { Some(tv) => !tv.open, None => true }
+          go_page(.Terminal(sfbase::TerminalAt::{ station: s.station, terminal: tid, watch: watch, cwd: cwd }))
         })))
       }
     }
     let term_row = can_term || sfbase::new_terminal_waits(sub_t.untracked())
-    let no_term = fn() { !settings::flag(sfbase::cap_said(sub_t.get()), "open") }
+    let no_term = fn() {
+      match sfbase::terminals_said(sub_t.get()) {
+        Some(tv) => !tv.open
+        None => true
+      }
+    }
     if term_row || can_browse {
       if !menu_items.is_empty() {
         menu_items.push(Option::None)
@@ -1962,7 +1973,7 @@ fn station_sessions_open(pg : ScreenPage, from : view::View) -> Unit {
     let menu_serial = sf::last_presented()
     stop_watch.v = Some(sfbase::watch_while_open(fn() {
       (has_screen_items && settings::flag(sub_s.get().value, "denied")) ||
-      (has_term_items && settings::flag(sub_t.get().value, "denied"))
+      (has_term_items && match sfbase::terminals_view(sub_t.get().value) { Some(tv) => tv.denied == Some(true), None => false })
     }, fn() { sf::close_presented_of(menu_serial) }),)
   }
   sfbase::press_wait(fn() { whole() || elsewhere() }, fn() {

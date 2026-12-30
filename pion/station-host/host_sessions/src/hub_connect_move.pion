@@ -847,8 +847,10 @@ fn remote_hub_resolve_alias(
 
 /// Resolves the best matching Hub alias for `(channel, thread_ts)` when multiple aliases (such as a
 /// pre-migration `<legacy>@<old_station>` and canonical `<hub_id>@hub.<ws>`) coexist in
-/// `remote-connects.json`. Falls back to Tier 1/2/3 adoption when no alias exists yet (unless
-/// `relayed` is true, preserving strict `hubRelay` rejection), and to `aliases[0]` on new threads.
+/// `remote-connects.json`: the one of the chat that is in the thread here, else of the last that was, one that went on
+/// to another station too (what still comes for it here is judged as its: `refuse_thread_gone`). Falls back to Tier 1/2/3
+/// adoption when no alias exists yet (unless `relayed` is true, preserving strict `hubRelay` rejection), and to
+/// `aliases[0]` on new threads.
 /// Returns `Err(SqlError)` on database errors instead of silently falling back to `aliases[0]`.
 fn remote_hub_alias_for_thread(
   db : sql_db::Db,
@@ -887,7 +889,7 @@ fn remote_hub_alias_for_thread(
     ]
     let relay_only = if relayed { " AND m.left_at IS NULL AND h.session IS NULL" } else { "" }
     match db.first(
-      "SELECT m.connect FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect IN (SELECT value FROM json_each(?3)) AND ((h.session IS NULL AND COALESCE(s.ws,?4)=?5 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%'))) OR (h.session IS NOT NULL AND m.left_at IS NULL AND COALESCE(h.ws,?4)=?5))" + relay_only + " ORDER BY (m.left_at IS NOT NULL), (s.archived_at IS NOT NULL), m.joined_at DESC, m.rowid DESC LIMIT 1",
+      "SELECT m.connect FROM threads t JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE t.channel=?1 AND t.thread_ts=?2 AND m.connect IN (SELECT value FROM json_each(?3)) AND ((h.session IS NULL AND COALESCE(s.ws,?4)=?5 AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%'))) OR (h.session IS NOT NULL AND m.left_at IS NULL AND COALESCE(h.ws,?4)=?5) OR (h.session IS NULL AND m.left_at IS NOT NULL AND s.ws='handed:' || ?5))" + relay_only + " ORDER BY (m.left_at IS NOT NULL), (m.left_at IS NULL AND s.archived_at IS NOT NULL), COALESCE(m.left_at,m.joined_at) DESC, m.rowid DESC LIMIT 1",
       args,
     ) {
       Ok(Some(row)) => {

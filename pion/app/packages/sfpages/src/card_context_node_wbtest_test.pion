@@ -1,0 +1,364 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "ui"
+import "view"
+
+// Unit tests for decision card context header rendering (single, multi, text, questions, bare zero-change)
+// and `chat_piece_sought` jump slice selection (bare card with prose jumps to 0; contextual card jumps to n-1).
+
+fn ccn_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic(what) }
+}
+
+fn ccn_msg(seq : Double, text : String, card : codec::Json) -> sfbase::Message {
+  sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(seq, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts" + seq.to_int().to_string())),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String(text)),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(seq, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("Claude")),
+      ("agent", codec::Json::String("s-c1")),
+      ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+      ("runtime", codec::Json::String("claude")),
+    ]))),
+    ("card", card),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))),
+    ("asked", codec::Json::True),
+  ])))
+}
+
+fn ccn_options() -> codec::Json {
+  codec::Json::Array([
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Ship now")), ("detail", codec::Json::String("Deploy v2"))])),
+    codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("Hold")), ("detail", codec::Json::String("Wait for review")), ("recommended", codec::Json::True)])),
+  ])
+}
+
+test "chat_piece_sought: bare card with prose jumps to 0, contextual card jumps to n-1" {
+  let bare_card = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("options", ccn_options()),
+  ]))
+  let ctx_card = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("title", codec::Json::String("Release v2?")),
+    ("context", codec::Json::String("Traffic is low right now.")),
+    ("options", ccn_options()),
+  ]))
+  let quote_card = codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("quote", codec::Json::Object(collections::ordered_map_from_array([
+      ("ts", codec::Json::String("ts1")),
+      ("author", codec::Json::String("Lin")),
+      ("text", codec::Json::String("Ready to ship?")),
+      ("comment", codec::Json::String("")),
+    ]))),
+    ("options", ccn_options()),
+  ]))
+  let m_bare = ccn_msg(8.0, "Long explanation before three screenshots.", bare_card)
+  let m_bare_empty = ccn_msg(9.0, "   ", bare_card)
+  let m_ctx = ccn_msg(10.0, "Long explanation before three screenshots.", ctx_card)
+  let m_quote = ccn_msg(11.0, "Long explanation before three screenshots.", quote_card)
+
+  let rs = ChatBodyNow::{
+    keys: ["k"],
+    key_index: collections::ordered_map_from_array([("k", 0)]),
+    key_dup_last: collections::ordered_map_new(),
+    row_of: fn(_) { Option::None },
+    seqs: ChatSeqs::new(fn() { () }, fn(_) { Option::None }),
+    slices_of: fn(_) { 4 },
+  }
+  let row = ChatBodyRow::new(sfbase::Entry::Said(m_bare), .Apart)
+
+  ccn_must(chat_piece_sought(rs, "k", row, m_bare, true, "", [], 0) == 0, "bare multi-slice card with prose jumps to 0")
+  ccn_must(chat_piece_sought(rs, "k", row, m_bare_empty, true, "", [], 0) == 3, "bare card with empty prose jumps to n-1")
+  ccn_must(chat_piece_sought(rs, "k", row, m_ctx, true, "", [], 0) == 3, "card with title/context jumps to n-1")
+  ccn_must(chat_piece_sought(rs, "k", row, m_quote, true, "", [], 0) == 3, "card with quote jumps to n-1")
+}
+
+test "decision_card_header_node renders title/context/quote and stays empty for bare cards" {
+  let bare = ccn_msg(8.0, "Pick one", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("options", ccn_options()),
+  ])))
+  let ctx = ccn_msg(9.0, "Pick one", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("options")),
+    ("title", codec::Json::String("Deploy v2?")),
+    ("context", codec::Json::String("See [release plan](https://example.com/plan)")),
+    ("contextMd", codec::Json::Array([
+      codec::Json::Array([
+        codec::Json::String("p"),
+        codec::Json::Array([
+          codec::Json::String("See "),
+          codec::Json::Array([
+            codec::Json::String("a"),
+            codec::Json::Array([codec::Json::String("release plan")]),
+            codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String("https://example.com/plan"))])),
+          ]),
+        ]),
+      ]),
+    ])),
+    ("quote", codec::Json::Object(collections::ordered_map_from_array([
+      ("ts", codec::Json::String("ts1")),
+      ("author", codec::Json::String("Lin")),
+      ("text", codec::Json::String("Ship tonight if green")),
+      ("comment", codec::Json::String("")),
+      ("role", codec::Json::String("person")),
+    ]))),
+    ("options", ccn_options()),
+  ])))
+  ccn_must(!decision_card_has_context(bare), "bare card has no context")
+  ccn_must(decision_card_has_context(ctx), "contextual card has context")
+
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
+  let src = dec_src(doing, calls)
+  let t_bare = dec_new(390.0, fn() { dec_view() }, fn(v, here) {
+    decision_options_node(v, src, here, fn() { bare })
+  }, platform=2)
+  let _ = t_bare.frame()
+  ccn_must(t_bare.audit().is_empty(), "bare card audit faults: " + t_bare.audit().join(" | "))
+  let t_ctx = dec_new(390.0, fn() { dec_view() }, fn(v, here) {
+    decision_options_node(v, src, here, fn() { ctx })
+  }, platform=2)
+  let _ = t_ctx.frame()
+  let txt_ctx = head_drawn(t_ctx)
+  ccn_must(txt_ctx.contains("Deploy v2?"), "header shows title: " + txt_ctx)
+  ccn_must(txt_ctx.contains("Ship tonight if green"), "header shows quote text: " + txt_ctx)
+  ccn_must(t_ctx.audit().is_empty(), "contextual card audit faults: " + t_ctx.audit().join(" | "))
+}
+
+test "decision_card_header_node invokes on_before_jump and settled contextual text card exposes history" {
+  let ctx_text_card = ccn_msg(12.0, "Reply with target URL", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("text")),
+    ("title", codec::Json::String("Target URL")),
+    ("context", codec::Json::String("Staging only")),
+    ("quote", codec::Json::Object(collections::ordered_map_from_array([
+      ("ts", codec::Json::String("ts1")),
+      ("author", codec::Json::String("Lin")),
+      ("text", codec::Json::String("Which endpoint?")),
+      ("comment", codec::Json::String("")),
+    ]))),
+  ])))
+  let bare_text_card = ccn_msg(13.0, "Reply with target URL", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("text")),
+  ])))
+  ccn_must(decision_choices(ctx_text_card).length() == 0 && decision_questions(ctx_text_card).length() == 0 && decision_card_has_context(ctx_text_card), "contextual text card triggers history path")
+  ccn_must(decision_choices(bare_text_card).length() == 0 && decision_questions(bare_text_card).length() == 0 && !decision_card_has_context(bare_text_card), "bare text card stays plain")
+
+  // on_before_jump executes before jump callback when quote is clicked.
+  let events : Array[String] = []
+  let t = dec_new(390.0, fn() { dec_view() }, fn(v, base_here) {
+    let here = MessageNodeHere::{
+      ..base_here,
+      jump: Some(fn(ts, _) { events.push("jump:" + ts) }),
+    }
+    decision_card_header_node(v, Some(here), fn() { ctx_text_card }, false, true, false, on_before_jump=Some(fn() { events.push("close") }))
+  }, platform=2)
+  let _ = t.frame()
+  match t.find("Which endpoint?") {
+    Some(hit) => t.tap(hit.0, hit.1)
+    Option::None => panic("found quote node to tap")
+  }
+  ccn_must(events.length() == 2 && events[0] == "close" && events[1] == "jump:ts1", "on_before_jump fires before jump: " + events.join(","))
+}
+
+test "settled contextual text card opens decision_history panel and clicking quote closes panel and jumps" {
+  sf::presenters_reset()
+  rows_reset()
+  let settled_ctx_text = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(14.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts14")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("Reply with target URL")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(14.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("Claude")),
+      ("agent", codec::Json::String("s-c1")),
+      ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+      ("runtime", codec::Json::String("claude")),
+    ]))),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("text")),
+      ("title", codec::Json::String("Target URL")),
+      ("context", codec::Json::String("Staging only")),
+      ("quote", codec::Json::Object(collections::ordered_map_from_array([
+        ("ts", codec::Json::String("ts1")),
+        ("author", codec::Json::String("Lin")),
+        ("text", codec::Json::String("Which staging endpoint?")),
+        ("comment", codec::Json::String("")),
+      ]))),
+    ]))),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("text", codec::Json::String("你已回复")),
+    ]))),
+    ("asked", codec::Json::False),
+  ])))
+  for item in [(390.0, 2, "mobile sheet"), (1280.0, 0, "desktop popover")] {
+    let (vw, plat, label) = item
+    sf::presenters_reset()
+    rows_reset()
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let calls : Array[(String, codec::Json)] = []
+    let jumped : Array[String] = []
+    let src = dec_src(doing, calls)
+    let t = dec_new(vw, fn() { dec_view() }, fn(v, base_here) {
+      let here = MessageNodeHere::{
+        ..base_here,
+        jump: Some(fn(ts, _) { jumped.push(ts) }),
+      }
+      decision_rooms_node(v, src, here, fn() { settled_ctx_text }, Option::None)
+    }, platform=plat)
+    t.run_for(ui::move_most_ms)
+    match t.find("你已回复") {
+      Some(hit) => t.tap(hit.0, hit.1)
+      Option::None => panic(label + ": settled contextual text card trigger missing")
+    }
+    t.run_for(ui::move_most_ms)
+    ccn_must(t.find("Target URL") is Some(_), label + ": history panel shows card title")
+    ccn_must(t.audit().is_empty(), label + ": history panel audit faults: " + t.audit().join(" | "))
+    match t.find("Which staging endpoint?") {
+      Some(qhit) => t.tap(qhit.0, qhit.1)
+      Option::None => panic(label + ": history panel missing quote")
+    }
+    t.run_for(ui::move_most_ms)
+    ccn_must(jumped.length() == 1 && jumped[0] == "ts1", label + ": quote click calls jump(ts1): " + jumped.join(","))
+    ccn_must(t.find("Target URL") is Option::None, label + ": history panel closed after quote click")
+    t.dispose()
+  }
+}
+
+test "comma contextual text card aligns title/context/quote-bar/placeholder to 20pt rail with zero nested boxes and supports typing/send/disabled/sendKey" {
+  let saved = sf::comma_look_now()
+  for item in [(390.0, 2, 20.0, "phone"), (1280.0, 0, 21.0, "desktop")] {
+    let (vw, plat, seq, label) = item
+    let ctx_text = ccn_msg(seq, "Please confirm release note", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("text")),
+      ("title", codec::Json::String("Release note opening")),
+      ("context", codec::Json::String("Shown at top of update dialog.")),
+      ("quote", codec::Json::Object(collections::ordered_map_from_array([
+        ("ts", codec::Json::String("ts1")),
+        ("author", codec::Json::String("Lin")),
+        ("text", codec::Json::String("Keep it short and clear.")),
+        ("comment", codec::Json::String("")),
+        ("role", codec::Json::String("person")),
+      ]))),
+      ("placeholder", codec::Json::String("For example: smoother scrolling.")),
+    ])))
+    sf::presenters_reset()
+    rows_reset()
+    decision_reply_reset()
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let calls : Array[(String, codec::Json)] = []
+    let send_key = signals::signal("enter")
+    let src = dec_src_with_send_key(doing, calls, send_key)
+    let t = dec_new_row(vw, src, fn() { ctx_text }, platform=plat, comma=true)
+    t.run_for(ui::move_most_ms)
+    let (title_x, _, _, _) = collections::opt_unwrap(t.rect_of("Release note opening"))
+    let (ctx_x, _, _, _) = collections::opt_unwrap(t.rect_of("Shown at top of update dialog."))
+    let (hint_x, _, _, _) = collections::opt_unwrap(t.rect_of("For example: smoother scrolling."))
+    ccn_must((title_x - ctx_x).abs() < 0.5, label + ": title and context share 20pt left rail")
+    ccn_must((title_x - hint_x).abs() < 0.5, label + ": title and placeholder share 20pt left rail")
+    // Verify the left accent bar sits flush on the exact same left rail as title/context/placeholder (no grey capsule indent).
+    let accent_bars = collections::arr_filter(t.drawn_rects(), fn(r) {
+      (r.2 - 2.0).abs() < 0.1 && (r.0 - title_x).abs() < 0.5 && r.3 >= 14.0
+    })
+    ccn_must(accent_bars.length() == 1, label + ": expected 1 flush 2pt quote accent bar at title_x")
+    // Require the Comma outer card (radius == 16.0) and verify exact 20pt inset + concentric reply button + zero nested field box.
+    let (rx, ry, rw, rh) = t.get(.Button, label="回复").rect
+    let shells = collections::arr_filter(t.boxes_held(), fn(b) {
+      b.radius == 16.0 && (b.x + b.w - rx - rw - 8.0).abs() < 0.5 && (b.y + b.h - ry - rh - 8.0).abs() < 0.5
+    })
+    ccn_must(shells.length() == 1, label + ": expected 1 Comma 16pt outer card shell")
+    let card_x = shells[0].x
+    ccn_must(((title_x - card_x) - 20.0).abs() < 1.0, label + ": title inset 20pt from outer card edge")
+    let inner_boxes = collections::arr_filter(t.drawn_rects(), fn(r) {
+      (r.0 - (title_x - 12.0)).abs() < 1.5 && r.2 >= 200.0 && r.3 >= 40.0
+    })
+    ccn_must(inner_boxes.length() == 0, label + ": no nested bordered field box inside comma text card")
+    // Empty input disables 回复 and sends nothing.
+    let replies = fn() { collections::arr_filter(calls, fn(c) { c.0 == "decision.reply" }) }
+    ccn_must(t.get(.Button, label="回复").disabled, label + ": empty reply button disabled")
+    t.click(.Button, label="回复")
+    t.run_for(ui::move_most_ms)
+    ccn_must(replies().length() == 0, label + ": empty tap does not send")
+    // Send behavior: phone (soft keyboard) inserts newline on Enter and submits via 回复; desktop tests sendKey="mod" (Enter inserts newline, Cmd+Enter submits).
+    if plat == 2 {
+      t.tap_text("For example: smoother scrolling.")
+      t.type_text("  First line")
+      t.key(ui::key_code_enter)
+      t.type_text("Second line  ")
+      t.draw()
+      ccn_must(replies().length() == 0, label + ": soft keyboard Enter must not submit")
+      ccn_must(!t.get(.Button, label="回复").disabled, label + ": typed reply enables button")
+      t.click(.Button, label="回复")
+      t.run_for(ui::move_most_ms)
+      ccn_must(replies().length() == 1 && settings::text(Some(replies()[0].1), "text") == "First line\nSecond line", label + ": tap 回复 sends trimmed multiline reply")
+    } else {
+      send_key.set("mod")
+      t.draw()
+      t.tap_text("For example: smoother scrolling.")
+      t.type_text("  First line")
+      t.key(ui::key_code_enter)
+      t.type_text("Second line  ")
+      t.draw()
+      ccn_must(replies().length() == 0, label + ": command mode Enter must not submit")
+      ccn_must(!t.get(.Button, label="回复").disabled, label + ": typed reply enables button")
+      t.key(ui::key_code_enter, mods=ui::mod_cmd)
+      t.run_for(ui::move_most_ms)
+      ccn_must(replies().length() == 1 && settings::text(Some(replies()[0].1), "text") == "First line\nSecond line", label + ": command+Enter sends trimmed multiline reply")
+    }
+    ccn_must(t.audit().is_empty(), label + ": audit faults: " + t.audit().join(" | "))
+    t.dispose()
+  }
+  // Disabled (offline/shut) guard in Comma mode: button disabled and click/Enter/Cmd+Enter do not send.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let shut_calls : Array[(String, codec::Json)] = []
+  let shut_send_key = signals::signal("enter")
+  let shut_view = signals::signal(dec_view())
+  let shut_msg = ccn_msg(22.0, "Please confirm release note", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("text")),
+    ("title", codec::Json::String("Release note opening")),
+    ("placeholder", codec::Json::String("Draft text")),
+  ])))
+  let shut_src = dec_src_with_send_key(signals::signal(Option::None), shut_calls, shut_send_key)
+  sf::set_comma_look(true)
+  let t_shut = dec_new(1280.0, fn() { shut_view.get() }, fn(v, here) {
+    decision_reply_card_node(v, shut_src, here, fn() { shut_msg })
+  }, platform=0)
+  t_shut.run_for(ui::move_most_ms)
+  t_shut.tap_text("Draft text")
+  t_shut.type_text("Should not send when offline")
+  t_shut.draw()
+  shut_view.set(dec_offline_view())
+  t_shut.run_for(ui::move_most_ms)
+  ccn_must(t_shut.get(.Button, label="回复").disabled, "comma offline: reply button disabled")
+  t_shut.click(.Button, label="回复")
+  t_shut.key(ui::key_code_enter)
+  t_shut.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_shut.run_for(ui::move_most_ms)
+  ccn_must(collections::arr_filter(shut_calls, fn(c) { c.0 == "decision.reply" }).length() == 0, "comma offline: click/shortcuts do not send")
+  t_shut.dispose()
+  sf::set_comma_look(saved)
+}

@@ -14,6 +14,7 @@
 // does (all from before, or none reached), on still.fail cloud as before (`ops_screen_cloud.pion`).
 
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "sql"
 import "store"
@@ -239,7 +240,13 @@ fn ClientCore::evaluate_workspace_ways_topic(self : ClientCore, id : Int64, topi
     by,
     self.lang,
   )
-  Some(protocol::CoreEvent::Value(id, views::workspace_ways_json(rows, n_off, label, self.gi_shown(ws), self.agy_file_input(ws)), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::WorkspaceWays(core_bus::TypedWorkspaceWaysView::{
+    ways: core_bus::Rows::of(rows),
+    off: n_off.to_int64(),
+    off_label: label,
+    git_identity: Some(self.gi_shown(ws)),
+    agy_file_input: self.agy_file_input(ws),
+  })))
 }
 
 /// `run`: `workspace.setRelays` / `workspace.setWay` made on the first station of the workspace reached that keeps its

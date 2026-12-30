@@ -775,6 +775,7 @@ pub fn ShellClient::read_bytes_slice(
   zstd : Bool = false,
   exact : Bool = false,
 ) -> Result[Option[Bytes], ShellError] {
+  if self.stops_sync && (self.stopped)() { return Err(shell_error("station stopping")) }
   // Routing only affects asynchronous waits. The synchronous fallback also reads locally.
   if direct_slice_allowed(path, from, zstd) {
     match host_shim::read_file_slice(path, from, length) {

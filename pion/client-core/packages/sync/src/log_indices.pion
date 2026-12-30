@@ -1,8 +1,11 @@
 // Per-account index of the numbers held on disk. A partial index covers only its lower bound onward.
 import "base_codec"
 import "sql"
+import "store"
 
 struct LogIndex {
+  db : Option[sql::Sql]
+  guard_ : store::DbGuard
   from : Int
   mut numbers : Array[Int]
   mut epoch : Int64
@@ -33,9 +36,18 @@ fn LogIndices::drop(self : LogIndices, key : String) -> Unit {
   }
 }
 
-fn LogIndices::get(self : LogIndices, key : String, epoch : Int64) -> Option[LogIndex] {
+fn LogIndices::clear(self : LogIndices) -> Unit {
+  self.logs.clear()
+  self.total = 0
+}
+
+fn LogIndices::get(self : LogIndices, db : sql::Sql, key : String, epoch : Int64) -> Option[LogIndex] {
+  if db.is_closed() || db.is_read_only() {
+    self.drop(key)
+    return None
+  }
   match self.logs.get(key) {
-    Some(index) if index.epoch == epoch => {
+    Some(index) if index.db is Some(idx_db) && physical_equal(idx_db, db) && index.guard_.is_current(db) && index.epoch == epoch => {
       self.clock += 1L
       index.used = self.clock
       Some(index)
@@ -110,32 +122,86 @@ fn LogIndex::put(self : LogIndex, added : Array[Int], cut : Option[Int]) -> Unit
   }
 }
 
-fn LogIndices::committed(self : LogIndices, key : String, before : Int64, after : Int64, added : Array[Int], cut : Option[Int]) -> Unit {
-  match self.get(key, before) {
-    Some(index) => {
+fn LogIndices::committed(
+  self : LogIndices,
+  write_db : sql::Sql,
+  current_db : sql::Sql,
+  key : String,
+  before : Int64,
+  after : Int64,
+  added : Array[Int],
+  cut : Option[Int],
+  tbl_before : Int64 = -1L,
+  tbl_after : Int64 = -1L,
+) -> Unit {
+  if !physical_equal(write_db, current_db) {
+    self.clear()
+    return
+  }
+  if write_db.is_closed() || write_db.is_read_only() || after < before || write_db.write_generation() != after {
+    self.drop(key)
+    return
+  }
+  match self.logs.get(key) {
+    Some(index) if index.db is Some(idx_db) && physical_equal(idx_db, write_db) && index.guard_.same_epoch(write_db) && index.epoch == before => {
       match cut {
         Some(n) if n < index.from => { self.drop(key); return }
         _ => ()
+      }
+      if tbl_before >= 0L && tbl_after >= tbl_before {
+        if !index.guard_.advance(write_db, [tbl_before], [tbl_after]) {
+          self.drop(key)
+          return
+        }
+      } else if !index.guard_.is_current(write_db) {
+        self.drop(key)
+        return
       }
       index.put(added, cut)
       index.epoch = after
       self.keep(key, index)
     }
-    None => ()
+    _ => self.drop(key)
+  }
+}
+
+fn log_extra_guard_ok(cur_db : sql::Sql, extra : Option[(sql::Sql, store::DbGuard, Bool)]) -> Bool {
+  match extra {
+    None => true
+    Some((edb, eg, er)) => physical_equal(edb, cur_db) && !cur_db.is_closed() && (if eg.is_valid() { eg.is_current(cur_db) } else { er && cur_db.is_read_only() })
   }
 }
 
 /// A missing prefix is read only as far as the suffix already held. A disjoint historical page
-/// leaves the hot suffix in place. A failed query never establishes a cache entry.
-fn ClientCore::log_numbers_between(self : ClientCore, station : String, id : base_codec::Json, entries : Bool, from : Int, to : Int, tail : Bool) -> Array[Int] {
-  if to < from { return [] }
+/// leaves the hot suffix in place. A failed or invalidated query returns `None` and never caches.
+fn ClientCore::log_numbers_between_checked(
+  self : ClientCore,
+  station : String,
+  id : base_codec::Json,
+  entries : Bool,
+  from : Int,
+  to : Int,
+  tail : Bool,
+  extra : Option[(sql::Sql, store::DbGuard, Bool)] = None,
+) -> Option[Array[Int]] {
+  if to < from { return Some([]) }
+  let db0 = self.db
+  let table = if entries { "entry" } else { "transcript" }
+  let pre = store::DbGuard::new([table], require_trusted=false)
+  let pre_ok = pre.settle(db0) != store::DbSettle::Unusable
+  let pre_ro = db0.is_read_only()
   let key = log_index_key(station, base_codec::json_stringify(id), entries)
-  let epoch = self.db.write_generation()
-  let held = self.log_indices.get(key, epoch)
+  let epoch = db0.write_generation()
+  let held = if pre_ok { self.log_indices.get(db0, key, epoch) } else { self.log_indices.drop(key); None }
   let mut before = to
   match held {
     Some(index) => {
-      if index.from <= from { return if from == -1 { index.numbers } else { index.between(from, to) } }
+      if index.from <= from {
+        if !physical_equal(db0, self.db) || db0.is_closed() || !log_extra_guard_ok(self.db, extra) || !pre.is_current(self.db) {
+          return None
+        }
+        return Some(if from == -1 { index.numbers } else { index.between(from, to) })
+      }
       if before >= index.from { before = index.from - 1 }
     }
     None => ()
@@ -150,9 +216,17 @@ fn ClientCore::log_numbers_between(self : ClientCore, station : String, id : bas
     args.push(base_codec::json_int(before))
   }
   let ns : Array[Int] = []
-  match self.db.all(stmt + " ORDER BY " + col, params=args) {
+  match db0.all(stmt + " ORDER BY " + col, params=args) {
     sql::SqlResult::Ok(rows) => { for row in rows { ns.push(sql::col_int(row, 0)) } }
-    sql::SqlResult::Err(_) => return []
+    sql::SqlResult::Err(_) => return None
+  }
+  if !physical_equal(db0, self.db) || db0.is_closed() || !log_extra_guard_ok(self.db, extra) {
+    return None
+  }
+  if pre_ok {
+    if !pre.is_current(self.db) { return None }
+  } else if !(pre_ro && self.db.is_read_only()) {
+    return None
   }
   let mut keep = tail
   match held {
@@ -162,13 +236,23 @@ fn ClientCore::log_numbers_between(self : ClientCore, station : String, id : bas
     }
     _ => ()
   }
-  let index = LogIndex::{ from: from, numbers: ns, epoch: epoch, used: 0L, charged: 0 }
-  if keep { self.log_indices.keep(key, index) }
-  if ns.length() == 0 || ns[ns.length() - 1] <= to { ns } else { index.between(from, to) }
+  let index = LogIndex::{ db: Some(db0), guard_: pre, from: from, numbers: ns, epoch: epoch, used: 0L, charged: 0 }
+  if keep && pre_ok && db0.write_generation() == epoch {
+    self.log_indices.keep(key, index)
+  }
+  Some(if ns.length() == 0 || ns[ns.length() - 1] <= to { ns } else { index.between(from, to) })
+}
+
+fn ClientCore::log_numbers_between(self : ClientCore, station : String, id : base_codec::Json, entries : Bool, from : Int, to : Int, tail : Bool) -> Array[Int] {
+  self.log_numbers_between_checked(station, id, entries, from, to, tail).unwrap_or([])
 }
 
 pub fn ClientCore::entry_window_numbers(self : ClientCore, st : String, th : Int, from : Int, to : Int, at_end : Bool) -> Array[Int] {
   self.log_numbers_between(st, base_codec::json_int(th), true, from, to, at_end)
+}
+
+fn ClientCore::entry_numbers_checked(self : ClientCore, st : String, th : Int, extra : Option[(sql::Sql, store::DbGuard, Bool)] = None) -> Option[Array[Int]] {
+  self.log_numbers_between_checked(st, base_codec::json_int(th), true, -1, 2147483647, true, extra=extra)
 }
 
 fn ClientCore::entry_numbers(self : ClientCore, st : String, th : Int) -> Array[Int] {

@@ -13,10 +13,18 @@ import "sql"
 import "ws_records"
 
 /// The tables, each made where it is not (`ws_records_ready`).
+pub let WS_RECORD_META_DDL : String = "CREATE TABLE IF NOT EXISTS ws_record_meta (ws TEXT NOT NULL PRIMARY KEY, viewer TEXT NOT NULL) WITHOUT ROWID"
+pub let WS_RECORD_KINDS_DDL : String = "CREATE TABLE IF NOT EXISTS ws_record_kinds (ws TEXT NOT NULL, station TEXT NOT NULL, kinds TEXT NOT NULL, covered_rev INTEGER NOT NULL DEFAULT 0, incomplete INTEGER NOT NULL DEFAULT 0, target_rev INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (ws, station))"
+pub let WS_RECORD_CHAT_VIEW_LIVE_IDX : String = "CREATE INDEX IF NOT EXISTS ws_record_chat_view_live ON ws_record(ws, kind, scope, owner, deleted_at, rank, id) WHERE kind = 'chat_view' AND scope = 'team' AND owner = '' AND deleted_at IS NULL"
+pub let WS_RECORD_CHAT_VIEW_IDX_HAS_RANK : String = "SELECT 1 FROM pragma_index_info('ws_record_chat_view_live') WHERE name = 'rank' LIMIT 1"
+pub let WS_RECORD_CHAT_VIEW_IDX_DROP : String = "DROP INDEX IF EXISTS ws_record_chat_view_live"
+
 pub let WS_RECORDS_TABLES : Array[String] = [
   "CREATE TABLE IF NOT EXISTS ws_record (ws TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, rank TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, deleted_at INTEGER, PRIMARY KEY (ws, kind, scope, owner, id))",
   "CREATE TABLE IF NOT EXISTS ws_record_rev (ws TEXT NOT NULL, station TEXT NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY (ws, station)) WITHOUT ROWID",
-  "CREATE TABLE IF NOT EXISTS ws_record_meta (ws TEXT NOT NULL PRIMARY KEY, viewer TEXT NOT NULL) WITHOUT ROWID",
+  WS_RECORD_META_DDL,
+  WS_RECORD_KINDS_DDL,
+  WS_RECORD_CHAT_VIEW_LIVE_IDX,
 ]
 
 /// The workspace's document the rows were kept in before.
@@ -25,6 +33,9 @@ pub let WS_RECORDS_FORMER_PREF : String = "wsRecords"
 /// What is kept of the rows of `keys` (a JSON array of `[kind, scope, owner, id]`): each one's key parts and stamp.
 pub let WS_RECORD_STAMPS : String = "SELECT r.kind, r.scope, r.owner, r.id, r.updated_at, r.updated_by FROM json_each(?2) AS k CROSS JOIN ws_record AS r ON r.ws = ?1 AND r.kind = json_extract(k.value, '$[0]') AND r.scope = json_extract(k.value, '$[1]') AND r.owner = json_extract(k.value, '$[2]') AND r.id = json_extract(k.value, '$[3]')"
 
+/// What is kept of the visible state of `keys` (for zero-redundant-frame diffing on team writes).
+pub let WS_RECORD_VISIBLES : String = "SELECT r.kind, r.scope, r.owner, r.id, r.rank, r.body, r.deleted_at FROM json_each(?2) AS k CROSS JOIN ws_record AS r ON r.ws = ?1 AND r.kind = json_extract(k.value, '$[0]') AND r.scope = json_extract(k.value, '$[1]') AND r.owner = json_extract(k.value, '$[2]') AND r.id = json_extract(k.value, '$[3]')"
+
 /// Rows put whole over what is kept of them, a row the same writing nothing (a JSON array of rows as the stations say them).
 pub let WS_RECORD_PUT : String = "INSERT INTO ws_record (ws, kind, scope, owner, id, rank, body, updated_at, updated_by, deleted_at) SELECT ?1, json_extract(r.value, '$.kind'), json_extract(r.value, '$.scope'), json_extract(r.value, '$.owner'), json_extract(r.value, '$.id'), json_extract(r.value, '$.rank'), json(json_extract(r.value, '$.body')), json_extract(r.value, '$.updatedAt'), json_extract(r.value, '$.updatedBy'), json_extract(r.value, '$.deletedAt') FROM json_each(?2) AS r WHERE true ON CONFLICT(ws, kind, scope, owner, id) DO UPDATE SET rank = excluded.rank, body = excluded.body, updated_at = excluded.updated_at, updated_by = excluded.updated_by, deleted_at = excluded.deleted_at WHERE ws_record.rank IS NOT excluded.rank OR ws_record.body IS NOT excluded.body OR ws_record.updated_at IS NOT excluded.updated_at OR ws_record.updated_by IS NOT excluded.updated_by OR ws_record.deleted_at IS NOT excluded.deleted_at"
 
@@ -32,20 +43,77 @@ pub let WS_RECORD_PUT : String = "INSERT INTO ws_record (ws, kind, scope, owner,
 /// with what is on its way over them: sync's cc_ws_records.pion).
 pub let WS_RECORD_LIVE : String = "SELECT kind, scope, owner, id, rank, body, updated_at FROM ws_record WHERE ws = ?1 AND kind IN (SELECT value FROM json_each(?2)) AND (scope = 'team' OR (scope = 'personal' AND owner = ?3)) AND deleted_at IS NULL"
 
+pub let WS_RECORD_TEAM_CHAT_VIEW_MAX : Int = 200
+pub let WS_RECORD_CHAT_VIEW_LIVE : String = "SELECT kind, scope, owner, id, rank, body, updated_at FROM ws_record WHERE ws = ?1 AND kind = 'chat_view' AND scope = 'team' AND owner = '' AND deleted_at IS NULL ORDER BY rank ASC, id ASC LIMIT ?2"
+pub let WS_RECORD_CHAT_VIEW_IDX_MADE : String = "SELECT 1 FROM pragma_index_list('ws_record') WHERE name = 'ws_record_chat_view_live' LIMIT 1"
+
 pub let WS_RECORD_REV_GET : String = "SELECT rev FROM ws_record_rev WHERE ws = ? AND station = ?"
+pub let WS_RECORD_REV_LIST_WS : String = "SELECT station, rev FROM ws_record_rev WHERE ws = ?"
 
 pub let WS_RECORD_REV_PUT : String = "INSERT INTO ws_record_rev (ws, station, rev) VALUES (?1, ?2, ?3) ON CONFLICT(ws, station) DO UPDATE SET rev = excluded.rev WHERE ws_record_rev.rev IS NOT excluded.rev"
+
+pub let WS_RECORD_META_MADE : String = "SELECT 1 FROM pragma_table_info('ws_record_meta') LIMIT 1"
 
 pub let WS_RECORD_VIEWER_GET : String = "SELECT viewer FROM ws_record_meta WHERE ws = ?"
 
 pub let WS_RECORD_VIEWER_PUT : String = "INSERT INTO ws_record_meta (ws, viewer) VALUES (?1, ?2) ON CONFLICT(ws) DO UPDATE SET viewer = excluded.viewer WHERE ws_record_meta.viewer IS NOT excluded.viewer"
+
+pub let WS_RECORD_KINDS_MADE : String = "SELECT 1 FROM pragma_table_info('ws_record_kinds') LIMIT 1"
+pub let WS_RECORD_KINDS_HAS_COVERED : String = "SELECT 1 FROM pragma_table_info('ws_record_kinds') WHERE name = 'covered_rev' LIMIT 1"
+pub let WS_RECORD_KINDS_HAS_INCOMPLETE : String = "SELECT 1 FROM pragma_table_info('ws_record_kinds') WHERE name = 'incomplete' LIMIT 1"
+pub let WS_RECORD_KINDS_HAS_TARGET : String = "SELECT 1 FROM pragma_table_info('ws_record_kinds') WHERE name = 'target_rev' LIMIT 1"
+pub let WS_RECORD_KINDS_ADD_COVERED : String = "ALTER TABLE ws_record_kinds ADD COLUMN covered_rev INTEGER NOT NULL DEFAULT 0"
+pub let WS_RECORD_KINDS_ADD_INCOMPLETE : String = "ALTER TABLE ws_record_kinds ADD COLUMN incomplete INTEGER NOT NULL DEFAULT 1"
+pub let WS_RECORD_KINDS_ADD_TARGET : String = "ALTER TABLE ws_record_kinds ADD COLUMN target_rev INTEGER NOT NULL DEFAULT 0; UPDATE ws_record_kinds SET incomplete = 1 WHERE incomplete IS NOT 1"
+/// Single aggregated schema probe (1 row) covering all tables, `ws_record_kinds` column bitmask
+/// (`kinds=1, covered_rev=2, incomplete=4, target_rev=8`), and partial live index order.
+pub let WS_RECORDS_SCHEMA_PROBE : String = "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ws_record')), EXISTS(SELECT 1 FROM pragma_table_info('ws_record_meta')), COALESCE((SELECT SUM(CASE name WHEN 'kinds' THEN 1 WHEN 'covered_rev' THEN 2 WHEN 'incomplete' THEN 4 WHEN 'target_rev' THEN 8 ELSE 0 END) FROM pragma_table_info('ws_record_kinds')), 0), EXISTS(SELECT 1 FROM pragma_index_info('ws_record_chat_view_live') WHERE name = 'rank')"
+
+/// Aggregated read-only schema readiness snapshot for `ws_records` tables and partial index.
+pub struct WsRecordsSchemaProbe {
+  pub main_made : Bool
+  pub meta_made : Bool
+  pub kinds_mask : Int
+  pub idx_current : Bool
+}
+
+pub fn ws_records_schema_probe(db : sql::Sql) -> sql::SqlResult[WsRecordsSchemaProbe] {
+  match db.all(WS_RECORDS_SCHEMA_PROBE) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      if rows.is_empty() {
+        return sql::SqlResult::Ok(WsRecordsSchemaProbe::{ main_made: false, meta_made: false, kinds_mask: 0, idx_current: false })
+      }
+      let r = rows[0]
+      sql::SqlResult::Ok(WsRecordsSchemaProbe::{
+        main_made: sql::col_int64(r, 0) != 0L,
+        meta_made: sql::col_int64(r, 1) != 0L,
+        kinds_mask: sql::col_int64(r, 2).to_int(),
+        idx_current: sql::col_int64(r, 3) != 0L,
+      })
+    }
+  }
+}
+
+pub let WS_RECORD_KINDS_GET : String = "SELECT kinds, covered_rev, incomplete, target_rev FROM ws_record_kinds WHERE ws = ? AND station = ?"
+pub let WS_RECORD_KINDS_GET_TARGET : String = "SELECT target_rev FROM ws_record_kinds WHERE ws = ? AND station = ? AND kinds = ?"
+pub let WS_RECORD_KINDS_GET_INTS : String = "SELECT CASE WHEN kinds = ?3 THEN covered_rev ELSE 0 END, target_rev, incomplete, CASE WHEN kinds = ?3 THEN 1 ELSE 0 END FROM ws_record_kinds WHERE ws = ?1 AND station = ?2"
+pub let WS_RECORD_KINDS_GET_V3 : String = "SELECT kinds, covered_rev, incomplete FROM ws_record_kinds WHERE ws = ? AND station = ?"
+pub let WS_RECORD_KINDS_GET_V2 : String = "SELECT kinds, covered_rev FROM ws_record_kinds WHERE ws = ? AND station = ?"
+pub let WS_RECORD_KINDS_GET_LEGACY : String = "SELECT kinds FROM ws_record_kinds WHERE ws = ? AND station = ?"
+pub let WS_RECORD_KINDS_LIST_WS : String = "SELECT station, kinds, covered_rev, incomplete, target_rev FROM ws_record_kinds WHERE ws = ?"
+pub let WS_RECORD_KINDS_LIST_WS_V3 : String = "SELECT station, kinds, covered_rev, incomplete FROM ws_record_kinds WHERE ws = ?"
+pub let WS_RECORD_KINDS_LIST_WS_V2 : String = "SELECT station, kinds, covered_rev FROM ws_record_kinds WHERE ws = ?"
+pub let WS_RECORD_KINDS_LIST_WS_LEGACY : String = "SELECT station, kinds FROM ws_record_kinds WHERE ws = ?"
+
+pub let WS_RECORD_KINDS_PUT : String = "INSERT INTO ws_record_kinds (ws, station, kinds, covered_rev, incomplete, target_rev) VALUES (?1, ?2, ?3, ?4, ?5, ?6) ON CONFLICT(ws, station) DO UPDATE SET kinds = excluded.kinds, covered_rev = CASE WHEN ws_record_kinds.kinds = excluded.kinds THEN MAX(ws_record_kinds.covered_rev, excluded.covered_rev) ELSE excluded.covered_rev END, target_rev = MAX(ws_record_kinds.target_rev, excluded.target_rev), incomplete = CASE WHEN excluded.incomplete = 1 OR MAX(ws_record_kinds.target_rev, excluded.target_rev) > (CASE WHEN ws_record_kinds.kinds = excluded.kinds THEN MAX(ws_record_kinds.covered_rev, excluded.covered_rev) ELSE excluded.covered_rev END) THEN 1 ELSE 0 END WHERE ws_record_kinds.kinds IS NOT excluded.kinds OR (CASE WHEN ws_record_kinds.kinds = excluded.kinds THEN MAX(ws_record_kinds.covered_rev, excluded.covered_rev) ELSE excluded.covered_rev END) IS NOT ws_record_kinds.covered_rev OR MAX(ws_record_kinds.target_rev, excluded.target_rev) IS NOT ws_record_kinds.target_rev OR (CASE WHEN excluded.incomplete = 1 OR MAX(ws_record_kinds.target_rev, excluded.target_rev) > (CASE WHEN ws_record_kinds.kinds = excluded.kinds THEN MAX(ws_record_kinds.covered_rev, excluded.covered_rev) ELSE excluded.covered_rev END) THEN 1 ELSE 0 END) IS NOT ws_record_kinds.incomplete"
 
 pub let WS_RECORDS_HAS_ANY : String = "SELECT 1 FROM ws_record WHERE ws = ? LIMIT 1"
 
 pub let WS_RECORDS_QUERY_ONLY : String = "SELECT query_only FROM pragma_query_only"
 
 /// What a workspace taken out of the account lets go of (sync's membership_drop.pion), each where its table stands.
-pub let WS_RECORD_TABLES_OF_WS : Array[String] = ["ws_record", "ws_record_rev", "ws_record_meta"]
+pub let WS_RECORD_TABLES_OF_WS : Array[String] = ["ws_record", "ws_record_rev", "ws_record_meta", "ws_record_kinds"]
 
 /// One kept row: its key's parts, its rank, body (JSON text), stamp and deletion.
 pub struct WsRecordKept {
@@ -152,15 +220,37 @@ pub fn ws_records_ready(b : sql::Burst, ws : String, wins : (Int64, String, Opti
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(f) => f
   }
-  match ws_records_made(db) {
+  let probe = match ws_records_schema_probe(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(true) => ()
-    sql::SqlResult::Ok(false) => {
-      for ddl in WS_RECORDS_TABLES {
-        match b.exec(ddl) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
+    sql::SqlResult::Ok(p) => p
+  }
+  if !probe.main_made {
+    for ddl in WS_RECORDS_TABLES {
+      match b.exec(ddl) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+  } else {
+    // Recover partial legacy DBs missing auxiliary tables (`ws_record_meta` / `ws_record_kinds`) or columns.
+    if !probe.meta_made {
+      match b.exec(WS_RECORD_META_DDL) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    match ws_record_kinds_ensure_with_mask(b, probe.kinds_mask) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+    if !probe.idx_current {
+      match b.exec(WS_RECORD_CHAT_VIEW_IDX_DROP) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      match b.exec(WS_RECORD_CHAT_VIEW_LIVE_IDX) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
       }
     }
   }
@@ -204,8 +294,8 @@ fn wsr_text(row : base_codec::Json, k : String) -> String {
   match base_codec::json_get(row, k) { Some(base_codec::Json::Str(s)) => s; _ => "" }
 }
 
-/// What is kept of `rows`' keys (rows as the stations say them): each one's stamp (`updatedAt`, `updatedBy`), by
-/// `ws_records::record_key`; one statement, whatever the workspace holds.
+/// What is kept of `rows`' keys (rows as the stations say them): each one's full state for change detection
+/// (`updatedAt`, `updatedBy`, `rank`, `body_json`, `deleted_at`) by `ws_records::record_key`.
 pub fn ws_record_stamps(db : sql::Sql, ws : String, rows : Array[base_codec::Json]) -> sql::SqlResult[Map[String, (Int64, String)]] {
   let out : Map[String, (Int64, String)] = Map::new()
   if rows.is_empty() { return sql::SqlResult::Ok(out) }
@@ -227,12 +317,73 @@ pub fn ws_record_stamps(db : sql::Sql, ws : String, rows : Array[base_codec::Jso
   }
 }
 
+/// Visible state `(rank, body_json, is_live)` of `rows`' keys, keyed by `ws_records::record_key`.
+pub fn ws_record_visibles(db : sql::Sql, ws : String, rows : Array[base_codec::Json]) -> sql::SqlResult[Map[String, (String, String, Bool)]] {
+  let out : Map[String, (String, String, Bool)] = Map::new()
+  if rows.is_empty() { return sql::SqlResult::Ok(out) }
+  match ws_records_made(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(out)
+    sql::SqlResult::Ok(true) => ()
+  }
+  let keys : Array[base_codec::Json] = []
+  for r in rows {
+    keys.push(base_codec::json_arr([
+      base_codec::json_str(wsr_text(r, "kind")), base_codec::json_str(wsr_text(r, "scope")), base_codec::json_str(wsr_text(r, "owner")),
+      base_codec::json_str(wsr_text(r, "id")),
+    ]))
+  }
+  match db.all(WS_RECORD_VISIBLES, params=[base_codec::json_str(ws), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(keys)))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(found) => {
+      for r in found {
+        let is_live = sql::col_opt_int64(r, 6) is None
+        out.set(
+          ws_records::record_key(sql::col_text(r, 0), sql::col_text(r, 1), sql::col_text(r, 2), sql::col_text(r, 3)),
+          (sql::col_text(r, 4), sql::col_text(r, 5), is_live),
+        )
+      }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
 /// `rows` (as the stations say them, each whole and of its shape) put over what is kept of them, in one statement.
 pub fn ws_record_put_rows(b : sql::Burst, ws : String, rows : Array[base_codec::Json]) -> sql::SqlResult[Unit] {
   if rows.is_empty() { return sql::SqlResult::Ok(()) }
   match b.run(WS_RECORD_PUT, params=[base_codec::json_str(ws), base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(rows)))]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Of `rows`, those later than what is kept of them (by `wins`: the stations' rule, ws_records' `record_wins`) put;
+/// returns the list of distinct `kind`s that won and were written.
+pub fn ws_records_put_winners_kinds(b : sql::Burst, ws : String, rows : Array[base_codec::Json], wins : (Int64, String, Option[(Int64, String)]) -> Bool) -> sql::SqlResult[Array[String]] {
+  let kept = match ws_record_stamps(b.db, ws, rows) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(k) => k
+  }
+  let won : Array[base_codec::Json] = []
+  let kinds : Array[String] = []
+  // (a row said twice: the later of them, as kept would be after the first)
+  let seen : Map[String, (Int64, String)] = Map::new()
+  for r in rows {
+    let kind = wsr_text(r, "kind")
+    let key = ws_records::record_key(kind, wsr_text(r, "scope"), wsr_text(r, "owner"), wsr_text(r, "id"))
+    let at = match base_codec::json_get(r, "updatedAt") { Some(base_codec::Json::Num(n, _)) => n.to_int64(); _ => 0L }
+    let by = wsr_text(r, "updatedBy")
+    let cur = match seen.get(key) { Some(s) => Some(s); None => kept.get(key) }
+    if wins(at, by, cur) {
+      won.push(r)
+      seen.set(key, (at, by))
+      if !kinds.contains(kind) { kinds.push(kind) }
+    }
+  }
+  if won.is_empty() { return sql::SqlResult::Ok([]) }
+  match ws_record_put_rows(b, ws, won) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(kinds)
   }
 }
 
@@ -244,7 +395,6 @@ pub fn ws_records_put_winners(b : sql::Burst, ws : String, rows : Array[base_cod
     sql::SqlResult::Ok(k) => k
   }
   let won : Array[base_codec::Json] = []
-  // (a row said twice: the later of them, as kept would be after the first)
   let seen : Map[String, (Int64, String)] = Map::new()
   for r in rows {
     let key = ws_records::record_key(wsr_text(r, "kind"), wsr_text(r, "scope"), wsr_text(r, "owner"), wsr_text(r, "id"))
@@ -295,8 +445,21 @@ pub fn ws_record_rev_put(b : sql::Burst, ws : String, station : String, rev : In
   }
 }
 
-/// Who the person is for their own rows of `ws`, as a station said, None where none did.
+/// Whether `ws_record_meta` exists yet (never creates or writes on read).
+pub fn ws_record_meta_made(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.all(WS_RECORD_META_MADE) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+  }
+}
+
+/// Who the person is for their own rows of `ws`, as a station said, None where none did (or table absent).
 pub fn ws_record_viewer(db : sql::Sql, ws : String) -> sql::SqlResult[Option[String]] {
+  match ws_record_meta_made(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(true) => ()
+  }
   match db.all(WS_RECORD_VIEWER_GET, params=[base_codec::json_str(ws)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { None } else { Some(sql::col_text(rows[0], 0)) })
@@ -304,9 +467,346 @@ pub fn ws_record_viewer(db : sql::Sql, ws : String) -> sql::SqlResult[Option[Str
 }
 
 pub fn ws_record_viewer_put(b : sql::Burst, ws : String, viewer : String) -> sql::SqlResult[Unit] {
+  match ws_record_meta_made(b.db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(true) => ()
+    sql::SqlResult::Ok(false) =>
+    match b.exec(WS_RECORD_META_DDL) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
   match b.run(WS_RECORD_VIEWER_PUT, params=[base_codec::json_str(ws), base_codec::json_str(viewer)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+/// Whether `ws_record_kinds` exists yet (never creates or writes on read).
+pub fn ws_record_kinds_made(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.all(WS_RECORD_KINDS_MADE) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+  }
+}
+
+/// Whether `ws_record_chat_view_live` partial index exists (read-only).
+pub fn ws_record_chat_view_idx_made(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.all(WS_RECORD_CHAT_VIEW_IDX_MADE) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+  }
+}
+
+/// Whether `ws_record_kinds` has the `covered_rev` column (read-only).
+pub fn ws_record_kinds_has_covered(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.all(WS_RECORD_KINDS_HAS_COVERED) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+  }
+}
+
+/// Whether `ws_record_kinds` has the `incomplete` column (read-only).
+pub fn ws_record_kinds_has_incomplete(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.all(WS_RECORD_KINDS_HAS_INCOMPLETE) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+  }
+}
+
+/// Whether `ws_record_chat_view_live` exists with the `rank` column in its covering order (read-only).
+pub fn ws_record_chat_view_idx_current(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match ws_record_chat_view_idx_made(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(false)
+    sql::SqlResult::Ok(true) => ()
+  }
+  match db.all(WS_RECORD_CHAT_VIEW_IDX_HAS_RANK) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+  }
+}
+
+/// Whether `ws_record_kinds` has the `target_rev` column (read-only).
+pub fn ws_record_kinds_has_target(db : sql::Sql) -> sql::SqlResult[Bool] {
+  match db.all(WS_RECORD_KINDS_HAS_TARGET) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(!rows.is_empty())
+  }
+}
+
+fn ws_record_kinds_ensure_with_mask(b : sql::Burst, mask : Int) -> sql::SqlResult[Unit] {
+  if mask == 15 { return sql::SqlResult::Ok(()) }
+  if (mask & 1) == 0 {
+    return match b.exec(WS_RECORD_KINDS_DDL) { sql::SqlResult::Err(e) => sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()) }
+  }
+  if (mask & 2) == 0 {
+    match b.exec(WS_RECORD_KINDS_ADD_COVERED) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  if (mask & 4) == 0 {
+    match b.exec(WS_RECORD_KINDS_ADD_INCOMPLETE) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  if (mask & 8) == 0 {
+    // Atomically add `target_rev` and mark every legacy row `incomplete = 1` (preserving `covered_rev`)
+    // even when another workspace triggers the migration first.
+    match b.exec(WS_RECORD_KINDS_ADD_TARGET) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn ws_record_kinds_ensure(b : sql::Burst) -> sql::SqlResult[Unit] {
+  match ws_records_schema_probe(b.db) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(p) => ws_record_kinds_ensure_with_mask(b, p.kinds_mask)
+  }
+}
+
+/// `(kinds, covered_rev, incomplete, target_rev)` for `(ws, station)` using an already-fetched `kinds_mask`.
+pub fn ws_record_kinds_get_full_state_with_mask(db : sql::Sql, ws : String, station : String, mask : Int) -> sql::SqlResult[Option[(String, Int64, Bool, Int64)]] {
+  if (mask & 1) == 0 { return sql::SqlResult::Ok(None) }
+  if (mask & 2) == 0 {
+    return match db.all(WS_RECORD_KINDS_GET_LEGACY, params=[base_codec::json_str(ws), base_codec::json_str(station)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { None } else { Some((sql::col_text(rows[0], 0), 0L, true, 0L)) })
+    }
+  }
+  if (mask & 4) == 0 {
+    return match db.all(WS_RECORD_KINDS_GET_V2, params=[base_codec::json_str(ws), base_codec::json_str(station)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { None } else { Some((sql::col_text(rows[0], 0), sql::col_int64(rows[0], 1), true, 0L)) })
+    }
+  }
+  if (mask & 8) == 0 {
+    return match db.all(WS_RECORD_KINDS_GET_V3, params=[base_codec::json_str(ws), base_codec::json_str(station)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { None } else { Some((sql::col_text(rows[0], 0), sql::col_int64(rows[0], 1), true, 0L)) })
+    }
+  }
+  match db.all(WS_RECORD_KINDS_GET, params=[base_codec::json_str(ws), base_codec::json_str(station)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { None } else { Some((sql::col_text(rows[0], 0), sql::col_int64(rows[0], 1), sql::col_int64(rows[0], 2) != 0L, sql::col_int64(rows[0], 3))) })
+  }
+}
+
+/// All stations' `(kinds, covered_rev, incomplete, target_rev)` rows for `ws` in one query, using an already-fetched `kinds_mask`.
+/// Strictly read-only. Legacy tables missing `covered_rev`, `incomplete`, or `target_rev` preserve `covered_rev` and report `incomplete = true`.
+pub fn ws_record_kinds_list_ws_with_mask(db : sql::Sql, ws : String, mask : Int) -> sql::SqlResult[Map[String, (String, Int64, Bool, Int64)]] {
+  let out : Map[String, (String, Int64, Bool, Int64)] = Map::new()
+  if (mask & 1) == 0 { return sql::SqlResult::Ok(out) }
+  let params = [base_codec::json_str(ws)]
+  if (mask & 2) == 0 {
+    return match db.all(WS_RECORD_KINDS_LIST_WS_LEGACY, params=params) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows { out.set(sql::col_text(r, 0), (sql::col_text(r, 1), 0L, true, 0L)) }
+        sql::SqlResult::Ok(out)
+      }
+    }
+  }
+  if (mask & 4) == 0 {
+    return match db.all(WS_RECORD_KINDS_LIST_WS_V2, params=params) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows { out.set(sql::col_text(r, 0), (sql::col_text(r, 1), sql::col_int64(r, 2), true, 0L)) }
+        sql::SqlResult::Ok(out)
+      }
+    }
+  }
+  if (mask & 8) == 0 {
+    return match db.all(WS_RECORD_KINDS_LIST_WS_V3, params=params) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) => {
+        for r in rows { out.set(sql::col_text(r, 0), (sql::col_text(r, 1), sql::col_int64(r, 2), true, 0L)) }
+        sql::SqlResult::Ok(out)
+      }
+    }
+  }
+  match db.all(WS_RECORD_KINDS_LIST_WS, params=params) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows { out.set(sql::col_text(r, 0), (sql::col_text(r, 1), sql::col_int64(r, 2), sql::col_int64(r, 3) != 0L, sql::col_int64(r, 4))) }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// All stations' persisted `ws_record_rev` values for `ws` in one query (call only when `ws_record` / `ws_record_rev` exist).
+pub fn ws_record_rev_list_ws(db : sql::Sql, ws : String) -> sql::SqlResult[Map[String, Int64]] {
+  let out : Map[String, Int64] = Map::new()
+  match db.all(WS_RECORD_REV_LIST_WS, params=[base_codec::json_str(ws)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      for r in rows { out.set(sql::col_text(r, 0), sql::col_int64(r, 1)) }
+      sql::SqlResult::Ok(out)
+    }
+  }
+}
+
+/// `(kinds, covered_rev, incomplete, target_rev)` for `(ws, station)`, or `None` if absent.
+/// Strictly read-only. Legacy tables missing `covered_rev`, `incomplete`, or `target_rev` preserve
+/// their continuous `covered_rev` and report `incomplete = true` so upgrades catch up automatically.
+pub fn ws_record_kinds_get_full_state(db : sql::Sql, ws : String, station : String) -> sql::SqlResult[Option[(String, Int64, Bool, Int64)]] {
+  let mask = match ws_records_schema_probe(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(p) => p.kinds_mask
+  }
+  ws_record_kinds_get_full_state_with_mask(db, ws, station, mask)
+}
+
+/// `(kinds, covered_rev, incomplete)` for `(ws, station)` (read-only).
+pub fn ws_record_kinds_get_state(db : sql::Sql, ws : String, station : String) -> sql::SqlResult[Option[(String, Int64, Bool)]] {
+  match ws_record_kinds_get_full_state(db, ws, station) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some((k, r, inc, _))) => sql::SqlResult::Ok(Some((k, r, inc)))
+  }
+}
+
+pub fn ws_record_kinds_get(db : sql::Sql, ws : String, station : String) -> sql::SqlResult[Option[(String, Int64)]] {
+  match ws_record_kinds_get_full_state(db, ws, station) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    sql::SqlResult::Ok(Some((k, r, _, _))) => sql::SqlResult::Ok(Some((k, r)))
+  }
+}
+
+fn ws_record_kinds_put_with_prev(
+  b : sql::Burst,
+  ws : String,
+  station : String,
+  kinds : String,
+  covered_rev : Int64,
+  incomplete : Bool,
+  target_rev : Int64,
+  prev : Option[(String, Int64, Bool, Int64)],
+) -> sql::SqlResult[Bool] {
+  let (next_cov, next_tgt, next_inc, changed) = match prev {
+    Some((pk, pcov, pinc, ptgt)) => {
+      let nc = if pk == kinds { if covered_rev > pcov { covered_rev } else { pcov } } else { covered_rev }
+      let nt = if target_rev > ptgt { target_rev } else { ptgt }
+      let ni = incomplete || nt > nc
+      (nc, nt, ni, pk != kinds || nc != pcov || nt != ptgt || ni != pinc)
+    }
+    None => (covered_rev, target_rev, incomplete || target_rev > covered_rev, true)
+  }
+  if !changed { return sql::SqlResult::Ok(false) }
+  match b.run(WS_RECORD_KINDS_PUT, params=[base_codec::json_str(ws), base_codec::json_str(station), base_codec::json_str(kinds), base_codec::json_int64(next_cov), base_codec::json_int(if next_inc { 1 } else { 0 }), base_codec::json_int64(next_tgt)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+  }
+}
+
+/// Monotonically record `(kinds, covered_rev, incomplete, target_rev)` for `(ws, station)`.
+/// Never regresses `covered_rev` (within matching `kinds`) or `target_rev`, and keeps `incomplete = true`
+/// whenever `excluded.incomplete` or `max_target > max_covered`. Returns `Ok(true)` iff the row changed.
+pub fn ws_record_kinds_put(b : sql::Burst, ws : String, station : String, kinds : String, covered_rev : Int64, incomplete : Bool = false, target_rev : Int64 = 0L) -> sql::SqlResult[Bool] {
+  let mask = match ws_records_schema_probe(b.db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(p) => p.kinds_mask
+  }
+  match ws_record_kinds_ensure_with_mask(b, mask) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match b.run(WS_RECORD_KINDS_PUT, params=[base_codec::json_str(ws), base_codec::json_str(station), base_codec::json_str(kinds), base_codec::json_int64(covered_rev), base_codec::json_int(if incomplete { 1 } else { 0 }), base_codec::json_int64(target_rev)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(n) => sql::SqlResult::Ok(n > 0)
+  }
+}
+
+/// Read only `target_rev` for `(ws, station)` matching `kinds` (0 text bytes returned).
+pub fn ws_record_kinds_get_target(db : sql::Sql, ws : String, station : String, kinds : String) -> sql::SqlResult[Option[Int64]] {
+  match db.all(WS_RECORD_KINDS_GET_TARGET, params=[base_codec::json_str(ws), base_codec::json_str(station), base_codec::json_str(kinds)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.is_empty() { None } else { Some(sql::col_int64(rows[0], 0)) })
+  }
+}
+
+/// Record a newly observed event target `target_rev` for `(ws, station)` without regressing `covered_rev`
+/// or clearing `incomplete`. Returns the resulting `covered_rev` so callers avoid a second row read.
+pub fn ws_record_kinds_note_target_rev(b : sql::Burst, ws : String, station : String, kinds : String, target_rev : Int64, mark_incomplete : Bool) -> sql::SqlResult[Int64] {
+  let mask = match ws_records_schema_probe(b.db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(p) => p.kinds_mask
+  }
+  match ws_record_kinds_ensure_with_mask(b, mask) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let prev : Option[(String, Int64, Bool, Int64)] = if (mask & 1) == 0 {
+    None
+  } else {
+    match b.db.all(WS_RECORD_KINDS_GET_INTS, params=[base_codec::json_str(ws), base_codec::json_str(station), base_codec::json_str(kinds)]) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(rows) =>
+      if rows.is_empty() {
+        None
+      } else {
+        let same_kinds = sql::col_int64(rows[0], 3) != 0L
+        Some((if same_kinds { kinds } else { "" }, sql::col_int64(rows[0], 0), sql::col_int64(rows[0], 2) != 0L, sql::col_int64(rows[0], 1)))
+      }
+    }
+  }
+  match prev {
+    Some((pk, pcov, pinc, ptgt)) => {
+      let base_cov = if pk == kinds { pcov } else { 0L }
+      let next_tgt = if target_rev > ptgt { target_rev } else { ptgt }
+      let next_inc = pinc || mark_incomplete || next_tgt > base_cov || pk != kinds
+      match ws_record_kinds_put_with_prev(b, ws, station, kinds, base_cov, next_inc, next_tgt, prev) {
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => sql::SqlResult::Ok(base_cov)
+      }
+    }
+    None =>
+    match ws_record_kinds_put_with_prev(b, ws, station, kinds, 0L, true, target_rev, None) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(0L)
+    }
+  }
+}
+
+/// Record a newly observed event target `target_rev` for `(ws, station)` without regressing `covered_rev`
+/// or clearing `incomplete`. Ensures recovery on resume/subscribe even if the first incremental GET fails.
+pub fn ws_record_kinds_note_target(b : sql::Burst, ws : String, station : String, kinds : String, target_rev : Int64, mark_incomplete : Bool) -> sql::SqlResult[Bool] {
+  match ws_record_kinds_note_target_rev(b, ws, station, kinds, target_rev, mark_incomplete) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(true)
+  }
+}
+
+/// Bounded read of live team `chat_view` rows ordered stably by `(rank ASC, id ASC)` via partial index.
+/// Returns `(rows, truncated)` so legacy or multi-station merges past `limit` never brick `chatViews` or personal views.
+pub fn ws_records_team_chat_views_read(db : sql::Sql, ws : String, limit : Int = WS_RECORD_TEAM_CHAT_VIEW_MAX) -> sql::SqlResult[(Array[WsRecordKept], Bool)] {
+  match ws_records_made(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(([], false))
+    sql::SqlResult::Ok(true) => ()
+  }
+  let ask = if limit > 0 { limit } else { WS_RECORD_TEAM_CHAT_VIEW_MAX }
+  match db.all(WS_RECORD_CHAT_VIEW_LIVE, params=[base_codec::json_str(ws), base_codec::json_int(ask + 1)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let truncated = rows.length() > ask
+      let take = if truncated { ask } else { rows.length() }
+      let out : Array[WsRecordKept] = []
+      for i in 0..<take {
+        let r = rows[i]
+        out.push(WsRecordKept::{
+          kind: sql::col_text(r, 0), realm: sql::col_text(r, 1), owner: sql::col_text(r, 2), id: sql::col_text(r, 3), rank: sql::col_text(r, 4),
+          body: sql::col_text(r, 5), updated_at: sql::col_int64(r, 6),
+        })
+      }
+      sql::SqlResult::Ok((out, truncated))
+    }
   }
 }
 

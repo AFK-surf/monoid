@@ -13,17 +13,17 @@ import "json"
 /// `stationNet`, a `hub` or an unreadable `host` that is none, are told as JSON).
 pub fn is_view_topic(name : String) -> Bool {
   name == "usageWorkload" || name == "usage" || name == "usageRecap" || name == "stationMove" ||
-  name == "connectCandidates" || name == "wsRecords" || name == "connects" || name == "connect" ||
-  name == "profilesOverview" || name == "modelCache" ||
+  name == "connectCandidates" || name == "wsRecords" || name == "chatViews" || name == "connects" || name == "connect" ||
+  name == "profilesOverview" || name == "profileModels" || name == "profilePlaces" || name == "modelCache" ||
   name == "fleet" || name == "stationUpdates" ||
   name == "presets" || name == "preset" || name == "otherPresets" ||
   name == "stationNet" || name == "stationDiag" || name == "hub" ||
-  name == "doing" || name == "downloads" || name == "connectFlow" ||
+  name == "doing" || name == "downloads" || name == "driveTransfers" || name == "connectFlow" ||
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
   name == "notices" || name == "archive" ||
-  name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" ||
+  name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "filePeek" || name == "workspaceWays" || name == "folders" || name == "folder" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project" || name == "live" || name == "filesTabs" || name == "drivePlace" || name == "fonts" || name == "settings" || name == "driveBrowse" || name == "lockDraft" || name == "lockLive" || name == "shareIn" || name == "notify" || name == "lockPrompts" || name == "stationRates"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -46,9 +46,12 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::ConnectCandidates(v) => ("connectCandidates", json::to_string(v))
     TypedView::WsRecords(v) => ("wsRecords", json::to_string(v))
     TypedView::StationRecords(v) => ("stationRecords", json::to_string(v))
+    TypedView::ChatViews(v) => ("chatViews", json::to_string(v))
     TypedView::Connects(v) => ("connects", json::to_string(v))
     TypedView::Connect(v) => ("connect", json::to_string(v))
     TypedView::ProfilesOverview(v) => ("profilesOverview", json::to_string(v))
+    TypedView::ProfileModels(v) => ("profileModels", strip_null_fields(json::to_string(v)))
+    TypedView::ProfilePlaces(v) => ("profilePlaces", strip_null_fields(json::to_string(v)))
     TypedView::ModelCache(v) => ("modelCache", json::to_string(v))
     TypedView::Fleet(v) => ("fleet", json::to_string(v))
     TypedView::StationUpdates(v) => ("stationUpdates", json::to_string(v))
@@ -60,6 +63,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Hub(v) => ("hub", json::to_string(v))
     TypedView::Doing(v) => ("doing", json::to_string(v))
     TypedView::Downloads(v) => ("downloads", json::to_string(v))
+    TypedView::DriveTransfers(v) => ("driveTransfers", strip_null_fields(json::to_string(v)))
     TypedView::ConnectFlow(v) => ("connectFlow", json::to_string(v))
     TypedView::ProfileFlow(v) => ("profileFlow", json::to_string(v))
     TypedView::SlackTokens(v) => ("slackTokens", json::to_string(v))
@@ -72,6 +76,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::ChatListPluginData(v) => ("chatListPluginData", strip_null_fields(json::to_string(v)))
     TypedView::VaultItems(v) => ("vaultItems", json::to_string(v))
     TypedView::VaultUses(v) => ("vaultUses", json::to_string(v))
+    TypedView::VaultGrants(v) => ("vaultGrants", strip_null_fields(json::to_string(v)))
     TypedView::Drive(v) => ("drive", json::to_string(v))
     TypedView::Handover(v) => ("handover", json::to_string(v))
     TypedView::Memberships(v) => ("memberships", strip_null_fields(json::to_string(v)))
@@ -93,6 +98,40 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::PreviewLoad(v) => ("previewLoad", json::to_string(v))
     TypedView::Joinable(v) => ("joinable", strip_null_fields(json::to_string(v)))
     TypedView::ChatFeedback(v) => ("chatFeedback", json::to_string(v))
+    TypedView::ChatWatch(v) => ("chatWatch", strip_null_fields(json::to_string(v)))
+    TypedView::AgentRates(v) => ("agentRates", json::to_string(v))
+    TypedView::Releases(v) => ("releases", json::to_string(v))
+    TypedView::SttSession(v) => ("sttSession", strip_null_fields(json::to_string(v)))
+    TypedView::ChatSubchats(v) => ("chatSubchats", strip_null_fields(json::to_string(v)))
+    TypedView::TerminalCard(v) => ("terminalCard", json::to_string(v))
+    TypedView::AdbCard(v) => ("adbCard", json::to_string(v))
+    TypedView::Status(v) => ("status", json::to_string(v))
+    TypedView::ImageNear(v) => ("imageNear", strip_null_fields(json::to_string(typed_image_near_strip_pv(v))))
+    TypedView::ScreenCard(v) => ("screenCard", json::to_string(v))
+    TypedView::Connection(v) => ("connection", strip_null_fields(json::to_string(v)))
+    TypedView::BoardDrafts(v) => ("boardDrafts", strip_null_fields(json::to_string(v)))
+    TypedView::MessagePeek(v) => ("messagePeek", json::to_string(v))
+    TypedView::FilePeek(v) => ("filePeek", strip_null_fields(json::to_string(v)))
+    TypedView::WorkspaceWays(v) => ("workspaceWays", strip_null_fields(json::to_string(v)))
+    TypedView::Folders(v) => ("folders", strip_null_fields(json::to_string(v)))
+    TypedView::Folder(v) => ("folder", strip_null_fields(json::to_string(v)))
+    TypedView::ChatRow(v) => ("chatRow", chat_item_to_json(v))
+    TypedView::ChatPeek(v) => ("chatPeek", chat_item_to_json(v))
+    TypedView::Terminals(v) => ("terminals", strip_null_fields(normalize_exact_json_ints(json::to_string(v), i54_only=true)))
+    TypedView::Projects(v) => ("projects", json::to_string(v))
+    TypedView::Project(v) => ("project", json::to_string(v))
+    TypedView::Live(v) => ("live", if v.activity.is_none() { "{}" } else { json::to_string(v) })
+    TypedView::FilesTabs(v) => ("filesTabs", json::to_string(v))
+    TypedView::DrivePlace(v) => ("drivePlace", strip_null_fields(normalize_exact_json_ints(json::to_string(v), i54_only=true)))
+    TypedView::Fonts(v) => ("fonts", json::to_string(v))
+    TypedView::Settings(v) => ("settings", strip_null_fields(json::to_string(v)))
+    TypedView::DriveBrowse(v) => ("driveBrowse", json::to_string(v))
+    TypedView::LockDraft(v) => ("lockDraft", strip_null_fields(json::to_string(v)))
+    TypedView::LockLive(v) => ("lockLive", if v { "true" } else { "false" })
+    TypedView::ShareIn(v) => ("shareIn", json::to_string(v))
+    TypedView::Notify(v) => ("notify", strip_null_fields(json::to_string(v)))
+    TypedView::LockPrompts(v) => ("lockPrompts", strip_null_fields(json::to_string(v)))
+    TypedView::StationRates(v) => ("stationRates", station_rates_to_json(v))
     _ => ("", "")
   }
 }
@@ -113,9 +152,12 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "connectCandidates" => read_as(text, fn(v : TypedConnectCandidatesView) -> TypedView { TypedView::ConnectCandidates(v) }, unread)
     "wsRecords" => read_as(text, fn(v : TypedWsRecordsView) -> TypedView { TypedView::WsRecords(v) }, unread)
     "stationRecords" => read_as(text, fn(v : TypedStationRecordsView) -> TypedView { TypedView::StationRecords(v) }, unread)
+    "chatViews" => read_as(text, fn(v : TypedChatViewsView) -> TypedView { TypedView::ChatViews(v) }, unread)
     "connects" => read_as(text, fn(v : TypedConnectsView) -> TypedView { TypedView::Connects(v) }, unread)
     "connect" => read_as(text, fn(v : TypedConnectView) -> TypedView { TypedView::Connect(v) }, unread)
     "profilesOverview" => read_as(text, fn(v : TypedProfilesOverviewView) -> TypedView { TypedView::ProfilesOverview(v) }, unread)
+    "profileModels" => read_as(text, fn(v : TypedProfileModelsView) -> TypedView { TypedView::ProfileModels(v) }, unread)
+    "profilePlaces" => read_as(text, fn(v : TypedProfilePlacesView) -> TypedView { TypedView::ProfilePlaces(v) }, unread)
     "modelCache" => read_as(text, fn(v : TypedModelCacheView) -> TypedView { TypedView::ModelCache(v) }, unread)
     "fleet" => read_as(text, fn(v : TypedFleetView) -> TypedView { TypedView::Fleet(v) }, unread)
     "stationUpdates" => read_as(text, fn(v : TypedStationUpdates) -> TypedView { TypedView::StationUpdates(v) }, unread)
@@ -127,6 +169,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "hub" => read_as(text, fn(v : TypedHubView) -> TypedView { TypedView::Hub(v) }, unread)
     "doing" => read_as(text, fn(v : TypedDoingView) -> TypedView { TypedView::Doing(v) }, unread)
     "downloads" => read_as(text, fn(v : TypedDownloadsView) -> TypedView { TypedView::Downloads(v) }, unread)
+    "driveTransfers" => read_as(text, fn(v : TypedDriveTransfersView) -> TypedView { TypedView::DriveTransfers(v) }, unread)
     "connectFlow" => read_as(text, fn(v : TypedConnectFlow) -> TypedView { TypedView::ConnectFlow(v) }, unread)
     "profileFlow" => read_as(text, fn(v : TypedProfileFlow) -> TypedView { TypedView::ProfileFlow(v) }, unread)
     "slackTokens" => read_as(text, fn(v : TypedTokenForm) -> TypedView { TypedView::SlackTokens(v) }, unread)
@@ -142,6 +185,15 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "chatListPluginData" => read_as(text, fn(v : TypedChatListPluginDataView) -> TypedView { TypedView::ChatListPluginData(v) }, unread)
     "vaultItems" => read_as(text, fn(v : TypedVaultItemsView) -> TypedView { TypedView::VaultItems(v) }, unread)
     "vaultUses" => read_as(text, fn(v : TypedVaultUsesView) -> TypedView { TypedView::VaultUses(v) }, unread)
+    "vaultGrants" => match read_as(text, fn(v : TypedVaultGrantsView) -> TypedView { TypedView::VaultGrants(v) }, unread) {
+      Some(TypedView::VaultGrants(v)) => if typed_vault_grants_valid(v) {
+        Some(TypedView::VaultGrants(v))
+      } else {
+        unread("vaultGrants: invalid u32 field")
+        None
+      }
+      _ => None
+    }
     "drive" => read_as(text, fn(v : TypedDriveView) -> TypedView { TypedView::Drive(v) }, unread)
     "handover" => read_as(text, fn(v : TypedHandoverView) -> TypedView { TypedView::Handover(v) }, unread)
     "memberships" => read_as(text, fn(v : TypedMembershipsView) -> TypedView { TypedView::Memberships(v) }, unread)
@@ -150,7 +202,13 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "chats" => read_as(text, fn(v : TypedChatsView) -> TypedView { TypedView::Chats(v) }, unread)
     "search" => read_as(text, fn(v : TypedSearchView) -> TypedView { TypedView::Search(v) }, unread)
     "chatSearch" => read_as(text, fn(v : TypedChatSearchView) -> TypedView { TypedView::ChatSearch(v) }, unread)
-    "jobLog" => read_as(text, fn(v : TypedJobLogView) -> TypedView { TypedView::JobLog(v) }, unread)
+    "jobLog" => match read_as(text, fn(v : TypedJobLogView) -> TypedView { TypedView::JobLog(v) }, unread) {
+      Some(TypedView::JobLog(v)) => match v.output_at {
+        Some(at) => if at >= -9007199254740991L && at <= 9007199254740991L { Some(TypedView::JobLog(v)) } else { unread("jobLog: invalid outputAt"); None }
+        None => Some(TypedView::JobLog(v))
+      }
+      _ => None
+    }
     "history" => match read_as(text, fn(v : TypedHistoryView) -> TypedView { TypedView::History(v) }, unread) {
       Some(TypedView::History(v)) => match validate_history_i54(v) {
         Ok(ok) => Some(TypedView::History(ok))
@@ -183,6 +241,136 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "workspaces" => rows_as(text, fn(v : Rows[TypedWorkspaceAccount]) -> TypedView { TypedView::Workspaces(TypedWorkspacesView::{ accounts: v }) }, unread)
     "joinable" => read_as(text, fn(v : TypedJoinableView) -> TypedView { TypedView::Joinable(v) }, unread)
     "chatFeedback" => read_as(text, fn(v : TypedChatFeedbackView) -> TypedView { TypedView::ChatFeedback(v) }, unread)
+    "chatWatch" => read_as(text, fn(v : TypedChatWatchView) -> TypedView { TypedView::ChatWatch(v) }, unread)
+    "agentRates" => read_as(text, fn(v : TypedAgentRatesView) -> TypedView { TypedView::AgentRates(v) }, unread)
+    "releases" => match read_as_norm(text, fn(v : TypedReleasesView) -> TypedView { TypedView::Releases(v) }, unread) {
+      Some(TypedView::Releases(v)) => if typed_releases_valid(v) {
+        Some(TypedView::Releases(v))
+      } else {
+        unread("releases: invalid told")
+        None
+      }
+      _ => None
+    }
+    "sttSession" => match read_as_norm(text, fn(v : TypedSttSessionView) -> TypedView { TypedView::SttSession(v) }, unread) {
+      Some(TypedView::SttSession(v)) => if typed_stt_session_valid(v) {
+        Some(TypedView::SttSession(v))
+      } else {
+        unread("sttSession: invalid segment")
+        None
+      }
+      _ => None
+    }
+    "chatSubchats" => read_as(text, fn(v : TypedChatSubchatsView) -> TypedView { TypedView::ChatSubchats(v) }, unread)
+    "terminalCard" => read_as(text, fn(v : TypedTerminalCardView) -> TypedView { TypedView::TerminalCard(v) }, unread)
+    "adbCard" => read_as(text, fn(v : TypedAdbCardView) -> TypedView { TypedView::AdbCard(v) }, unread)
+    "status" => read_as(text, fn(v : TypedStatusView) -> TypedView { TypedView::Status(v) }, unread)
+    "imageNear" => match read_as_norm(text, fn(v : TypedImageNearView) -> TypedView { TypedView::ImageNear(v) }, unread) {
+      Some(TypedView::ImageNear(v)) => if typed_image_near_valid(v) {
+        Some(TypedView::ImageNear(typed_image_near_strip_pv(v)))
+      } else {
+        unread("imageNear: invalid u32 field")
+        None
+      }
+      _ => None
+    }
+    "screenCard" => match read_as_norm(text, fn(v : TypedScreenCardView) -> TypedView { TypedView::ScreenCard(v) }, unread) {
+      Some(TypedView::ScreenCard(v)) => if typed_screen_card_valid(v) {
+        Some(TypedView::ScreenCard(v))
+      } else {
+        unread("screenCard: invalid u32 field")
+        None
+      }
+      _ => None
+    }
+    "connection" => read_as(text, fn(v : TypedConnectionView) -> TypedView { TypedView::Connection(v) }, unread)
+    "boardDrafts" => read_as_norm(text, fn(v : TypedBoardDraftsView) -> TypedView { TypedView::BoardDrafts(v) }, unread)
+    "messagePeek" => read_as(text, fn(v : TypedMessagePeekView) -> TypedView { TypedView::MessagePeek(v) }, unread)
+    "filePeek" => read_as_norm(text, fn(v : TypedFilePeekView) -> TypedView { TypedView::FilePeek(v) }, unread)
+    "workspaceWays" => match read_as_norm(text, fn(v : TypedWorkspaceWaysView) -> TypedView { TypedView::WorkspaceWays(v) }, unread) {
+      Some(TypedView::WorkspaceWays(v)) => if typed_workspace_ways_valid(v) {
+        Some(TypedView::WorkspaceWays(v))
+      } else {
+        unread("workspaceWays: invalid u32 field")
+        None
+      }
+      _ => None
+    }
+    "folders" => read_as_norm(text, fn(v : TypedPersonalFoldersView) -> TypedView { TypedView::Folders(v) }, unread)
+    "folder" => read_as_norm(text, fn(v : TypedPersonalFolderView) -> TypedView { TypedView::Folder(v) }, unread)
+    "chatRow" => read_as(text, fn(v : TypedChatItem) -> TypedView { TypedView::ChatRow(v) }, unread)
+    "chatPeek" => read_as(text, fn(v : TypedChatItem) -> TypedView { TypedView::ChatPeek(v) }, unread)
+    "terminals" => match read_as_norm(text, fn(v : TypedTerminalsView) -> TypedView { TypedView::Terminals(v) }, unread) {
+      Some(TypedView::Terminals(v)) => if typed_terminals_valid(v) {
+        Some(TypedView::Terminals(v))
+      } else {
+        unread("terminals: non-finite number")
+        None
+      }
+      _ => None
+    }
+    "projects" => read_as_norm(text, fn(v : TypedProjectsView) -> TypedView { TypedView::Projects(v) }, unread)
+    "project" => read_as_norm(text, fn(v : TypedProjectDetailView) -> TypedView { TypedView::Project(v) }, unread)
+    "live" => read_as_norm(text, fn(v : TypedLiveView) -> TypedView { TypedView::Live(v) }, unread)
+    "filesTabs" => match read_as_norm(text, fn(v : TypedFilesTabsView) -> TypedView { TypedView::FilesTabs(v) }, unread) {
+      Some(TypedView::FilesTabs(v)) => if typed_files_tabs_valid(v) {
+        Some(TypedView::FilesTabs(v))
+      } else {
+        unread("filesTabs: invalid u32 field")
+        None
+      }
+      _ => None
+    }
+    "drivePlace" => match read_as_norm(text, fn(v : TypedDrivePlace) -> TypedView { TypedView::DrivePlace(v) }, unread) {
+      Some(TypedView::DrivePlace(v)) => if typed_drive_place_valid(v) {
+        Some(TypedView::DrivePlace(v))
+      } else {
+        unread("drivePlace: non-finite number")
+        None
+      }
+      _ => None
+    }
+    "fonts" => read_as_norm(text, fn(v : TypedFontsView) -> TypedView { TypedView::Fonts(v) }, unread)
+    "settings" => match read_as_norm(text, fn(v : TypedSettingsView) -> TypedView { TypedView::Settings(v) }, unread) {
+      Some(TypedView::Settings(v)) => if typed_settings_valid(v) {
+        Some(TypedView::Settings(v))
+      } else {
+        unread("settings: invalid u32 field")
+        None
+      }
+      _ => None
+    }
+    "driveBrowse" => read_as(text, fn(v : TypedDriveBrowseView) -> TypedView { TypedView::DriveBrowse(v) }, unread)
+    "lockDraft" => match read_as_norm(text, fn(v : TypedLockDraftView) -> TypedView { TypedView::LockDraft(v) }, unread) {
+      Some(TypedView::LockDraft(v)) => if typed_lock_draft_valid(v) {
+        Some(TypedView::LockDraft(v))
+      } else {
+        unread("lockDraft: invalid I54 field")
+        None
+      }
+      _ => None
+    }
+    "lockLive" => read_bool_view(text, fn(v : Bool) -> TypedView { TypedView::LockLive(v) }, unread)
+    "shareIn" => read_share_in_view(text, unread)
+    "notify" => read_as_norm(text, fn(v : TypedNotifyView) -> TypedView { TypedView::Notify(v) }, unread)
+    "lockPrompts" => match read_as_norm(text, fn(v : TypedLockPromptsView) -> TypedView { TypedView::LockPrompts(v) }, unread) {
+      Some(TypedView::LockPrompts(v)) => if typed_lock_prompts_valid(v) {
+        Some(TypedView::LockPrompts(v))
+      } else {
+        unread("lockPrompts: invalid u32 field")
+        None
+      }
+      _ => None
+    }
+    "stationRates" => match read_as(text, fn(v : TypedStationRatesView) -> TypedView { TypedView::StationRates(v) }, unread) {
+      Some(TypedView::StationRates(v)) => if typed_station_rates_valid(v) {
+        Some(TypedView::StationRates(v))
+      } else {
+        unread("stationRates: non-finite number")
+        None
+      }
+      _ => None
+    }
     _ => None
   }
 }
@@ -190,6 +378,26 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
 fn read_as[T : json::FromJson](text : String, view : (T) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
   let got : Result[T, json::DecodeError] = json::from_str(text)
   read_said(got, view, unread)
+}
+
+fn read_as_norm[T : json::FromJson](text : String, view : (T) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
+  let got : Result[T, json::DecodeError] = json::from_str(text)
+  match got {
+    Ok(v) => Some(view(v))
+    Err(e) => {
+      let norm = normalize_exact_json_ints(text)
+      if physical_equal(norm, text) {
+        read_said(Err(e), view, unread)
+      } else {
+        read_as(norm, view, unread)
+      }
+    }
+  }
+}
+
+fn read_bool_view(text : String, view : (Bool) -> TypedView, unread : (String) -> Unit) -> Option[TypedView] {
+  let r = json::reader(text)
+  read_said(json::finish(r, r.read_bool()), view, unread)
 }
 
 /// `read_as` of a list alone.

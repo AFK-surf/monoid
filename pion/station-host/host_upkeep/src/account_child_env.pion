@@ -192,12 +192,17 @@ pub fn account_egress_via(w : World, data : String, id : String, url : String) -
     _ => ()
   }
   let borrowed = match entry { Obj(_) => Some(is_pool_borrowed_profile(entry)); _ => None }
-  match pool_egress_for(Some(w), data, id, share_id=jstr(jget(entry, "share"), "id"), pool_borrowed=borrowed) {
+  let (route, ls_res) = pool_egress_resolve_for(Some(w), data, id, share_id=jstr(jget(entry, "share"), "id"), pool_borrowed=borrowed)
+  // Fail closed if launch_socket / launch_key metadata is corrupted, while preserving EgressProxy for
+  // Copilot HTTP/SSE callers (`share_copilot.pion`, `copilot_door.pion`) that do not run inside CLI cage.
+  let _ = ls_res?
+  match route {
     PoolEgressRoute::EgressProxy(upstream, hosts) => if pool_egress_url_matches_hosts(url, hosts) { return Ok((1, upstream)) }
     PoolEgressRoute::EgressBind(source_ip, _, hosts) => if pool_egress_url_matches_hosts(url, hosts) {
       return Ok((1, pool_egress_ensure_bind_proxy(source_ip, hosts)?))
     }
     PoolEgressRoute::EgressCgroup(_) => return Err(egress_cgroup_refusal(data))
+    PoolEgressRoute::EgressCage(_, _) => return Err("egress requires Linux launch_socket cage")
     PoolEgressRoute::EgressRefused(why) => return Err(why)
     PoolEgressRoute::EgressDefault => ()
   }
@@ -236,6 +241,18 @@ fn env_argv_parts(args : Array[String]) -> (Map[String, String], Array[String], 
   let run : Array[String] = []
   while i < args.length() { run.push(args[i]); i = i + 1 }
   (set, unset, run)
+}
+
+fn account_child_path_for(data : String, os_name : String) -> String {
+  let set : Map[String, String] = Map::new()
+  let unset : Array[String] = []
+  let station_env = station_env_pairs()
+  account_env_over(station_env, agent_env_at(data), [], set, unset)
+  apply_own_nodes_to_env_map(set, unset, station_env, data, os_name, station_sys::arch_name())
+  match set.get("PATH") {
+    Some(p) if p != "" => p
+    _ => station_sys::env_get("PATH").unwrap_or("")
+  }
 }
 
 // `command` for a program that asks a provider about an account, `args` written as env(1) takes them, on the environment

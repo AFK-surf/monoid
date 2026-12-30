@@ -95,7 +95,7 @@ const STATION_LOCAL = [
   "usage_contexts", "usage_minute_scope", "vault_audit", "vault_cross_listings", "vault_cross_use_lookup",
   "vault_grants", "vault_items", "vault_meta", "vault_mine_ended", "vault_pending_audit_v2", "vault_pending_backfill",
   "vault_pending_duplicates_v2", "vault_pending_lookup", "vault_pending_nul_audit_v3", "vault_pending_nul_v3",
-  "vault_pending_owner_v4", "vault_pending_session_v5", "vault_plain", "vault_plain_emails", "vault_plain_lasts", "vault_plain_owners", "vault_rebox_backfill",
+  "vault_pending_owner_v4", "vault_pending_session_v5", "vault_plain", "vault_plain_emails", "vault_plain_lasts", "vault_plain_owners", "vault_priors", "vault_rebox_backfill",
   "vault_rebox_lookup", "vault_renewals", "vault_request_emails", "vault_requests", "vault_resets", "vault_revocations",
   "vault_use_ambiguous_audit_v2", "vault_use_ambiguous_v2", "vault_use_backfill", "vault_use_backfill_all",
   "vault_use_lookup", "vaults",

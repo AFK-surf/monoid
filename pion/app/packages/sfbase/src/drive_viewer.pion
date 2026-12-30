@@ -99,13 +99,11 @@ pub fn drive_viewer_file(src : Source, at : DriveAt) -> sf::ViewerFile {
       // where it was left, held on this device (the core's: no wait for a station)
       let place = src.topic("drivePlace", drive_params(at.station, root, at.path)).get().snapshot()
       match place.value {
-        Some(v) => {
-          let left = settings::number(Some(v), "at")
-          if left > 0.0 {
-            .LeftAt(left, settings::number(Some(v), "of"))
-          } else {
-            .NeverLeft
-          }
+        Some(codec::Json::Null) => .NeverLeft
+        Some(_) =>
+        match drive_place_view(place.value) {
+          Some(p) => if p.at > 0.0 { .LeftAt(p.at, p.of.unwrap_or(0.0)) } else { .NeverLeft }
+          Option::None => .NeverLeft
         }
         Option::None => if place.error is Some(_) { .NeverLeft } else { .NotKnown }
       }

@@ -7,6 +7,7 @@
 import "base_codec"
 import "effect"
 import "form"
+import "i18n"
 import "lock"
 import "mesh"
 import "sql"
@@ -571,7 +572,10 @@ test "adb: this core lends nowhere and says so; joining the person's own lock is
   ad_must(lw_err(lw_frame(fr, 9)) != "unknown_call", "joining the person's own lock is answered here (after its read)")
   ad_must(lw_err(lw_frame(fr, 10)) == "invalid_params", "another account's lock")
   match core.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"adbCard\",\"station\":\"" + station + "\"}}") {
-    Some((txt, _)) => ad_must(txt.contains("\"lendable\":false") && txt.contains("\"sharing\":false"), "the card says only the Android app can: " + txt)
+    Some((txt, _)) => {
+      let want = "{\"title\":\"" + i18n::tr(core.lang, "core-views.adb.card.title") + "\",\"line\":\"" + i18n::tr(core.lang, "core-misc.adb.unsupported") + "\",\"sharing\":false,\"lendable\":false}"
+      ad_must(txt.contains("\"view\":\"adbCard\"") && txt.contains("\"value\":" + want), "the card says only the Android app can: " + txt)
+    }
     None => panic("no card")
   }
   match core.handle_wire("{\"id\":12,\"subscribe\":{\"topic\":\"adbShare\"}}") {

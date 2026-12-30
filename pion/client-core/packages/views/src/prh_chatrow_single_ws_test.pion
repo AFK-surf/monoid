@@ -1,0 +1,64 @@
+// Regression tests for PR-H: `project_chat_row_of_record` single-workspace read when `places.is_some()`.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+test "PR-H: places=Some matches places=None menu flags, starter name, and org external xshare rules" {
+  let sh = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = pic_open(sh, "prh-single-ws")
+  let ws_a = "01ARZ3NDEKTSV4RRFFQ69G5WSA"
+  let ws_b = "01ARZ3NDEKTSV4RRFFQ69G5WSB"
+  let st_a = ws_a + "/st-1"
+  let _ = store::upsert_workspace(
+    db,
+    ws_a,
+    "{\"id\":\"" + ws_a + "\",\"name\":\"A\",\"role\":\"owner\",\"org\":{\"id\":\"org-1\",\"allow_external_xshare\":false},\"members\":[{\"email\":\"lin@example.com\",\"name\":\"Lin\"},{\"email\":\"kai@example.com\",\"name\":\"Kai\"}]}",
+  )
+  let _ = store::upsert_workspace(
+    db,
+    ws_b,
+    "{\"id\":\"" + ws_b + "\",\"name\":\"B\",\"role\":\"member\",\"org\":{\"id\":\"org-2\",\"allow_external_xshare\":true},\"members\":[]}",
+  )
+  let raw_str = "{\"id\":\"c-1\",\"session\":\"c-1\",\"thread\":42,\"title\":\"Hi\",\"lastActiveAt\":1700000000000,\"creator\":{\"email\":\"kai@example.com\"},\"agents\":[],\"last\":{\"seq\":1,\"preview\":\"hi\"}}"
+  let raw = parse_json_or_null(raw_str)
+  let marks = ViewerMarks::new("lin@example.com")
+
+  // Blocked external xshare: places=[ws_a] matches legacy places=None with org-1 != org-2 and allow_external_xshare=false.
+  let (row_none_blocked, raw_none_b) = match project_chat_row_of_record(db, st_a, "c-1", "c-1", Some(42), raw, [], marks, 1700000000000L, "en", true, places=None) {
+    sql::SqlResult::Ok((Some(r), m)) => (core_bus::chat_item_to_json(r), base_codec::json_stringify(m))
+    _ => panic("expected row with places=None")
+  }
+  let (row_some_blocked, raw_some_b) = match project_chat_row_of_record(db, st_a, "c-1", "c-1", Some(42), raw, [], marks, 1700000000000L, "en", true, places=Some([(ws_a, Some("owner"))])) {
+    sql::SqlResult::Ok((Some(r), m)) => (core_bus::chat_item_to_json(r), base_codec::json_stringify(m))
+    _ => panic("expected row with places=Some blocked")
+  }
+  assert_eq(row_some_blocked, row_none_blocked)
+  assert_eq(raw_some_b, raw_none_b)
+
+  // Allowed xshare: add a same-org workspace ws_c so both legacy places=None and places=Some agree mayShare=true.
+  let ws_c = "01ARZ3NDEKTSV4RRFFQ69G5WSC"
+  let _ = store::upsert_workspace(
+    db,
+    ws_c,
+    "{\"id\":\"" + ws_c + "\",\"name\":\"C\",\"role\":\"member\",\"org\":{\"id\":\"org-1\",\"allow_external_xshare\":false},\"members\":[]}",
+  )
+  let row_none_ok = match project_chat_row_of_record(db, st_a, "c-1", "c-1", Some(42), raw, [], marks, 1700000000000L, "en", true, places=None) {
+    sql::SqlResult::Ok((Some(r), _)) => core_bus::chat_item_to_json(r)
+    _ => panic("expected row with places=None allowed")
+  }
+  let row_some_ok = match project_chat_row_of_record(db, st_a, "c-1", "c-1", Some(42), raw, [], marks, 1700000000000L, "en", true, places=Some([(ws_a, Some("owner")), (ws_c, Some("member"))])) {
+    sql::SqlResult::Ok((Some(r), _)) => core_bus::chat_item_to_json(r)
+    _ => panic("expected row with places=Some allowed")
+  }
+  assert_eq(row_some_ok, row_none_ok)
+  if !row_some_ok.contains("\"mayShare\":true") || !row_some_ok.contains("\"mayPublish\":true") || !row_some_ok.contains("\"mayMove\":true") {
+    panic("expected owner menu flags true: " + row_some_ok)
+  }
+  if row_some_blocked.contains("\"mayShare\":true") {
+    panic("expected org-blocked external xshare to keep mayShare false: " + row_some_blocked)
+  }
+}

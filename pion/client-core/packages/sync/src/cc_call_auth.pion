@@ -275,6 +275,11 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
       _ => call_target(false, None)
     }
   }
+  if name == "org.sso.start" || name == "org.sso.finish" {
+    let acc = ca_str(params, "account")
+    let ws = ca_str(params, "workspace")
+    return CallAuthTarget::{ ..call_target(true, ws), account: acc }
+  }
   match name {
     // (the calls of a kind of their own that an operation of the same name would otherwise be: `parseCall` first)
     "workspace.renameStation" | "workspace.connectL4es" | "workspace.finishL4es" | "workspace.deleteL4es" | "workspace.connectGarden" | "workspace.finishGarden" | "workspace.deleteGarden" | "workspace.setGardenFiles" | "workspace.addServerless" | "workspace.deleteServerless" | "workspace.setRelays" | "workspace.setWay" | "preset.add" | "preset.put" | "preset.delete" | "preset.copy" | "widget.state" | "widget.setState" =>
@@ -293,7 +298,7 @@ pub fn ClientCore::call_auth_target(self : ClientCore, name : String, params : b
     return call_target(true, match ca_draft_station(params) { Some(st) => Some(ca_of_address(st)); None => None })
     "draft.get" =>
     return call_target(false, match ca_draft_station(params) { Some(st) => Some(ca_of_address(st)); None => None })
-    "station.join" | "feedback.dismiss" => return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
+    "station.join" | "feedback.dismiss" | "chatView.put" | "chatView.delete" | "wsRecords.batch" => return call_target(true, Some(ca_str(params, "workspace").unwrap_or("")))
     "shareIn.open" => return call_target(true, Some(ca_str(params, "scope").unwrap_or("")))
     "screen.view" | "terminal.view" | "farview.view" | "session.deletePreview" => return call_target(false, ca_station_ws(params))
     // (read-only: what the workspace's stations say of its policy, asked under its permissions: scheduling.ts)

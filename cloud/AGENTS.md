@@ -16,7 +16,7 @@
   first. The stations say theirs on their presence sockets (`ways.put`), the newest record kept (`#waysPut`). A
   station's chats, sessions, runtime accounts and usage are the station's; the cloud never holds them nor passes a
   request on to a station (the root AGENTS.md, No way into a station from outside), except for the narrow zero-persistence
-  `org_rpc` (`accounts.*`) pass-through on org-managed `agent` stations (`src/station.ts`; no zero-trust for enterprise orgs).
+  `org_rpc` (`accounts.*`, `desk.*`) pass-through on org-managed `agent` stations (`src/station.ts`; no zero-trust for enterprise orgs).
 - The API Worker supplies the compiled rules module at startup. Keep Wasm instantiation and RNG calls out of module evaluation.
 - Workers, each deployed on its own (`deploy.py` lists them, `wrangler*.jsonc` route them): the API
   (`src/index.ts`), the relay (`src/relay-worker.ts`: deploying it drops every relay connection, so it is deployed
@@ -60,7 +60,7 @@
   Hub and client metrics each coalesce notifications for a minute, with independent due times on RelayLoad's shared alarm.
   Workspace L4ES (`src/l4es.ts`, `src/directory/l4es.ts`): OAuth 2.0 confidential client (`oauth4webapi`, `client_secret_basic`, PKCE S256, RFC 8414/7009), no IdP or pasted tokens. No exchange at `/v1/l4es/callback`. Core calls `/l4es/finish` (RFC 9700 §4.7), cloud seals tokens (`src/sealed.ts`). Only API Worker calls L4ES. Directory gives clients no tokens.
   L4ES keeps old tokens. On replacement, disconnect or workspace deletion, triggers queue them in `l4es_retired` for immediate and cron revocation.
-  Serverless (Linux custom image `station/l4es`, macOS boot command): wake by stored `(station, provider, sandbox_id)`, never station claims. After enrollment recover missing IDs by name and verify workspace metadata. Other uncertain creates stay `failed` for manager retry. Cron fails unjoined stations (`settleStarting`). `force` removes unreachable stations locally without L4ES. `managedGuard` blocks disconnect and workspace/account deletion while managed stations remain.
+  Serverless (Linux `station/l4es`, macOS boot): wake by stored `(station, provider, sandbox_id)`, never claims. Recover missing IDs by name and verify workspace metadata; other uncertain creates stay `failed`. Cron fails unjoined stations (`settleStarting`). Hub's final wake stops a running sandbox without `force` if offline on Hub/cloud and no same-epoch checkpoint for 20m (`stationHangs`; unknown left running). `force` deletes unreachable workspace-pool rows locally (forbidden for platform pool). `managedGuard` blocks workspace/account deletion for all (operator `force` bypasses workspace-pool only), and `disconnectL4es` for workspace-pool only.
   A workspace's Monoid Garden binding (`src/garden.ts`, `src/directory/garden.ts`, `workspace_garden`, `garden_grants`) uses device flow (`/garden/connect`, `/garden/finish`, `DELETE /garden`) with `requested_access` echo and required `granted_access` checks, conditionally consumes grants by sealed `device_code`, seals tokens/grants, exposes read-only metadata to members, mirrors only to full stations (never rigs, `oneway`, or lock-excluded), and best-effort revokes unstored or replaced tokens. Attachments upload only after a manager's yes (`PUT /garden/files`), per tenant.
   Organization workspaces trust cloud membership and do not aim for zero-trust; refuse locks and adopting locked workspaces.
   Personal locks (`src/personal-lock.ts`, `src/account.ts`, `/v1/me/personal-lock`) and workspace locks
@@ -117,16 +117,12 @@
 - Configure `AFK_OIDC_*` only for the trusted first-party AFK issuer. Its verified email can link an existing account,
   including `ADMIN_EMAIL`; unlinked Apple accounts cannot shadow an admin. Bind by issuer and subject in
   `federated_identities`. A reassigned email cannot replace that issuer's binding.
-- `selfhost/` runs the same Workers on workerd outside Cloudflare (its README.md). Its config is made from the
-  wrangler files, so a Worker, Durable Object, var or route added there is self-hosted too; a binding of a kind it has
-  no stand-in for (only R2 and send_email have one) needs one there. Whatever names the cloud stays a var, never a
-  host written in code: a self-hosted cloud's names are only known as it runs. `pnpm side` (side/selfhost.test.ts,
-  the side run's) runs it on workerd for real, signing in through an SMTP relay and an OpenID provider.
-- The control plane's contract is shared with Comma (AFK-surf/Cue), but for
-  `pion/station-main/packages/station_cloud/src/provider.pion`. A change to a station-facing route keeps both working.
-- Tests run in Miniflare with everything outside mocked: `pnpm run types && pnpm run check && pnpm test`, one file
-  `pnpm exec tsx --test test/<file>.test.ts` (or `pnpm test test/<file>.test.ts`). `pnpm test` is `test/run.ts`: it
-  bundles the tests' Workers once for every file (`test/bundles.ts`) and, on Linux, gives them a temporary directory
-  in memory, where the Durable Objects' SQLite syncs cost nothing. Wait for post-reply Directory effects with
-  `h.settled()` (`test/harness.ts`); read sockets after `h.heard(ws)`, never a ping.
-  `test/dev.ts` runs all Workers locally (`docs/development.md`); deploy only via main's pipeline.
+- `selfhost/` runs the same Workers on workerd from the wrangler files (stand-ins only for R2, send_email); keep cloud
+  hosts in vars. `pnpm side` runs it end to end via SMTP and an OpenID provider.
+- The control plane's contract is shared with Comma (AFK-surf/Cue), except
+  `pion/station-main/packages/station_cloud/src/provider.pion`. Keep station-facing routes compatible with both.
+- Tests run in Miniflare with externals mocked: `pnpm run types && pnpm run check && pnpm test`, or one file
+  `pnpm exec tsx --test test/<file>.test.ts`. `test/run.ts` bundles once and uses RAM tmpdir on Linux. Wait with
+  `h.settled()`; read sockets after `h.heard(ws)`, never a ping. `test/dev.ts` runs locally (`docs/development.md`);
+  deploy only via main's pipeline.
+- Adding required members to `enterprise.ts` requires landing the impl in enterprise `main` first and running a dry-run.

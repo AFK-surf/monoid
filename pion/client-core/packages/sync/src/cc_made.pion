@@ -41,7 +41,9 @@ struct MadeEntry {
 /// made in last (one of another holds no more, so all go as the minute moves on), at most `MADE_MOST` in all.
 pub struct MadeKept {
   entries : Map[String, MadeEntry]
+  overwrite_gens : Map[String, Int64]
   mut minute : Int64
+  mut clear_gen : Int64
 }
 
 /// The station a key `<station>\u{1}<rest>` is of (an agent's attention made, a thread its frame touched).
@@ -57,13 +59,20 @@ fn made_station_of(key : String) -> String {
 let MADE_MOST : Int = 1024
 
 pub fn MadeKept::new() -> MadeKept {
-  MadeKept::{ entries: Map::new(), minute: -1L }
+  MadeKept::{ entries: Map::new(), overwrite_gens: Map::new(), minute: -1L, clear_gen: 0L }
+}
+
+/// Generation incremented whenever an existing entry of `kind` is overwritten in place.
+pub fn MadeKept::overwrite_gen(self : MadeKept, kind : String) -> Int64 {
+  self.overwrite_gens.get(kind).unwrap_or(0L)
 }
 
 /// Lets go of all (an account, a workspace or the language changed).
 pub fn MadeKept::clear(self : MadeKept) -> Unit {
   self.entries.clear()
+  self.overwrite_gens.clear()
   self.minute = -1L
+  self.clear_gen += 1L
 }
 
 /// Lets go of what was made for a topic shown no more (`output.ts` `stop`).
@@ -73,12 +82,23 @@ pub fn MadeKept::topic_gone(self : MadeKept, key : String) -> Unit {
   for k in self.entries.keys() {
     if k.ends_with(tail) { gone.push(k) }
   }
-  for k in gone { self.entries.remove(k) }
+  if gone.length() > 0 {
+    for k in gone { self.entries.remove(k) }
+    self.clear_gen += 1L
+  }
 }
 
 /// Keeps `e` as what was made under `at`, at most `MADE_MOST` in all (past it, all are let go first).
 fn MadeKept::keep(self : MadeKept, at : String, e : MadeEntry) -> Unit {
-  if self.entries.get(at).is_none() && self.entries.length() >= MADE_MOST { self.entries.clear() }
+  let existed = self.entries.contains(at)
+  if !existed && self.entries.length() >= MADE_MOST {
+    self.entries.clear()
+    self.clear_gen += 1L
+  } else if existed {
+    // `made_station_of` splits on the first `\u{1}`, yielding `kind` from `<kind>\u{1}<key>`.
+    let kind = made_station_of(at)
+    self.overwrite_gens.set(kind, self.overwrite_gens.get(kind).unwrap_or(0L) + 1L)
+  }
   self.entries.set(at, e)
 }
 
@@ -93,7 +113,10 @@ fn MadeKept::minute_at(self : MadeKept, minute : Int64) -> Unit {
       None => ()
     }
   }
-  for k in gone { self.entries.remove(k) }
+  if gone.length() > 0 {
+    for k in gone { self.entries.remove(k) }
+    self.clear_gen += 1L
+  }
 }
 
 /// `holdsFor` (`output.ts` `said`): the minute of the clock it is made for where its words are of the minute, its
@@ -137,8 +160,8 @@ pub fn ClientCore::made_clock(self : ClientCore, kind : String, key : String, of
 }
 
 /// Structural `Json` counterpart of `made_clock`.
-pub fn ClientCore::made_clock_json(self : ClientCore, kind : String, key : String, of : base_codec::Json) -> present::PresentClock {
-  let c = self.station_clock()
+pub fn ClientCore::made_clock_json(self : ClientCore, kind : String, key : String, of : base_codec::Json, clock : Option[present::PresentClock] = None) -> present::PresentClock {
+  let c = match clock { Some(v) => v; None => self.station_clock() }
   present::PresentClock::{ ..c, now: self.made_now_json(kind, key, of, c.now) }
 }
 

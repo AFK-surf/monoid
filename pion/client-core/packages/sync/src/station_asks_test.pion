@@ -595,7 +595,7 @@ test "7H-1 link cards: a card said again as it was keeps what it was made into; 
   cards.put("ws/st1", "linkPreview:u1", said, 1)
   let made = base_codec::json_obj([("elapsed", base_codec::json_str("16 分 40 秒"))])
   match cards.held.get("ws/st1\nlinkPreview:u1") {
-    Some(c) => c.shown = Some(CardShown::{ clock: present::PresentClock::{ now: 1000000L, offset_min: 0, lang: "zh", origin: "" }, until: Some(1020000L), value: made })
+    Some(c) => c.shown = Some(CardShown::{ clock: present::PresentClock::{ now: 1000000L, offset_min: 0, lang: "zh", origin: "" }, until: Some(1020000L), value: CardShownValue::Json(made) })
     None => panic("held")
   }
   // (read again, the same: its card as made, its words of time made again only as the minute moves on)

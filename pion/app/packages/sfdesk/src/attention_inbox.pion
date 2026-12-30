@@ -208,18 +208,24 @@ fn attention_history_opens_here(notice : core_bus::TypedNotice) -> Bool {
   notice.session != "" && notice.target is None
 }
 
+enum AttentionPromptSheet {
+  Pair(core_bus::TypedLockPairing)
+  Pending(core_bus::TypedLockPendingApproval)
+  KeyAsk(core_bus::TypedVaultKeyAsk)
+}
+
 /// Open a system item of 待处理 over the inbox: a device's pairing (`lock_pair`), an approval waiting (`lock_pending`)
 /// or a vault key asked (`vault_ask`), each in its sheet. One already answered elsewhere (gone from `lockPrompts`), or of
 /// any other source, opens nothing: 待处理 never leads to another page.
 fn attention_open_system(src : sfbase::Source, w : sfbase::Workspace, ws : String, i : codec::Json) -> Unit {
   let _ = ws
   match attention_system_sheet(src, i) {
-    Some((source, r)) => {
+    Some(sheet) => {
       let core = sfbase::settings_core(src, w)
-      match source {
-        "lock_pair" => settings::pair_sheet(core, r)
-        "lock_pending" => settings::pending_approval_sheet(core, r)
-        _ => settings::key_ask_sheet(core, r)
+      match sheet {
+        AttentionPromptSheet::Pair(r) => settings::pair_sheet(core, r)
+        AttentionPromptSheet::Pending(r) => settings::pending_approval_sheet(core, r)
+        AttentionPromptSheet::KeyAsk(r) => settings::key_ask_sheet(core, r)
       }
     }
     Option::None => ()
@@ -228,25 +234,40 @@ fn attention_open_system(src : sfbase::Source, w : sfbase::Workspace, ws : Strin
 
 /// The prompt a system item of 待处理 answers in place (its source and its row of `lockPrompts`), none where it is gone
 /// or the item answers nothing in place.
-fn attention_system_sheet(src : sfbase::Source, i : codec::Json) -> Option[(String, codec::Json)] {
+fn attention_system_sheet(src : sfbase::Source, i : codec::Json) -> Option[AttentionPromptSheet] {
   let v = Some(i)
   let source = settings::text(v, "source")
   let tid = settings::text(settings::field(v, "target"), "id")
-  let (list, matches) : (String, (codec::Json) -> Bool) = match source {
-    "lock_pair" => ("pairing", fn(r) { tid == "" || settings::text(Some(r), "device") == tid || settings::text(Some(r), "code") == tid })
-    "lock_pending" => ("pendingApprovals", fn(r) { tid == "" || settings::text(Some(r), "id") == tid || settings::text(Some(r), "device") == tid })
-    "vault_ask" => ("asks", fn(r) {
-      tid == "" || settings::text(Some(r), "vault") + ":" + settings::text(Some(r), "device") == tid || settings::text(Some(r), "device") == tid
-    })
-    _ => return Option::None
+  guard sfbase::lock_prompts_view(src.topic("lockPrompts", collections::ordered_map_new()).get().value) is Some(lp) else {
+    return Option::None
   }
-  let lp = src.topic("lockPrompts", collections::ordered_map_new()).get().value
-  for r in settings::items(lp, list) {
-    if matches(r) {
-      return Some((source, r))
+  match source {
+    "lock_pair" => {
+      for r in lp.pairing.items {
+        if tid == "" || r.device == tid || r.code == tid {
+          return Some(AttentionPromptSheet::Pair(r))
+        }
+      }
+      Option::None
     }
+    "lock_pending" => {
+      for r in lp.pending_approvals.items {
+        if tid == "" || r.id == tid || r.device == tid {
+          return Some(AttentionPromptSheet::Pending(r))
+        }
+      }
+      Option::None
+    }
+    "vault_ask" => {
+      for r in lp.asks.items {
+        if tid == "" || r.vault + ":" + r.device == tid || r.device == tid {
+          return Some(AttentionPromptSheet::KeyAsk(r))
+        }
+      }
+      Option::None
+    }
+    _ => Option::None
   }
-  Option::None
 }
 
 /// Open a recent notification history row of 最近通知记录: its chat beside the inbox, at its exact `seq`. A notice
@@ -263,7 +284,7 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
     title: notice.title,
     station_name: notice.station_name.unwrap_or(""),
   }
-  if notice.seq is Some(n) && n > 0 { sfbase::go_to(chat, n.to_double(), ask=true) }
+  if notice.seq is Some(n) && n > 0L { sfbase::go_to(chat, n.to_double(), ask=true) }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()
   if pages.length() > 0 && pages[0] == .Place("attention") {

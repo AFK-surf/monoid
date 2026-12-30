@@ -84,7 +84,7 @@ test "pr5 R2-1: untruncated 20007B answer, pre-tool progress cleared, and DB ins
   let (ib, ev, rq) = pr5s_mailbox_pair(w)
   let launches = [0]
   let on_start = Some(fn(_r : Map[String, base_codec::Json], _t : String, _p : String, _tr : Array[String]) -> Result[Unit, String] { launches[0] = launches[0] + 1; Ok(()) })
-  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let no_sec = fn(_k : String, _h : String) -> Result[host_plugins::Secret, proto::PolicyError] { Err(proto::policy_err("secret_unset", "none")) }
   let cfg_d = pr5s_direct_cfg()
   let man_d = match direct_runtime_manifest(cfg_d) { Ok(m) => m; Err(e) => panic(e) }
 
@@ -169,7 +169,7 @@ test "pr5 R2-2 & R2-3: negotiated capabilities override manifest mcp; default fa
   let engine = r2_test_engine(dir, admin)
   let owner = mbw_make_owner(dir)
   let (ib, ev, rq) = pr5s_mailbox_pair(w)
-  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let no_sec = fn(_k : String, _h : String) -> Result[host_plugins::Secret, proto::PolicyError] { Err(proto::policy_err("secret_unset", "none")) }
   let env = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "none")) }, net: pr3_scripted_sse_net([], []), stop: host_runtime::CancelToken::new(), now_ms: host_plugins::wall_clock(), clock: host_plugins::wall_clock }
   let wire = host_plugins::station_wire(-1, fn(_u) { "" }, no_sec, host_plugins::wall_clock, fn(_c, _h, _f) { () })
 
@@ -267,7 +267,7 @@ test "pr5 R2-4: strict steer confirmation across Wasm/HTTP/stdio, start_runner s
   let home = dir + "/homes/p4"
   debug_assert(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
   let (ib, ev, rq) = pr5s_mailbox_pair(w)
-  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let no_sec = fn(_k : String, _h : String) -> Result[host_plugins::Secret, proto::PolicyError] { Err(proto::policy_err("secret_unset", "none")) }
   let env = host_plugins::CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "none")) }, net: pr3_scripted_sse_net([], []), stop: host_runtime::CancelToken::new(), now_ms: host_plugins::wall_clock(), clock: host_plugins::wall_clock }
   let wire = host_plugins::station_wire(-1, fn(_u) { "" }, no_sec, host_plugins::wall_clock, fn(_c, _h, _f) { () })
   let stall = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Acp, 5000L)
@@ -401,7 +401,7 @@ test "pr5 R2-5/R2-6/R2-7: cancel races, Garden SSE usage->SQLite, and stdio prob
   let home = dir + "/homes/p567"
   debug_assert(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
   let (ib, ev, rq) = pr5s_mailbox_pair(w)
-  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let no_sec = fn(_k : String, _h : String) -> Result[host_plugins::Secret, proto::PolicyError] { Err(proto::policy_err("secret_unset", "none")) }
   let cfg_c = pr5s_direct_cfg(cancel="https://direct.example.com/v1/cancel")
   let man_c = match direct_runtime_manifest(cfg_c) { Ok(m) => m; Err(e) => panic(e) }
 

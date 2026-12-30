@@ -1,0 +1,129 @@
+// Tests for `TypedLockPromptsView` (`lockPrompts`, `shared/shapes/lock.ts` & `shared/shapes/vault.ts`).
+
+test "lockPrompts: empty, full, defaults, nulls, sensitivity, and exact integer bounds" {
+  let empty_raw = "{\"pairing\":[],\"asks\":[],\"pendingApprovals\":[]}"
+  guard view_read("lockPrompts", empty_raw) is Some(TypedView::LockPrompts(empty)) else {
+    panic("empty lockPrompts failed to decode")
+  }
+  if !is_view_topic("lockPrompts") { panic("lockPrompts must be registered in is_view_topic") }
+  if !view_is_sensitive(TypedView::LockPrompts(empty)) { panic("lockPrompts must be sensitive") }
+  let (en, et) = view_text(TypedView::LockPrompts(empty))
+  if en != "lockPrompts" || et != empty_raw { panic("empty wire mismatch: " + en + " " + et) }
+
+  // `asks` and `pendingApprovals` default to empty arrays when omitted (`1:*@...`).
+  guard view_read("lockPrompts", "{\"pairing\":[]}") is Some(TypedView::LockPrompts(defv)) else {
+    panic("omitted asks/pendingApprovals must default to []")
+  }
+  if !same_view(Some(TypedView::LockPrompts(defv)), Some(TypedView::LockPrompts(empty))) {
+    panic("defaulted lockPrompts must equal explicit empty")
+  }
+
+  // Full round-trip with optional fields, exact i64 past 2^53, u32 max, created_at underscore, and time stamp fields.
+  let full_raw = "{\"pairing\":[{\"device\":\"d1\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"kind\":\"app\",\"label\":\"Mac\",\"code\":\"482915\",\"deviceText\":\"Mac · still.fail\",\"deviceCode\":\"K7M-4PX\",\"build\":\"0.1.12345\",\"ownRequest\":true,\"willSign\":true,\"handoverVaults\":[{\"id\":\"v1\",\"name\":\"Keys\",\"scope\":\"personal\",\"items\":4294967295,\"workspace\":\"ws1\",\"workspaceName\":\"Studio\"}],\"roleText\":\"admin\",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Studio\",\"emoji\":\"🌲\",\"icon\":\"i1\"}],\"created_at\":9007199254740993,\"time\":{\"created_at\":{\"at\":100.0,\"ago\":\"1m\",\"full\":\"full\",\"until\":\"u\",\"past\":true}},\"until\":9007199254740995,\"untilText\":\"14:05\"}],\"asks\":[{\"workspace\":\"ws1\",\"workspaceName\":\"Studio\",\"vault\":\"v1\",\"vaultName\":\"Keys\",\"device\":\"d2\",\"sub\":\"u2\",\"box\":\"b2\",\"deviceText\":\"Phone\",\"deviceCode\":\"ABC-DEF\",\"ownerName\":\"Kai\",\"ownerEmail\":\"kai@example.com\",\"isOwnDevice\":false,\"vaultScope\":\"workspace\",\"vaultItems\":4294967295,\"safeMode\":false,\"at\":9007199254740997,\"atText\":\"3m\"}],\"pendingApprovals\":[{\"id\":\"p1\",\"device\":\"d3\",\"name\":\"Mei\",\"email\":\"mei@example.com\",\"kind\":\"app\",\"label\":\"iPad\",\"deviceText\":\"iPad\",\"deviceCode\":\"ZZZ-111\",\"ownRequest\":true,\"willSign\":true,\"handoverVaults\":[{\"id\":\"v2\",\"name\":\"Team\",\"scope\":\"workspace\",\"items\":0,\"workspace\":\"ws1\",\"workspaceName\":\"Studio\"}],\"roleText\":\"member\",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Studio\"}],\"created_at\":1700000000,\"expiresAt\":9007199254740999,\"untilText\":\"tomorrow\"}]}"
+  guard view_read("lockPrompts", full_raw) is Some(TypedView::LockPrompts(full)) else {
+    panic("full lockPrompts failed to decode")
+  }
+  let (fnm, ft) = view_text(TypedView::LockPrompts(full))
+  if fnm != "lockPrompts" || ft != full_raw {
+    panic("full wire mismatch:\ngot:  " + ft + "\nwant: " + full_raw)
+  }
+  if full.pairing.items[0].created_at != 9007199254740993L || full.asks.items[0].vault_items != Some(4294967295L) || full.pending_approvals.items[0].expires_at != 9007199254740999L {
+    panic("exact integer fields corrupted")
+  }
+
+  // Explicit nulls for optional fields decode as None and omit on encode; unknown keys are skipped.
+  let nulls_raw = "{\"extra\":1,\"pairing\":[{\"device\":\"d1\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"kind\":\"app\",\"label\":\"Mac\",\"code\":\"1\",\"deviceText\":\"Mac\",\"deviceCode\":null,\"build\":null,\"ownRequest\":null,\"willSign\":null,\"handoverVaults\":null,\"roleText\":null,\"workspaces\":[{\"id\":\"ws1\",\"name\":\"S\",\"emoji\":null,\"icon\":null}],\"created_at\":1,\"time\":null,\"until\":2,\"untilText\":\"u\",\"unknown\":true}],\"asks\":[{\"workspace\":\"ws1\",\"workspaceName\":\"S\",\"vault\":\"v1\",\"vaultName\":\"V\",\"device\":\"d2\",\"sub\":null,\"box\":null,\"deviceText\":\"P\",\"deviceCode\":null,\"ownerName\":null,\"ownerEmail\":null,\"isOwnDevice\":null,\"vaultScope\":null,\"vaultItems\":null,\"safeMode\":null,\"at\":3,\"atText\":\"a\"}],\"pendingApprovals\":[{\"id\":\"p1\",\"device\":\"d3\",\"name\":\"M\",\"email\":\"m@example.com\",\"kind\":\"app\",\"label\":\"L\",\"deviceText\":\"L\",\"deviceCode\":null,\"ownRequest\":null,\"willSign\":null,\"handoverVaults\":null,\"roleText\":null,\"workspaces\":[],\"created_at\":4,\"expiresAt\":5,\"untilText\":\"t\"}]}"
+  guard view_read("lockPrompts", nulls_raw) is Some(TypedView::LockPrompts(nulls)) else {
+    panic("explicit nulls lockPrompts failed to decode")
+  }
+  let nulls_out = view_text(TypedView::LockPrompts(nulls)).1
+  let nulls_expected = "{\"pairing\":[{\"device\":\"d1\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"kind\":\"app\",\"label\":\"Mac\",\"code\":\"1\",\"deviceText\":\"Mac\",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"S\"}],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}],\"asks\":[{\"workspace\":\"ws1\",\"workspaceName\":\"S\",\"vault\":\"v1\",\"vaultName\":\"V\",\"device\":\"d2\",\"deviceText\":\"P\",\"at\":3,\"atText\":\"a\"}],\"pendingApprovals\":[{\"id\":\"p1\",\"device\":\"d3\",\"name\":\"M\",\"email\":\"m@example.com\",\"kind\":\"app\",\"label\":\"L\",\"deviceText\":\"L\",\"workspaces\":[],\"created_at\":4,\"expiresAt\":5,\"untilText\":\"t\"}]}"
+  if nulls_out != nulls_expected {
+    panic("nulls omission mismatch:\ngot:  " + nulls_out + "\nwant: " + nulls_expected)
+  }
+
+  // Duplicate keys inside `time` preserve first-key order and overwrite in place via `read_stamp_fields`.
+  let dup_raw = "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"workspaces\":[],\"created_at\":1,\"time\":{\"a\":{\"at\":1.0,\"ago\":\"1s\",\"full\":\"f1\",\"until\":\"u1\",\"past\":false},\"b\":{\"at\":2.0,\"ago\":\"2s\",\"full\":\"f2\",\"until\":\"u2\",\"past\":true},\"a\":{\"at\":3.0,\"ago\":\"3s\",\"full\":\"f3\",\"until\":\"u3\",\"past\":true}},\"until\":2,\"untilText\":\"u\"}]}"
+  guard view_read("lockPrompts", dup_raw) is Some(TypedView::LockPrompts(dup)) else {
+    panic("dup time lockPrompts failed")
+  }
+  let dup_out = view_text(TypedView::LockPrompts(dup)).1
+  if !dup_out.contains("\"time\":{\"a\":{\"at\":3.0,\"ago\":\"3s\",\"full\":\"f3\",\"until\":\"u3\",\"past\":true},\"b\":{\"at\":2.0,\"ago\":\"2s\",\"full\":\"f2\",\"until\":\"u2\",\"past\":true}}") {
+    panic("dup time ordering mismatch: " + dup_out)
+  }
+
+  // Exact integer float/exponent syntax (`1e2`, `2.0`) is accepted via `read_as_norm`.
+  let sci_raw = "{\"pairing\":[{\"device\":\"d1\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"kind\":\"app\",\"label\":\"Mac\",\"code\":\"1\",\"deviceText\":\"Mac\",\"workspaces\":[],\"created_at\":2.0,\"until\":1e2,\"untilText\":\"u\"}],\"asks\":[{\"workspace\":\"w\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"deviceText\":\"D\",\"at\":1e2,\"atText\":\"a\"}],\"pendingApprovals\":[]}"
+  guard view_read("lockPrompts", sci_raw) is Some(TypedView::LockPrompts(sci)) &&
+  sci.pairing.items[0].created_at == 2L && sci.pairing.items[0].until == 100L && sci.asks.items[0].at == 100L else {
+    panic("lockPrompts exact float/exponent integers rejected")
+  }
+
+  // Invalid shapes rejected: missing pairing, null pairing/asks/pendingApprovals, u32 overflow/negative/float.
+  for bad in [
+    "{}",
+    "{\"pairing\":null}",
+    "{\"pairing\":[],\"asks\":null}",
+    "{\"pairing\":[],\"pendingApprovals\":null}",
+    "{\"pairing\":[],\"asks\":[{\"workspace\":\"w\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"deviceText\":\"D\",\"vaultItems\":4294967296,\"at\":1,\"atText\":\"a\"}]}",
+    "{\"pairing\":[],\"asks\":[{\"workspace\":\"w\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"deviceText\":\"D\",\"vaultItems\":-1,\"at\":1,\"atText\":\"a\"}]}",
+    "{\"pairing\":[],\"asks\":[{\"workspace\":\"w\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"deviceText\":\"D\",\"vaultItems\":1.5,\"at\":1,\"atText\":\"a\"}]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"handoverVaults\":[{\"id\":\"v1\",\"name\":\"V\",\"scope\":\"personal\",\"items\":4294967296,\"workspace\":\"w\",\"workspaceName\":\"W\"}],\"workspaces\":[],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"workspaces\":[],\"created_at\":1.5,\"until\":2,\"untilText\":\"u\"}]}",
+  ] {
+    if view_read("lockPrompts", bad) is Some(_) {
+      panic("invalid lockPrompts accepted: " + bad)
+    }
+  }
+
+  // Equality check (`same_view`).
+  let diff = TypedLockPromptsView::{ ..empty, asks: full.asks }
+  if same_view(Some(TypedView::LockPrompts(empty)), Some(TypedView::LockPrompts(diff))) {
+    panic("different asks must not compare equal")
+  }
+  if same_view(Some(TypedView::LockPrompts(empty)), Some(TypedView::Releases(TypedReleasesView::{ told: 0L }))) {
+    panic("different TypedView variants must not compare equal")
+  }
+}
+
+test "lockPrompts: rejects duplicate known keys including escaped and null-then-value forms" {
+  let dup_cases = [
+    // Plain duplicate keys across all 6 structs.
+    "{\"pairing\":[],\"pairing\":[]}",
+    "{\"pairing\":[],\"asks\":[],\"asks\":[]}",
+    "{\"pairing\":[],\"pendingApprovals\":[],\"pendingApprovals\":[]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"device\":\"d2\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"workspaces\":[],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"workspaces\":[{\"id\":\"w\",\"id\":\"w2\",\"name\":\"W\"}],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"handoverVaults\":[{\"id\":\"v1\",\"name\":\"V\",\"scope\":\"personal\",\"scope\":\"workspace\",\"items\":1,\"workspace\":\"w\",\"workspaceName\":\"W\"}],\"workspaces\":[],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[],\"asks\":[{\"workspace\":\"w\",\"workspace\":\"w2\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"deviceText\":\"D\",\"at\":1,\"atText\":\"a\"}]}",
+    "{\"pairing\":[],\"pendingApprovals\":[{\"id\":\"p1\",\"id\":\"p2\",\"device\":\"d\",\"name\":\"M\",\"email\":\"m@example.com\",\"kind\":\"app\",\"label\":\"L\",\"deviceText\":\"L\",\"workspaces\":[],\"created_at\":1,\"expiresAt\":2,\"untilText\":\"t\"}]}",
+    // Escaped equivalent keys (\u0069 = 'i', \u006f = 'o').
+    "{\"pairing\":[],\"pa\\u0069ring\":[]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"workspaces\":[{\"id\":\"w\",\"\\u0069d\":\"w2\",\"name\":\"W\"}],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"handoverVaults\":[{\"id\":\"v1\",\"name\":\"V\",\"scope\":\"personal\",\"sc\\u006fpe\":\"workspace\",\"items\":1,\"workspace\":\"w\",\"workspaceName\":\"W\"}],\"workspaces\":[],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"workspaces\":[],\"created_at\":1,\"created_\\u0061t\":2,\"until\":3,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[],\"asks\":[{\"workspace\":\"w\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"dev\\u0069ce\":\"d2\",\"deviceText\":\"D\",\"at\":1,\"atText\":\"a\"}]}",
+    "{\"pairing\":[],\"pendingApprovals\":[{\"id\":\"p1\",\"\\u0069d\":\"p2\",\"device\":\"d\",\"name\":\"M\",\"email\":\"m@example.com\",\"kind\":\"app\",\"label\":\"L\",\"deviceText\":\"L\",\"workspaces\":[],\"created_at\":1,\"expiresAt\":2,\"untilText\":\"t\"}]}",
+    // Explicit null followed by duplicate key (must reject, never treat Option==None as unseen).
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"workspaces\":[{\"id\":\"w\",\"name\":\"W\",\"emoji\":null,\"emoji\":\"x\"}],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"deviceCode\":null,\"deviceCode\":\"K\",\"workspaces\":[],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"handoverVaults\":null,\"handoverVaults\":[],\"workspaces\":[],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"workspaces\":[],\"created_at\":1,\"time\":null,\"time\":{},\"until\":2,\"untilText\":\"u\"}]}",
+    "{\"pairing\":[],\"asks\":[{\"workspace\":\"w\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"deviceText\":\"D\",\"vaultItems\":null,\"vaultItems\":1,\"at\":1,\"atText\":\"a\"}]}",
+    "{\"pairing\":[],\"pendingApprovals\":[{\"id\":\"p1\",\"device\":\"d\",\"name\":\"M\",\"email\":\"m@example.com\",\"kind\":\"app\",\"label\":\"L\",\"deviceText\":\"L\",\"roleText\":null,\"roleText\":\"admin\",\"workspaces\":[],\"created_at\":1,\"expiresAt\":2,\"untilText\":\"t\"}]}",
+    // Also escaped null-then-duplicate.
+    "{\"pairing\":[{\"device\":\"d1\",\"name\":\"N\",\"email\":\"e@example.com\",\"kind\":\"app\",\"label\":\"L\",\"code\":\"1\",\"deviceText\":\"D\",\"workspaces\":[{\"id\":\"w\",\"name\":\"W\",\"emoji\":null,\"em\\u006fji\":\"x\"}],\"created_at\":1,\"until\":2,\"untilText\":\"u\"}]}",
+  ]
+  for bad in dup_cases {
+    let parsed : Result[TypedLockPromptsView, json::DecodeError] = json::from_str(bad)
+    match parsed {
+      Err(e) => if !(e.kind is json::DecodeErrorKind::Duplicate) {
+        panic("expected Duplicate error for " + bad + ", got " + e.to_string())
+      }
+      Ok(_) => panic("duplicate known key accepted: " + bad)
+    }
+    if view_read("lockPrompts", bad) is Some(_) {
+      panic("view_read accepted duplicate known key: " + bad)
+    }
+  }
+}

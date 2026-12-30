@@ -12,7 +12,7 @@ import "station_sys"
 
 // One conversation sealed and due, its transcript of `pieces` pieces, a file of two sent in it. (its paths)
 fn cs_due(pieces : Int) -> (CaRig, Array[String]) {
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let (transcript, upload, _) = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let words = StringBuilder::new()
   for _ in 0..<1000 { words.write_string("a") }
@@ -136,7 +136,7 @@ let CS_ENDLESS : String = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x +
 
 test "cloud archive stop: the statement under way ends with it, but for what follows a change already published" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let stop = host_runtime::CancelToken::new()
   let kept = "CREATE TABLE kept (n INTEGER)"
   with_store_stop(w, stop, fn(store) {
@@ -163,7 +163,7 @@ test "cloud archive stop: the statement under way ends with it, but for what fol
 
 test "cloud archive stop: a statement running as the stop comes ends" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let stop = host_runtime::CancelToken::new()
   let begun : Channel[Unit] = Channel::new(1)
   scope(w, fn(s) -> Unit {
@@ -183,7 +183,7 @@ test "cloud archive stop: a statement running as the stop comes ends" (w : World
 
 // Two deletions waiting in the queue of a fresh store.
 fn cs_deletions() -> CaRig {
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let store = station_store::Store::{db: rig.db, path: rig.root + "/stillfail.db", schema_version: 0, tracker: station_store::TimedTracker::new(), efforts_index: false}
   let routes = delete_routes(CA_ORIGIN, "ws", [], (rig.cloud().cfg.backup)())
   for key in ["one", "two"] {
@@ -277,7 +277,7 @@ test "cloud archive stop: an archive published has its receipt, a stop at any re
   station_sys::set_world(w)
   // One conversation sealed before, so that a second one's commit retires pages of its catalog, deleted at the end.
   let fresh = fn() -> CaRig {
-    let rig = CaRig::new()
+    let rig = CaRig::new_disk()
     let _ = rig.add_archived("s0", 1L, 1000L, "rt-0")
     rig.now_ref[0] = 1000L + 2L * CLOUD_DAY_MS
     ca_round_must(live_ok(rig.cloud().upkeep(rig.db, rig.now_ref[0])).sealed == 1, "the first sealed")
@@ -333,7 +333,7 @@ test "cloud archive stop: an archive published has its receipt, a stop at any re
 
 test "cloud archive stop: what follows a published change waits for the store no longer than a while" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let stop = host_runtime::CancelToken::new()
   let mut ended = false
   with_store_stop(w, stop, fn(store) {
@@ -355,7 +355,7 @@ test "cloud archive stop: what follows a published change waits for the store no
 
 test "cloud archive stop: a cut upload's parts are let go of with the rest of the stop's cleanup, by name" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let lfd = tcp_listen(w, "127.0.0.1", 0)
   ca_round_must(lfd >= 0, "listen")
   let url = "http://127.0.0.1:" + tcp_local_port(w, lfd).to_string() + "/kept/a?uploadId=u"
@@ -399,7 +399,7 @@ test "cloud archive stop: a deletion published leaves an archive that reads and 
   // Stopped after its `at`-th request (-1: never), the store too then where `now`. (the row that names the archive is
   // the one published, its requests, the one that published)
   let cut = fn(at : Int, now : Bool) -> (Bool, Int, Int) {
-    let rig = CaRig::new()
+    let rig = CaRig::new_disk()
     let was = sequence_archive(rig, ["a", "b", "c"], current=true)
     cb_run(rig.db, "UPDATE cloud_archives SET evicted_at=1001")
     let _ = sequence_delete(rig, "a")

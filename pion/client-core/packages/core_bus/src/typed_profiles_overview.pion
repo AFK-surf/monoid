@@ -58,3 +58,131 @@ pub struct TypedModelCacheView {
   #json(default = 0)
   pub hidden : Int
 }
+
+/// A model row of `profileModels` (`ProfileModel` in `shared/shapes/profiles.ts`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedProfileModel {
+  pub id : String
+  pub name : String
+  pub maker : String
+  pub series : String
+  pub named : Bool
+  pub added : Bool
+  pub disabled : Bool
+  pub saving : Bool
+}
+
+/// A page of `profileModels` (`ProfileModels` in `shared/shapes/profiles.ts`).
+/// Required `1:` defaults carry `#json(default = ...)` for minimal wire JSON (e.g. `{"state":"notReady"}`);
+/// optional `2:?` fields are `Option` and stripped on the wire via `strip_null_fields`.
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedProfileModelsView {
+  pub state : String
+  #json(default = Rows::of([]))
+  pub items : Rows[TypedProfileModel]
+  pub enabled_count : Option[Int]
+  pub total_count : Option[Int]
+  pub next_cursor : Option[String]
+  #json(default = false)
+  pub has_more : Bool
+  #json(default = false)
+  pub profile_model_delta : Bool
+  pub profile_model_policy : Option[Bool]
+  pub model_policy : Option[String]
+  #json(default = false)
+  pub profile_disabled_models : Bool
+  #json(default = false)
+  pub models_reading : Bool
+  #json(default = false)
+  pub models_saving : Bool
+}
+
+pub fn TypedProfileModelsView::bare(state : String) -> TypedProfileModelsView {
+  TypedProfileModelsView::{
+    state, items: Rows::of([]), enabled_count: None, total_count: None, next_cursor: None,
+    has_more: false, profile_model_delta: false, profile_model_policy: None, model_policy: None,
+    profile_disabled_models: false, models_reading: false, models_saving: false,
+  }
+}
+
+/// A station row of `profilePlaces` (`AccountPlace` in `shared/shapes/profiles.ts`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedProfilePlaceRow {
+  pub id : String
+  pub name : String
+  pub online : Bool
+  pub allowed : Bool
+  #json(default = false)
+  pub accept_auto_chats : Bool
+  #json(default = false)
+  pub tasks_only : Bool
+  pub unprotected : Option[Bool]
+  pub too_old : Option[Bool]
+  pub can_protect : Option[Bool]
+  pub labels : Option[Fields[TypedStrEntry]]
+  pub egress_group : Option[String]
+}
+
+/// A page of `profilePlaces` (`ProfilePlacesView` in `shared/shapes/profiles.ts`).
+/// When `state` is `notReady`, `stale` (on error) or `absent`, `items`, `total` and `cursor` are `None`
+/// and stripped on the wire via `strip_null_fields`.
+#derive(Eq, Json)
+pub struct TypedProfilePlacesView {
+  pub v : Int
+  pub state : String
+  pub items : Option[Rows[TypedProfilePlaceRow]]
+  pub total : Option[Int]
+  pub cursor : Option[String]
+}
+
+fn typed_str_fields_same(a : Option[Fields[TypedStrEntry]], b : Option[Fields[TypedStrEntry]]) -> Bool {
+  match (a, b) {
+    (None, None) => true
+    (Some(fa), Some(fb)) => {
+      let ma : Map[String, String] = Map::new()
+      for kv in fa.items { ma.set(kv.key, kv.value) }
+      let mb : Map[String, String] = Map::new()
+      for kv in fb.items { mb.set(kv.key, kv.value) }
+      if ma.length() != mb.length() { return false }
+      for k in ma.keys() {
+        if mb.get(k) != ma.get(k) { return false }
+      }
+      true
+    }
+    _ => false
+  }
+}
+
+fn typed_profile_place_row_same(a : TypedProfilePlaceRow, b : TypedProfilePlaceRow) -> Bool {
+  a.id == b.id &&
+  a.name == b.name &&
+  a.online == b.online &&
+  a.allowed == b.allowed &&
+  a.accept_auto_chats == b.accept_auto_chats &&
+  a.tasks_only == b.tasks_only &&
+  a.unprotected == b.unprotected &&
+  a.too_old == b.too_old &&
+  a.can_protect == b.can_protect &&
+  a.egress_group == b.egress_group &&
+  typed_str_fields_same(a.labels, b.labels)
+}
+
+/// Compare two `TypedProfilePlacesView` pages for router dedup: `labels` compares as a last-value-wins map
+/// (ignoring key order) while preserving original field order on serialization.
+pub fn typed_profile_places_same(a : TypedProfilePlacesView, b : TypedProfilePlacesView) -> Bool {
+  if a.v != b.v || a.state != b.state || a.total != b.total || a.cursor != b.cursor { return false }
+  match (a.items, b.items) {
+    (None, None) => true
+    (Some(ra), Some(rb)) => {
+      if ra.items.length() != rb.items.length() { return false }
+      for i in 0..<ra.items.length() {
+        if !typed_profile_place_row_same(ra.items[i], rb.items[i]) { return false }
+      }
+      true
+    }
+    _ => false
+  }
+}

@@ -232,3 +232,61 @@ test "sfbase share_face_carried_ready reactively gates until both weights arrive
   faces_reset()
   ignore(tt)
 }
+
+test "sfbase give_share_face_if_wanted defers registration until requested or waited on" {
+  let tt = ui::Tester::new(fn(_) { () }, w=320.0, h=200.0)
+  let regular = signals::ref_new("".to_bytes())
+  let semibold = signals::ref_new("".to_bytes())
+  let carried = fn() { [(regular.v, 400), (semibold.v, 600)] }
+
+  // a. Both weights arrive without any request: stays deferred until share_face_given() is called
+  faces_reset()
+  ui::face_clear(share_face)
+  regular.v = share_test_gz()
+  semibold.v = share_test_gz()
+  register_share_files(carried)
+  check_sfbase_assets(!share_face_is_wanted(), "unrequested arrival does not mark share face wanted")
+  check_sfbase_assets(!give_share_face_if_wanted(), "unrequested arrival returns false")
+  check_sfbase_assets(!ui::face_given(share_face), "unrequested arrival does not register share face")
+  check_sfbase_assets(!share_face_is_wanted(), "give_share_face_if_wanted does not mark wanted")
+  ignore(share_face_given())
+  check_sfbase_assets(share_face_is_wanted(), "share_face_given marks share face wanted")
+  check_sfbase_assets(ui::face_given(share_face), "share_face_given registers share face once requested")
+
+  // b. Requested via share_face_given() before weights arrive: waits for both, registers once, idempotent
+  faces_reset()
+  ui::face_clear(share_face)
+  regular.v = "".to_bytes()
+  semibold.v = "".to_bytes()
+  register_share_files(carried)
+  ignore(share_face_given())
+  check_sfbase_assets(share_face_is_wanted(), "early share_face_given marks share face wanted")
+  check_sfbase_assets(!ui::face_given(share_face), "empty weights do not register share face")
+  regular.v = share_test_gz()
+  register_share_files(carried)
+  check_sfbase_assets(!give_share_face_if_wanted(), "single weight arrival returns false")
+  check_sfbase_assets(!ui::face_given(share_face), "single weight arrival does not register share face")
+  semibold.v = share_test_gz()
+  register_share_files(carried)
+  check_sfbase_assets(give_share_face_if_wanted(), "both weights arrival registers share face when wanted")
+  check_sfbase_assets(ui::face_given(share_face), "share face is given after both weights arrive")
+  check_sfbase_assets(!give_share_face_if_wanted(), "second give_share_face_if_wanted call is idempotent")
+
+  // c. Waited on via share_face_carried_ready() while a weight is missing: registers once both arrive
+  faces_reset()
+  ui::face_clear(share_face)
+  regular.v = share_test_gz()
+  semibold.v = "".to_bytes()
+  register_share_files(carried)
+  check_sfbase_assets(!share_face_carried_ready(), "carried ready returns false while semibold is missing")
+  check_sfbase_assets(share_face_is_wanted(), "waiting on carried ready marks share face wanted")
+  semibold.v = share_test_gz()
+  register_share_files(carried)
+  check_sfbase_assets(give_share_face_if_wanted(), "both weights arrival registers share face after carried ready wait")
+  check_sfbase_assets(ui::face_given(share_face), "share face is given after carried ready wait completes")
+
+  register_share_files(fn() { [] })
+  faces_reset()
+  ui::face_clear(share_face)
+  ignore(tt)
+}

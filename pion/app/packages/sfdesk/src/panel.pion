@@ -193,7 +193,7 @@ pub fn side_tab_shown_at(r : sfbase::ChatRef, tab : String) -> String {
 ///|
 /// Which model agent `tab` of chat `r`'s panel runs on (the `pick` topic's), said over its history.
 fn side_pick_ask(station : String, tab : String) -> collections::OrderedMap[String, codec::Json] {
-  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("of", codec::Json::String("session:" + tab))]
+  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("of", codec::Json::String("session:" + tab)), ("summary", codec::Json::True)]
   collections::ordered_map_from_array(pairs)
 }
 

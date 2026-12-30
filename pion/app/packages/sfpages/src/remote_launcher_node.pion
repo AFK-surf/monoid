@@ -419,13 +419,28 @@ fn remote_connect_open(src : sfbase::Source, address : String, what : String) ->
 }
 
 ///|
+/// (denied, outdated, note) for a station capability topic (`is_terminals`: strongly typed `terminals_view`; else JSON `screens`).
+fn remote_connect_state(is_terminals : Bool, t : sfbase::TopicState) -> (Bool, Bool, String) {
+  if is_terminals {
+    match sfbase::terminals_view(t.value) {
+      Some(tv) => (tv.denied == Some(true), tv.outdated, "")
+      None => (false, false, "")
+    }
+  } else {
+    (settings::flag(t.value, "denied"), settings::flag(t.value, "outdated"), settings::text(t.value, "note"))
+  }
+}
+
+///|
 /// Station `address`'s answer that it is too old to say what is on it, where that is why it has nothing to open; none
 /// where the person may open nothing there (its station or the core lets them in to none of it, or they are a read-only
 /// member and it has no screen to look at). Followed.
-fn remote_connect_old(m : RemoteMachines, address : String) -> Option[sfbase::TopicState] {
-  let says = m.says(address)
-  if collections::arr_any(says, fn(t) { settings::flag(t.value, "denied") }) { return Option::None }
-  collections::arr_find_first(says, fn(t) { settings::flag(t.value, "outdated") })
+fn remote_connect_old(m : RemoteMachines, address : String) -> Option[(Bool, sfbase::TopicState)] {
+  let of : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", settings::str(address))])
+  let entries : Array[(Bool, sfbase::TopicState)] = [(false, m.src.topic("screens", of).get())]
+  if m.asks_t { entries.push((true, m.src.topic("terminals", of).get())) }
+  if collections::arr_any(entries, fn(e) { remote_connect_state(e.0, e.1).0 }) { return Option::None }
+  collections::arr_find_first(entries, fn(e) { remote_connect_state(e.0, e.1).1 })
 }
 
 ///|
@@ -433,8 +448,8 @@ fn remote_connect_old(m : RemoteMachines, address : String) -> Option[sfbase::To
 /// words where it has them, else who can let the person in (remote_connect_old). Followed.
 fn remote_connect_why(m : RemoteMachines, address : String) -> String {
   match remote_connect_old(m, address) {
-    Some(t) => {
-      let note = settings::text(t.value, "note")
+    Some((is_terminals, t)) => {
+      let note = remote_connect_state(is_terminals, t).2
       if note != "" { note } else { sf::t("web-pages.remote.why.outdated") }
     }
     Option::None => sf::t("web-pages.remote.connectDenied", args=[("name", m.name_of(address))])

@@ -323,6 +323,26 @@ test("guards throwing sessionStorage and throwing localStorage getters without u
   }
 });
 
+test("web/src/login/signin.ts forwards valid org param to /v1/auth/google/start and ignores invalid org values", async () => {
+  const validOrg = "org_01J00000000000000000000000";
+  const env1 = mockBrowser({ session: new MemoryStorage(), local: new MemoryStorage(), search: `?org=${validOrg}&return_to=%2Fw` });
+  try {
+    await begin("/w", "Chrome");
+    const params = new URLSearchParams(env1.assigned[0]!.split("?")[1]);
+    assert.equal(params.get("org"), validOrg);
+  } finally {
+    env1.restore();
+  }
+  const env2 = mockBrowser({ session: new MemoryStorage(), local: new MemoryStorage(), search: "?org=org_bad&return_to=%2Fw" });
+  try {
+    await begin("/w", "Chrome");
+    const params = new URLSearchParams(env2.assigned[0]!.split("?")[1]);
+    assert.equal(params.get("org"), null);
+  } finally {
+    env2.restore();
+  }
+});
+
 test("Login.tsx Callback retry action handles start() rejections instead of leaving void start()", () => {
   const loginSource = readFileSync(new URL("../web/src/login/Login.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(loginSource, /void\s+start\(/, "Callback retry must catch start(to) rejections");

@@ -467,6 +467,27 @@ test("pipeline: station-host-sessions runs host_static_guards unconditionally an
   assert.match(run, /^set -euo pipefail$/m, "test step fails loudly");
   assert.match(budget, /if \[ ! -s "\$reach_out" \] \|\| \[ ! -s "\$ext_out" \]; then/, "reach save requires ext.sha256");
   assert.match(budget, /mv "\$ext_out" "\$reach_dir\/ext\.sha256"/, "reach save persists ext.sha256 beside reach.json");
+  for (const jobName of ["station-host-sessions", "station-host-macos", "station-host-macos-sessions"]) {
+    const steps = docs[".github/workflows/pipeline.yml"]!.jobs![jobName]!.steps!;
+    const reachBudget = steps.find((s) => String(s.name ?? "").includes("reach save budget"))!;
+    const pyMatch = String(reachBudget.run ?? "").match(/python3 - "\$reach_out" <<'PY'[\s\S]*?\n([\s\S]*?)\nPY/);
+    assert.ok(pyMatch, `${jobName}: reach validator snippet present`);
+    const script = pyMatch[1]!;
+    const tmp = mkdtempSync(join(tmpdir(), "pl-reach-fmt-"));
+    try {
+      const checkFmt = (fmt: string | null) => {
+        const p = join(tmp, "reach.json");
+        writeFileSync(p, JSON.stringify({ format: fmt, verified: true, packages: [{ package: "host_sessions", env_fp: "a".repeat(64) }] }));
+        return spawnSync("python3", ["-c", script, p], { encoding: "utf8" }).status;
+      };
+      assert.equal(checkFmt("reach-snap-v1"), 0, `${jobName}: accepts reach-snap-v1`);
+      assert.equal(checkFmt("reach-snap-v2"), 0, `${jobName}: accepts reach-snap-v2`);
+      assert.notEqual(checkFmt("reach-snap-v3"), 0, `${jobName}: rejects reach-snap-v3`);
+      assert.notEqual(checkFmt(null), 0, `${jobName}: rejects null format`);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
   assert.match(run, /--package host_static_guards pion\/station-host --jobs 8/, "host_static_guards runs unconditionally");
   assert.doesNotMatch(run, /if \[ "\$run_guards" -eq 1 \]; then/, "Linux no longer rebuilds host_sessions for static guards");
   assert.match(run, /host-sessions-guards\.out/, "guard output writes host-sessions-guards.out");
@@ -4113,7 +4134,10 @@ test("pion-ui: replay and realsize cover the motion shards once and keep the sma
   assert.ok(save >= 0 && motion > save);
   const step = steps[motion]!;
   assert.equal(step.if, "github.event_name != 'schedule'");
-  assert.match(step.run!, /ci_run_replay_motion\.sh "\$MOTION_SHARD"$/);
+  assert.match(
+    step.run!,
+    /^\[ -n "\$BUILD_ONLY" \] \|\| sh pion\/app\/scripts\/ci_run_replay_motion\.sh "\$MOTION_SHARD"(?: \$\{replay_reach_args\[@\]\+"\$\{replay_reach_args\[@\]\}"\})?$/m,
+  );
   const assigned = (event: string, ui_suites: string, ui_realsize = "") => {
     const outputs = { ui_suites, ui_realsize };
     const runs = (name: string) => evalWorkflowJob(pionUi, name, { "pion-ui-cold-cas": "skipped" }, { event, outputs });
@@ -6426,5 +6450,134 @@ exit 1
     assert.equal(existsSync(failDir), false);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("station-host-macos-build reuses the HFS+ RAM disk mount and cleanup anchors", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-build"]!.steps!;
+  const idx = (name: string) => steps.findIndex((s) => s.name === name);
+  const startIdx = idx("Record job start time");
+  const mountIdx = idx("Mount HFS+ RAM disk in background");
+  const spotIdx = idx("Disable Spotlight indexing on GitHub-hosted macOS");
+  const mqIdx = idx("Build and run macOS host contracts/integration");
+  const casSaveIdx = steps.findIndex((s) => s.uses === "./.github/actions/pion-cas" && s.with?.mode === "save");
+  const stopIdx = idx("Stop and unmount HFS+ RAM disk");
+  assert.ok(startIdx >= 0 && startIdx < mountIdx && mountIdx < spotIdx && spotIdx < mqIdx && casSaveIdx < stopIdx,
+    "background mount starts right after start time and cleanup runs last");
+
+  const mountStep = steps[mountIdx]!;
+  const mqStep = steps[mqIdx]!;
+  const stopStep = steps[stopIdx]!;
+  const sessionsSteps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!;
+  const sessionsMount = sessionsSteps.find((s) => s.name === "Mount HFS+ RAM disk in background")!;
+  const sessionsStop = sessionsSteps.find((s) => s.name === "Stop and unmount HFS+ RAM disk")!;
+  assert.equal(mountStep.if, "runner.os == 'macOS'");
+  assert.equal(mountStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
+  assert.equal(String(mountStep.run ?? ""), String(sessionsMount.run ?? ""), "reuses sessions mount anchor");
+  assert.equal(stopStep.if, "always() && runner.os == 'macOS'");
+  assert.equal(stopStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
+  assert.equal(String(stopStep.run ?? ""), String(sessionsStop.run ?? ""), "reuses sessions stop anchor");
+
+  const mqRun = String(mqStep.run ?? "");
+  assert.match(mqRun, /station-host-macos-build: HFS\+ RAM disk ready \(mount=/);
+  assert.match(mqRun, /station-host-macos-build: HFS\+ RAM disk unavailable .* falling back to APFS/);
+  assert.match(mqRun, /if ! diskutil info "\$ram_dev" >\/dev\/null 2>&1; then\n\s+rm -f "\$ram_dev_file"/);
+  assert.match(mqRun, /station-host-macos-build: \$job_tmp is still mounted; skipping rm -rf/);
+  assert.match(mqRun, /export TMPDIR="\$job_tmp"/);
+});
+
+test("pipeline plan uses full-tree pack seed, undone history on non-main, and build_number only when needed", () => {
+  const planSteps = docs[".github/workflows/pipeline.yml"]!.jobs!.plan!.steps!;
+  const histStep = planSteps.find((s) => String(s.run ?? "").includes("git-history.sh"))!;
+  assert.match(histStep.run ?? "", /bash scripts\/git-history\.sh --tags main/);
+  assert.match(histStep.run ?? "", /bash scripts\/git-history\.sh --undone main/);
+
+  const planRun = planSteps.find((s) => s.id === "plan")!.run!;
+  assert.match(planRun, /grep -qx 'release_smoke=true' "\$RUNNER_TEMP\/plan"/);
+  assert.match(planRun, /bash scripts\/git-history\.sh main/);
+  assert.match(planRun, /build_number=\$\(git rev-list --count HEAD\)/);
+
+  const restore = planSteps.find((s) => s.id === "full-pack-seed")!;
+  assert.equal(restore.uses, "actions/cache/restore@v6");
+  assert.equal(restore.with?.path, ".git-pack-seed");
+  assert.equal(restore.with?.enableCrossOsArchive, true);
+  assert.equal(restore.with?.["restore-keys"], "pion-full-pack-seed-v1-");
+  assert.equal(restore["continue-on-error"], true);
+  assert.equal(restore.if, "github.ref != 'refs/heads/main' && github.event_name != 'workflow_dispatch' && steps.plan.outputs.check_linux == 'false'");
+
+  const keyStep = planSteps.find((s) => s.id === "full-pack-seed-key")!;
+  const checkStep = planSteps.find((s) => s.id === "full-pack-seed-check")!;
+  const buildStep = planSteps.find((s) => s.id === "full-pack-seed-build")!;
+  const saveStep = planSteps.find((s) => s.uses === "actions/cache/save@v6" && s.with?.path === ".git-pack-seed")!;
+  for (const [label, step] of [["key", keyStep], ["check", checkStep], ["build", buildStep], ["save", saveStep]] as const) {
+    assert.ok(step, `missing full-pack-seed ${label} step`);
+    assert.match(step.if ?? "", /github\.ref == 'refs\/heads\/main'/, label);
+    assert.match(step.if ?? "", /github\.event_name == 'schedule'/, label);
+  }
+  assert.equal(buildStep.run?.trim(), "bash scripts/build-full-pack-seed.sh");
+  assert.equal(checkStep.with?.["lookup-only"], true);
+  assert.equal(saveStep.with?.key, "${{ steps.full-pack-seed-key.outputs.key }}");
+  const buildScript = readFileSync(join(import.meta.dirname, "../scripts/build-full-pack-seed.sh"), "utf8");
+  assert.doesNotMatch(buildScript, /\bgit\s+(?:-C\s+\S+\s+)?gc\b/);
+  assert.match(buildScript, /gc\.auto 0/);
+
+  // Verify plan-inline-guards.sh seeded path: 0 missing (no lazy fetch, no fetch), >0 missing (delta sparse-checkout retry).
+  const repoRoot = join(import.meta.dirname, "..");
+  for (const [label, missingOut, failFirst] of [["zero-missing", "aaa\nbbb\n", false], ["delta-missing", "aaa\n?ccc\n", true]] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "plan-seeded-"));
+    try {
+      const seedDir = join(dir, "seed");
+      const packDir = join(dir, "packs");
+      const runnerTemp = join(dir, "tmp");
+      mkdirSync(seedDir, { recursive: true });
+      mkdirSync(packDir, { recursive: true });
+      mkdirSync(runnerTemp, { recursive: true });
+      writeFileSync(join(seedDir, "pack-test.pack"), "p");
+      writeFileSync(join(seedDir, "pack-test.idx"), "i");
+      const traceFile = join(dir, "trace");
+      const r = spawnSync("bash", ["-euo", "pipefail", "-c", `
+        source scripts/plan-inline-guards.sh
+        sleep() { :; }
+        timeout() { shift 3; "$@"; }
+        git() {
+          if [ "$1" = rev-parse ] && [ "$2" = --git-path ]; then echo "$PACK_DIR"; return 0; fi
+          if [ "$1" = rev-list ]; then printf '%b' "$MISSING_OUT"; return 0; fi
+          if [ "$1" = -c ]; then
+            while [ "\${1:-}" = -c ]; do shift 2; done
+            if [ "$1" = fetch ]; then echo fetch >> "$TRACE"; return 9; fi
+            if [ "$1" = sparse-checkout ] && [ "$2" = disable ]; then
+              echo "sparse:lazy=\${GIT_NO_LAZY_FETCH:-}" >> "$TRACE"
+              if [ "$FAIL_FIRST" = true ] && [ ! -e "$RUNNER_TEMP/retried" ]; then
+                : > "$RUNNER_TEMP/retried"
+                return 1
+              fi
+              return 0
+            fi
+          fi
+          return 0
+        }
+        sh() { echo "check:$*" >> "$TRACE"; return 0; }
+        plan_guards_start true false
+        plan_guards_finish base..head
+      `], {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...process.env, SEED_DIR: seedDir, PACK_DIR: packDir, RUNNER_TEMP: runnerTemp, MISSING_OUT: missingOut, FAIL_FIRST: String(failFirst), TRACE: traceFile },
+      });
+      assert.equal(r.status, 0, `${label}: ${r.stdout}\n${r.stderr}`);
+      assert.equal(existsSync(seedDir), false, `${label}: seed dir cleaned`);
+      assert.equal(existsSync(join(packDir, "pack-test.pack")), true, `${label}: pack copied`);
+      assert.equal(existsSync(join(packDir, "pack-test.idx")), true, `${label}: idx copied`);
+      assert.equal(existsSync(join(packDir, "pack-test.promisor")), true, `${label}: promisor written`);
+      const trace = readFileSync(traceFile, "utf8").trim().split("\n");
+      assert.ok(!trace.includes("fetch"), `${label}: must not run full tree-fetch`);
+      if (label === "zero-missing") {
+        assert.deepEqual(trace, ["sparse:lazy=1", "check:scripts/check.sh full base..head"]);
+      } else {
+        assert.deepEqual(trace, ["sparse:lazy=", "sparse:lazy=", "check:scripts/check.sh full base..head"]);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 });

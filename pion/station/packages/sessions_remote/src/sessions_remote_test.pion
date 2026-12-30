@@ -523,10 +523,7 @@ test "sessions_remote: remote_called_k listLocal, sync.manifest/base, mirror col
   let started_commands : Array[String] = []
   let mut dispatch = sessions_core::SessionDispatch::stub()
   dispatch = sessions_core::SessionDispatch::{
-    mirror_actor: dispatch.mirror_actor,
-    live_event: dispatch.live_event,
-    live_end: dispatch.live_end,
-    live_called: dispatch.live_called,
+    ..dispatch,
     jobs_called_k: fn(method : String, args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       if method == "startId" {
         let cmd = match sessions_core::str_of(Some(args[2])) { Some(s) => s; None => "" }
@@ -542,15 +539,9 @@ test "sessions_remote: remote_called_k listLocal, sync.manifest/base, mirror col
     jstore_get_job_k: fn(_id : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
-    remote_called_k: dispatch.remote_called_k,
-    remote_changed_k: dispatch.remote_changed_k,
     queue_of_locked_k: fn(_id : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
-    agents_told: dispatch.agents_told,
-    agents_take: dispatch.agents_take,
-    handle_due: dispatch.handle_due,
-    is_stub: false,
   }
   let dirsync = make_fake_dirsync(sub_manifests, manifests_by_path, called_ops)
   let ctx = RemoteCtx::new(host, gen, "/", state, dispatch, dirsync)
@@ -1031,7 +1022,6 @@ test "sessions_remote: remote_called_k listLocal, sync.manifest/base, mirror col
   // Verify lanes & writing maps are completely drained and zero live tasks remain.
   assert(state.lanes.length() == 0)
   assert(state.writing.length() == 0)
-  assert(host.hub_timers.length() == 0)
   assert_holding_zero(host)
 }
 
@@ -1065,7 +1055,6 @@ test "sessions_remote: bounded_k normal, timeout active trajectory, and waiter-o
   // Watcher incremented active (+1), caller decremented (-1) => net active == 1
   assert(gen.counters.active == 1)
   assert(state.timers.length() == 1)
-  assert(host.hub_timers.length() == 0)
   let _ = d1.succeed(42)
   host.tick()
   assert(done1)
@@ -2598,7 +2587,6 @@ test "sessions_remote: clean_request_k pending/expiry and sync_of_k coalescing +
   let _ = lane_gate2.succeed(())
   pump_all(host, gen, mem, fs, cur, rpc_handler)
   assert(state.timers.length() == 0)
-  assert(host.hub_timers.length() == 0)
   assert_holding_zero(host)
 }
 
@@ -2687,7 +2675,7 @@ test "sessions_remote: again backoff, push_out/check re-entry, closer rounds, an
   }
   ctx.push_out(task_id)
   pump_push()
-  assert(ask_count == 1 && state.timers.length() == 1 && host.hub_timers.length() == 0)
+  assert(ask_count == 1 && state.timers.length() == 1)
   // Fire 1000ms timer
   let tk1 = state.timers.keys()[0]
   assert(ctx.handle_due(tk1))
@@ -2727,11 +2715,11 @@ test "sessions_remote: again backoff, push_out/check re-entry, closer rounds, an
   let used_path = ctx.used_path("s-close")
   fs.add_file(used_path, "{\"session\":\"s-close\",\"workspace\":\"ws1\",\"stations\":[\"st-down\"],\"closing\":true,\"closed\":[],\"since\":10000}")
   let mut close_attempts = 0
-  let rpc_close = fn(f : String, _args : Array[base_codec::Json]) -> base_codec::Json {
+  let rpc_close = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
     if f == "store.now" {
       return sessions_core::jnum(10000.0)
     }
-    if f == "node.ask" {
+    if f == "node.ask" && sessions_core::text_of(args[1], "method") != "peers" {
       close_attempts = close_attempts + 1
       return base_codec::json_null()
     }
@@ -2749,7 +2737,59 @@ test "sessions_remote: again backoff, push_out/check re-entry, closer rounds, an
   assert(state.stopped)
   assert(state.timers.length() == 0)
   assert(!ctx.handle_due(pending_tid))
-  assert(host.hub_timers.length() == 0)
+  assert_holding_zero(host)
+}
+
+// ── Test 7b: the clean-up of an archived chat waits for a sleeping station and is done once it is up ──
+
+test "sessions_remote: closer keeps a sleeping station's clean-up, never marks it wake, and ends once the station answers" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 1)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  state.root = "/data/remote"
+  gen.resources.add_retire_hook(fn() -> Unit { state.retire() })
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+  let fs = MemFs::new("/")
+  let cur = PumpCursor::new()
+  let used_path = ctx.used_path("s-asleep")
+  fs.add_file(used_path, "{\"session\":\"s-asleep\",\"workspace\":\"ws1\",\"stations\":[\"st-asleep\"],\"closing\":true,\"closed\":[],\"since\":10000}")
+  let mut asleep = true
+  let mut asks = 0
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, base_codec::Json] {
+    if f == "store.now" {
+      return Ok(sessions_core::jnum(10000.0))
+    }
+    if f == "node.ask" && sessions_core::text_of(args[1], "method") != "peers" {
+      asks = asks + 1
+      assert(sessions_core::text_of(args[1], "method") == "session.close")
+      assert(sessions_core::field_of(args[1], "wake") is Null)
+      if asleep {
+        return Err(base_codec::json_obj([("message", sessions_core::jstr("station is sleeping"))]))
+      }
+      return Ok(base_codec::json_obj([("closed", sessions_core::jbool(true))]))
+    }
+    Ok(base_codec::json_null())
+  }
+  let next_round = fn() -> Unit {
+    let due = state.timers.keys()
+    assert(due.length() == 1)
+    assert(ctx.handle_due(due[0]))
+    pump_all_res(host, gen, mem, fs, cur, rpc)
+  }
+  ctx.closer(used_path)
+  pump_all_res(host, gen, mem, fs, cur, rpc)
+  next_round()
+  assert(asks == 2)
+  assert(fs.files.contains(used_path))
+  // Up for another reason: the next round reaches it, and the one after finds nothing left to ask.
+  asleep = false
+  next_round()
+  assert(asks == 3)
+  next_round()
+  assert(asks == 3)
+  assert(state.timers.length() == 0)
+  assert(!state.closing.contains(used_path))
   assert_holding_zero(host)
 }
 
@@ -3064,25 +3104,16 @@ test "sessions_remote: FB-123 sync lease renewal, expiry in task.mirrors/clean, 
   let manifests_by_path : Map[String, base_codec::Json] = Map::new()
   let mut dispatch = sessions_core::SessionDispatch::stub()
   dispatch = sessions_core::SessionDispatch::{
-    mirror_actor: dispatch.mirror_actor,
-    live_event: dispatch.live_event,
-    live_end: dispatch.live_end,
-    live_called: dispatch.live_called,
+    ..dispatch,
     jobs_called_k: fn(_m : String, _args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
     jstore_get_job_k: fn(_id : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
-    remote_called_k: dispatch.remote_called_k,
-    remote_changed_k: dispatch.remote_changed_k,
     queue_of_locked_k: fn(_id : String, k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
-    agents_told: dispatch.agents_told,
-    agents_take: dispatch.agents_take,
-    handle_due: dispatch.handle_due,
-    is_stub: false,
   }
   let dirsync = make_fake_dirsync(sub_manifests, manifests_by_path, called_ops)
   let ctx = RemoteCtx::new(host, gen, "/", state, dispatch, dirsync)

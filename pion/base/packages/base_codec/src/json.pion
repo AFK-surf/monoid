@@ -460,10 +460,11 @@ struct JsonParser {
   /// share them (as `physical_equal` sees) and make no more.
   mut zero : Option[Json]
   mut empty : Option[Json]
+  strict : Bool
 }
 
-fn JsonParser::of(text : String) -> JsonParser {
-  JsonParser::{ s: text, n: text.length(), pos: 0, depth: 0, err: "", key_hash: 0, objs: 0, keys: [], esc: None, zero: None, empty: None }
+fn JsonParser::of(text : String, strict : Bool = false) -> JsonParser {
+  JsonParser::{ s: text, n: text.length(), pos: 0, depth: 0, err: "", key_hash: 0, objs: 0, keys: [], esc: None, zero: None, empty: None, strict }
 }
 
 fn JsonParser::fail(self : JsonParser, msg : String) -> Json {
@@ -655,15 +656,18 @@ fn JsonParser::parse_string(self : JsonParser) -> Option[String] {
                 let cp = 0x10000 + ((u - 0xD800) << 10) + (lo - 0xDC00)
                 push_utf8_cp(sb, cp)
               } else {
+                if self.strict { return None }
                 self.pos = saved
                 push_utf8_cp(sb, 0xFFFD)
               }
               None => return None
             }
           } else {
+            if self.strict { return None }
             push_utf8_cp(sb, 0xFFFD)
           }
         } else if u >= 0xDC00 && u <= 0xDFFF {
+          if self.strict { return None }
           push_utf8_cp(sb, 0xFFFD)
         } else {
           push_utf8_cp(sb, u)
@@ -910,15 +914,20 @@ fn JsonParser::parse_object(self : JsonParser) -> Json {
       return Json::Null
     }
     match seen {
-      Some(m) => obj_map_put(fields, m, key, v)
+      Some(m) => {
+        if self.strict && m.contains(key) { return self.fail("duplicate object key") }
+        obj_map_put(fields, m, key, v)
+      }
       None =>
       if (mask & bit) == 0L {
         mask = mask | bit
         fields.push((key, v))
       } else if fields.length() < OBJ_SCAN_MOST {
+        if self.strict && json_obj_get(fields, key).is_some() { return self.fail("duplicate object key") }
         json_obj_set(fields, key, v)
       } else {
         let m = obj_places(fields)
+        if self.strict && m.contains(key) { return self.fail("duplicate object key") }
         obj_map_put(fields, m, key, v)
         seen = Some(m)
       }
@@ -984,6 +993,22 @@ fn JsonParser::parse_value(self : JsonParser) -> Json {
 
 pub fn json_parse(text : String) -> JsonParseResult {
   let p = JsonParser::of(text)
+  let v = p.parse_value()
+  if p.err != "" {
+    return JsonParseResult::Err(p.err)
+  }
+  p.skip_ws()
+  if p.pos != p.n {
+    JsonParseResult::Err("trailing characters after JSON")
+  } else {
+    JsonParseResult::Ok(v)
+  }
+}
+
+/// Strict RFC 8259 JSON parser: rejects duplicate object keys (including after `\uXXXX` unescaping) at every level
+/// and rejects unpaired UTF-16 surrogate escapes while keeping valid surrogate pairs.
+pub fn json_parse_strict(text : String) -> JsonParseResult {
+  let p = JsonParser::of(text, strict=true)
   let v = p.parse_value()
   if p.err != "" {
     return JsonParseResult::Err(p.err)

@@ -3396,7 +3396,7 @@ pub fn viz_widget_node(parent : view::View, place : String, widget : VizWidget, 
         acts.show(fn() { store.wasm_bytes is Some(_) }, fn(a) {
           sf::button_node(a, fn() { sf::t("web-pages.viz.wasmReload") }, fn() { viz_wasm_reload(store) }, tone=.Ghost, icon="refresh", loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
         }, loc="src/sfbase/viz_widget_node.pion@stillfail")
-        sf::link_node(acts, fn() { sf::t(if detailed.get() { "web-pages.viz.wasmDetailsHide" } else { "web-pages.viz.wasmDetails" }) }, fn() { detailed.set(!detailed.untracked()) }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
+        sf::link_node(acts, fn() { sf::t(if detailed.get() { "web-pages.viz.wasmDetailsHide" } else { "web-pages.viz.wasmDetails" }) }, fn() { detailed.set(!detailed.untracked()) }, in_turn=fn() { [sf::t("web-pages.viz.wasmDetails"), sf::t("web-pages.viz.wasmDetailsHide")] }, loc="src/sfbase/viz_widget_node.pion@stillfail") |> ignore
       }, loc="src/sfbase/viz_widget_node.pion@stillfail")
       |> ignore
       err_box.show(fn() { detailed.get() }, fn(d) {

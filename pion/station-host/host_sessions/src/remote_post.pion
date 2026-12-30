@@ -257,5 +257,6 @@ fn RemotePost::hub_edit(self : RemotePost, connect : String) -> Result[RemotePos
 }
 
 fn RemotePost::hub_post(self : RemotePost, kind : String, idempotency_key : String) -> Result[RemotePostOut, String] {
-  hub_connect_post(self.stop, self.plane, self.data, self.ws, self.local, self.channel, self.thread_ts, self.text, tool_json(self.card), self.root_dir, self.files.to_array(), kind, title=self.title, session=self.session, idempotency_key~)
+  let reply_to = field(self.thread_json(), "replyTo").trim()
+  hub_connect_post(self.stop, self.plane, self.data, self.ws, self.local, self.channel, self.thread_ts, self.text, tool_json(self.card), self.root_dir, self.files.to_array(), kind, title=self.title, session=self.session, idempotency_key~, reply_to~)
 }

@@ -72,7 +72,7 @@ fn drive_mesh_admission(
   ctrl : sync::MeshStationTransport,
   req_session_gen : Int64,
 ) -> Unit {
-  if sess.stopped || sess.session_gen != req_session_gen || !sess.live_sync_enabled || !sess.core.can_read_workspace(ws) {
+  if sess.stopped || sess.session_gen != req_session_gen || !sess.live_sync_enabled || !sess.core.can_read_workspace(ws) || sess.core.sso_required_in(ws) {
     return
   }
   let req_ep = match sess.core.membership.required_cred_epoch_of(ws) {
@@ -87,6 +87,7 @@ fn drive_mesh_admission(
       sess.session_gen == req_session_gen &&
       sess.live_sync_enabled &&
       sess.core.can_read_workspace(ws) &&
+      !sess.core.sso_required_in(ws) &&
       sess.mesh_transports.get(st).is_some()
     },
   )
@@ -521,8 +522,8 @@ fn runtime_attach_mesh_station(
     serving_link_getter=Some(fn() -> (Int, Int64) { ctrl.live_link_identity() }),
     // (a part of a file read as it comes, a view's stream both ways: over the same link)
     streams=Some(endpoint.streams()),
-    upload_wrote_k=Some(fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-      endpoint.request_wrote_k(method_name, path, headers, body, wrote, k)
+    upload_wrote_k=Some(fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, may : () -> Bool, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      endpoint.request_wrote_k(method_name, path, headers, body, wrote, k, may=may)
     }),
     event_stream=Some(record_station_events(endpoint.event_stream(), target_st, sm.inbound())),
     mesh_lock_retry_at=Some(fn() -> Option[Int64] { ctrl.ordinary_lock_retry_at() }),
@@ -588,6 +589,10 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
   }
   if !sess.core.can_read_workspace(target_ws) || (explicit_ws.length() == 0 && !sess.core.can_read_station(raw_target_st)) {
     emit_call_err(sess, id, "access_revoked", "workspace access revoked")
+    return
+  }
+  if sess.core.sso_required_in(target_ws) {
+    emit_call_err(sess, id, "sso_required", "organization SSO verification required")
     return
   }
   let target_st = match sess.core.membership.bind_station_checked(target_ws, raw_target_st) {
@@ -723,7 +728,7 @@ fn readmit_unless_hub_carried(
   ctrl : sync::MeshStationTransport,
   req_session_gen : Int64,
 ) -> Unit {
-  if sess.core.hub_carried(st) {
+  if sess.core.sso_required_in(ws) || sess.core.hub_carried(st) {
     return
   }
   drive_mesh_admission(sess, ws, st, ctrl, req_session_gen)

@@ -633,8 +633,18 @@ pub fn pref_flush_pending(b : sql::Burst, keep : Bool = false, batch_rows : Int 
       }
       at = end
     }
+    let mut changed_inbox_handled = false
+    for row in changed {
+      if is_inbox_handled_pref_key(row.1) {
+        changed_inbox_handled = true
+        break
+      }
+    }
     logical_pref_cache_preserved(b.db, "vault_pref_gen", gen)
     logical_pref_cache_preserved(b.db, "choice_usual_pref_gen", gen)
+    if !changed_inbox_handled {
+      logical_pref_cache_preserved(b.db, "inbox_handled_pref_gen", gen)
+    }
     row_cache_on_opt_str_writes(b.db, CACHE_WORKSPACE_PREF, "workspace_pref", gen, changed)
     // A cold cache cannot be advanced. Seed it from the rows just written.
     let (first_ws, first_key, _) = changed[0]

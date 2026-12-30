@@ -503,12 +503,12 @@ test "parity(cursor+copilot): live subprocess cursor_bridge_exchange handles Cur
   for r in rdl_drain_requests(sessions2) {
     match r {
       Request::Compacted(_, _) => saw_compacted = true
-      Request::Notice(_, _, _) => saw_notice = true
+      Request::CodedNotice(_, _, _) => saw_notice = true
       _ => ()
     }
   }
   debug_assert(saw_compacted, "Copilot compacted reported as Request::Compacted")
-  debug_assert(!saw_notice, "Copilot compacted says no plain notice (the actor says one coded notice)")
+  debug_assert(!saw_notice, "Copilot's driver says no notice of it (the actor says one)")
 
   // 3. Cursor open refusal redacts secret.
   let refuse_script =

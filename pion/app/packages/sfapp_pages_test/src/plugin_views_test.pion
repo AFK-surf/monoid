@@ -1646,3 +1646,161 @@ test "plugin views: re-entering a Stopped chat_list does not pre-bind callbacks 
   }
   sfbase::plugin_views_clear()
 }
+
+///|
+test "plugin views: chat.new prefill syncs IME buffer and applies station, folder, and tags on wide and narrow screens" {
+  for w in [1280.0, 390.0] {
+    let tag = "w=" + w.to_int().to_string()
+    let base = sffixture::fixture("newchat")
+    let sent_calls : Array[(String, String)] = []
+    let row_sig : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let src : sfbase::Source = sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "chatRow" {
+          sfbase::Topic::{ value: row_sig.get(), error: Option::None, version: 1 }
+        } else {
+          (base.topic_read)(name, params)
+        }
+      },
+      call: fn(name, params, reply) {
+        sent_calls.push((name, params.stringify()))
+        if name == "chat.classify" {
+          reply(Ok(codec::Json::Object(collections::ordered_map_new())))
+          return
+        }
+        (base.call)(name, params, fn(res) {
+          reply(res)
+          if name == "newChat.create" {
+            let st = settings::text(Some(params), "station")
+            let created = match res { Ok(v) => Some(v); Err(_) => Option::None }
+            let key = match settings::text(created, "key") {
+              "" => match settings::text(created, "session") { "" => "new-1"; s => s }
+              k => k
+            }
+            row_sig.set(Some(codec::Json::Object(collections::ordered_map_from_array([
+              ("id", codec::Json::String(key)),
+              ("session", codec::Json::String(key)),
+              ("title", codec::Json::String("新对话")),
+              ("agents", codec::Json::Array([])),
+              ("unread", codec::Json::False),
+              ("station", codec::Json::String(st)),
+              ("stationName", codec::Json::String(if st == "ws1/st2" { "Maple" } else { "Willow" })),
+              ("thread", codec::Json::Number(42.0, Option::None)),
+            ]))))
+          }
+        })
+      },
+    }
+    sfapp::new_run()
+    sfbase::folders_reset()
+    sfbase::plugin_views_clear()
+    let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=if w > 1000.0 { 900.0 } else { 844.0 }, platform=if w > 1000.0 { 0 } else { 2 }, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+    t.draw()
+    sfapp::open_fixture_over("newchat", src)
+    t.draw()
+    sfbase::set_new_chat_prefill(sfbase::PluginNewChatPrefill::{
+      station: "ws1/st2",
+      title: "",
+      prompt: "Review sample",
+      folder: "pf-release",
+      tags: ["release-acceptance"],
+    })
+    sfbase::open_page(sfbase::Page::NewChat)
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if t.find("#release-acceptance") is Option::None {
+      panic("prefill tag capsule missing (" + tag + "): " + pvw_said(t))
+    }
+    if !collections::arr_iter(sent_calls).any(fn(c) { c.0 == "newChat.pick" && c.1.contains("\"station\":\"ws1/st2\"") }) {
+      panic("prefill station pick missing (" + tag + ")")
+    }
+    if collections::arr_iter(sent_calls).any(fn(c) { c.0 == "newChat.create" || c.0 == "chat.send" }) {
+      panic("prefill must not auto-send (" + tag + ")")
+    }
+    // Verify both w.text and w.field (IME buffer) already hold the prefilled prompt
+    let dw = sfbase::writing(src, "new:ws1")
+    if dw.text.untracked() != "Review sample" || dw.field.text() != "Review sample" {
+      panic("prefill prompt not synced to draft/IME (" + tag + "): w.text=[" + dw.text.untracked() + "] w.field=[" + dw.field.text() + "]")
+    }
+    // Click visible composer field, type more text, and verify IME preserves the prefilled prompt
+    let composer_hit = match t.find("按空格输入") {
+      Some(p) => Some(p)
+      Option::None =>
+      match t.find("发消息") {
+        Some(p) => Some(p)
+        Option::None => t.find("做任何事")
+      }
+    }
+    match composer_hit {
+      Some((x, y)) => t.tap(x, y)
+      Option::None => panic("composer field not found (" + tag + "): " + pvw_said(t))
+    }
+    t.draw()
+    t.type_text(" test note")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    if collections::arr_iter(sent_calls).any(fn(c) { c.0 == "newChat.create" || c.0 == "chat.send" }) {
+      panic("typing must not auto-send (" + tag + ")")
+    }
+    if !(pvw_audit(t) == []) {
+      panic("prefill layout audit (" + tag + "): " + pvw_audit(t).join(" ; "))
+    }
+    // Send (Enter on desktop, Send button on mobile)
+    if w > 1000.0 {
+      t.key(ui::key_enter)
+    } else {
+      t.click(.Button, label=sf::t("web-main.composer.send"))
+    }
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let mut create_body = ""
+    let mut send_body = ""
+    let mut classify_body = ""
+    for c in sent_calls {
+      if c.0 == "newChat.create" { create_body = c.1 }
+      if c.0 == "chat.send" { send_body = c.1 }
+      if c.0 == "chat.classify" { classify_body = c.1 }
+    }
+    if create_body == "" || !create_body.contains("\"folder\":\"pf-release\"") || !create_body.contains("\"tags\":[\"release-acceptance\"]") {
+      panic("newChat.create missing folder/tags (" + tag + "): " + create_body)
+    }
+    if send_body == "" || !send_body.contains("Review sample test note") {
+      panic("chat.send lost prefill prompt (" + tag + "): send=" + send_body + " field=[" + dw.field.text() + "] text=[" + dw.text.untracked() + "]")
+    }
+    if classify_body == "" || !classify_body.contains("\"release-acceptance\"") || !classify_body.contains("\"thread\":42") {
+      panic("chat.classify did not apply tags (" + tag + "): " + classify_body)
+    }
+    sfbase::folders_reset()
+    sfbase::plugin_views_clear()
+  }
+  // Tags-only prefill (no folder) on already-mounted wide NewChat shows reactively and removes on tap
+  let base = sffixture::fixture("newchat")
+  sfapp::new_run()
+  sfbase::folders_reset()
+  sfbase::plugin_views_clear()
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, base) }, tree=sfapp::app_tree(base), w=1280.0, h=900.0, platform=0, env=[("STILLFAIL_LOOK", "stillfail"), ("STILLFAIL_LOCALE", "zh")], loc="src/sfapp_pages_test/plugin_views_test.pion@stillfail")
+  t.draw()
+  sfapp::open_fixture_over("newchat", base)
+  t.draw()
+  sfbase::set_new_chat_prefill(sfbase::PluginNewChatPrefill::{
+    station: "",
+    title: "",
+    prompt: "",
+    folder: "",
+    tags: ["only-tag"],
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("#only-tag") is Option::None {
+    panic("tags-only prefill capsule did not appear reactively: " + pvw_said(t))
+  }
+  pvw_tap(t, "#only-tag")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.find("#only-tag") is Some(_) || sfbase::new_chat_tags("ws1").length() != 0 {
+    panic("clicking #only-tag capsule did not remove tag reactively: " + pvw_said(t))
+  }
+  sfbase::folders_reset()
+  sfbase::plugin_views_clear()
+}

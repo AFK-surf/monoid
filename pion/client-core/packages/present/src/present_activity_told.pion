@@ -317,12 +317,6 @@ fn told_more(name : String, a : base_codec::Json, known : ActKnown, lang : Strin
       return Some(tm_ph(lang, "core-logic.activity.task.input", [("id", id)]))
     }
   }
-  if name == "sleep" {
-    return Some(match tm_num(a, "seconds") {
-      Some(n) => i18n::tr(lang, "core-logic.activity.sleep.seconds", args=[("n", ch_num_text(n))])
-      None => tr("core-logic.activity.sleep.any")
-    })
-  }
   if name == "get_output" {
     return Some(tm_ph(lang, "core-logic.activity.output.task", [("id", tm_or(tm_str(a, "job_id")))]))
   }
@@ -609,4 +603,98 @@ pub fn doing(tool : String, input : String, known : ActKnown, lang : String) -> 
     target = js_first_line(summary_command(tname))
   }
   js_trim((if kind == "other" { tname } else { act_verb(kind, lang) }) + " " + target)
+}
+
+fn valid_sleep_num(n : Double) -> Bool {
+  n >= 0.0 && n < 1.0e15
+}
+
+/// Parses a non-negative finite millisecond token such as `"5000ms"`, `"14290000ms"`, or `"1500.5ms"`.
+fn parse_sleep_ms_text(raw : String) -> Option[Double] {
+  let text = js_trim(raw)
+  if !text.ends_with("ms") || text.length() <= 2 || text.length() > 18 {
+    return None
+  }
+  let end = text.length() - 2
+  let mut whole = 0.0
+  let mut frac = 0.0
+  let mut scale = 1.0
+  let mut digits_before = 0
+  let mut digits_after = 0
+  let mut saw_dot = false
+  for i in 0..<end {
+    let c = text.code_unit_at(i)
+    if c >= 48 && c <= 57 {
+      let d = (c - 48).to_double()
+      if saw_dot {
+        digits_after += 1
+        scale = scale * 10.0
+        frac = frac + d / scale
+      } else {
+        digits_before += 1
+        whole = whole * 10.0 + d
+      }
+    } else if c == 46 && !saw_dot {
+      saw_dot = true
+    } else {
+      return None
+    }
+  }
+  if digits_before == 0 || (saw_dot && digits_after == 0) {
+    return None
+  }
+  let ms = whole + frac
+  if valid_sleep_num(ms) { Some(ms) } else { None }
+}
+
+fn sleep_told_from_seconds(s : Double, lang : String) -> String {
+  if !valid_sleep_num(s) || s * 1000.0 >= 1.0e15 {
+    return i18n::tr(lang, "core-logic.activity.sleep.any")
+  }
+  if s < 60.0 {
+    i18n::tr(lang, "core-logic.activity.sleep.seconds", args=[("n", ch_num_text(s))])
+  } else {
+    i18n::tr(lang, "core-logic.activity.sleep.duration", args=[("d", fmt_duration(s * 1000.0, lang))])
+  }
+}
+
+fn sleep_told_from_ms(ms : Double, lang : String) -> String {
+  if !valid_sleep_num(ms) {
+    return i18n::tr(lang, "core-logic.activity.sleep.any")
+  }
+  if ms < 60000.0 {
+    i18n::tr(lang, "core-logic.activity.sleep.seconds", args=[("n", ch_num_text(ms / 1000.0))])
+  } else {
+    i18n::tr(lang, "core-logic.activity.sleep.duration", args=[("d", fmt_duration(ms, lang))])
+  }
+}
+
+fn sleep_told_json(a : base_codec::Json, lang : String) -> String {
+  match base_codec::json_get(a, "seconds") {
+    Some(base_codec::Json::Num(s, _)) => return sleep_told_from_seconds(s, lang)
+    Some(base_codec::Json::Null) | None => ()
+    Some(_) => return i18n::tr(lang, "core-logic.activity.sleep.any")
+  }
+  match base_codec::json_get(a, "duration_ms") {
+    Some(base_codec::Json::Num(ms, _)) => return sleep_told_from_ms(ms, lang)
+    Some(base_codec::Json::Null) | None => ()
+    Some(_) => return i18n::tr(lang, "core-logic.activity.sleep.any")
+  }
+  match base_codec::json_get(a, "durationMs") {
+    Some(base_codec::Json::Num(ms, _)) => return sleep_told_from_ms(ms, lang)
+    Some(base_codec::Json::Null) | None => ()
+    Some(_) => return i18n::tr(lang, "core-logic.activity.sleep.any")
+  }
+  i18n::tr(lang, "core-logic.activity.sleep.any")
+}
+
+fn sleep_told(parsed : Option[base_codec::Json], raw : String, lang : String) -> String {
+  match parsed {
+    Some(a) => sleep_told_json(a, lang)
+    None =>
+    match parse_sleep_ms_text(raw) {
+      Some(ms) => sleep_told_from_ms(ms, lang)
+      None => i18n::tr(lang, "core-logic.activity.sleep.any")
+    }
+  }
 }

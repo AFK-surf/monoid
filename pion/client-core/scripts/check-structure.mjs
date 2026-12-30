@@ -268,6 +268,7 @@ const STATION_ROW_WRITE = [
   /\b(INSERT(\s+OR\s+REPLACE)?\s+INTO|DELETE\s+FROM|UPDATE)\s+station(_fit|_part(_profiles)?)?(?![A-Za-z0-9_])/gi,
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_guarded_upsert(?:_parts)?\s*\(\s*"station(?:_fit|_part(?:_profiles)?)?"/g,
   /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_page_clean_put\s*\(\s*\)/g,
+  /(?<![A-Za-z0-9_])(?<!fn\s+)upsert_station_overview_in_burst\s*\(/g,
 ];
 const STATION_DOC_SQL_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)sql_station_doc_(put|delete[a-z_]*)\s*\(\s*\)/g;
 const STATION_DOC_HELPER_CALL = /(?<![A-Za-z0-9_])(?<!fn\s+)(upsert_station_doc_in_burst|upsert_station_doc|delete_station_doc|delete_workspace_station_docs)\s*\(/g;
@@ -280,8 +281,8 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/station_usage_store.pion": 2,
   // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
   "packages/store/src/station_parts.pion": 2,
-  // (1 guarded `station_fit` upsert definition + 2 `sql_station_page_clean_put()` calls in `write_station_page_clean` / `write_station_page_clean_in_burst`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
-  "packages/store/src/station_page_docs.pion": 3,
+  // (1 guarded `station_fit` upsert definition + 2 `sql_station_page_clean_put()` calls in `write_station_page_clean` / `write_station_page_clean_in_burst` + 1 `upsert_station_doc_in_burst` call in `upsert_station_overview_in_burst` updating warm page caches via `station_brief_committed` while callers clear baselines and tell `OverlayApplied`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
+  "packages/store/src/station_page_docs.pion": 4,
   // The station upsert, both projections and deletion of stale fit shapes share the SSE transaction and OverviewChanged.
   "packages/store/src/station_parts_project.pion": 6,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)
@@ -292,11 +293,13 @@ const STATION_ROW_WRITERS = {
   "packages/sync/src/station_events_sse.pion": 1,
   // (what that write says)
   "packages/sync/src/station_events.pion": 1,
-  // (2 `store::sql_station_page_clean_put()` calls: `keep_overview_fit_value_in_burst` writes `OVERVIEW_FIT_KEY` alongside `OverviewChanged`, and `keep_overview_fit_checked` bumps `station_fit_row_written` using `table_generation("station_fit")`)
+  // (2 `store::sql_station_page_clean_put()` calls: `keep_overview_fit_value_in_burst` writes `OVERVIEW_FIT_KEY` alongside `OverviewChanged`, and `keep_overview_fit_checked` bumps `station_fit_row_written` using `DbGuard`)
   "packages/sync/src/overview_fit.pion": 2,
+  // (1 batched `station_fit` upsert writing `OVERVIEW_FIT_KEY`/`PAGE_CLEAN_KEY` rows under `DbGuard` + `data_version`; relies on `station_fit` table gen)
+  "packages/sync/src/overview_fit_backfill.pion": 1,
   // (a station's updates kept: `overview_changed` told, its tally lets it go + `rows_account_step`)
   "packages/sync/src/cc_calls_software.pion": 1,
-  // (an overview a call answered with: `OverlayApplied(…, "overview", "overview")` told, its tally lets it go + `rows_account_step`)
+  // (an overview a call answered with via `upsert_station_overview_in_burst`: clears baselines, tells `OverlayApplied(…, "overview", "overview")`, and calls `rows_account_step`)
   "packages/sync/src/cc_calls_choose.pion": 1,
   // (writes only `CONTACT_DOC` (`memory\nlastSeen`) via `run_soon` and calls `station_brief_cache_preserved`)
   "packages/sync/src/cc_station_contact.pion": 1,
@@ -348,30 +351,29 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 ]);
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
-  "accounts", "adbCard", "adbShare", "agentCard", "agentRates",
-  "boardDrafts", "chatJobs", "chatPeek", "chatRow",
-  "chatSubchats", "chatWatch", "composer",
-  "connection", "devices", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts",
-  "imageNear", "job", "jobs", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
-  "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
-  "memory", "messagePeek", "net", "newChat", "notify",
+  "accounts", "adbShare", "agentCard",
+  "chatJobs",
+  "composer",
+  "devices", "draft",
+  "job", "jobs", "letters", "link", "linkPreview", "lock",
+  "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
+  "memory", "net", "newChat",
   "overview", "passwords", "pick", "plugin", "plugins", "prefs", "profile",
-  "profileDetail", "profileModels", "profilePlaces", "profiles",
-  "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
-  "settings", "shareIn", "slackApp",
-  "stationRates", "stationResources", "stationSearch",
-  "stations", "status", "sttSession", "terminalCard", "terminals", "thread",
-  "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
+  "profileDetail", "profiles",
+  "resources", "rigs", "screens", "session", "sessions",
+  "slackApp",
+  "stationResources", "stationSearch",
+  "stations", "thread",
+  "vaults", "way", "workspace", "workspaceMarks",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 82;
+const R22_UNTYPED_MOST = 44;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
-const R22_CB_JSON_FN_MOST = 47;
-const R22_CB_PUB_BRIDGE_MOST = 1;
-const R22_TV_DECODE_MOST = 8;
+const R22_CB_JSON_FN_MOST = 2;
+const R22_CB_PUB_BRIDGE_MOST = 0;
+const R22_TV_DECODE_MOST = 7;
 const R22_APP_ROUNDTRIP_MOST = 1;
 const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;
 const R22_CB_PUB_RET = /-> (?:Typed|Option\[Typed|Rows\[Typed|Array\[Typed)/;
@@ -382,7 +384,6 @@ const BUS_OUT_SRC = "packages/core_runtime/src/bus_out.pion";
 const VIEW_PIPE_SRC = "packages/core_bus/src/view_pipe.pion";
 // Rule 23: how many times each production file calls `.table_generation(` by hand, which only falls.
 const R23_TABLE_GEN_MOST = {
-  "packages/store/src/chat_held.pion": 1,
   "packages/store/src/chat_list.pion": 13,
   "packages/store/src/chat_marks.pion": 2,
   "packages/store/src/chat_named.pion": 10,
@@ -404,72 +405,19 @@ const R23_TABLE_GEN_MOST = {
   "packages/store/src/station_parts_slim.pion": 3,
   "packages/store/src/thread_writes.pion": 1,
   "packages/store/src/transcript.pion": 8,
-  "packages/sync/src/cc_attachment_revision.pion": 2,
-  "packages/sync/src/cc_calls_choose.pion": 1,
-  "packages/sync/src/cc_calls_device.pion": 2,
-  "packages/sync/src/cc_calls_notice.pion": 1,
-  "packages/sync/src/cc_chat_moves.pion": 2,
-  "packages/sync/src/cc_chat_open_at.pion": 2,
-  "packages/sync/src/cc_chat_open_held.pion": 3,
   "packages/sync/src/cc_chat_opened.pion": 9,
   "packages/sync/src/cc_chat_opened_pack.pion": 8,
-  "packages/sync/src/cc_chat_pages.pion": 2,
-  "packages/sync/src/cc_chat_station.pion": 2,
-  "packages/sync/src/cc_chat_things.pion": 3,
-  "packages/sync/src/cc_elsewhere.pion": 2,
-  "packages/sync/src/cc_entry_gap.pion": 3,
-  "packages/sync/src/cc_history.pion": 7,
-  "packages/sync/src/cc_history_focus.pion": 5,
-  "packages/sync/src/cc_history_holes.pion": 3,
-  "packages/sync/src/cc_history_span.pion": 7,
-  "packages/sync/src/cc_job_chats.pion": 2,
-  "packages/sync/src/cc_linked_meta.pion": 6,
-  "packages/sync/src/cc_list_marks.pion": 8,
-  "packages/sync/src/cc_overlay_refresh.pion": 1,
-  "packages/sync/src/cc_pc_accounts.pion": 3,
-  "packages/sync/src/cc_pc_settle.pion": 3,
-  "packages/sync/src/cc_profile_pace.pion": 2,
-  "packages/sync/src/cc_read_asked.pion": 3,
-  "packages/sync/src/cc_said_mine.pion": 2,
-  "packages/sync/src/cc_station_file_whole.pion": 4,
-  "packages/sync/src/cc_station_forget.pion": 1,
   "packages/sync/src/cc_station_hooks.pion": 1,
-  "packages/sync/src/cc_station_rows_memo.pion": 5,
-  "packages/sync/src/cc_station_usage.pion": 2,
-  "packages/sync/src/cc_thread_list.pion": 9,
-  "packages/sync/src/cc_topics_chat.pion": 2,
-  "packages/sync/src/cc_topics_workspace.pion": 3,
-  "packages/sync/src/cc_touched_refresh.pion": 1,
-  "packages/sync/src/cc_vault_asks.pion": 1,
-  "packages/sync/src/cc_vault_lock.pion": 1,
-  "packages/sync/src/cc_workspace_doc.pion": 1,
-  "packages/sync/src/local_outbox_pending.pion": 5,
-  "packages/sync/src/local_outbox_writes.pion": 2,
-  "packages/sync/src/outbox_kept.pion": 3,
-  "packages/sync/src/overview_fit.pion": 1,
-  "packages/sync/src/station_chat_hot.pion": 19,
   "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,
-  "packages/sync/src/station_events_heard.pion": 4,
-  "packages/sync/src/station_events_snapshot.pion": 12,
   "packages/sync/src/station_events_sse.pion": 2,
-  "packages/sync/src/station_events_stream.pion": 2,
-  "packages/sync/src/station_marks_whole.pion": 1,
-  "packages/sync/src/station_opened_write.pion": 1,
-  "packages/sync/src/station_session_hot.pion": 3,
-  "packages/sync/src/station_shared_row.pion": 12,
-  "packages/views/src/chat_list_overlays.pion": 1,
-  "packages/views/src/chat_list_reuse.pion": 1,
-  "packages/views/src/chat_view_params.pion": 2,
-  "packages/views/src/chats_groups.pion": 2,
   "packages/views/src/chats_view.pion": 3,
   "packages/views/src/group_focus.pion": 3,
-  "packages/views/src/kept_profiles.pion": 1,
   "packages/views/src/marks_changing.pion": 1,
   "packages/views/src/marks_cold.pion": 5,
   "packages/views/src/marks_outbox.pion": 2,
   "packages/views/src/marks_preload.pion": 2,
-  "packages/views/src/marks_rows.pion": 3,
+  "packages/views/src/marks_rows.pion": 1,
 };
 // Rule 24: the most unguarded `ON CONFLICT … DO UPDATE SET` writes of each table each file may hold (`<file>#<table>`,
 // `*` where a value names the table or the statement begins elsewhere), which only fall.
@@ -3482,7 +3430,19 @@ function jsonStringifyEqCalls(text) {
         } else if (/^[A-Z]/.test(word)) {
           let pre = ws;
           while (pre >= 0 && /\s/.test(code[pre])) pre--;
-          if (pre >= 0 && code[pre] === ".") break;
+          if (pre >= 0 && code[pre] === ".") {
+            let rec = pre - 1;
+            while (rec >= 0 && /\s/.test(code[rec])) rec--;
+            const sameLineDot = rec >= 0 && !code.slice(rec + 1, pre).includes("\n");
+            let hasReceiver = false;
+            if (sameLineDot && /[A-Za-z0-9_\]\)]/.test(code[rec])) {
+              let rs = rec;
+              while (rs >= 0 && /[A-Za-z0-9_]/.test(code[rs])) rs--;
+              const rword = code.slice(rs + 1, rec + 1);
+              hasReceiver = !R27_GROUP_KEYWORDS.has(rword);
+            }
+            if (!hasReceiver) break;
+          }
         }
       }
       exprStart = gl;
@@ -4260,6 +4220,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
       "packages/store/src/h.pion": 'let P : String = sql_guarded_upsert("station_profile", ["address", "ord"], ["json"])\n// sql_guarded_upsert("station", [], [])\npub fn sql_guarded_upsert(table : String) -> String {\n  table\n}\n',
       "packages/sync/src/p.pion": 'fn w() {\n  db.run_typed(store::sql_station_page_clean_put(), [])\n}\n',
       "packages/store/src/p_def.pion": '// store::sql_station_page_clean_put()\npub fn sql_station_page_clean_put() -> String {\n  ""\n}\n',
+      "packages/sync/src/ov.pion": 'fn w() {\n  store::upsert_station_overview_in_burst(b, st, ov, 1000L)\n}\n',
+      "packages/store/src/ov_def.pion": '// store::upsert_station_overview_in_burst(b, st, ov, 1L)\npub fn upsert_station_overview_in_burst(b : sql::Burst) -> sql::SqlResult[Int] {\n  sql::SqlResult::Ok(1)\n}\n',
     };
     const r = (rel) => src[rel];
     assert(checkStationRowWriters(["packages/store/src/g.pion"], r, { "packages/store/src/g.pion": 2 }).length === 0, "rule 13: sql_guarded_upsert(\"station\") and sql_guarded_upsert_parts(\"station_part\") counted");
@@ -4267,6 +4229,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(checkStationRowWriters(["packages/store/src/h.pion"], r, {}).length === 0, "rule 13: station_profile, a comment and the definition are no station write");
     assert(checkStationRowWriters(["packages/sync/src/p.pion"], r, {}).length === 1, "rule 13: an unlisted sql_station_page_clean_put() call fails");
     assert(checkStationRowWriters(["packages/store/src/p_def.pion"], r, {}).length === 0, "rule 13: a comment or definition of sql_station_page_clean_put is no station write");
+    assert(checkStationRowWriters(["packages/sync/src/ov.pion"], r, {}).length === 1, "rule 13: an unlisted upsert_station_overview_in_burst(...) call fails");
+    assert(checkStationRowWriters(["packages/store/src/ov_def.pion"], r, {}).length === 0, "rule 13: a comment or definition of upsert_station_overview_in_burst is no station write");
   }
   // Rule 13: a write of a station's overview no entry says fails, as does an entry no longer true.
   {
@@ -4814,6 +4778,8 @@ debug_assert(z, "w")`).join() === "2,4", "an interpolation over lines is code un
     assert(jsonStringifyEqCalls('0 == base_codec::json_stringify(j)\n. length()').length === 0, "rule 27: cross-line dot with space before method still continues");
     assert(jsonStringifyEqCalls('0 == base_codec::json_stringify(j)\n. // comment\nlength()').length === 0, "rule 27: cross-line dot with comment before method still continues");
     assert(jsonStringifyEqCalls('.Some\n(base_codec::json_stringify(j)) == expected').length === 0, "rule 27: leading-dot variant with next-line arg keeps parens");
+    assert(jsonStringifyEqCalls('return .Some\n(base_codec::json_stringify(j)) == expected').length === 0, "rule 27: leading-dot variant after keyword keeps parens");
+    assert(jsonStringifyEqCalls('row.Text\n(json_stringify(x)) == a').join() === "2", "rule 27: member access with receiver unwraps next-line grouping parens");
     assert(jsonStringifyEqCalls('guard (base_codec::json_stringify(j)) == raw else { return false }').join() === "1", "rule 27: guard unwraps outer grouping parens");
     assert(jsonStringifyEqCalls('let ok = raw == json_stringify(x)\n+ "1"').length === 0, "rule 27: cross-line + still continues");
   }

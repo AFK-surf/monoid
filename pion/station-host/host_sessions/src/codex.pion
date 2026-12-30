@@ -1,6 +1,5 @@
 import "base_codec"
 import "parse_codex"
-import "sessions_actors"
 import "js_json"
 import "host_runtime"
 import "host_upkeep"
@@ -307,7 +306,7 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
   }
   match why {
     // (refused again after a reload: the next turn begins anew; refused in the new conversation: counted afresh)
-    Some(e) if sessions_actors::bare_bad_request(e) => state.refused.set(input.key,if turn.restarting && !turn.fresh { 2 } else { 1 })
+    Some(e) if bare_bad_request(e) => state.refused.set(input.key,if turn.restarting && !turn.fresh { 2 } else { 1 })
     _ => { let _ = state.refused.remove(input.key) }
   }
   turn.unlisten()

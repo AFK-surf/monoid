@@ -122,6 +122,7 @@ export function validRedirect(env: Env, value: string): boolean {
   const org = orgOrigin(env);
   if (
     [...publicOrigins(env), ...adminOrigins(env), ...(org ? [org] : []), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/auth/callback`) ||
+    [...publicOrigins(env), ...(beta ? [beta] : [])].some((origin) => value === `${origin}/sso/complete`) ||
     extraOauthOrigins(env).some((origin) => value === `${origin}/oauth/callback`) ||
     APP_REDIRECTS.includes(value) ||
     ANDROID_REDIRECT.test(value)
@@ -301,7 +302,7 @@ export async function unseal(env: Env, value: string): Promise<Tokens> {
   return unsealValue<Tokens>(env, value);
 }
 
-function mailDomain(raw: string): string | undefined {
+export function mailDomain(raw: string): string | undefined {
   // Reject URL syntax and characters the URL parser could silently discard before it converts IDNs.
   if (/[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u{FE00}-\u{FE0F}\u{E0100}-\u{E01EF}\s\/:@?#%\\*_]/u.test(raw)) return;
   let host: string;

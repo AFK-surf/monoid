@@ -81,9 +81,11 @@ fn install_web_assets() -> Unit {
         carried.regular = bytes
         if carried.regular.length() > 0 && carried.semibold.length() > 0 {
           sfbase::register_share_files(fn() { share_files_of(carried) })
-          ignore(sfbase::share_face_given())
+          let gave = sfbase::give_share_face_if_wanted()
+          if gave || sfbase::share_face_is_wanted() {
+            hostapi::request_frame()
+          }
         }
-        hostapi::request_frame()
       }
       None => ()
     }
@@ -94,16 +96,20 @@ fn install_web_assets() -> Unit {
         carried.semibold = bytes
         if carried.regular.length() > 0 && carried.semibold.length() > 0 {
           sfbase::register_share_files(fn() { share_files_of(carried) })
-          ignore(sfbase::share_face_given())
+          let gave = sfbase::give_share_face_if_wanted()
+          if gave || sfbase::share_face_is_wanted() {
+            hostapi::request_frame()
+          }
         }
-        hostapi::request_frame()
       }
       None => ()
     }
   })
   ui::on_message("asset:share_failed", fn(_, _) {
     sfbase::mark_share_files_failed()
-    hostapi::request_frame()
+    if sfbase::share_face_is_wanted() {
+      hostapi::request_frame()
+    }
   })
 }
 

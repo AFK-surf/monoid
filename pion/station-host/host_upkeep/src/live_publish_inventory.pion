@@ -8,6 +8,7 @@ import "host_runtime"
 import "station_replica"
 
 let LIVE_STEP_CACHE_MAX_ENTRIES : Int = 262144
+let LIVE_STEP_REUSE_TTL_MS : Int64 = 3600000L
 
 struct LiveStepReuse {
   mut pin : String
@@ -66,7 +67,7 @@ fn LiveStepReuse::status(
   if !sweep_match { return "miss:sweep" }
   if !unrefreshed { return "miss:refreshed" }
   if !native_only { return "miss:legacy" }
-  if now_mono_ms < self.verified_at_mono_ms || now_mono_ms - self.verified_at_mono_ms >= LIVE_VERIFIED_PACKS_TTL_MS {
+  if now_mono_ms < self.verified_at_mono_ms || now_mono_ms - self.verified_at_mono_ms >= LIVE_STEP_REUSE_TTL_MS {
     return "miss:ttl"
   }
   if pin == self.pin { return "hit" }
@@ -368,11 +369,14 @@ fn live_inventory_verified_inner(
   distinct_packs.clear(); packs.clear(); raw_loc_groups.clear()
   let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
   let inv_yield_at_ms = now_mono_ms() + yield_ms
+  let mut packs_since_flush = 0
+  let mut last_flush_mono_ms = now_mono_ms()
   for locator in groups.keys() {
     if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
     if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
     if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() {
       if let Some(ss) = step_stats { ss.packs_added += packs_added }
+      if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
       live_seed_step_reuse_from_inv_yield(
         verified_packs, snap, st, init_sweep_seq, start_mod_seq,
         can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
@@ -381,7 +385,22 @@ fn live_inventory_verified_inner(
     }
     let hashes = groups[locator]
     match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, init_sweep_seq, now_mono_ms) {
-      Ok(added) => packs_added += added
+      Ok(added) => {
+        packs_added += added
+        if added > 0 {
+          packs_since_flush += added
+          if packs_since_flush >= S3_VERIFIED_PACKS_FLUSH_MIN_PACKS {
+            let now_m = now_mono_ms()
+            if now_m - last_flush_mono_ms >= S3_VERIFIED_PACKS_FLUSH_INTERVAL_MS {
+              let flushed = match verified_packs { Some(vp) => vp.flush_disk(); None => false }
+              if flushed {
+                packs_since_flush = 0
+                last_flush_mono_ms = now_m
+              }
+            }
+          }
+        }
+      }
       Err(e) if e == s3_error_text(station_replica::S3ErrorKind::NotFound) => {
         let mut stale = snap.has_changed()
         if !stale {
@@ -399,11 +418,17 @@ fn live_inventory_verified_inner(
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
   if allow_inv_yield && packs_added > 0 && has_newer_head() {
     if let Some(ss) = step_stats { ss.packs_added += packs_added }
+    if let Some(vp) = verified_packs { let _ = vp.flush_disk() }
     live_seed_step_reuse_from_inv_yield(
       verified_packs, snap, st, init_sweep_seq, start_mod_seq,
       can_seed_step, seed_existing, seed_reused_absent, seed_init_pages, init_mod_seq, now_mono_ms,
     )
     return Err(LIVE_STEP_YIELDED)
+  }
+  if packs_added > 0 {
+    if let Some(vp) = verified_packs {
+      if vp.disk_dirty && vp.packs.length() > 0 { let _ = vp.flush_disk() }
+    }
   }
   if snap.mod_seq != start_mod_seq { st.refreshed = true }
   Ok(st)

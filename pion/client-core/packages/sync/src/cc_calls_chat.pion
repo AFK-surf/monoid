@@ -299,9 +299,19 @@ fn card_quote(asked : base_codec::Json, lang : String) -> Option[base_codec::Jso
     Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
     _ => return None
   }
-  let text = match proto_str(message, "text") {
+  let card_title = match base_codec::json_get(asked, "card") {
+    Some(c) => match proto_str(c, "title") {
+      Some(t) if t.trim().length() > 0 => Some(t.trim())
+      _ => None
+    }
+    None => None
+  }
+  let text = match card_title {
     Some(t) => t
-    None => ""
+    None => match proto_str(message, "text") {
+      Some(t) => t
+      None => ""
+    }
   }
   let author = match base_codec::json_get(message, "agentIdentity") {
     Some(base_codec::Json::Obj(fs)) => {
@@ -369,16 +379,23 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(base_codec::Json::Arr(xs)) => Some(xs)
     Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
   }
-  // (`core/calls.ts` `decision.answer`: accept either `option` or `options`, never both, never empty)
-  let options : Array[String] = match (raw_option, raw_options) {
-    (Some(o), None) => {
+  let raw_answers = match base_codec::json_get(params, "answers") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Arr(xs)) => Some(xs)
+    Some(_) => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+  }
+  // (`core/calls.ts` `decision.answer`: accept exactly one of `option`, `options`, or `answers`, never empty)
+  let mut options_opt : Option[Array[String]] = None
+  let mut answers_opt : Option[Array[Array[String]]] = None
+  match (raw_option, raw_options, raw_answers) {
+    (Some(o), None, None) => {
       let trimmed = o.trim()
       if trimmed.length() == 0 {
         return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
       }
-      [trimmed]
+      options_opt = Some([trimmed])
     }
-    (None, Some(xs)) => {
+    (None, Some(xs), None) => {
       if xs.length() == 0 {
         return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
       }
@@ -395,7 +412,35 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
           _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
         }
       }
-      out
+      options_opt = Some(out)
+    }
+    (None, None, Some(qs)) => {
+      if qs.length() == 0 {
+        return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+      }
+      let out : Array[Array[String]] = []
+      for q_item in qs {
+        match q_item {
+          base_codec::Json::Arr(xs) if xs.length() > 0 => {
+            let q_out : Array[String] = []
+            for item in xs {
+              match item {
+                base_codec::Json::Str(s) => {
+                  let trimmed = s.trim()
+                  if trimmed.length() == 0 {
+                    return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+                  }
+                  q_out.push(trimmed)
+                }
+                _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+              }
+            }
+            out.push(q_out)
+          }
+          _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
+        }
+      }
+      answers_opt = Some(out)
     }
     _ => return Some(protocol::CoreEvent::Err(id, invalid_params(i18n::tr(self.lang, "core-misc.params.empty_option"))))
   }
@@ -411,37 +456,58 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Err(e) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
   let no_option = protocol::CoreError::{ code: "no_option", message: i18n::tr(self.lang, "core-misc.call.no_option") }
-  // The option(s) as the card has them (`decisions.ts` `resolveOptions`): named by the words shown (in the viewer's
-  // language on a station approval card), its own label or its id; one it does not have, or >1 distinct options on
-  // single-select, or `closes` on multi-select, is refused.
-  let picked = match base_codec::json_get(asked, "card") {
-    Some(c) =>
-    match views::resolve_card_options(c, options, lang=self.lang) {
-      Some(p) if p.length() > 0 => p
-      _ => return Some(protocol::CoreEvent::Err(id, no_option))
-    }
-    None => return Some(protocol::CoreEvent::Err(id, no_option))
-  }
-  if picked.length() == 1 && picked[0].closes {
-    let single = picked[0]
-    let close_fields = [
-      ("station", base_codec::json_str(target_st)),
-      ("thread", base_codec::json_int(th)),
-      ("seq", base_codec::json_int(seq)),
-      ("option", base_codec::json_str(single.label)),
-    ]
-    match single.id {
-      Some(oid) => close_fields.push(("optionId", base_codec::json_str(oid)))
-      None => ()
-    }
-    let close_params = base_codec::json_obj(close_fields)
-    match ops_request("decision.close", close_params) {
-      OpResult::Ok(close_req) => {
-        self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()), only_if_relevant=true, cache=Some(cache), defer_marks_push=defer_marks_push)
-        return self.call_overlay_op(id, "decision.close", close_req, target_st, "thread:" + th.to_string())
+  let raw_answer = match answers_opt {
+    Some(answers) => {
+      let resolved = match base_codec::json_get(asked, "card") {
+        Some(c) =>
+        match views::resolve_card_questions(c, answers) {
+          Some(r) => r
+          None => return Some(protocol::CoreEvent::Err(id, no_option))
+        }
+        None => return Some(protocol::CoreEvent::Err(id, no_option))
       }
-      OpResult::Invalid(msg) => return Some(protocol::CoreEvent::Err(id, invalid_params(msg)))
-      OpResult::Unknown => return Some(protocol::CoreEvent::Err(id, invalid_params("unknown op: decision.close")))
+      views::format_questions_answer(resolved)
+    }
+    None => {
+      let options = options_opt.unwrap_or([])
+      // The option(s) as the card has them (`decisions.ts` `resolveOptions`): named by the words shown (in the viewer's
+      // language on a station approval card), its own label or its id; one it does not have, or >1 distinct options on
+      // single-select, or `closes` on multi-select, is refused.
+      let picked = match base_codec::json_get(asked, "card") {
+        Some(c) =>
+        match views::resolve_card_options(c, options, lang=self.lang) {
+          Some(p) if p.length() > 0 => p
+          _ => return Some(protocol::CoreEvent::Err(id, no_option))
+        }
+        None => return Some(protocol::CoreEvent::Err(id, no_option))
+      }
+      if picked.length() == 1 && picked[0].closes {
+        let single = picked[0]
+        let close_fields = [
+          ("station", base_codec::json_str(target_st)),
+          ("thread", base_codec::json_int(th)),
+          ("seq", base_codec::json_int(seq)),
+          ("option", base_codec::json_str(single.label)),
+        ]
+        match single.id {
+          Some(oid) => close_fields.push(("optionId", base_codec::json_str(oid)))
+          None => ()
+        }
+        let close_params = base_codec::json_obj(close_fields)
+        match ops_request("decision.close", close_params) {
+          OpResult::Ok(close_req) => {
+            self.inbox_auto_keep_chat(target_st, th, seq=Some(seq.to_int64()), only_if_relevant=true, cache=Some(cache), defer_marks_push=defer_marks_push)
+            return self.call_overlay_op(id, "decision.close", close_req, target_st, "thread:" + th.to_string())
+          }
+          OpResult::Invalid(msg) => return Some(protocol::CoreEvent::Err(id, invalid_params(msg)))
+          OpResult::Unknown => return Some(protocol::CoreEvent::Err(id, invalid_params("unknown op: decision.close")))
+        }
+      }
+      let shown_labels : Array[String] = []
+      for p in picked {
+        shown_labels.push(p.shown_label)
+      }
+      views::format_multi_answer(shown_labels)
     }
   }
   let quote = match card_quote(asked, self.lang) {
@@ -452,12 +518,7 @@ fn ClientCore::call_decision_answer(self : ClientCore, req : protocol::CoreReque
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  let shown_labels : Array[String] = []
-  for p in picked {
-    shown_labels.push(p.shown_label)
-  }
-  let raw_answer = views::format_multi_answer(shown_labels)
-  let option = if serialized { raw_answer } else { self.expand_chat_refs(target_st, raw_answer) }
+  let option = if serialized || answers_opt is Some(_) { raw_answer } else { self.expand_chat_refs(target_st, raw_answer) }
   let quotes_opt = Some(base_codec::json_arr([quote]))
   let ck = match proto_str(params, "idem") {
     Some(s) => s

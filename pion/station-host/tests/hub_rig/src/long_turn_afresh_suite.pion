@@ -9,6 +9,7 @@ import "base_codec"
 import "host_connects"
 import "host_runtime"
 import "host_sessions"
+import "sql_db"
 import "station_drivers"
 import "station_jobs"
 import "station_sys"
@@ -75,14 +76,15 @@ fn lta_taken(rig : HubTestRig, t : FakeTurn) -> Unit {
   rig_assert(said.contains("Recorded state afresh.") && !said.contains("\"isError\":true"), "taken: " + said)
   rig.advance_ms(5_000L)
   rig_assert(!t.is_stopped() && rig.is_running(t.key) && t.inbox.receive().is_none(), "at work to its end, told nothing")
-  rig_assert(rig.session_field(t.key, "runtime_session_id") == id && rig.try_wait_turn(timeout_ms=50L).is_none(), "in its conversation, nothing beside it")
+  rig_assert(rig.session_field(t.key, "runtime_session_id") == id, "in its conversation")
+  rig.assert_no_turn("in its conversation, nothing beside it")
 }
 
 // `t` is over, and nothing is begun yet.
 fn lta_over(rig : HubTestRig, t : FakeTurn) -> Unit {
   t.complete()
   rig.wait_idle(t.key)
-  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing begun yet")
+  rig.assert_no_turn("nothing begun yet")
 }
 
 // `t` says that it waits a minute, and ends; the turn that goes on after that minute, and not before, in the same conversation.
@@ -93,7 +95,7 @@ fn lta_waits(rig : HubTestRig, t : FakeTurn) -> FakeTurn {
   t.complete()
   rig.wait_idle(t.key)
   rig.advance_ms(59_000L)
-  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "not before its wait is over")
+  rig.assert_no_turn("not before its wait is over")
   rig.advance_ms(1_000L)
   let next = rig.wait_turn()
   rig_assert(next.key == t.key && left != "" && next.resume == left, "the conversation it was said in: " + next.resume)
@@ -140,7 +142,7 @@ fn lta_done(rig : HubTestRig, t : FakeTurn) -> Unit {
   t.complete()
   rig.wait_idle(t.key)
   rig.advance_ms(60_000L)
-  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing left to go on with")
+  rig.assert_no_turn("nothing left to go on with")
 }
 
 fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
@@ -212,7 +214,7 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
   let stopped = rig.member_post("/sessions/" + key + "/stop", "{}")
   rig_assert(stopped.0 == 200, "stopped: " + stopped.1)
   rig.advance_ms(60_000L)
-  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing goes on by itself")
+  rig.assert_no_turn("nothing goes on by itself")
   rig_assert(rig.send_message(tid, "a question").status == 200, "send")
   let mut last = lta_anew(rig, key, "a question", asked=false)
 
@@ -225,7 +227,7 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
     lta_over(rig, last)
     if said != "" { rig_assert(rig.send_message(tid, said).status == 200, "send") }
     rig.advance_ms(60_000L)
-    rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing begun")
+    rig.assert_no_turn("nothing begun")
     lta_put(rig, "DROP TRIGGER lta_kept")
     rig.advance_ms(60_000L)
     last = lta_anew(rig, key, if said == "" { LTA_GOES_ON } else { said })
@@ -243,17 +245,29 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
   rig_assert(rig.session_field(key, "runtime_session_id") == "after-" + runtime, "in the conversation asked for: " + rig.session_field(key, "runtime_session_id"))
 }
 
+// The store at `to` made what the one at `from` holds now.
+fn lta_copied(from : String, to : String) -> Unit {
+  let opened = fn(db : Result[sql_db::Db, sql_db::SqlError]) -> sql_db::Db {
+    match db { Ok(d) => d; Err(e) => panic("copy " + from + " to " + to + ": " + e.message) }
+  }
+  let src = opened(sql_db::Db::attach(from, 5000))
+  let dst = opened(sql_db::Db::create(to, 5000))
+  rig_assert(dst.set_synchronous_off().is_ok(), "copy sync off")
+  rig_assert(dst.backup_from(src).is_ok(), "the store as it stands")
+  dst.close()
+  src.close()
+}
+
 // The station of `rig` is gone all at once, and every process with it (`at_once`), or stops as it is told to; the one after it.
 fn lta_again(w : World, s : Scope, rig : HubTestRig, at_once~ : Bool, updated~ : Bool) -> HubTestRig {
-  if at_once {
-    let db = rig.db()
-    rig_assert(db.run("VACUUM INTO ?1", [base_codec::json_str(rig.data + "/cut.db")]).is_ok(), "the store as it stands")
-    db.close()
-  }
+  let (store, cut) = (rig.data + "/stillfail.db", rig.data + "/cut.db")
+  if at_once { lta_copied(store, cut) }
   rig.stop_keep_dir()
   if at_once {
-    for left in ["stillfail.db-wal", "stillfail.db-shm", "run/handover.json"] { let _ = (station_jobs::sys_fs().remove_file)(rig.data + "/" + left) }
-    rig_assert(station_sys::publish_replace_under_nofollow(rig.data, "cut.db", "stillfail.db").is_ok(), "as it stood then")
+    let _ = (station_jobs::sys_fs().remove_file)(rig.data + "/run/handover.json")
+    // As it stood then, written over what the stop wrote, never put in its place: a thread the stop left behind (the read
+    // indexes') may close the store later, and the last to close a replaced file removes the new one's log by its name.
+    lta_copied(cut, store)
   }
   HubTestRig::start_in_dir(w, s, rig.data, initial_wall_ms=1700000100000L, initial_mono_ms=500000L, launcher_handed_over=updated)
 }
@@ -280,7 +294,7 @@ fn lta_left(w : World, runtime : String, how : String) -> Unit {
         lta_put(rig, "CREATE TRIGGER lta_kept BEFORE UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END")
         lta_over(rig, t)
         rig.advance_ms(1_000L)
-        rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing begun")
+        rig.assert_no_turn("nothing begun")
         lta_put(rig, "DROP TRIGGER lta_kept")
       }
       _ => ()
@@ -312,7 +326,7 @@ fn lta_stopped(w : World, runtime : String, asks : Bool, resumes : Bool) -> Unit
     rig_assert(stopped.0 == 200 && t.is_stopped() && rig.is_running(key), "told to stop, and not over yet: " + stopped.1)
     let next = lta_again(w, s, rig, at_once=true, updated=false)
     next.advance_ms(60_000L)
-    rig_assert(next.try_wait_turn(timeout_ms=50L).is_none(), "nothing goes on by itself")
+    next.assert_no_turn("nothing goes on by itself")
     let told = fn(word : String) -> Int64 { lta_count(next, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE '%\"station.notice." + word + "%'", [base_codec::json_str(tid)]) }
     rig_assert(told("stopped") == 1L && told("cutOff") == 0L, "told that it was stopped: " + told("stopped").to_string() + ", " + told("cutOff").to_string())
     rig_assert(lta_count(next, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1 AND outcome='aborted' AND detail='other: stopped' AND need IS NULL", [base_codec::json_str(key)]) == 1L, "it ended so")

@@ -1,0 +1,27 @@
+// A chat's streaming activity (`live`, `shared/shapes/station.ts` `Live` / `Activity` / `ActivityNow`), as the core
+// makes it and the app reads it, whole (`view_pipe.pion`). `Live.activity` is omitted when `None` (`"{}"`, in
+// `view_pipe.pion`); `ActivityNow`'s optional fields (`keepNone: true`) encode as explicit `null` when `None`.
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedActivityNow {
+  pub key : String
+  pub text : String
+  pub mono : Option[Bool]
+  pub important : Option[Bool]
+  pub since : Option[Int64]
+  pub last_progress_at : Option[Int64]
+  pub last_progress_clock : Option[String]
+}
+
+#derive(Eq, Json)
+pub struct TypedActivity {
+  pub now : TypedActivityNow
+}
+
+#derive(Eq, Json)
+pub struct TypedLiveView {
+  pub activity : Option[TypedActivity]
+}

@@ -1,0 +1,677 @@
+// Regression guards for whole-file fallback uploads (`POST /uploads?name=`) and `stands()` / `may` propagation:
+// 1. Whole-file fallback uploads (`<512 KiB` without `BULK_HEADER` and `>=512 KiB` with `BULK_HEADER`) never replay
+//    on P2P (link replacement / standby hedging) or Hub (after `HUB_OPEN` disconnect / `HUB_RST`), even when the
+//    station advertises `stillfail-idempotent` and the request carries `idempotency-key`.
+// 2. Flipping `stands=false` while Hub credentials (initial or post-401 fresh) wait yields 0 new `HUB_OPEN` frames
+//    and settles cleanly as `UploadOut::Failed(0, "auth_stale")`.
+// 3. `ClientCore` + `LocalOutbox` + `MeshStationTransport` wiring passes `upload_writer_of` and `stands=owns_thread_slot`
+//    through `dispatch_inline_upload` (300,000 B) and 0-byte sha256 dedup probes (`upload_named`).
+
+import "base_codec"
+import "effect"
+import "mesh"
+import "sql"
+
+fn ug_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("upload guards: " + msg)
+  }
+}
+
+fn ug_uploads_asked(net : LfNet) -> Array[LfReq] {
+  let out : Array[LfReq] = []
+  for r in net.reqs {
+    if r.path.starts_with("/admin/api/uploads?") {
+      out.push(r)
+    }
+  }
+  out
+}
+
+fn ug_lf_header(r : LfReq, name : String) -> Option[String] {
+  let want = se_ascii_lower(name)
+  match base_codec::json_parse(r.head) {
+    base_codec::JsonParseResult::Ok(j) =>
+    match base_codec::json_get(j, "headers") {
+      Some(base_codec::Json::Obj(fs)) => {
+        for f in fs {
+          if se_ascii_lower(f.0) == want {
+            match f.1 {
+              base_codec::Json::Str(v) => return Some(v)
+              _ => return None
+            }
+          }
+        }
+        None
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+fn ug_parts_asked(net : LfNet) -> Array[LfReq] {
+  let out : Array[LfReq] = []
+  for r in net.reqs {
+    if r.path.starts_with("/admin/api/uploads/parts?") {
+      out.push(r)
+    }
+  }
+  out
+}
+
+fn ug_hub_opens_matching(h : FakeHub, prefix : String) -> Int {
+  let mut count = 0
+  for i in 0..<h.sent.length() {
+    if h.sent[i].kind == HUB_OPEN && j_str(h.meta(i), "path").starts_with(prefix) {
+      count += 1
+    }
+  }
+  count
+}
+
+fn ug_advertise_idempotent(net : LfNet, ctrl : MeshStationTransport) -> Unit {
+  let out : Array[effect::Exit[HttpReply]] = []
+  let tr = ctrl.transport()
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/health", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      out.push(ex)
+      k(effect::Exit::Succeeded(()))
+    })
+  })
+  net.settle()
+  let asks = hd_asked(net, "/admin/api/health")
+  ug_must(asks.length() == 1, "health probe asked once")
+  net.give(asks[0].sid, "{\"status\":200,\"headers\":{\"stillfail-idempotent\":\"1\"}}\n{}".to_bytes())
+  net.end(asks[0].sid)
+  net.settle()
+  ug_must(out.length() == 1 && ctrl.idempotent, "station marked idempotent")
+}
+
+fn ug_with_write_key(tr : StationTransport, own : BuildSaid, seen_bulk : Array[(String, Bool)] = []) -> StationTransport {
+  StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      seen_bulk.push((p, header_said(h, BULK_HEADER) == Some("1")))
+      (tr.request_k)(m, p, with_write_key(h, m, own), b, k)
+    },
+    stream_k: tr.stream_k,
+  }
+}
+
+test "upload guards: P2P whole-file POST /uploads?name= never replays on link drop or standby hedge (387 KiB and 512 KiB)" {
+  let sizes : Array[(String, Int, Bool)] = [
+    ("387k", 387 * 1024, false),
+    ("512k", mesh::speed_min_bytes, true),
+  ]
+  for spec in sizes {
+    let label = spec.0
+    let size = spec.1
+    let expect_bulk = spec.2
+    let a = "https://fast.example.test/"
+    let b = "https://standby.example.test/"
+    let (net, ctrl, m, link) = hd_fixture([a, b])
+    m.note_speed(LF_B, a, 1048576, 500)
+    m.note_speed(LF_B, b, 1048576, 800)
+    ug_advertise_idempotent(net, ctrl)
+
+    let own = BuildSaid::new(key=Some(fn() -> String { "ug-p2p-" + label }))
+    let seen_bulk : Array[(String, Bool)] = []
+    let tr = ug_with_write_key(ctrl.transport(), own, seen_bulk=seen_bulk)
+    let out : Array[UploadOut] = []
+    station_upload_k(
+      net.rt,
+      tr,
+      "ug-" + label,
+      "k-" + label,
+      label + ".bin",
+      upload_source_of(Bytes::new(size)),
+      fn(_ : Int) -> Unit {},
+      fn(res : UploadOut) -> Unit { out.push(res) },
+      max_retries=0,
+    )
+    net.settle()
+    let parts = ug_parts_asked(net)
+    ug_must(parts.length() == 1, label + ": initial /uploads/parts? asked once")
+    net.answer(parts[0], 404, "{}")
+    net.settle()
+
+    let wholes = ug_uploads_asked(net)
+    ug_must(wholes.length() == 1, label + ": POST /uploads?name= asked once initially")
+    let mut saw_whole_bulk = false
+    for entry in seen_bulk {
+      if entry.0.starts_with("/uploads?") {
+        saw_whole_bulk = entry.1
+      }
+    }
+    ug_must(saw_whole_bulk == expect_bulk, label + ": bulk header mismatch before wire_only_stripped")
+    ug_must(ug_lf_header(wholes[0], BULK_HEADER).is_none(), label + ": wire-only BULK_HEADER stripped on wire")
+    ug_must(ug_lf_header(wholes[0], "idempotency-key").is_some(), label + ": idempotency-key must be present")
+
+    // Advance past standby hedge window: whole-file POST must not hedge onto standby link.
+    net.settle(ms=m.hedge_after(link) + 300)
+    ug_must(ug_uploads_asked(net).length() == 1, label + ": must not hedge POST /uploads?name= onto standby")
+
+    // Drop primary link: whole-file POST must not replay onto a replacement link and must settle Unreached.
+    m.drop_link(LF_B, link_scope=LF_WS)
+    net.settle(ms=200)
+    ug_must(ug_uploads_asked(net).length() == 1, label + ": must not replay POST /uploads?name= after link drop")
+    ug_must(out.length() == 1 && out[0] is UploadOut::Unreached, label + ": must settle UploadOut::Unreached")
+    hd_close(net, ctrl)
+  }
+}
+
+test "upload guards: Hub whole-file POST /uploads?name= never replays after HUB_OPEN (387 KiB Hybrid and 512 KiB EnterpriseHubOnly)" {
+  // 1) 387 KiB (no BULK_HEADER) on Hybrid Hub: /uploads/parts? goes P2P -> 404 -> POST /uploads?name= opens on Hub.
+  //    Post-OPEN HUB_RST(1), HUB_RST(4), and HUB_RST(6) must all refuse P2P fallback and settle UploadOut::Unreached.
+  for rst_code in [HUB_STATION_OFFLINE, HUB_WORKSPACE_LOCKED, HUB_UNSUPPORTED] {
+    let h = FakeHub::new()
+    let p2p_uploads = [0]
+    let p2p_tr = StationTransport::{
+      request_k: fn(_m : String, path : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        if path.starts_with("/uploads/parts?") {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+        } else if path.starts_with("/uploads?") {
+          p2p_uploads[0] += 1
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"path\":\"/up/dup.bin\"}".to_bytes() }))
+        } else {
+          k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{}".to_bytes() }))
+        }
+      },
+      stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        k(effect::Exit::Succeeded(()))
+      },
+    }
+    let station = Transport::new(
+      h.pool, "a", "station", fn() -> Bool { true },
+      fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+      p2p_tr, streams_over(p2p_tr), h.station.mesh_events,
+    )
+    let warm : Array[effect::Exit[HttpReply]] = []
+    h.get("/warm", warm)
+    h.welcome()
+    h.frame(hub_test_res(h.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+
+    let own = BuildSaid::new(key=Some(fn() -> String { "ug-hub-387k" }))
+    let out : Array[UploadOut] = []
+    station_upload_k(
+      h.rt,
+      ug_with_write_key(station.transport(), own),
+      "ug-hub-387k",
+      "k-387k",
+      "doc.bin",
+      upload_source_of(Bytes::new(387 * 1024)),
+      fn(_ : Int) -> Unit {},
+      fn(res : UploadOut) -> Unit { out.push(res) },
+      max_retries=0,
+    )
+    h.drain()
+    let mut open_idx = -1
+    for i in 0..<h.sent.length() {
+      if h.sent[i].kind == HUB_OPEN && j_str(h.meta(i), "path").starts_with("/admin/api/uploads?") {
+        open_idx = i
+      }
+    }
+    ug_must(open_idx >= 0, "387k whole upload opened on Hub for rst=" + rst_code.to_string())
+    ug_must(hub_meta_has_header(h.meta(open_idx), "idempotency-key"), "387k whole upload carries idempotency-key")
+    ug_must(!hub_meta_has_header(h.meta(open_idx), BULK_HEADER), "387k whole upload omits BULK_HEADER")
+    h.frame(hub_test_frame(HUB_RST, h.sent[open_idx].sid, 0, hub_number(rst_code.to_int64(), 2)))
+    h.drain()
+    ug_must(p2p_uploads[0] == 0, "387k post-OPEN rst=" + rst_code.to_string() + " must not replay to P2P")
+    ug_must(ug_hub_opens_matching(h, "/admin/api/uploads?") == 1, "387k total Hub /uploads? opens == 1")
+    ug_must(out.length() == 1 && out[0] is UploadOut::Unreached, "387k settles UploadOut::Unreached")
+    h.stop()
+  }
+
+  // 2) 512 KiB (with BULK_HEADER): verify EnterpriseHubOnly Hub OPEN -> disconnect settles once with 0 P2P replay,
+  //    AND verify `hub_can_fallback` returns false even when `allow_p2p_fallback=true` and `idempotency-key` is present.
+  let h512 = FakeHub::new(workspace="ent")
+  let direct_calls : Array[String] = []
+  let ep = w4_endpoint(h512, [TrustMode::EnterpriseHubOnly], ["ent"], [1L], [true], direct_calls, [], [])
+  w4_bring_hub_up(h512, "ent", "st-ent")
+  let own512 = BuildSaid::new(key=Some(fn() -> String { "ug-hub-512k" }))
+  let out512 : Array[UploadOut] = []
+  station_upload_k(
+    h512.rt,
+    ug_with_write_key(ep.transport(), own512),
+    "ug-hub-512k",
+    "k-512k",
+    "big.bin",
+    upload_source_of(Bytes::new(mesh::speed_min_bytes)),
+    fn(_ : Int) -> Unit {},
+    fn(res : UploadOut) -> Unit { out512.push(res) },
+    max_retries=0,
+  )
+  h512.drain()
+  let mut parts_idx = -1
+  for i in 0..<h512.sent.length() {
+    if h512.sent[i].kind == HUB_OPEN && j_str(h512.meta(i), "path").starts_with("/admin/api/uploads/parts?") {
+      parts_idx = i
+    }
+  }
+  ug_must(parts_idx >= 0, "512k parts opened on EnterpriseHubOnly Hub")
+  h512.frame(hub_test_res(h512.sent[parts_idx].sid, HUB_FIN, "{\"status\":404,\"headers\":[]}", "{}".to_bytes()))
+  h512.drain()
+  let mut whole_idx = -1
+  for i in 0..<h512.sent.length() {
+    if h512.sent[i].kind == HUB_OPEN && j_str(h512.meta(i), "path").starts_with("/admin/api/uploads?") {
+      whole_idx = i
+    }
+  }
+  ug_must(whole_idx >= 0, "512k whole upload opened on EnterpriseHubOnly Hub")
+  h512.frame(hub_test_frame(HUB_RST, h512.sent[whole_idx].sid, 0, hub_number(HUB_STATION_OFFLINE.to_int64(), 2)))
+  h512.drain()
+  ug_must(direct_calls.length() == 0, "512k EnterpriseHubOnly must not replay to P2P")
+  ug_must(ug_hub_opens_matching(h512, "/admin/api/uploads?") == 1, "512k total Hub /uploads? opens == 1")
+  ug_must(out512.length() == 1 && out512[0] is UploadOut::Unreached, "512k settles UploadOut::Unreached")
+  h512.stop()
+
+  let req_512 = HubRequest::{
+    workspace: "a",
+    station: "st",
+    method_name: "POST",
+    path: "/admin/api/uploads?name=big.bin",
+    headers: [(BULK_HEADER, "1"), ("idempotency-key", "k-512k")],
+    trace: None,
+    body: Bytes::new(mesh::speed_min_bytes),
+    sse: false,
+    body_idle_ms: JSON_IDLE_MS,
+    buffered: false,
+  }
+  ug_must(!hub_can_fallback(effect::Exit::Failed(hub_error("hub_rst:1")), true, false, req_512, allow_p2p_fallback=true),
+    "started POST /uploads?name= must never fall back on hub_rst:1")
+  ug_must(!hub_can_fallback(effect::Exit::Failed(hub_error("hub_rst:4")), true, false, req_512, allow_p2p_fallback=true),
+    "started POST /uploads?name= must never fall back on hub_rst:4")
+  ug_must(!hub_can_fallback(effect::Exit::Failed(hub_error("hub_rst:6")), true, false, req_512, allow_p2p_fallback=true),
+    "started POST /uploads?name= must never fall back on hub_rst:6")
+  ug_must(hub_can_fallback(effect::Exit::Failed(hub_error("hub_rst:1")), false, false, req_512, allow_p2p_fallback=true),
+    "unstarted POST /uploads?name= keeps normal pre-OPEN fallback")
+}
+
+test "upload guards: Hub credential wait and 401 fresh-credential wait stop on stands=false with 0 new OPEN and auth_stale" {
+  // Case A: initial Hub credential wait
+  let h1 = FakeHub::new()
+  let cred_wait1 : Array[(effect::Exit[String]) -> Unit] = []
+  let p2p_calls1 = [0]
+  let p2p1 = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      p2p_calls1[0] += 1
+      k(effect::Exit::Failed(effect::EffectError::Custom("unexpected_p2p")))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let ep1 = Transport::new(
+    h1.pool,
+    "a",
+    "station",
+    fn() -> Bool { true },
+    fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { cred_wait1.push(k) },
+    p2p1,
+    streams_over(p2p1),
+    h1.station.mesh_events,
+  )
+  let warm1 : Array[effect::Exit[HttpReply]] = []
+  h1.get("/warm", warm1)
+  h1.welcome()
+  h1.frame(hub_test_res(h1.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let base_opens1 = ug_hub_opens_matching(h1, "/admin/api/uploads")
+  let stands1 = [true]
+  let out1 : Array[UploadOut] = []
+  station_upload_k(
+    h1.rt,
+    ep1.transport(),
+    "ug-cred-init",
+    "k-cred-init",
+    "note.txt",
+    upload_source_of(Bytes::new(1024)),
+    fn(_ : Int) -> Unit {},
+    fn(res : UploadOut) -> Unit { out1.push(res) },
+    stands=fn() -> Bool { stands1[0] },
+    request_wrote_k=Some(fn(m : String, p : String, hs : Array[(String, String)], b : Bytes, w : (Int) -> Unit, may : () -> Bool, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      ep1.request_wrote_k(m, p, hs, b, w, rk, may=may)
+    }),
+    max_retries=0,
+  )
+  h1.drain()
+  ug_must(cred_wait1.length() == 1, "initial credential request pending")
+  ug_must(ug_hub_opens_matching(h1, "/admin/api/uploads") == base_opens1, "no OPEN before initial credential")
+  stands1[0] = false
+  (cred_wait1[0])(effect::Exit::Succeeded("late-credential"))
+  h1.drain()
+  ug_must(ug_hub_opens_matching(h1, "/admin/api/uploads") == base_opens1, "0 new OPEN after stands=false during initial credential wait")
+  ug_must(p2p_calls1[0] == 0, "0 P2P calls during initial credential wait")
+  ug_must(out1.length() == 1, "initial credential wait settled once")
+  match out1[0] {
+    UploadOut::Failed(0, b) => ug_must(bytes_to_str(b) == "auth_stale", "initial credential wait yields auth_stale")
+    _ => ug_must(false, "expected Failed(0, auth_stale) on initial credential wait")
+  }
+  h1.stop()
+
+  // Case B: 401 -> fresh credential wait
+  let h2 = FakeHub::new()
+  let cred_fresh_wait : Array[(effect::Exit[String]) -> Unit] = []
+  let cred_calls : Array[Bool] = []
+  let p2p_calls2 = [0]
+  let p2p2 = StationTransport::{
+    request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      p2p_calls2[0] += 1
+      k(effect::Exit::Failed(effect::EffectError::Custom("unexpected_p2p")))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let ep2 = Transport::new(
+    h2.pool,
+    "a",
+    "station",
+    fn() -> Bool { true },
+    fn(fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit {
+      cred_calls.push(fresh)
+      if fresh {
+        cred_fresh_wait.push(k)
+      } else {
+        k(effect::Exit::Succeeded("initial-credential"))
+      }
+    },
+    p2p2,
+    streams_over(p2p2),
+    h2.station.mesh_events,
+  )
+  let warm2 : Array[effect::Exit[HttpReply]] = []
+  h2.get("/warm", warm2)
+  h2.welcome()
+  h2.frame(hub_test_res(h2.sent[0].sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", Bytes::new(0)))
+  let base_opens2 = ug_hub_opens_matching(h2, "/admin/api/uploads")
+  let stands2 = [true]
+  let out2 : Array[UploadOut] = []
+  station_upload_k(
+    h2.rt,
+    ep2.transport(),
+    "ug-cred-401",
+    "k-cred-401",
+    "note.txt",
+    upload_source_of(Bytes::new(1024)),
+    fn(_ : Int) -> Unit {},
+    fn(res : UploadOut) -> Unit { out2.push(res) },
+    stands=fn() -> Bool { stands2[0] },
+    request_wrote_k=Some(fn(m : String, p : String, hs : Array[(String, String)], b : Bytes, w : (Int) -> Unit, may : () -> Bool, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      ep2.request_wrote_k(m, p, hs, b, w, rk, may=may)
+    }),
+    max_retries=0,
+  )
+  h2.drain()
+  ug_must(ug_hub_opens_matching(h2, "/admin/api/uploads") == base_opens2 + 1, "first upload OPEN sent")
+  let mut first_sid = -1L
+  for i in 0..<h2.sent.length() {
+    if h2.sent[i].kind == HUB_OPEN && j_str(h2.meta(i), "path").starts_with("/admin/api/uploads") {
+      first_sid = h2.sent[i].sid
+    }
+  }
+  ug_must(first_sid > 0L, "captured first upload sid")
+  h2.frame(hub_test_res(first_sid, HUB_FIN, "{\"status\":401,\"headers\":[]}", "{}".to_bytes()))
+  h2.drain()
+  ug_must(cred_calls == [false, true] && cred_fresh_wait.length() == 1, "401 triggered fresh credential fetch")
+  ug_must(ug_hub_opens_matching(h2, "/admin/api/uploads") == base_opens2 + 1, "no second OPEN before fresh credential")
+  stands2[0] = false
+  (cred_fresh_wait[0])(effect::Exit::Succeeded("fresh-credential"))
+  h2.drain()
+  ug_must(ug_hub_opens_matching(h2, "/admin/api/uploads") == base_opens2 + 1, "0 new OPEN after stands=false during 401 fresh credential wait")
+  ug_must(p2p_calls2[0] == 0, "0 P2P calls during 401 fresh credential wait")
+  ug_must(out2.length() == 1, "401 fresh credential wait settled once")
+  match out2[0] {
+    UploadOut::Failed(0, b) => ug_must(bytes_to_str(b) == "auth_stale", "401 fresh credential wait yields auth_stale")
+    _ => ug_must(false, "expected Failed(0, auth_stale) on 401 fresh credential wait")
+  }
+  h2.stop()
+}
+
+test "upload guards: ClientCore dispatch_inline_upload 300000 B wires upload_writer_of and stands=owns_thread_slot on discard_message" {
+  let (net, ctrl, _m, _link) = hd_fixture(["https://only.example.test/"])
+  let sim_db = SimAccountDb::new(net.rt)
+  let core = ag_core(net.rt, sim_db, AgStation::new(), "codex", false)
+  let st = ch_st("st1")
+  let saw_may : Array[Bool] = []
+  let captured_may : Array[() -> Bool] = []
+  let writer_calls = [0]
+  core.attach_station_transport(
+    st,
+    ctrl.transport(),
+    workspace=CH_WS,
+    upload_wrote_k=Some(fn(
+      method_name : String,
+      path : String,
+      headers : Array[(String, String)],
+      body : Bytes,
+      wrote : (Int) -> Unit,
+      may : () -> Bool,
+      k : (effect::Exit[HttpReply]) -> Unit,
+    ) -> Unit {
+      writer_calls[0] += 1
+      saw_may.push(may())
+      captured_may.push(may)
+      ctrl.request_wrote_k(method_name, path, headers, body, wrote, k, may=may)
+    }),
+  )
+  core.note_station_link(st, ConnectionState::Connected)
+  let big_bytes = Bytes::new(300000)
+  let fill = 65.to_byte()
+  for i in 0..<big_bytes.length() {
+    big_bytes[i] = fill
+  }
+  let big_text = big_bytes.to_string()
+  let uploads = b6e1a_ct_parse("[{\"id\":\"inline-big\",\"name\":\"paste.txt\"}]")
+  ug_must(
+    core.local_outbox.send_message(
+      net.rt,
+      7,
+      "ug-inline-300k",
+      "me",
+      big_text,
+      1L,
+      station=Some(st),
+      extra=[("uploads", uploads), ("inlineUpload", base_codec::json_str("inline-big"))],
+    ) is sql::SqlResult::Ok(_),
+    "queued 300000 B inline upload message",
+  )
+  net.settle()
+  ug_must(writer_calls[0] == 1, "dispatch_inline_upload must route through upload_writer_of")
+  ug_must(saw_may == [true], "upload_writer_of received live stands() == true")
+  let parts = ug_parts_asked(net)
+  ug_must(parts.length() == 1, "300000 B inline upload sent initial /uploads/parts?")
+  ug_must(core.local_outbox.in_flight_thread_count() == 1, "thread slot held while inline upload is in flight")
+
+  // Discard while in flight: thread slot released and stands() becomes false so a 404 fallback sends nothing.
+  let entry_id = core.local_outbox.queued_messages.values()[0].id
+  ug_must(core.local_outbox.discard_message(net.rt, st, 7, entry_id) is Ok(_), "discard_message succeeds while inline upload is in flight")
+  ug_must(core.local_outbox.in_flight_thread_count() == 0, "thread slot released immediately on discard_message")
+  ug_must(captured_may.length() == 1 && !(captured_may[0])(), "captured may() closure becomes false after discard_message")
+  net.answer(parts[0], 404, "{}")
+  net.settle()
+  ug_must(writer_calls[0] == 1, "no second writer call after discard_message")
+  ug_must(ug_uploads_asked(net).length() == 0, "must not send POST /uploads?name= after discard_message")
+  core.stop()
+  hd_close(net, ctrl)
+}
+
+test "upload guards: 0-byte sha256 probe routes via send_req_k and rejects stale reply without falling back to part 0" {
+  let rt = effect::Runtime::new()
+  let asked : Array[String] = []
+  let writer_asked : Array[String] = []
+  let held : Array[(effect::Exit[HttpReply]) -> Unit] = []
+  let stands = [true]
+  let tr = StationTransport::{
+    request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      asked.push(m + " " + p)
+      k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"have\":0}".to_bytes() }))
+    },
+    stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    },
+  }
+  let src = UploadSource::{
+    size: 16,
+    beside: false,
+    read_k: fn(s : Int, e : Int, k : (Result[Bytes, String]) -> Unit) -> Unit { k(Ok(Bytes::new(e - s))) },
+    hash_k: Some(fn(k : (Option[String]) -> Unit) -> Unit { k(Some("deadbeef")) }),
+    release: fn() -> Unit {},
+  }
+  let out : Array[UploadOut] = []
+  let writer_saw_may : Array[Bool] = []
+  let captured_may : Array[() -> Bool] = []
+  let writer_body_lens : Array[Int] = []
+  station_upload_k(
+    rt,
+    tr,
+    "ug-sha",
+    "k-sha",
+    "sha.bin",
+    src,
+    fn(_ : Int) -> Unit {},
+    fn(res : UploadOut) -> Unit { out.push(res) },
+    stands=fn() -> Bool { stands[0] },
+    request_wrote_k=Some(fn(m : String, p : String, _h : Array[(String, String)], b : Bytes, _w : (Int) -> Unit, may : () -> Bool, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      writer_saw_may.push(may())
+      captured_may.push(may)
+      writer_body_lens.push(b.length())
+      writer_asked.push(m + " " + p)
+      held.push(k)
+    }),
+  )
+  let _ = rt.run_ready()
+  ug_must(asked.length() == 0, "0-byte sha256 probe must not bypass send_req_k to transport.request_k")
+  ug_must(writer_asked.length() == 1 && writer_asked[0].contains("sha256=deadbeef"), "0-byte sha256 probe went through send_req_k")
+  ug_must(writer_body_lens == [0], "0-byte sha256 probe body length must be 0")
+  ug_must(writer_saw_may == [true], "0-byte sha256 probe forwarded live may")
+  // Flip stands=false before the probe reply (carrying a completed file JSON) arrives:
+  // must return auth_stale rather than Up(file) or falling back to part 0.
+  stands[0] = false
+  ug_must(captured_may.length() == 1 && !(captured_may[0])(), "captured may() closure becomes false after flipping stands")
+  (held[0])(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"file\":{\"path\":\"/up/sha.bin\",\"size\":16}}".to_bytes() }))
+  let _ = rt.run_ready()
+  ug_must(writer_asked.length() == 1 && asked.length() == 0, "must not start part 0 after stale sha256 probe reply")
+  ug_must(out.length() == 1, "must settle once")
+  match out[0] {
+    UploadOut::Failed(0, b) => ug_must(bytes_to_str(b) == "auth_stale", "stale sha256 probe reply yields auth_stale")
+    _ => ug_must(false, "expected Failed(0, auth_stale)")
+  }
+}
+
+test "upload guards: cancelling upload A before shared hub-wake runs does not break request B (Hub and P2P routes)" {
+  for use_p2p in [false, true] {
+    let h = FakeHub::new()
+    let p2p_asks : Array[String] = []
+    let p2p_tr = StationTransport::{
+      request_k: fn(m : String, p : String, _h : Array[(String, String)], _b : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        p2p_asks.push(m + " " + p)
+        k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: "{\"ok\":true}".to_bytes() }))
+      },
+      stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+        k(effect::Exit::Succeeded(()))
+      },
+    }
+    let ep = Transport::new(
+      h.pool,
+      "a",
+      "station",
+      fn() -> Bool { true },
+      fn(_fresh : Bool, k : (effect::Exit[String]) -> Unit) -> Unit { k(effect::Exit::Succeeded("credential")) },
+      p2p_tr,
+      streams_over(p2p_tr),
+      h.station.mesh_events,
+    )
+    let warm : Array[effect::Exit[HttpReply]] = []
+    h.get("/warm", warm)
+    h.drain()
+    wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+    let scanned_before = h.sent.length()
+
+    // Upload A registers the shared wake first (with BULK_HEADER for P2P route, or small for Hub route).
+    let stands_a = [true]
+    let out_a : Array[UploadOut] = []
+    let size_a = if use_p2p { mesh::speed_min_bytes } else { 1024 }
+    station_upload_k(
+      h.rt,
+      ep.transport(),
+      "ug-wake-a",
+      "k-wake-a",
+      "a.bin",
+      upload_source_of(Bytes::new(size_a)),
+      fn(_ : Int) -> Unit {},
+      fn(res : UploadOut) -> Unit { out_a.push(res) },
+      stands=fn() -> Bool { stands_a[0] },
+      request_wrote_k=Some(fn(m : String, p : String, hs : Array[(String, String)], b : Bytes, w : (Int) -> Unit, may : () -> Bool, rk : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+        ep.request_wrote_k(m, p, hs, b, w, rk, may=may)
+      }),
+      max_retries=0,
+    )
+    // Valid request B joins the same shared wake before the hub-wake fiber sends `client.wake`.
+    let out_b : Array[effect::Exit[HttpReply]] = []
+    let _ = h.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let b_path = if use_p2p { "/preview/b" } else { "/threads" }
+      let b_headers = if use_p2p { [(WAKE_HEADER, "1")] } else { [(WAKE_HEADER, "1")] }
+      (ep.transport().request_k)("POST", b_path, b_headers, "{}".to_bytes(), fn(ex : effect::Exit[HttpReply]) -> Unit {
+        out_b.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      })
+    })
+    // Flip A's stands=false strictly after A and B join the shared wake, strictly before `hub-wake` executes.
+    let flipped_before_wake = [false]
+    let _ = h.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      let mut wakes_now = 0
+      for t in h.text {
+        if j_str(t, "type") == "client.wake" {
+          wakes_now += 1
+        }
+      }
+      let wake_registered = match h.pool.link("a") {
+        Some(l) => l.wakes.contains("a/station")
+        None => false
+      }
+      flipped_before_wake[0] = wake_registered && wakes_now == 0 && h.pool.station_sleeping("a", "station")
+      stands_a[0] = false
+      fk(effect::Exit::Succeeded(()))
+    })
+    let _ = h.rt.run_ready()
+    h.drain()
+    ug_must(flipped_before_wake[0], (if use_p2p { "p2p" } else { "hub" }) + ": test must flip stands_a=false before client.wake is sent")
+    let wake_msgs : Array[base_codec::Json] = []
+    for t in h.text {
+      if j_str(t, "type") == "client.wake" {
+        wake_msgs.push(t)
+      }
+    }
+    ug_must(wake_msgs.length() == 1, (if use_p2p { "p2p" } else { "hub" }) + ": expected exactly 1 client.wake, got " + wake_msgs.length().to_string())
+    let wake_id = j_str(wake_msgs[0], "id")
+    h.control("{\"type\":\"client.wake.ok\",\"id\":\"" + wake_id + "\",\"status\":\"online\"}")
+    h.drain()
+
+    if !use_p2p {
+      let mut b_sid = -1L
+      for i in scanned_before..<h.sent.length() {
+        if h.sent[i].kind == HUB_OPEN {
+          let p = j_str(h.meta(i), "path")
+          ug_must(!p.starts_with("/admin/api/uploads"), "hub: canceled upload A must emit 0 OPEN")
+          if p == "/admin/api/threads" {
+            b_sid = h.sent[i].sid
+          }
+        }
+      }
+      ug_must(b_sid > 0L, "hub: request B opened on Hub")
+      h.frame(hub_test_res(b_sid, HUB_FIN, "{\"status\":200,\"headers\":[]}", "{\"ok\":true}".to_bytes()))
+      h.drain()
+      ug_must(p2p_asks.length() == 0, "hub: no P2P requests expected")
+    } else {
+      ug_must(ug_hub_opens_matching(h, "/admin/api/uploads") == 0, "p2p: canceled upload A must emit 0 Hub OPEN")
+      ug_must(p2p_asks.length() == 1 && p2p_asks[0] == "POST /preview/b", "p2p: only request B sent on P2P, got " + p2p_asks.join(" | "))
+    }
+    ug_must(out_a.length() == 1, "upload A settled once")
+    match out_a[0] {
+      UploadOut::Failed(0, b) => ug_must(bytes_to_str(b) == "auth_stale", "upload A yields auth_stale")
+      _ => ug_must(false, "upload A expected Failed(0, auth_stale)")
+    }
+    ug_must(out_b.length() == 1 && out_b[0] is effect::Exit::Succeeded(_), "request B succeeded once")
+    h.stop()
+  }
+}

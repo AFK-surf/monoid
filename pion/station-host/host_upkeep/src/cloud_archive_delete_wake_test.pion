@@ -16,7 +16,7 @@ fn dw_wakes(cloud : CloudArchive) -> Array[Int] {
 
 test "a seal over an older archive wakes the deletion workers once the catalog is let go" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let _ = rig.add_archived("s1", 1L, 1000L, "rt-1")
   let cloud = rig.cloud(seal_wait_ms=0L)
   let wakes = dw_wakes(cloud)
@@ -38,7 +38,7 @@ test "a seal over an older archive wakes the deletion workers once the catalog i
 
 test "Live's CAS candidates queued wake the deletion workers, none queued wakes none" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let cloud = rig.cloud()
   let t = cloud.targets(true)[0]
   let key = base_codec::hex_decode(t.encryption_key).unwrap_or(Bytes::new(0))
@@ -59,7 +59,7 @@ test "Live's CAS candidates queued wake the deletion workers, none queued wakes 
 
 test "receipts recovered wake the deletion workers once, a pass finding none wakes none" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let cat = old_catalog(rig)
   for i in 0..<9 {
     let name = "cold-"+i.to_string()

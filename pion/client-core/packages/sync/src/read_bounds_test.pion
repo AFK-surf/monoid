@@ -226,6 +226,84 @@ test "read bounds: the sessions of a few chat IDs read as many of SQLite's steps
   s.dispose()
 }
 
+fn ts_session_map_key(m : Map[String, Bool]) -> String {
+  let ks = m.keys()
+  ks.sort()
+  ks.join(",")
+}
+
+test "read bounds: CHAT_SESSIONS_OF_IDS covers active rows, matches PK fallback, and falls back when chat_listed_id is deferred" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = ts_core(rt, s, "acct-sessions-covering")
+  let st = "ws/cov"
+  let other = "ws/other"
+  let insert = fn(station : String, id : String, archived : Int, session : base_codec::Json) -> Unit {
+    match core.db.run("INSERT INTO chat (station, archived, id, ord, session, json) VALUES (?, ?, ?, 0, ?, '{}')", params=[
+      base_codec::json_str(station),
+      base_codec::json_int(archived),
+      base_codec::json_str(id),
+      session,
+    ]) {
+      sql::SqlResult::Err(e) => panic("read bounds: insert: " + e.message)
+      _ => ()
+    }
+  }
+  insert(st, "active", 0, base_codec::json_str("s-active"))
+  insert(st, "arch", 1, base_codec::json_str("s-arch"))
+  insert(st, "null-s", 0, base_codec::json_null())
+  insert(st, "empty-s", 0, base_codec::json_str(""))
+  insert(st, "both", 0, base_codec::json_str("s-both-0"))
+  insert(st, "both", 1, base_codec::json_str("s-both-1"))
+  insert(other, "active", 0, base_codec::json_str("s-other"))
+  // (duplicate IDs, nonexistent ID, active, archived, NULL session, empty session, both archived=0 and archived=1)
+  let ids = ["active", "active", "arch", "missing", "null-s", "empty-s", "both", "both"]
+  let id_params : Array[base_codec::Json] = []
+  for id in ids { id_params.push(base_codec::json_str(id)) }
+  let params = [base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(id_params))), base_codec::json_str(st)]
+  // a. EXPLAIN QUERY PLAN: covering index for active rows, PK index for archived rows, no scan/temp b-tree/bloom filter.
+  let plan = ts_rows_raw(core, "EXPLAIN QUERY PLAN " + CHAT_SESSIONS_OF_IDS, params).join("\n")
+  ts_must(plan.contains("USING COVERING INDEX chat_listed_id"), "EQP missing covering chat_listed_id: " + plan)
+  ts_must(plan.contains("USING INDEX sqlite_autoindex_chat_1"), "EQP missing sqlite_autoindex_chat_1: " + plan)
+  ts_must(!plan.contains("SCAN c") && !plan.contains("TEMP B-TREE") && !plan.contains("BLOOM FILTER"), "EQP unexpected op: " + plan)
+  // b. Semantic equivalence: raw sorted rows and Map[String, Bool] match PK fallback exactly.
+  let cov_rows = ts_sessions(core, CHAT_SESSIONS_OF_IDS, st, ids)
+  let pk_rows = ts_sessions(core, CHAT_SESSIONS_OF_IDS_PK, st, ids)
+  ts_must(cov_rows.join("|") == pk_rows.join("|"), "rows differ: " + cov_rows.join("|") + " vs " + pk_rows.join("|"))
+  let expected_map = match core.chat_sessions_of_ids(st, ids) {
+    Some(m) => ts_session_map_key(m)
+    None => panic("read bounds: chat_sessions_of_ids returned None with chat_listed_id")
+  }
+  let pk_map : Map[String, Bool] = Map::new()
+  match core.db.all(CHAT_SESSIONS_OF_IDS_PK, params~) {
+    sql::SqlResult::Ok(rows) => {
+      for row in rows {
+        match sql::col_opt_text(row, 0) {
+          Some(v) => pk_map.set(v, true)
+          None => ()
+        }
+      }
+    }
+    sql::SqlResult::Err(e) => panic("read bounds: pk query: " + e.message)
+  }
+  ts_must(expected_map == ts_session_map_key(pk_map), "map differs: " + expected_map + " vs " + ts_session_map_key(pk_map))
+  ts_must(expected_map == ",s-active,s-arch,s-both-0,s-both-1", "unexpected sessions: " + expected_map)
+  // c. Deferred index fallback: dropping chat_listed_id while marked in indexes_later falls back to PK cleanly.
+  match core.db.exec("DROP INDEX chat_listed_id") {
+    sql::SqlResult::Err(e) => panic("read bounds: drop chat_listed_id: " + e.message)
+    _ => ()
+  }
+  core.db.indexes_later.set("chat_listed_id", true)
+  let fallback_from = s.ran.length()
+  let fallback_map = match core.chat_sessions_of_ids(st, ids) {
+    Some(m) => ts_session_map_key(m)
+    None => panic("read bounds: fallback returned None")
+  }
+  ts_must(fallback_map == expected_map, "fallback map differs: " + fallback_map + " vs " + expected_map)
+  ts_must(s.ran.length() > fallback_from && s.ran[fallback_from] == CHAT_SESSIONS_OF_IDS_PK, "fallback did not run PK SQL")
+  s.dispose()
+}
+
 fn ts_chat(core : ClientCore, st : String, id : String, archived : Int, session : String) -> Unit {
   match core.db.run("INSERT INTO chat (station, id, archived, ord, session, json) VALUES (?, ?, ?, 0, ?, ?)", params=[
     base_codec::json_str(st),

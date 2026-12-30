@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -153,9 +154,9 @@ pub fn folders_organize_undo(src : Source, ws : String, undo : Array[codec::Json
   })
 }
 
-pub fn folder_record(src : Source, ws : String, id : String) -> Option[codec::Json] {
+pub fn folder_record(src : Source, ws : String, id : String) -> Option[core_bus::TypedPersonalFolderView] {
   if id == "" || ws == "" { return None }
-  src.topic("folder", collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("id", codec::Json::String(id))])).get().value
+  folder_view_of(src.topic("folder", collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("id", codec::Json::String(id))])).get().value)
 }
 
 pub fn folder_write(src : Source, ws : String, id : Option[String], name? : String, prompt? : String, icon? : String, remove~ : Bool = false, on_done~ : (Result[String, String]) -> Unit) -> Unit {
@@ -203,8 +204,136 @@ pub fn new_chat_folder_into(ws : String, params : collections::OrderedMap[String
 }
 
 ///|
+/// The tags prefilled for a new chat of workspace `ws` (empty: none).
+pub fn new_chat_tags(ws : String) -> Array[String] {
+  match new_chat_tags_now.get().get() {
+    Some((w, ts)) if w == ws => ts.copy()
+    _ => []
+  }
+}
+
+///|
+/// Sets (empty: clears) the tags prefilled for a new chat of workspace `ws`; one workspace's at a time.
+pub fn set_new_chat_tags(ws : String, tags : Array[String]) -> Unit {
+  let clean : Array[String] = []
+  for t in tags {
+    if t != "" && !clean.contains(t) {
+      clean.push(t)
+    }
+  }
+  if clean.length() == 0 {
+    new_chat_tags_now.get().set(Option::None)
+  } else {
+    new_chat_tags_now.get().set(Some((ws, clean)))
+  }
+}
+
+///|
+/// Takes and clears the tags prefilled for a new chat of workspace `ws`.
+pub fn take_new_chat_tags(ws : String) -> Array[String] {
+  let sig = new_chat_tags_now.get()
+  let got = match signals::untracked(fn() { sig.get() }) {
+    Some((w, ts)) if w == ws => ts.copy()
+    _ => []
+  }
+  if got.length() > 0 {
+    sig.set(Option::None)
+  }
+  got
+}
+
+///|
+/// Copies any prefilled tags for workspace `ws` into `newChat.create` `params`.
+pub fn new_chat_tags_into(ws : String, params : collections::OrderedMap[String, codec::Json]) -> Unit {
+  let tags = signals::untracked(fn() { new_chat_tags(ws) })
+  if tags.length() > 0 {
+    let arr : Array[codec::Json] = []
+    for t in tags {
+      arr.push(codec::Json::String(t))
+    }
+    params.set("tags", codec::Json::Array(arr))
+  }
+}
+
+///|
+/// Watches `chatRow` for `(station, session)` once after `newChat.create` succeeds without returning a `thread`,
+/// applying `tags` via `chat.classify` as soon as the thread ID appears.
+pub fn watch_new_chat_tags(src : Source, station : String, session : String, tags : Array[String]) -> Unit {
+  guard tags.length() > 0 else { return }
+  let tags = tags.copy()
+  let scope_ = "new-chat-tags/" + station + ":" + session
+  let prev_owner = signals::set_owner(Option::None)
+  let sub = hold(src, scope_, "chatRow", collections::ordered_map_from_array([
+    ("station", codec::Json::String(station)),
+    ("session", codec::Json::String(session)),
+  ]))
+  let seq = new_chat_tag_watcher_seq.get()
+  seq.v += 1
+  let watcher_id = seq.v
+  let watchers = new_chat_tag_watchers.get()
+  let stopped = signals::ref_new(false)
+  let dispose : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
+  let stop = fn() {
+    if stopped.v {
+      return
+    }
+    stopped.v = true
+    collections::arr_retain(watchers, fn(entry) { entry.0 != watcher_id })
+    match dispose.v {
+      Some(off) => {
+        dispose.v = Option::None
+        off()
+      }
+      Option::None => ()
+    }
+    let_go(src, scope_)
+  }
+  watchers.push((watcher_id, stop))
+  let off = signals::effect(fn() {
+    if stopped.v {
+      return
+    }
+    let state = sub.get()
+    if state.error is Some(_) {
+      stop()
+      return
+    }
+    match state.value {
+      Option::None | Some(codec::Json::Null) => ()
+      v =>
+      match chat_row_typed_of(v) {
+        Some(row) =>
+        match row.thread {
+          Some(th) =>
+          if th > 0L {
+            let final_st = if row.station != "" { row.station } else { station }
+            stop()
+            chat_classify(src, final_st, th.to_double(), tags)
+          }
+          _ => ()
+        }
+        None => ()
+      }
+    }
+  })
+  signals::set_owner(prev_owner) |> ignore
+  if stopped.v {
+    off()
+  } else {
+    dispose.v = Some(off)
+  }
+}
+
+///|
 /// What the folders keep in memory let go of (projects_reset's).
 pub fn folders_reset() -> Unit {
   new_chat_folder_now.set(Option::None)
+  new_chat_tags_now.get().set(Option::None)
+  let watchers = new_chat_tag_watchers.get()
+  let active = watchers.copy()
+  watchers.clear()
+  for entry in active {
+    (entry.1)()
+  }
   folder_order_reset()
 }

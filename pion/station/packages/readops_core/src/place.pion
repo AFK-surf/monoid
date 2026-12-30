@@ -18,6 +18,7 @@ struct PlaceEnv {
   home : String
   homedir : String
   mac : Bool
+  own_roots : Array[String]
   now : Double
 }
 
@@ -243,7 +244,112 @@ fn protected_of(env : PlaceEnv) -> Protected {
   Protected::new(env.sep, env.homedir, mounts(env))
 }
 
-fn protected_place_with(env : PlaceEnv, prot : Protected, path : String) -> Option[String] {
+fn is_valid_own_root(env : PlaceEnv, root : String) -> Bool {
+  if root == "" || root == "/" {
+    return false
+  }
+  if env.win() {
+    if root == "\\" {
+      return false
+    }
+    let b = root.to_bytes()
+    if b.length() >= 2 && b.length() <= 3 && (b[1].to_int() & 0xFF) == 58 {
+      return false
+    }
+  }
+  true
+}
+
+fn own_norm(env : PlaceEnv, path : String) -> String {
+  if env.mac || env.win() { jscase::lower(path) } else { path }
+}
+
+fn push_own_root(env : PlaceEnv, roots : Array[String], raw : String) -> Unit {
+  if raw == "" {
+    return ()
+  }
+  let cleaned = clean_path(env, raw)
+  if !is_valid_own_root(env, cleaned) {
+    return ()
+  }
+  let norm = own_norm(env, cleaned)
+  for i in 0..<roots.length() {
+    if own_norm(env, roots[i]) == norm {
+      return ()
+    }
+  }
+  roots.push(cleaned)
+}
+
+fn own_roots_with(
+  env : PlaceEnv,
+  data : String,
+  real_of : (String) -> Option[String],
+) -> Array[String] {
+  let roots : Array[String] = []
+  if data == "" {
+    return roots
+  }
+  push_own_root(env, roots, data)
+  match real_of(data) {
+    Some(r) => push_own_root(env, roots, r)
+    None => ()
+  }
+  roots
+}
+
+fn own_roots_of(env : PlaceEnv, data : String) -> Array[String] {
+  own_roots_with(env, data, fn(p : String) -> Option[String] { real_path(env, p) })
+}
+
+fn is_own_path(env : PlaceEnv, path : String) -> Bool {
+  if env.own_roots.length() == 0 {
+    return false
+  }
+  let p = own_norm(env, clean_path(env, path))
+  for i in 0..<env.own_roots.length() {
+    let r = own_norm(env, env.own_roots[i])
+    if env.win() {
+      let pref = if r.ends_with("\\") || r.ends_with("/") { r } else { r + "\\" }
+      if p == r || p.starts_with(pref) {
+        return true
+      }
+    } else if p == r || p.starts_with(r + "/") {
+      return true
+    }
+  }
+  false
+}
+
+fn is_own_ancestor_step(env : PlaceEnv, at : String, next_seg : String) -> Bool {
+  if env.own_roots.length() == 0 || next_seg == "" || next_seg == "." || next_seg == ".." {
+    return false
+  }
+  if next_seg.contains("/") || (env.win() && next_seg.contains("\\")) {
+    return false
+  }
+  let step = if at.ends_with("/") { at + next_seg } else { at + "/" + next_seg }
+  if is_own_path(env, step) {
+    return true
+  }
+  let pref = own_norm(env, step) + "/"
+  for i in 0..<env.own_roots.length() {
+    if own_norm(env, env.own_roots[i]).starts_with(pref) {
+      return true
+    }
+  }
+  false
+}
+
+fn protected_place_with_stat(
+  env : PlaceEnv,
+  prot : Protected,
+  path : String,
+  vol_stat : (String) -> Option[String],
+) -> Option[String] {
+  if is_own_path(env, path) {
+    return None
+  }
   let lower = jscase::lower(path)
   match protected_known(prot, lower) {
     Some(top) => return Some(top)
@@ -256,17 +362,26 @@ fn protected_place_with(env : PlaceEnv, prot : Protected, path : String) -> Opti
   let parts = str_split_byte(path, 47)
   let seg = if parts.length() > 2 { parts[2] } else { "" }
   let top = "/Volumes/" + seg
-  match env.client.shell_sync_json(
-    "fs.stat",
-    base_codec::json_obj([
-      ("path", base_codec::json_str(top)),
-      ("lstat", base_codec::json_bool(true)),
-    ]),
-  ) {
-    Ok(base_codec::Json::Str("link")) => None
-    Ok(base_codec::Json::Str(_)) => Some(top)
-    _ => None
+  match vol_stat(top) {
+    Some("link") => None
+    Some(_) => Some(top)
+    None => None
   }
+}
+
+fn protected_place_with(env : PlaceEnv, prot : Protected, path : String) -> Option[String] {
+  protected_place_with_stat(env, prot, path, fn(top : String) -> Option[String] {
+    match env.client.shell_sync_json(
+      "fs.stat",
+      base_codec::json_obj([
+        ("path", base_codec::json_str(top)),
+        ("lstat", base_codec::json_bool(true)),
+      ]),
+    ) {
+      Ok(base_codec::Json::Str(k)) => Some(k)
+      _ => None
+    }
+  })
 }
 
 fn protected_place(env : PlaceEnv, path : String) -> Option[String] {
@@ -284,11 +399,17 @@ fn split_nonempty_parts(p : String) -> Array[String] {
   out
 }
 
-fn follow(env : PlaceEnv, path : String) -> Result[String, Option[String]] {
+fn follow_with(
+  env : PlaceEnv,
+  prot : Protected,
+  path : String,
+  stat_kind : (String) -> Option[String],
+  read_link : (String) -> Option[String],
+  vol_stat : (String) -> Option[String],
+) -> Result[String, Option[String]] {
   let mut pending = split_nonempty_parts(clean_path(env, path))
   let mut done : Array[String] = []
   let mut hops = 0
-  let prot = protected_of(env)
   while pending.length() > 0 {
     let name = pending[0]
     let rest : Array[String] = []
@@ -308,22 +429,18 @@ fn follow(env : PlaceEnv, path : String) -> Result[String, Option[String]] {
     }
     next.push(name)
     let at = "/" + host_shim::join_strings(next, "/")
-    match protected_place_with(env, prot, at) {
+    match protected_place_with_stat(env, prot, at, vol_stat) {
       Some(_) => {
-        let full = concat_strings(next, pending)
-        return Err(Some("/" + host_shim::join_strings(full, "/")))
+        if !(pending.length() > 0 && is_own_ancestor_step(env, at, pending[0])) {
+          let full = concat_strings(next, pending)
+          return Err(Some("/" + host_shim::join_strings(full, "/")))
+        }
       }
       None => ()
     }
-    let link = match env.client.shell_sync_json(
-      "fs.stat",
-      base_codec::json_obj([
-        ("path", base_codec::json_str(at)),
-        ("lstat", base_codec::json_bool(true)),
-      ]),
-    ) {
-      Ok(base_codec::Json::Str(k)) => k == "link"
-      _ => return Err(None)
+    let link = match stat_kind(at) {
+      Some(k) => k == "link"
+      None => return Err(None)
     }
     if !link {
       done = next
@@ -333,16 +450,48 @@ fn follow(env : PlaceEnv, path : String) -> Result[String, Option[String]] {
     if hops > 40 {
       return Err(None)
     }
-    let target = match env.client.shell_sync_json("fs.readlink", base_codec::json_obj([("path", base_codec::json_str(at))])) {
-      Ok(base_codec::Json::Str(t)) => t
-      _ => return Err(None)
+    let target = match read_link(at) {
+      Some(t) => t
+      None => return Err(None)
     }
     if target.starts_with("/") {
       done = []
     }
     pending = concat_strings(split_nonempty_parts(target), pending)
   }
-  Ok("/" + host_shim::join_strings(done, "/"))
+  let final_path = "/" + host_shim::join_strings(done, "/")
+  match protected_place_with_stat(env, prot, final_path, vol_stat) {
+    Some(_) => Err(Some(final_path))
+    None => Ok(final_path)
+  }
+}
+
+fn follow(env : PlaceEnv, path : String) -> Result[String, Option[String]] {
+  let lstat_kind = fn(p : String) -> Option[String] {
+    match env.client.shell_sync_json(
+      "fs.stat",
+      base_codec::json_obj([
+        ("path", base_codec::json_str(p)),
+        ("lstat", base_codec::json_bool(true)),
+      ]),
+    ) {
+      Ok(base_codec::Json::Str(k)) => Some(k)
+      _ => None
+    }
+  }
+  follow_with(
+    env,
+    protected_of(env),
+    path,
+    lstat_kind,
+    fn(at : String) -> Option[String] {
+      match env.client.shell_sync_json("fs.readlink", base_codec::json_obj([("path", base_codec::json_str(at))])) {
+        Ok(base_codec::Json::Str(t)) => Some(t)
+        _ => None
+      }
+    },
+    lstat_kind,
+  )
 }
 
 fn real_outside(env : PlaceEnv, path : String) -> Option[String] {
@@ -2352,7 +2501,7 @@ pub fn session_place(
   let args = json_val_or_null(ask, "args")
   let word = fn(k : String) -> String { "station.files." + k }
   let given = json_val_or_null(args, "env")
-  let env = PlaceEnv::{
+  let base_env = PlaceEnv::{
     client: state.client,
     cache: state.place_cache,
     sep: state.sep,
@@ -2368,10 +2517,22 @@ pub fn session_place(
       Some(base_codec::Json::Bool(true)) => true
       _ => false
     },
+    own_roots: [],
     now: match json_val(args, "now") {
       Some(base_codec::Json::Num(n, _)) => n
       _ => 0.0
     },
+  }
+  let own_roots = if base_env.mac { own_roots_of(base_env, data) } else { [] }
+  let env = PlaceEnv::{
+    client: base_env.client,
+    cache: base_env.cache,
+    sep: base_env.sep,
+    home: base_env.home,
+    homedir: base_env.homedir,
+    mac: base_env.mac,
+    own_roots: own_roots,
+    now: base_env.now,
   }
   let key_arg = json_val_or_null(args, "key")
   let row = match session_row(db, key_arg) {

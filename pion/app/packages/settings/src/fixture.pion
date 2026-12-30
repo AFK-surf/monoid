@@ -485,6 +485,7 @@ fn fixture_reset() -> Unit {
   fx_sched.v = ""
   fx_sched_on.v = false
   fx_referral.v = ""
+  fx_billing.v = ""
   fx_progress.v = (10.0, "require", false)
   fx_reply_suggest.v = true
   fx_reply_suggest_said.v = false
@@ -2261,6 +2262,26 @@ pub fn fixture_page(mode : String) -> String {
     "settings-me-referral" | "settings-me-referral-capped" | "settings-me-referral-beta" | "settings-me-referral-old" => {
       fx_referral.v = if m == "settings-me-referral" { "free" } else { utf16::substr(m, start=21, end=utf16::len(m)) }
       "me"
+    }
+    // (the account's billing status and checkout/portal sessions: free, pro, team, canceling, past_due)
+    "settings-me-billing" | "settings-me-billing-pro" | "settings-me-billing-team" | "settings-me-billing-canceling" | "settings-me-billing-past-due" => {
+      fx_referral.v = "free"
+      fx_billing.v = match m {
+        "settings-me-billing" => "free"
+        "settings-me-billing-pro" => "pro"
+        "settings-me-billing-team" => "team"
+        "settings-me-billing-canceling" => "canceling"
+        _ => "past_due"
+      }
+      "me"
+    }
+    "settings-usage-offline-billing" => {
+      fx_billing.v = "free"
+      "usage"
+    }
+    "settings-usage-offline-off" => {
+      fx_billing.v = ""
+      "usage"
     }
     "settings-usage-details-pending" | "settings-usage-real" | "settings-usage-split" => "usage"
     // (its prices of the same workspace's: usage_real's)
@@ -4466,7 +4487,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // a new device asking with this one's code (lock_prompts.mbt)
     "lockPrompts" =>
     Some(obj([("pairing", if fx.pairing {
-      codec::Json::Array([obj(collections::arr_concat(collections::arr_concat([("device", str("d-new")), ("name", str(if mode == "settings-pair-prompt" { "梅" } else { "林" })), ("email", str(if mode == "settings-pair-prompt" { "mei@example.com" } else { "lin@example.com" })), ("kind", str("app")), ("label", str("Pixel 9")), ("code", str(fx.pairing_code)), ("deviceText", str("Pixel 9")), ("created_at", codec::Json::Number(0.0, Option::None)), ("untilText", str("14:05 前有效")), ("workspaces", if fx.pairing_personal { codec::Json::Array([]) } else { codec::Json::Array(pairing_places()) })], (if fx.lock_case == "role" { [("roleText", str("「星火工作室」：批准后以管理员身份加入"))] } else { [] })), (if mode == "settings-security-trusted" { [("ownRequest", codec::Json::True)] } else if fx.pairing_clarity {
+      codec::Json::Array([obj(collections::arr_concat(collections::arr_concat([("device", str("d-new")), ("name", str(if mode == "settings-pair-prompt" { "梅" } else { "林" })), ("email", str(if mode == "settings-pair-prompt" { "mei@example.com" } else { "lin@example.com" })), ("kind", str("app")), ("label", str("Pixel 9")), ("code", str(fx.pairing_code)), ("deviceText", str("Pixel 9")), ("created_at", codec::Json::Number(0.0, Option::None)), ("until", codec::Json::Number(86400000.0, Option::None)), ("untilText", str("14:05 前有效")), ("workspaces", if fx.pairing_personal { codec::Json::Array([]) } else { codec::Json::Array(pairing_places()) })], (if fx.lock_case == "role" { [("roleText", str("「星火工作室」：批准后以管理员身份加入"))] } else { [] })), (if mode == "settings-security-trusted" { [("ownRequest", codec::Json::True)] } else if fx.pairing_clarity {
         [("deviceCode", str("K7M-4PX")), ("build", str("0.1.10587")), ("willSign", codec::Json::True), ("ownRequest", (if (mode == "settings-pair-prompt-own") { codec::Json::True } else { codec::Json::False })), ("handoverVaults", codec::Json::Array([obj([("id", str("v1")), ("name", str("林的库")), ("scope", str("personal")), ("items", codec::Json::Number(5.0, Option::None)), ("workspace", str("ws1")), ("workspaceName", str("星火工作室"))]), obj([("id", str("v-ws")), ("name", str("Workspace 密钥库")), ("scope", str("workspace")), ("items", codec::Json::Number(3.0, Option::None)), ("workspace", str("ws1")), ("workspaceName", str("星火工作室"))])]))]
       } else {
         []
@@ -4953,6 +4974,29 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // the core's choice where none is, all of it where a part or a day is picked)
     // (what the core makes of a workspace spread over three stations as real ones are: usage_real.mbt; split as asked,
     // the core's choice where none is, all of it where a part or a day is picked)
+    "usage" if mode == "settings-usage-offline-billing" || mode == "settings-usage-offline-off" => {
+      let base = usage_real(match params.get("days") {
+        Some(codec::Json::Number(n, _)) => n.to_int()
+        _ => 7
+      }, match params.get("split") {
+        Some(codec::Json::String(l)) => l
+        _ => ""
+      })
+      match base {
+        Some(codec::Json::Object(o)) => {
+          let next = o.copy()
+          next.set("wait", obj([
+            ("reading", codec::Json::False),
+            ("text", codec::Json::Null),
+            ("failing", codec::Json::Array([])),
+            ("empty", codec::Json::False),
+            ("has_offline", codec::Json::True),
+          ]))
+          Some(codec::Json::Object(next))
+        }
+        other => other
+      }
+    }
     "usage" if mode.starts_with("settings-usage-real") =>
     usage_real(match params.get("days") {
       Some(codec::Json::Number(n, _)) => n.to_int()
@@ -5041,7 +5085,7 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // (a page deciding of the lock shown: says nothing more)
     "lockLive" => Some(codec::Json::True)
     "lockDraft" =>
-    Some(obj([("available", codec::Json::True), ("loading", codec::Json::False), ("canSign", codec::Json::True), ("owner", codec::Json::True), ("ready", codec::Json::True), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner")), ("nameText", str("林")), ("roleText", str("Owner"))]), obj([("sub", str("u2")), ("email", str("ana@example.com")), ("name", str("Ana")), ("role", str("admin")), ("nameText", str("Ana")), ("roleText", str("管理员"))])])), ("devices", codec::Json::Array([obj([("id", str("d1")), ("person", str("林")), ("kind", str("app")), ("label", str("这台手机")), ("older", codec::Json::False), ("current", codec::Json::True), ("on", codec::Json::True), ("fixed", codec::Json::True), ("nameText", str("林 · 此设备")), ("howText", str("客户端 · 受信任"))]), obj([("id", str("d3")), ("person", str("Ana")), ("kind", str("app")), ("label", str("MacBook")), ("older", codec::Json::False), ("current", codec::Json::False), ("on", codec::Json::True), ("fixed", codec::Json::False), ("nameText", str("Ana · MacBook")), ("howText", str("客户端"))])])), ("stations", codec::Json::Array([obj([("id", str("st1")), ("name", str("Willow")), ("version", str("0.1.4600")), ("state", str("ok")), ("on", codec::Json::True), ("fixed", codec::Json::False)]), obj([("id", str("st2")), ("name", str("Maple")), ("state", str("offline")), ("on", codec::Json::False), ("fixed", codec::Json::True), ("stateText", str("离线 · 上线后可在此保护"))])]))]),)
+    Some(obj([("available", codec::Json::True), ("loading", codec::Json::False), ("canSign", codec::Json::True), ("owner", codec::Json::True), ("ready", codec::Json::True), ("members", codec::Json::Array([obj([("sub", str("u1")), ("email", str("lin@example.com")), ("name", str("林")), ("role", str("owner")), ("nameText", str("林")), ("roleText", str("Owner"))]), obj([("sub", str("u2")), ("email", str("ana@example.com")), ("name", str("Ana")), ("role", str("admin")), ("nameText", str("Ana")), ("roleText", str("管理员"))])])), ("devices", codec::Json::Array([obj([("id", str("d1")), ("person", str("林")), ("kind", str("app")), ("label", str("这台手机")), ("older", codec::Json::False), ("current", codec::Json::True), ("last_seen", codec::Json::Number(0.0, Option::None)), ("on", codec::Json::True), ("fixed", codec::Json::True), ("nameText", str("林 · 此设备")), ("howText", str("客户端 · 受信任"))]), obj([("id", str("d3")), ("person", str("Ana")), ("kind", str("app")), ("label", str("MacBook")), ("older", codec::Json::False), ("current", codec::Json::False), ("last_seen", codec::Json::Number(0.0, Option::None)), ("on", codec::Json::True), ("fixed", codec::Json::False), ("nameText", str("Ana · MacBook")), ("howText", str("客户端"))])])), ("stations", codec::Json::Array([obj([("id", str("st1")), ("name", str("Willow")), ("version", str("0.1.4600")), ("state", str("ok")), ("on", codec::Json::True), ("fixed", codec::Json::False)]), obj([("id", str("st2")), ("name", str("Maple")), ("state", str("offline")), ("on", codec::Json::False), ("fixed", codec::Json::True), ("stateText", str("离线 · 上线后可在此保护"))])]))]),)
     _ => Option::None
   }
 }
@@ -5206,6 +5250,92 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
       let plan = if capped { "standard" } else if beta { "beta" } else { "free" }
       let limits = if capped { caps(5.0, 5.0, 10.0, 10.0) } else if beta { caps(10.0, 10.0, 60.0, 60.0) } else { caps(3.0, 3.0, 6.0, 6.0) }
       Some(Ok(obj([("code", str("DEMA42KP")), ("url", str("https://still.fail/?ref=DEMA42KP")), ("activated", n(counted)), ("pending", n(if capped || beta { 0.0 } else { 1.0 })), ("claimed_by_me", codec::Json::False), ("claimed_activated", codec::Json::False), ("steps", n(counted)), ("plan", str(plan)), ("limits", limits), ("cap", caps(5.0, 5.0, 10.0, 10.0))])))
+    }
+    // (the account's billing status and checkout/portal sessions; refused as not_found when not in a billing fixture mode)
+    "account.billing" if fx_billing.v == "" => Some(Err(obj([("code", str("not_found")), ("message", str("not found"))])))
+    "account.billing" => {
+      let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+      let caps = fn(w : Double, m : Double, s : Double, r : Double) { obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+      let cloud = fn(included : Double, vcpus : Double, ram : Double, storage : Double) { obj([("included", n(included)), ("vcpus", n(vcpus)), ("ram_gib", n(ram)), ("storage_gib", n(storage))]) }
+      let free_limits = caps(2.0, 2.0, 3.0, 3.0)
+      let pro_limits = caps(5.0, 5.0, 10.0, 10.0)
+      let team_limits = caps(10.0, 20.0, 30.0, 30.0)
+      let pro_cloud = cloud(1.0, 2.0, 4.0, 50.0)
+      let team_cloud = cloud(3.0, 4.0, 8.0, 500.0)
+      let offers = codec::Json::Array([
+        obj([("plan", str("pro")), ("interval", str("month")), ("amount_cents", n(800.0)), ("currency", str("usd")), ("limits", pro_limits), ("cloud_station", pro_cloud)]),
+        obj([("plan", str("pro")), ("interval", str("year")), ("amount_cents", n(7900.0)), ("currency", str("usd")), ("limits", pro_limits), ("cloud_station", pro_cloud)]),
+        obj([("plan", str("team")), ("interval", str("month")), ("amount_cents", n(2900.0)), ("currency", str("usd")), ("limits", team_limits), ("cloud_station", team_cloud)]),
+        obj([("plan", str("team")), ("interval", str("year")), ("amount_cents", n(29000.0)), ("currency", str("usd")), ("limits", team_limits), ("cloud_station", team_cloud)]),
+      ])
+      let state = fx_billing.v
+      let is_free = state == "free"
+      let is_team = state == "team"
+      let active_plan = if is_team { "team" } else { "pro" }
+      let sub = if is_free {
+        codec::Json::Null
+      } else {
+        let interval = if state == "canceling" { "year" } else { "month" }
+        let status = if state == "past_due" { "past_due" } else { "active" }
+        let cancel_end = state == "canceling"
+        let period_end = if cancel_end { 1830211200.0 } else { 1801267200.0 }
+        let cancel_at = if cancel_end { n(1830211200.0) } else { codec::Json::Null }
+        obj([
+          ("plan", str(active_plan)),
+          ("interval", str(interval)),
+          ("status", str(status)),
+          ("current_period_end", n(period_end)),
+          ("cancel_at", cancel_at),
+          ("cancel_at_period_end", if cancel_end { codec::Json::True } else { codec::Json::False }),
+        ])
+      }
+      Some(Ok(obj([
+        ("enabled", codec::Json::True),
+        ("test_mode", codec::Json::True),
+        ("plan", str(if is_free { "free" } else { active_plan })),
+        ("limits", if is_free { free_limits } else if is_team { team_limits } else { pro_limits }),
+        ("subscription", sub),
+        ("can_manage", if is_free { codec::Json::False } else { codec::Json::True }),
+        ("has_any_non_terminal", if is_free { codec::Json::False } else { codec::Json::True }),
+        ("has_any_non_terminal_subscription", if is_free { codec::Json::False } else { codec::Json::True }),
+        ("offers", offers),
+      ])))
+    }
+    "account.billingCheckout" => Some(Ok(obj([("url", str("https://checkout.stripe.test/session")), ("session_id", str("cs_test_demo"))])))
+    "account.billingPortal" => Some(Ok(obj([("url", str("https://billing.stripe.test/portal"))])))
+    "account.billingSync" => {
+      let n = fn(v : Double) { codec::Json::Number(v, Option::None) }
+      let caps = fn(w : Double, m : Double, s : Double, r : Double) { obj([("workspaces", n(w)), ("members", n(m)), ("stations", n(s)), ("rigs", n(r))]) }
+      let cloud = fn(included : Double, vcpus : Double, ram : Double, storage : Double) { obj([("included", n(included)), ("vcpus", n(vcpus)), ("ram_gib", n(ram)), ("storage_gib", n(storage))]) }
+      let pro_limits = caps(5.0, 5.0, 10.0, 10.0)
+      let team_limits = caps(10.0, 20.0, 30.0, 30.0)
+      let pro_cloud = cloud(1.0, 2.0, 4.0, 50.0)
+      let team_cloud = cloud(3.0, 4.0, 8.0, 500.0)
+      let offers = codec::Json::Array([
+        obj([("plan", str("pro")), ("interval", str("month")), ("amount_cents", n(800.0)), ("currency", str("usd")), ("limits", pro_limits), ("cloud_station", pro_cloud)]),
+        obj([("plan", str("pro")), ("interval", str("year")), ("amount_cents", n(7900.0)), ("currency", str("usd")), ("limits", pro_limits), ("cloud_station", pro_cloud)]),
+        obj([("plan", str("team")), ("interval", str("month")), ("amount_cents", n(2900.0)), ("currency", str("usd")), ("limits", team_limits), ("cloud_station", team_cloud)]),
+        obj([("plan", str("team")), ("interval", str("year")), ("amount_cents", n(29000.0)), ("currency", str("usd")), ("limits", team_limits), ("cloud_station", team_cloud)]),
+      ])
+      let active = fx_billing.v != "free" && fx_billing.v != ""
+      let is_team = fx_billing.v == "team"
+      let active_plan = if is_team { "team" } else { "pro" }
+      let sub = if active {
+        obj([("plan", str(active_plan)), ("interval", str("month")), ("status", str("active")), ("current_period_end", n(1801267200.0)), ("cancel_at", codec::Json::Null), ("cancel_at_period_end", codec::Json::False)])
+      } else {
+        codec::Json::Null
+      }
+      Some(Ok(obj([
+        ("enabled", codec::Json::True),
+        ("test_mode", codec::Json::True),
+        ("plan", str(if active { active_plan } else { "free" })),
+        ("limits", if active { if is_team { team_limits } else { pro_limits } } else { caps(2.0, 2.0, 3.0, 3.0) }),
+        ("subscription", sub),
+        ("can_manage", if active { codec::Json::True } else { codec::Json::False }),
+        ("has_any_non_terminal", if active { codec::Json::True } else { codec::Json::False }),
+        ("has_any_non_terminal_subscription", if active { codec::Json::True } else { codec::Json::False }),
+        ("offers", offers),
+      ])))
     }
     // (an invitation by link to whoever opens it first: workspace.invite without an email, cloud directory/members.ts)
     // (the one made for another role taken back)

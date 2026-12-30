@@ -1,0 +1,14 @@
+// A link to one of a station's terminals as a message shows it (`terminalCard`), as the core makes it and the app reads
+// it, whole (`view_pipe.pion`). Names match `shared/shapes/devices.ts` (`TerminalCard`) 1:1.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedTerminalCardView {
+  pub id : String
+  pub title : String
+  pub line : String
+  pub link : String
+  pub gone : Bool
+  pub cwd : String
+}

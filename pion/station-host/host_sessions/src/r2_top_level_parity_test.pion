@@ -12,7 +12,6 @@ import "effect"
 import "host_runtime"
 import "host_shim"
 import "js_json"
-import "sessions_actors"
 import "sessions_core"
 import "sql_db"
 import "station_drivers"
@@ -26,11 +25,10 @@ fn r2_test_engine(data : String, admin : host_runtime::Mailbox[host_http::Public
   let base = sessions_core::HostTransport::{
     ..live,
     attach_db: fn(path : String, _ : Int) -> Result[sql_db::Db, sql_db::SqlError] { attach_host_db(path) },
-    exit_process: fn(_ : Int) -> Unit {},
   }
-  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms), base, "/", sessions_actors::default_sql_store_db, js_json::num_text)
-  (tr.as_transport().set_on_frame)(fn(frame : station_sessions_host::SaidFrame) -> Unit {
-    match base_codec::json_get(frame.head, "changes") {
+  let tr = station_sessions_host::InProcessSessionsTransport::new_with(effect::Runtime::live(live.now_ms), base, "/", js_json::num_text)
+  (tr.as_transport().set_on_frame)(fn(said : base_codec::Json) -> Unit {
+    match base_codec::json_get(said, "changes") {
       Some(Arr(rows)) if rows.length() > 0 => { let _ = admin.send(host_http::Publication::{ name: "changes", data: base_codec::json_stringify(base_codec::json_arr(rows)) }) }
       _ => ()
     }
@@ -39,7 +37,7 @@ fn r2_test_engine(data : String, admin : host_runtime::Mailbox[host_http::Public
   let app = tr.app
   app.heard_json(base_codec::json_obj([("db", base_codec::json_str(data + "/stillfail.db"))]))
   tr.drain()
-  let engine = SessionEngine::{ app: app, tr: tr, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
+  let engine = SessionEngine::{ app: app, tr: tr, data: data, hooks: HookFeed::new(), owed: OwedEnds::new(), owns_shell: false }
   debug_assert(app.gen().resources.db.is_some(), "r2_test_engine attached db")
   engine
 }

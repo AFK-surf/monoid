@@ -546,6 +546,20 @@ fn ReadIndexBuilder::step_search_sidecar(
         state.force_new_gen = false
         state.next_gen_hint = 0L
       }
+      if !state.active_is_new {
+        match builders_search::probe_sidecar_format_version(state.active_gen_path) {
+          Ok(Some(fv)) if fv != builders_search::SIDECAR_FORMAT_VERSION && builders_search::sidecar_format_max_grams(fv).is_some() => {
+            match builders_search::ensure_sidecar_seal_readonly(state.active_gen_path) {
+              Err(msg) if is_busy_msg(msg) => return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
+              _ => ()
+            }
+            state.log_build(w_opt, log_fn, "rebuild", "format_version_changed", state.active_gen, read_now_us, 0L)
+            return Ok(state.rebuild(dir, now, false))
+          }
+          Err(msg) if is_busy_msg(msg) => return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: msg }))
+          _ => ()
+        }
+      }
       // Capture seal presence BEFORE `open_sidecar_writer` unlinks it.
       state.opened_had_seal = sql_db::file_stat_of(builders_search::sidecar_seal_path_for_db(state.active_gen_path)).is_some()
       state.open_writer_count = state.open_writer_count + 1

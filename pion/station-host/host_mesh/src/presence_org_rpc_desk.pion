@@ -1,0 +1,476 @@
+// Local loopback HTTP forwarding for allowlisted `desk.*` organization RPC calls.
+// Enforces strict loopback-only URL validation, read-only method gating, safe path IDs,
+// query encoding, bounded timeouts/body sizes, and secret-free error reporting.
+import "base_codec"
+import "host_native"
+import "host_runtime"
+import "http1"
+import "station_common"
+import "station_sys"
+
+let DESK_HTTP_TIMEOUT_MS : Int64 = 18000L
+let DESK_DIAL_TIMEOUT_MS : Int64 = 5000L
+let DESK_MAX_HEADER_BYTES : Int = 65536
+let DESK_MAX_RESPONSE_BYTES : Int = 524288
+
+pub struct DeskEndpoint {
+  host_header : String
+  dial_primary : String
+  dial_fallback : String
+  port : Int
+}
+
+enum DeskConfigResult {
+  Ok(DeskEndpoint, String)
+  NotConfigured
+  InvalidUrl
+}
+
+enum DeskRpcPlan {
+  Call(String, String, base_codec::Json)
+  Refuse(Int, String)
+}
+
+fn desk_parse_port(raw : String) -> Option[Int] {
+  if raw.length() == 0 || raw.length() > 5 { return None }
+  let b = raw.to_bytes()
+  if b[0].to_int() == 48 { return None }
+  let mut port = 0
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c < 48 || c > 57 { return None }
+    port = port * 10 + (c - 48)
+  }
+  if port < 1 || port > 65535 { None } else { Some(port) }
+}
+
+// Strict loopback-only URL parser: allows ONLY
+//   http://127.0.0.1:<port>
+//   http://localhost:<port>
+//   http://[::1]:<port>
+// Rejects non-http schemes, non-loopback hosts, userinfo, path, query, fragment, and invalid ports.
+fn desk_parse_loopback_url(raw : String) -> Option[DeskEndpoint] {
+  let trimmed = raw.trim()
+  if !trimmed.starts_with("http://") { return None }
+  let rest = trimmed.slice(7, trimmed.length())
+  if rest.starts_with("127.0.0.1:") {
+    let port_s = rest.slice(10, rest.length())
+    match desk_parse_port(port_s) {
+      Some(port) => Some(DeskEndpoint::{ host_header: "127.0.0.1:" + port_s, dial_primary: "127.0.0.1", dial_fallback: "", port: port })
+      None => None
+    }
+  } else if rest.starts_with("localhost:") {
+    let port_s = rest.slice(10, rest.length())
+    match desk_parse_port(port_s) {
+      Some(port) => Some(DeskEndpoint::{ host_header: "localhost:" + port_s, dial_primary: "127.0.0.1", dial_fallback: "::1", port: port })
+      None => None
+    }
+  } else if rest.starts_with("[::1]:") {
+    let port_s = rest.slice(6, rest.length())
+    match desk_parse_port(port_s) {
+      Some(port) => Some(DeskEndpoint::{ host_header: "[::1]:" + port_s, dial_primary: "::1", dial_fallback: "", port: port })
+      None => None
+    }
+  } else {
+    None
+  }
+}
+
+fn desk_clean_header_token(raw : Option[String]) -> String {
+  let s = match raw {
+    Some(v) => v.trim()
+    None => ""
+  }
+  if s.length() == 0 { return "" }
+  let b = s.to_bytes()
+  for i in 0..<b.length() {
+    let c = b[i].to_int()
+    if c == 10 || c == 13 || c == 0 { return "" }
+  }
+  s
+}
+
+fn desk_config_from_values(
+  url_raw : Option[String],
+  admin_key_raw : Option[String],
+  staff_key_raw : Option[String],
+) -> DeskConfigResult {
+  let trimmed = match url_raw {
+    Some(v) => v.trim()
+    None => ""
+  }
+  if trimmed.length() == 0 { return DeskConfigResult::NotConfigured }
+  match desk_parse_loopback_url(trimmed) {
+    None => DeskConfigResult::InvalidUrl
+    Some(ep) => {
+      let admin_key = desk_clean_header_token(admin_key_raw)
+      let staff_key = desk_clean_header_token(staff_key_raw)
+      let bearer = if admin_key.length() > 0 { admin_key } else { staff_key }
+      DeskConfigResult::Ok(ep, bearer)
+    }
+  }
+}
+
+fn desk_config_from_env() -> DeskConfigResult {
+  desk_config_from_values(
+    station_sys::env_get("MONOID_DESK_URL"),
+    station_sys::env_get("MONOID_DESK_ADMIN_KEY"),
+    station_sys::env_get("MONOID_DESK_STAFF_KEY"),
+  )
+}
+
+fn desk_is_read_only_method(method : String) -> Bool {
+  match method {
+    "desk.status"
+    | "desk.health"
+    | "desk.sessions.list"
+    | "desk.sessions.get"
+    | "desk.sessions.history"
+    | "desk.escalations.list"
+    | "desk.kb.list"
+    | "desk.kb.get"
+    | "desk.settings.get"
+    | "desk.usage.summary"
+    | "desk.usage.events" => true
+    _ => false
+  }
+}
+
+fn desk_safe_id(raw : Option[base_codec::Json]) -> Option[String] {
+  match org_rpc_safe_id(raw) {
+    Some(id) if id != "." && id != ".." => Some(id)
+    _ => None
+  }
+}
+
+fn desk_query_value(raw : Option[base_codec::Json]) -> Option[String] {
+  match raw {
+    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
+    Some(base_codec::Json::Num(n, repr)) => {
+      if repr.length() > 0 { Some(repr) } else { Some(n.to_int64().to_string()) }
+    }
+    Some(base_codec::Json::Bool(b)) => Some(if b { "true" } else { "false" })
+    _ => None
+  }
+}
+
+fn desk_build_query(params : base_codec::Json, keys : ImmArray[String]) -> String {
+  let parts : Array[String] = []
+  for key in keys {
+    match desk_query_value(base_codec::json_get(params, key)) {
+      Some(v) => parts.push(pt_url_encode_segment(key) + "=" + pt_url_encode_segment(v))
+      None => ()
+    }
+  }
+  if parts.length() == 0 { "" } else { "?" + parts.join("&") }
+}
+
+fn desk_rpc_plan(method : String, params_raw : Option[base_codec::Json]) -> DeskRpcPlan {
+  let params = org_rpc_obj_or_empty(params_raw)
+  match method {
+    // Read-only methods
+    "desk.status" => DeskRpcPlan::Call("GET", "/v1/console/me", base_codec::json_null())
+    "desk.health" => DeskRpcPlan::Call("GET", "/healthz", base_codec::json_null())
+    "desk.sessions.list" => {
+      let q = desk_build_query(params, ["q", "status", "cursor", "limit"])
+      DeskRpcPlan::Call("GET", "/v1/sessions" + q, base_codec::json_null())
+    }
+    "desk.sessions.get" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_session_id")
+      Some(id) => DeskRpcPlan::Call("GET", "/v1/sessions/" + pt_url_encode_segment(id), base_codec::json_null())
+    }
+    "desk.sessions.history" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_session_id")
+      Some(id) => {
+        let q = desk_build_query(params, ["limit"])
+        DeskRpcPlan::Call("GET", "/v1/sessions/" + pt_url_encode_segment(id) + "/history" + q, base_codec::json_null())
+      }
+    }
+    "desk.escalations.list" => DeskRpcPlan::Call("GET", "/v1/escalations", base_codec::json_null())
+    "desk.kb.list" => {
+      let q = desk_build_query(params, ["status", "scope", "customer_id", "after_seq", "limit"])
+      DeskRpcPlan::Call("GET", "/v1/kb/entries" + q, base_codec::json_null())
+    }
+    "desk.kb.get" => match desk_safe_id(base_codec::json_get(params, "entry_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_entry_id")
+      Some(id) => DeskRpcPlan::Call("GET", "/v1/kb/entries/" + pt_url_encode_segment(id), base_codec::json_null())
+    }
+    "desk.settings.get" => DeskRpcPlan::Call("GET", "/v1/settings", base_codec::json_null())
+    "desk.usage.summary" => {
+      let q = desk_build_query(params, ["from_ms", "to_ms", "customer_id", "session_id", "model", "bucket"])
+      DeskRpcPlan::Call("GET", "/v1/usage/summary" + q, base_codec::json_null())
+    }
+    "desk.usage.events" => {
+      let q = desk_build_query(params, ["from_ms", "to_ms", "customer_id", "session_id", "model", "after_seq", "limit"])
+      DeskRpcPlan::Call("GET", "/v1/usage/events" + q, base_codec::json_null())
+    }
+    // Write methods
+    "desk.sessions.create" => DeskRpcPlan::Call("POST", "/v1/sessions", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    "desk.sessions.rename" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_session_id")
+      Some(id) => DeskRpcPlan::Call("PATCH", "/v1/sessions/" + pt_url_encode_segment(id), org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    }
+    "desk.sessions.rebind" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_session_id")
+      Some(id) => {
+        let body = org_rpc_obj_or_empty(base_codec::json_get(params, "body"))
+        if station_common::json_str_field(body, "type") != Some("rebind") {
+          DeskRpcPlan::Refuse(400, "invalid_rebind_event")
+        } else {
+          DeskRpcPlan::Call("POST", "/v1/sessions/" + pt_url_encode_segment(id) + "/events", body)
+        }
+      }
+    }
+    "desk.sessions.delete" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_session_id")
+      Some(id) => DeskRpcPlan::Call("DELETE", "/v1/sessions/" + pt_url_encode_segment(id), base_codec::json_null())
+    }
+    "desk.sessions.resume" => match desk_safe_id(base_codec::json_get(params, "session_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_session_id")
+      Some(id) => DeskRpcPlan::Call("POST", "/v1/sessions/" + pt_url_encode_segment(id) + "/resume", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    }
+    "desk.kb.patch" => match desk_safe_id(base_codec::json_get(params, "entry_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_entry_id")
+      Some(id) => DeskRpcPlan::Call("PATCH", "/v1/kb/entries/" + pt_url_encode_segment(id), org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    }
+    "desk.kb.approve" => match desk_safe_id(base_codec::json_get(params, "entry_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_entry_id")
+      Some(id) => DeskRpcPlan::Call("POST", "/v1/kb/entries/" + pt_url_encode_segment(id) + "/approve", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    }
+    "desk.kb.reject" => match desk_safe_id(base_codec::json_get(params, "entry_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_entry_id")
+      Some(id) => DeskRpcPlan::Call("POST", "/v1/kb/entries/" + pt_url_encode_segment(id) + "/reject", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    }
+    "desk.kb.disable" => match desk_safe_id(base_codec::json_get(params, "entry_id")) {
+      None => DeskRpcPlan::Refuse(400, "invalid_entry_id")
+      Some(id) => DeskRpcPlan::Call("POST", "/v1/kb/entries/" + pt_url_encode_segment(id) + "/disable", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    }
+    "desk.settings.put" => DeskRpcPlan::Call("PUT", "/v1/settings", org_rpc_obj_or_empty(base_codec::json_get(params, "body")))
+    _ => DeskRpcPlan::Refuse(400, "unknown_rpc_method")
+  }
+}
+
+fn desk_err_reply(status : Int, code : String) -> (Int, String) {
+  (status, base_codec::json_stringify(org_rpc_err(code)))
+}
+
+fn desk_now_ms() -> Int64 {
+  clock_monotonic_us() / 1000L
+}
+
+fn desk_remaining_ms(deadline : Int64) -> Int {
+  let left = deadline - desk_now_ms()
+  if left <= 0L { 0 } else if left > 60000L { 60000 } else { left.to_int() }
+}
+
+fn desk_dial_loopback(ep : DeskEndpoint, deadline : Int64, wake : Int, stop : host_runtime::CancelToken) -> Result[Int64, (Int, String)] {
+  if host_runtime::cancelled(stop) { return Err(desk_err_reply(503, "station_stopping")) }
+  let left1 = desk_remaining_ms(deadline)
+  if left1 <= 0 { return Err(desk_err_reply(504, "outcome_unknown")) }
+  let dial_ms1 = if left1 > DESK_DIAL_TIMEOUT_MS.to_int() { DESK_DIAL_TIMEOUT_MS.to_int() } else { left1 }
+  let t0 = desk_now_ms()
+  match host_native::sock_dial(ep.dial_primary, ep.port, wake, dial_ms1) {
+    Ok(h) => return Ok(h)
+    Err(_) => {
+      if host_runtime::cancelled(stop) { return Err(desk_err_reply(503, "station_stopping")) }
+      if desk_now_ms() >= deadline || (desk_now_ms() - t0) >= dial_ms1.to_int64() {
+        return Err(desk_err_reply(504, "outcome_unknown"))
+      }
+    }
+  }
+  if ep.dial_fallback.length() > 0 {
+    if host_runtime::cancelled(stop) { return Err(desk_err_reply(503, "station_stopping")) }
+    let left2 = desk_remaining_ms(deadline)
+    if left2 <= 0 { return Err(desk_err_reply(504, "outcome_unknown")) }
+    let dial_ms2 = if left2 > DESK_DIAL_TIMEOUT_MS.to_int() { DESK_DIAL_TIMEOUT_MS.to_int() } else { left2 }
+    let t1 = desk_now_ms()
+    match host_native::sock_dial(ep.dial_fallback, ep.port, wake, dial_ms2) {
+      Ok(h) => return Ok(h)
+      Err(_) => {
+        if host_runtime::cancelled(stop) { return Err(desk_err_reply(503, "station_stopping")) }
+        if desk_now_ms() >= deadline || (desk_now_ms() - t1) >= dial_ms2.to_int64() {
+          return Err(desk_err_reply(504, "outcome_unknown"))
+        }
+      }
+    }
+  }
+  Err(desk_err_reply(503, "desk_unreachable"))
+}
+
+fn desk_read_response(conn : Int64, deadline : Int64, max_response_bytes : Int, wake : Int, stop : host_runtime::CancelToken) -> (Int, String) {
+  let mut held = Bytes::new(0)
+  let mut head : Option[(http1::Response, Int)] = None
+  while head is None {
+    if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
+    match http1::parse_response(held) {
+      Ok(http1::ParseStatus::Complete(r, used)) => {
+        if r.status >= 100 && r.status < 200 && r.status != 101 {
+          held = station_common::bytes_slice(held, used, held.length())
+          continue
+        }
+        head = Some((r, used))
+        break
+      }
+      Ok(http1::ParseStatus::Partial) => ()
+      Err(http1::HttpError::HeaderTooLarge) => return desk_err_reply(502, "desk_response_too_large")
+      Err(_) => return desk_err_reply(502, "desk_invalid_response")
+    }
+    if held.length() > DESK_MAX_HEADER_BYTES {
+      return desk_err_reply(502, "desk_response_too_large")
+    }
+    let r_ms = desk_remaining_ms(deadline)
+    if r_ms <= 0 { return desk_err_reply(504, "outcome_unknown") }
+    match host_native::sock_read(conn, wake, r_ms) {
+      Err(_) => {
+        if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
+        if desk_now_ms() >= deadline { return desk_err_reply(504, "outcome_unknown") }
+        return desk_err_reply(502, "desk_invalid_response")
+      }
+      Ok(piece) => {
+        if piece.length() == 0 { return desk_err_reply(502, "desk_invalid_response") }
+        held = if held.length() == 0 { piece } else { station_common::bytes_concat_all([held, piece]) }
+      }
+    }
+  }
+  let (res, used) = match head {
+    Some(h) => h
+    None => return desk_err_reply(502, "desk_invalid_response")
+  }
+  if res.status < 100 || res.status > 599 {
+    return desk_err_reply(502, "desk_invalid_response")
+  }
+  if res.status == 204 || res.status == 205 || res.status == 304 {
+    return (res.status, "{}")
+  }
+  match res.framing {
+    http1::Framing::ContentLength(n) if n > max_response_bytes.to_int64() => {
+      return desk_err_reply(502, "desk_response_too_large")
+    }
+    _ => ()
+  }
+  let chunked = res.framing is http1::Framing::Chunked
+  let decoder = http1::ChunkedDecoder::new()
+  let mut remaining : Int64 = match res.framing { http1::Framing::ContentLength(n) => n; _ => -1L }
+  let mut pending = station_common::bytes_slice(held, used, held.length())
+  let chunks : Array[Bytes] = []
+  let mut got = 0
+  let mut ended = remaining == 0L
+  while !ended {
+    if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
+    if pending.length() == 0 {
+      let r_ms = desk_remaining_ms(deadline)
+      if r_ms <= 0 { return desk_err_reply(504, "outcome_unknown") }
+      match host_native::sock_read(conn, wake, r_ms) {
+        Err(_) => {
+          if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
+          if desk_now_ms() >= deadline { return desk_err_reply(504, "outcome_unknown") }
+          return desk_err_reply(502, "desk_invalid_response")
+        }
+        Ok(piece) => {
+          if piece.length() == 0 {
+            if chunked || remaining > 0L { return desk_err_reply(502, "desk_invalid_response") }
+            break
+          }
+          pending = piece
+        }
+      }
+    }
+    let data : Array[Bytes] = []
+    if chunked {
+      decoder.feed(pending)
+      while true {
+        match decoder.next() {
+          Ok(http1::ChunkStep::Data(d)) => data.push(d)
+          Ok(http1::ChunkStep::NeedMore) => break
+          Ok(http1::ChunkStep::Done(_)) => { ended = true; break }
+          Err(http1::HttpError::HeaderTooLarge) => return desk_err_reply(502, "desk_response_too_large")
+          Err(_) => return desk_err_reply(502, "desk_invalid_response")
+        }
+      }
+    } else if remaining >= 0L {
+      let take = if pending.length().to_int64() > remaining { remaining.to_int() } else { pending.length() }
+      if take > 0 { data.push(station_common::bytes_slice(pending, 0, take)) }
+      remaining = remaining - take.to_int64()
+      if remaining == 0L { ended = true }
+    } else {
+      data.push(pending)
+    }
+    pending = Bytes::new(0)
+    for d in data {
+      if d.length() == 0 { continue }
+      got = got + d.length()
+      if got > max_response_bytes {
+        return desk_err_reply(502, "desk_response_too_large")
+      }
+      chunks.push(d)
+    }
+  }
+  let body_bytes = if chunks.length() == 0 { Bytes::new(0) } else { station_common::bytes_concat_all(chunks) }
+  let body_text = body_bytes.to_string()
+  match base_codec::json_parse(body_text) {
+    Ok(_) => (res.status, body_text)
+    Err(_) => desk_err_reply(502, "desk_invalid_response")
+  }
+}
+
+fn desk_forward_http(
+  ep : DeskEndpoint,
+  bearer_key : String,
+  http_method : String,
+  target : String,
+  body_s : String,
+  timeout_ms~ : Int64 = DESK_HTTP_TIMEOUT_MS,
+  max_response_bytes~ : Int = DESK_MAX_RESPONSE_BYTES,
+  stop~ : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+) -> (Int, String) {
+  if host_runtime::cancelled(stop) { return desk_err_reply(503, "station_stopping") }
+  let deadline = desk_now_ms() + timeout_ms
+  host_runtime::with_wake(stop, fn(wake : Int) -> (Int, String) {
+    let conn = match desk_dial_loopback(ep, deadline, wake, stop) {
+      Ok(h) => h
+      Err(reply) => return reply
+    }
+    let body_bytes = body_s.to_bytes()
+    let header_lines : Array[String] = [
+      http_method + " " + target + " HTTP/1.1",
+      "Host: " + ep.host_header,
+      "Accept: application/json",
+      "Accept-Encoding: identity",
+      "Connection: close",
+    ]
+    if bearer_key.length() > 0 {
+      header_lines.push("Authorization: Bearer " + bearer_key)
+    }
+    if body_bytes.length() > 0 {
+      header_lines.push("Content-Type: application/json")
+      header_lines.push("Content-Length: " + body_bytes.length().to_string())
+    }
+    let head_bytes = (header_lines.join("\r\n") + "\r\n\r\n").to_bytes()
+    let req_bytes = if body_bytes.length() > 0 {
+      station_common::bytes_concat_all([head_bytes, body_bytes])
+    } else {
+      head_bytes
+    }
+    let w_ms = desk_remaining_ms(deadline)
+    let reply = if host_runtime::cancelled(stop) {
+      desk_err_reply(503, "station_stopping")
+    } else if w_ms <= 0 {
+      desk_err_reply(504, "outcome_unknown")
+    } else {
+      match host_native::sock_write(conn, req_bytes, wake, w_ms) {
+        Err(_) => {
+          if host_runtime::cancelled(stop) {
+            desk_err_reply(503, "station_stopping")
+          } else if desk_now_ms() >= deadline {
+            desk_err_reply(504, "outcome_unknown")
+          } else {
+            desk_err_reply(503, "desk_unreachable")
+          }
+        }
+        Ok(_) => desk_read_response(conn, deadline, max_response_bytes, wake, stop)
+      }
+    }
+    host_native::sock_close(conn)
+    reply
+  })
+}

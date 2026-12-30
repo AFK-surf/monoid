@@ -1,0 +1,338 @@
+// Runtime tests for org OIDC SSO 403 guards across `cloud_ops.pion`, `ws_confirm.pion`, `cloud_wiring.pion`,
+// `hub_transport.pion` filtering, and `org.sso.finish` clearing.
+
+import "base_codec"
+import "effect"
+import "protocol"
+import "sync"
+
+fn ssor_must(ok : Bool, what : String) -> Unit {
+  if !ok {
+    panic("runtime org sso: " + what)
+  }
+}
+
+let SSOR_BODY : String = "{\"error\":\"sso_required\",\"org\":\"org-acme\",\"label\":\"Acme SSO\"}"
+
+test "runtime org sso: cloud_ops read_workspace_view 403 sso_required stops /v1/me reconcile loop" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let sess = sl_session(h, a, [a])
+  dva_org_came(h, sess, a)
+  let _ = h.rt.run_ready()
+  read_workspace_view(sess, SL_WP)
+  let _ = h.rt.run_ready()
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WP, a.access) {
+    Some(c) => h.reply(c, 403, SSOR_BODY)
+    None => panic("expected workspace reread")
+  }
+  let _ = h.rt.run_ready()
+  ssor_must(sess.core.sso_required_in(SL_WP), "marked sso_required")
+  ssor_must(h.fetches_of(IT_ORIGIN + "/v1/me?sso=1") == 0 && h.fetches_of(IT_ORIGIN + "/v1/me") == 0, "must not trigger /v1/me reconcile")
+  ssor_must(dva_rows(sess) == SL_WP + " sso_required org-acme", "workspaces row shows sso_required: " + dva_rows(sess))
+  ssor_must(!linked_hub_routes(sess).contains(SL_WP), "hub routes exclude SSO-blocked workspace")
+  // Subsequent read_workspace_view is a no-op while blocked.
+  read_workspace_view(sess, SL_WP)
+  let _ = h.rt.run_ready()
+  ssor_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + SL_WP) == 0, "no repeat workspace fetch while blocked")
+  // Clearing for org unblocks cleanly.
+  runtime_sso_cleared_org(sess, "org-acme")
+  ssor_must(!sess.core.sso_required_in(SL_WP), "unblocked after org cleared")
+  stop_runtime_session(sess)
+}
+
+test "runtime org sso: ws_confirm 403 sso_required stops /v1/me reconcile loop" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let sess = sl_session(h, a, [a])
+  dva_org_came(h, sess, a)
+  trigger_workspace_confirm_fetch(sess, SL_WP)
+  let _ = h.rt.run_ready()
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WP, a.access) {
+    Some(c) => h.reply(c, 403, SSOR_BODY)
+    None => panic("expected ws_confirm fetch")
+  }
+  let _ = h.rt.run_ready()
+  ssor_must(sess.core.sso_required_in(SL_WP), "marked sso_required")
+  ssor_must(h.fetches_of(IT_ORIGIN + "/v1/me?sso=1") == 0 && h.fetches_of(IT_ORIGIN + "/v1/me") == 0, "must not trigger /v1/me reconcile")
+  stop_runtime_session(sess)
+}
+
+test "runtime org sso: cloud.sync 403 sso_required stops /v1/me reconcile loop" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let sess = sl_session(h, a, [a])
+  dva_org_came(h, sess, a)
+  handle_cloud_sync_call(sess, 99L, base_codec::json_obj([("workspace", base_codec::json_str(SL_WP))]))
+  let _ = h.rt.run_ready()
+  rls_answer_as(h, IT_ORIGIN + "/v1/me?sso=1", a.access, 200, sl_me(a, [SL_WP]))
+  let _ = h.rt.run_ready()
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WP, a.access) {
+    Some(c) => h.reply(c, 403, SSOR_BODY)
+    None => panic("expected cloud.sync workspace fetch")
+  }
+  let _ = h.rt.run_ready()
+  ssor_must(sess.core.sso_required_in(SL_WP), "marked sso_required")
+  ssor_must(h.fetches_of(IT_ORIGIN + "/v1/me?sso=1") == 0 && h.fetches_of(IT_ORIGIN + "/v1/me") == 0, "must not trigger /v1/me reconcile after 403")
+  stop_runtime_session(sess)
+}
+
+test "runtime org sso: dva_org_came /v1/me carries exact ?sso=1 query" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let sess = sl_session(h, a, [a])
+  match sess.cloud {
+    Some(cs) => cs.trigger_me_reconcile()
+    None => panic("no cloud")
+  }
+  let _ = h.rt.run_ready()
+  match rls_take_as(h, IT_ORIGIN + "/v1/me?sso=1", a.access) {
+    Some(c) => {
+      ssor_must(call_url(c) == IT_ORIGIN + "/v1/me?sso=1", "exact ?sso=1 URL: " + call_url(c))
+      h.reply(c, 200, sl_me(a, [SL_WP]))
+    }
+    None => panic("expected /v1/me?sso=1 fetch")
+  }
+  stop_runtime_session(sess)
+}
+
+test "runtime org sso: mixed Hub 200+sso_blocked keeps personal route, 403 triggers single /v1/me refresh, and station.connect refuses blocked ws" {
+  let h = Harness::new(hub_key=true)
+  let a = sl_account("a")
+  let sess = sl_session(h, a, [a])
+  let hub_url = "ws://127.0.0.1:8080/v1/hub/ws"
+  match sess.cloud {
+    Some(cs) => cs.trigger_me_reconcile()
+    None => panic("no cloud")
+  }
+  let _ = h.rt.run_ready()
+  let me_body = "{\"user\":{\"sub\":\"" + a.sub + "\",\"email\":\"" + a.email + "\",\"name\":\"A\"},\"workspaces\":[{\"id\":\"" + SL_WS + "\",\"name\":\"Personal\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":1,\"members\":1,\"hub_url\":\"" + hub_url + "\"},{\"id\":\"" + SL_WP + "\",\"name\":\"Acme\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":1,\"members\":2,\"hub_url\":\"" + hub_url + "\",\"org\":{\"id\":\"org-acme\",\"name\":\"Acme\"},\"transport_mode\":\"hub_only\"}],\"relay_urls\":[]}"
+  rls_answer_as(h, IT_ORIGIN + "/v1/me?sso=1", a.access, 200, me_body)
+  let _ = h.rt.run_ready()
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WS, a.access) {
+    Some(c) => h.reply(c, 200, sl_ws(a, SL_WS, SL_STS))
+    None => ()
+  }
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WP, a.access) {
+    Some(c) => h.reply(c, 200, sl_ws(a, SL_WP, SL_STP).replace("\"rev\":1", "\"rev\":1,\"org\":{\"id\":\"org-acme\",\"name\":\"Acme\"},\"transport_mode\":\"hub_only\""))
+    None => ()
+  }
+  let _ = h.rt.run_ready()
+  let routes0 = linked_hub_routes(sess)
+  ssor_must(routes0.contains(SL_WS) && routes0.contains(SL_WP), "both workspaces routed through Hub initially")
+  // Simulate mixed Hub grant 200 { workspaces: [SL_WS], sso_blocked: [SL_WP] }.
+  let cs = match sess.cloud { Some(c) => c; None => panic("no cloud") }
+  let req_seq = sess.core.membership.next_cloud_seq()
+  let _ = runtime_sso_required_many(sess, cs, [SL_WP], sync::CloudSsoRequired::{ org: "", label: "" }, req_seq=req_seq)
+  let routes1 = linked_hub_routes(sess)
+  ssor_must(routes1.contains(SL_WS) && !routes1.contains(SL_WP), "personal stays routed, org removed")
+  // ws_confirm must skip fetching while SSO-blocked.
+  let before_ws = h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + SL_WP)
+  trigger_workspace_confirm_fetch(sess, SL_WP)
+  let _ = h.rt.run_ready()
+  ssor_must(h.fetches_of(IT_ORIGIN + "/v1/workspaces/" + SL_WP) == before_ws, "ws_confirm skips blocked ws")
+  // Explicit station.connect on blocked workspace refuses with sso_required.
+  unsafe { pion_rt_test_emitted_clear() }
+  handle_station_connect_call(sess, 77L, base_codec::json_obj([("workspace", base_codec::json_str(SL_WP)), ("station", base_codec::json_str(SL_STP))]))
+  let _ = h.rt.run_ready()
+  ssor_must(emitted("\"sso_required\"") >= 1, "station.connect refused with sso_required: " + emitted_text())
+  // Late stale 403 after finish does NOT re-block; block stays until /v1/me?sso=1 commits with true transport_mode.
+  let _ = sess.core.sso_mark_org_finishing("org-acme")
+  ssor_must(sess.core.sso_required_in(SL_WP), "remains blocked until /v1/me?sso=1 commits")
+  runtime_sso_required(sess, cs, SL_WP, sync::CloudSsoRequired::{ org: "org-acme", label: "Acme SSO" }, req_seq=req_seq)
+  ssor_must(sess.core.sso_required_in(SL_WP), "still blocked before /v1/me commits")
+  // Now /v1/me?sso=1 commits without sso_required and WITH transport_mode=hub_only -> unlocks and restores Hub route.
+  cs.trigger_me_reconcile()
+  let _ = h.rt.run_ready()
+  rls_answer_as(h, IT_ORIGIN + "/v1/me?sso=1", a.access, 200, me_body)
+  let _ = h.rt.run_ready()
+  ssor_must(!sess.core.sso_required_in(SL_WP), "unblocked after /v1/me?sso=1 commit")
+  ssor_must(sess.core.trust_mode_of(SL_WP) == sync::TrustMode::EnterpriseHubOnly, "hub_only preserved on unlock")
+  ssor_must(
+    linked_hub_routes(sess).contains(SL_WP),
+    "Hub route restored after /v1/me?sso=1: hub_routes=" + sess.core.hub_routes().contains(SL_WP).to_string()
+    + " linked=" + sess.core.linked_workspaces().contains(SL_WP).to_string()
+    + " sso=" + sess.core.sso_required_in(SL_WP).to_string()
+    + " confirm=" + sess.core.workspace_cloud_confirm_pending(SL_WP).to_string()
+    + " read=" + sess.core.can_read_workspace(SL_WP).to_string(),
+  )
+  // Stale 403 from before finish STILL ignored after unlock.
+  runtime_sso_required(sess, cs, SL_WP, sync::CloudSsoRequired::{ org: "org-acme", label: "Acme SSO" }, req_seq=req_seq)
+  ssor_must(!sess.core.sso_required_in(SL_WP), "stale 403 after unlock must be ignored")
+  stop_runtime_session(sess)
+}
+
+test "runtime org sso: real /v1/hub/token 200+sso_blocked re-dials personal Hub cleanly, survives 25s, and reconnects after disconnect" {
+  let h = Harness::new(hub_key=true)
+  let a = sl_account("a")
+  let sess = sl_session(h, a, [a])
+  let hub_url = "ws://127.0.0.1:8080/v1/hub/ws"
+  match sess.cloud {
+    Some(cs) => cs.trigger_me_reconcile()
+    None => panic("no cloud")
+  }
+  let _ = h.rt.run_ready()
+  let me_body = "{\"user\":{\"sub\":\"" + a.sub + "\",\"email\":\"" + a.email + "\",\"name\":\"A\"},\"workspaces\":[{\"id\":\"" + SL_WS + "\",\"name\":\"Personal\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":1,\"members\":1,\"hub_url\":\"" + hub_url + "\"},{\"id\":\"" + SL_WP + "\",\"name\":\"Acme\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":1,\"members\":2,\"hub_url\":\"" + hub_url + "\",\"org\":{\"id\":\"org-acme\",\"name\":\"Acme\"},\"transport_mode\":\"hub_only\"}],\"relay_urls\":[]}"
+  rls_answer_as(h, IT_ORIGIN + "/v1/me?sso=1", a.access, 200, me_body)
+  let _ = h.rt.run_ready()
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WS, a.access) {
+    Some(c) => h.reply(c, 200, sl_ws(a, SL_WS, SL_STS))
+    None => ()
+  }
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WP, a.access) {
+    Some(c) => h.reply(c, 200, sl_ws(a, SL_WP, SL_STP).replace("\"rev\":1", "\"rev\":1,\"org\":{\"id\":\"org-acme\",\"name\":\"Acme\"},\"transport_mode\":\"hub_only\""))
+    None => ()
+  }
+  let _ = h.rt.run_ready()
+  let routes0 = linked_hub_routes(sess)
+  ssor_must(routes0.contains(SL_WS) && routes0.contains(SL_WP), "both routed before grant")
+  reconcile_hub_routes(sess)
+  let _ = h.rt.run_ready()
+  // 1st /v1/hub/token returns 200 + sso_blocked for Acme org workspace.
+  match rls_take_as(h, IT_ORIGIN + "/v1/hub/token", a.access) {
+    Some(c) => {
+      let grant1 = "{\"hub_url\":\"" + hub_url + "\",\"client_id\":\"cli-1\",\"token\":\"hub-tok-1\",\"expires_at\":4102444800,\"workspaces\":[\"" + SL_WS + "\"],\"sso_blocked\":[\"" + SL_WP + "\"]}"
+      h.reply(c, 200, grant1)
+    }
+    None => panic("expected 1st POST /v1/hub/token")
+  }
+  let _ = h.rt.run_ready()
+  ssor_must(sess.core.sso_required_in(SL_WP), "org ws blocked by 200+sso_blocked")
+  ssor_must(!sess.core.sso_required_in(SL_WS), "personal ws NOT blocked")
+  let routes1 = linked_hub_routes(sess)
+  ssor_must(routes1.contains(SL_WS) && !routes1.contains(SL_WP), "personal stays in hub routes, org removed")
+  ssor_must(sess.hub_sso_asked_for.is_none(), "200 clears hub_sso_asked_for")
+  // Old [P, A] link is dropped before ws.open; pool.configure opens a clean [P] link with a 2nd token fetch.
+  match rls_take_as(h, IT_ORIGIN + "/v1/hub/token", a.access) {
+    Some(c) => {
+      let grant2 = "{\"hub_url\":\"" + hub_url + "\",\"client_id\":\"cli-2\",\"token\":\"hub-tok-2\",\"expires_at\":4102444800,\"workspaces\":[\"" + SL_WS + "\"]}"
+      h.reply(c, 200, grant2)
+    }
+    None => panic("expected 2nd POST /v1/hub/token for clean personal-only link")
+  }
+  let open1 = take_hub_ws_call(h, "ws.open", url=hub_url)
+  h.sh.answer(open1.id, base_codec::json_obj([("id", base_codec::json_int(17))]))
+  hcw_ws_reply_for(h, 17, "{\"type\":\"challenge\",\"nonce\":\"nonce-1\"}")
+  let _ = h.rt.run_ready()
+  let mut hello1_ok = false
+  for call in h.held {
+    if !call.taken && call.op == "ws.send" && base_codec::json_get(call.args, "id") is Some(base_codec::Json::Num(n, _)) && n.to_int() == 17 {
+      call.taken = true
+      h.sh.answer(call.id, base_codec::json_obj([]))
+      hello1_ok = true
+      break
+    }
+  }
+  ssor_must(hello1_ok, "missing Hub hello ws.send for socket 17")
+  hcw_ws_reply_for(h, 17, "{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"connectors\"]}")
+  let roster1 = hcw_ws_sent_for(h, 17, "client.stations")
+  hcw_ws_reply_for(h, 17, "{\"type\":\"client.stations.ok\",\"id\":\"" + roster1 + "\",\"workspace\":\"" + SL_WS + "\",\"stations\":[]}")
+  let conn1 = hcw_ws_sent_for(h, 17, "connect.list")
+  hcw_ws_reply_for(h, 17, "{\"type\":\"connect.list.ok\",\"id\":\"" + conn1 + "\",\"connects\":[]}")
+  send(h, sess, "{\"id\":81,\"subscribe\":{\"topic\":\"connects\",\"scope\":\"" + SL_WS + "\"}}")
+  let shown = fn() { base_codec::json_get(emitted_view(81L), "hubCanManage") is Some(base_codec::Json::Bool(_)) }
+  ssor_must(shown(), "personal Hub connector is ready after handshake")
+  // Advance past HUB_HANDSHAKE_MS (25s): link must NOT be closed (regression check for pending_rosters mismatch).
+  let mut closes_before = 0
+  for c in h.held {
+    if c.op == "ws.close" { closes_before += 1 }
+  }
+  h.rt.advance(25000)
+  let _ = h.rt.run_ready()
+  let mut closes_after = 0
+  for c in h.held {
+    if c.op == "ws.close" { closes_after += 1 }
+  }
+  ssor_must(closes_after == closes_before, "personal Hub socket must stay alive past 25s handshake window")
+  ssor_must(shown(), "personal Hub connector remains online past 25s")
+  // Simulate disconnect once, advance 2s, and confirm automatic reconnect succeeds on the [P] link.
+  hcw_disconnect_ws_for(h, 17)
+  h.rt.advance(2000)
+  let _ = h.rt.run_ready()
+  match rls_take_as(h, IT_ORIGIN + "/v1/hub/token", a.access) {
+    Some(c) => {
+      let grant3 = "{\"hub_url\":\"" + hub_url + "\",\"client_id\":\"cli-3\",\"token\":\"hub-tok-3\",\"expires_at\":4102444800,\"workspaces\":[\"" + SL_WS + "\"]}"
+      h.reply(c, 200, grant3)
+    }
+    None => panic("expected reconnect POST /v1/hub/token after disconnect + 2s")
+  }
+  let open2 = take_hub_ws_call(h, "ws.open", url=hub_url)
+  ssor_must(open2.id != open1.id, "reconnect opened a fresh Hub socket")
+  h.sh.answer(open2.id, base_codec::json_obj([("id", base_codec::json_int(18))]))
+  hcw_ws_reply_for(h, 18, "{\"type\":\"challenge\",\"nonce\":\"nonce-2\"}")
+  let _ = h.rt.run_ready()
+  let mut hello2_ok = false
+  for call in h.held {
+    if !call.taken && call.op == "ws.send" && base_codec::json_get(call.args, "id") is Some(base_codec::Json::Num(n, _)) && n.to_int() == 18 {
+      call.taken = true
+      h.sh.answer(call.id, base_codec::json_obj([]))
+      hello2_ok = true
+      break
+    }
+  }
+  ssor_must(hello2_ok, "missing Hub hello ws.send for socket 18")
+  hcw_ws_reply_for(h, 18, "{\"type\":\"welcome\",\"caps\":[\"streams-v1\",\"connectors\"]}")
+  let roster2 = hcw_ws_sent_for(h, 18, "client.stations")
+  hcw_ws_reply_for(h, 18, "{\"type\":\"client.stations.ok\",\"id\":\"" + roster2 + "\",\"workspace\":\"" + SL_WS + "\",\"stations\":[]}")
+  let conn2 = hcw_ws_sent_for(h, 18, "connect.list")
+  hcw_ws_reply_for(h, 18, "{\"type\":\"connect.list.ok\",\"id\":\"" + conn2 + "\",\"connects\":[]}")
+  ssor_must(shown(), "personal Hub connector returns online after reconnect")
+  clear_hub_pool(sess)
+  stop_runtime_session(sess)
+}
+
+test "runtime org sso: repeated Hub 403 sso_required with unchanged /v1/me converges without looping" {
+  let h = Harness::new(hub_key=true)
+  let a = sl_account("a")
+  let sess = sl_session(h, a, [a])
+  let hub_url = "ws://127.0.0.1:8080/v1/hub/ws"
+  match sess.cloud {
+    Some(cs) => cs.trigger_me_reconcile()
+    None => panic("no cloud")
+  }
+  let _ = h.rt.run_ready()
+  let me_body = "{\"user\":{\"sub\":\"" + a.sub + "\",\"email\":\"" + a.email + "\",\"name\":\"A\"},\"workspaces\":[{\"id\":\"" + SL_WS + "\",\"name\":\"OrgA\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":1,\"members\":2,\"hub_url\":\"" + hub_url + "\",\"org\":{\"id\":\"org-a\",\"name\":\"Org A\"},\"transport_mode\":\"hub_only\"},{\"id\":\"" + SL_WP + "\",\"name\":\"OrgB\",\"role\":\"owner\",\"created_at\":1700000000,\"stations\":1,\"members\":2,\"hub_url\":\"" + hub_url + "\",\"org\":{\"id\":\"org-b\",\"name\":\"Org B\"},\"transport_mode\":\"hub_only\"}],\"relay_urls\":[]}"
+  rls_answer_as(h, IT_ORIGIN + "/v1/me?sso=1", a.access, 200, me_body)
+  let _ = h.rt.run_ready()
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WS, a.access) {
+    Some(c) => h.reply(c, 200, sl_ws(a, SL_WS, SL_STS).replace("\"rev\":1", "\"rev\":1,\"org\":{\"id\":\"org-a\",\"name\":\"Org A\"},\"transport_mode\":\"hub_only\""))
+    None => ()
+  }
+  match rls_take_as(h, IT_ORIGIN + "/v1/workspaces/" + SL_WP, a.access) {
+    Some(c) => h.reply(c, 200, sl_ws(a, SL_WP, SL_STP).replace("\"rev\":1", "\"rev\":1,\"org\":{\"id\":\"org-b\",\"name\":\"Org B\"},\"transport_mode\":\"hub_only\""))
+    None => ()
+  }
+  let _ = h.rt.run_ready()
+  // Both orgs routed -> drive real Hub token fetches and keep answering 403 sso_required for org-b (with org-a still carrying hub_url).
+  let mut token_calls = 0
+  let mut me_calls = 0
+  reconcile_hub_routes(sess)
+  let _ = h.rt.run_ready()
+  for _ in 0..<10 {
+    let mut progressed = false
+    match rls_take_as(h, IT_ORIGIN + "/v1/hub/token", a.access) {
+      Some(c) => {
+        token_calls += 1
+        progressed = true
+        h.reply(c, 403, "{\"error\":\"sso_required\",\"org\":\"org-b\",\"label\":\"Org B\"}")
+      }
+      None => ()
+    }
+    match rls_take_as(h, IT_ORIGIN + "/v1/me?sso=1", a.access) {
+      Some(c) => {
+        me_calls += 1
+        progressed = true
+        h.reply(c, 200, me_body)
+      }
+      None => ()
+    }
+    let _ = h.rt.run_ready()
+    if !progressed { break }
+  }
+  ssor_must(sess.core.sso_required_in(SL_WP), "org-b marked sso_required")
+  ssor_must(token_calls >= 1 && token_calls <= 4, "token calls must converge without looping, got " + token_calls.to_string())
+  ssor_must(me_calls == 1, "exactly one /v1/me refresh for unchanged route set, got " + me_calls.to_string())
+  ssor_must(sess.hub_sso_asked_for.is_some(), "hub_sso_asked_for retained across forget_refusals")
+  clear_hub_pool(sess)
+  stop_runtime_session(sess)
+}

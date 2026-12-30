@@ -88,12 +88,12 @@ const DEFAULT_OLD_PREVIEW_ORIGIN = "https://preview.old.relay.example";
 
 // Every dynamic API binding key that harness(options) may set; reset clears keys absent from the next harness.
 const RESETTABLE_API_BINDINGS = [
-  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME",
+  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "AFK_OIDC_PRIMARY",
   "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY",
   "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM",
-  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "ADMIN_EMAIL",
+  "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "TEST_SSO_ENABLED", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN", "ADMIN_EMAIL",
   "ACCESS_TEAM_DOMAIN", "ACCESS_AUD",
-  "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET",
+  "L4ES_ORIGIN", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "L4ES_PLATFORM_JSON", "REPLICA_R2_JSON",
   "GARDEN_ORIGIN", "RELEASES_UPSTREAM", "STILLFAIL_RELEASE_KEYS", "CHANGELOG_CACHE_SECONDS",
   "GRANT_SIGNING_JWK", "RELAY_URL", "STATUS_PAGES", "STATUS_REPO_ID",
   "CI_NATIVE_R2_ACCOUNT_ID", "CI_NATIVE_R2_SIGNER",
@@ -201,6 +201,7 @@ function wrapMiniflareForGen(mf: Miniflare, gen: string, release: () => void): M
 export async function harness(
   options: {
     openCore?: boolean;
+    ssoEnabled?: boolean;
     relay?: string;
     origin?: string;
     persist?: string;
@@ -212,6 +213,8 @@ export async function harness(
     afk?: boolean;
     /** AFK_OIDC_NAME: what the AFK sign-in is called (afk.ts). */
     afkName?: string;
+    /** AFK_OIDC_PRIMARY: redirect directly to AFK sign-in without showing the chooser (afk.ts). */
+    afkPrimary?: boolean;
     afkDiscovery?: () => number | "wrong-issuer" | "wrong-alg";
     /** Optional override returning the JWKS keys array for the mock AFK issuer. */
     afkJwks?: (defaultKeys: Record<string, unknown>[]) => Record<string, unknown>[];
@@ -291,7 +294,11 @@ export async function harness(
     forwardSecret?: string;
     /** A stand-in L4ES service at `origin` (L4ES_ORIGIN, https://l4es.afk.surf by default). */
     /** Its client there (L4ES_CLIENT_ID, L4ES_CLIENT_SECRET): `L4ES_CLIENT` unless said, none with `client: null`. */
-    l4es?: { origin?: string; client?: { id: string; secret: string } | null; respond: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } };
+    l4es?: { origin?: string; client?: { id: string; secret: string } | null; respond: (request: OutboundRequest) => Promise<{ status: number; body?: string; headers?: Record<string, string> }> | { status: number; body?: string; headers?: Record<string, string> } };
+    /** Platform-managed L4ES pool JSON (`L4ES_PLATFORM_JSON`). */
+    l4esPlatform?: string;
+    /** Encrypted replica broker R2 config JSON (`REPLICA_R2_JSON`). */
+    replicaR2?: string;
     /** A stand-in Monoid Garden service at `origin` (GARDEN_ORIGIN, https://monoid.garden by default). */
     garden?: { origin?: string; respond: (request: OutboundRequest) => Promise<{ status: number; body?: string; headers?: Record<string, string> }> | { status: number; body?: string; headers?: Record<string, string> } };
     hubIdentity?: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> };
@@ -301,6 +308,10 @@ export async function harness(
     moving?: true;
     /** Push services, FCM and its token endpoint: a stand-in answering every other outbound request. */
     push?: (request: OutboundRequest) => Promise<PushAnswer> | PushAnswer;
+    /** Optional direct Stripe mock at `https://stripe.example.test`. */
+    stripe?: boolean | { defaultEnv?: "live" | "test" | "off"; envs?: ("live" | "test")[]; secretKeys?: Partial<Record<"live" | "test", string>> };
+    /** Optional shared token for `POST /v1/internal/afk/can-delete`. */
+    afkCanDeleteToken?: string;
   } = {},
 ) {
   const origin = options.origin ?? "https://relay.example";
@@ -361,6 +372,7 @@ export async function harness(
   const grantJwk = options.grantJwk ? { ...options.grantJwk, kid: "test-grant" } : { ...(await exportJWK(grantPair!.privateKey)), kid: "test-grant" };
   const { d: _d, ...grantPublicFields } = grantJwk as JsonWebKey & { kid: string };
   const grantPublicJwk = options.grantJwk ? { ...grantPublicFields, kid: "test-grant" } : { ...(await exportJWK(grantPair!.publicKey)), kid: "test-grant" };
+  const stripeMock = options.stripe ? createStripeMock(options.stripe === true ? {} : options.stripe, now) : null;
   const scripts = await workerScripts(options.clock === "real" ? null : NOW_MS);
   // still.fail cloud's Workers as Cloudflare runs them: the static sites on their hosts, and routes (which take
   // precedence) sending the API's and the relay's paths to theirs (cloud/wrangler*.jsonc); on each host's new name
@@ -369,6 +381,7 @@ export async function harness(
   const common = { modules: true, compatibilityDate: "2026-09-08", compatibilityFlags: ["nodejs_compat"] };
   const apiBindings: Record<string, unknown> = {
         ...(options.openCore ? { TEST_OPEN_CORE: "1" } : {}),
+        ...(options.ssoEnabled ? { TEST_SSO_ENABLED: "1" } : {}),
         PUBLIC_ORIGIN: origin,
         PUBLIC_ORIGIN_ALIASES: oldOrigin,
         ADMIN_ORIGIN: adminOrigin,
@@ -379,12 +392,15 @@ export async function harness(
         GOOGLE_CLIENT_ID: options.noGoogle ? "" : "test-google-client",
         GOOGLE_CLIENT_SECRET: options.oidc ? "" : randomSecret(),
         ...(options.afk ? { AFK_OIDC_ISSUER: " https://afk.example.test/\n", AFK_OIDC_CLIENT_ID: " afk-client\n", AFK_OIDC_CLIENT_SECRET: "afk-secret\n", ...(options.afkName !== undefined ? { AFK_OIDC_NAME: options.afkName } : {}) } : {}),
+        ...(options.afkPrimary ? { AFK_OIDC_PRIMARY: "1" } : {}),
         ...(options.apple ? { APPLE_CLIENT_ID: "test-apple-services", APPLE_TEAM_ID: "TEAMID1234", APPLE_KEY_ID: "KEYID12345", APPLE_PRIVATE_KEY: appleTeamPem! } : {}),
         ...(options.oidc ? { OIDC_ISSUER: OIDC_ISSUER, OIDC_NAME: "Example SSO", ...(options.oidcRoleClaim ? { OIDC_ROLE_CLAIM: options.oidcRoleClaim } : {}) } : {}),
         AUTH_SIGNING_KEY: signingKey,
         ...(options.allowMoved ? { ALLOW_MOVED_FOR_TESTS: "1" } : {}),
         ADMIN_TOKEN: adminToken,
         FEEDBACK_TOKEN: feedbackToken,
+        ...(stripeMock ? { STRIPE_CONFIG: JSON.stringify(stripeMock.config) } : {}),
+        ...(options.afkCanDeleteToken !== undefined ? { AFK_CAN_DELETE_TOKEN: options.afkCanDeleteToken } : {}),
         ADMIN_EMAIL: options.adminEmail ?? "alice@example.test",
         ...(options.access === true
           ? { ACCESS_TEAM_DOMAIN: ACCESS_TEAM, ACCESS_AUD: "test-access-aud" }
@@ -396,6 +412,8 @@ export async function harness(
             : {}),
         ...(options.l4es?.origin !== undefined ? { L4ES_ORIGIN: options.l4es.origin } : {}),
         ...(options.l4es && options.l4es.client !== null ? { L4ES_CLIENT_ID: (options.l4es.client ?? L4ES_CLIENT).id, L4ES_CLIENT_SECRET: (options.l4es.client ?? L4ES_CLIENT).secret } : {}),
+        ...(options.l4esPlatform !== undefined ? { L4ES_PLATFORM_JSON: options.l4esPlatform } : {}),
+        ...(options.replicaR2 !== undefined ? { REPLICA_R2_JSON: options.replicaR2 } : {}),
         ...(options.garden?.origin !== undefined ? { GARDEN_ORIGIN: options.garden.origin } : {}),
         ...(options.upstream ? { RELEASES_UPSTREAM: "https://upstream.test/releases" } : {}),
         ...(options.releaseKeys ? { STILLFAIL_RELEASE_KEYS: options.releaseKeys } : {}),
@@ -428,12 +446,15 @@ export async function harness(
         if (options.access && url.href === `${ACCESS_TEAM}/cdn-cgi/access/certs`) {
           return MFResponse.json({ keys: [{ ...publicJwk, kid: "test-access" }] });
         }
+        if (stripeMock && url.origin === STRIPE_MOCK_ORIGIN) {
+          return stripeMock.handle(request as unknown as Request) as any;
+        }
         if (options.hubIdentity && url.pathname === "/.well-known/monoid-hub-identity") {
           const answer = options.hubIdentity({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: { "content-type": "application/json", ...answer.headers } });
         }
         if (options.l4es && (options.l4es.origin ?? "https://l4es.afk.surf") === url.origin) {
-          const answer = options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
+          const answer = await options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
         }
         if (options.garden && (options.garden.origin ?? "https://monoid.garden") === url.origin) {
@@ -987,6 +1008,7 @@ export async function harness(
     signInProof: async (sub: string) => (await object("DIRECTORY", "primary")).signInProof(sub),
     appleCodes,
     appleRevoked,
+    stripe: stripeMock,
     mails,
     fetch,
     setMoving,
@@ -1040,4 +1062,264 @@ function standInAssets(request: Request): Response {
   const body = STAND_IN_FILES[path];
   const headers = path.endsWith(".html") ? { "content-type": "text/html; charset=utf-8" } : path.endsWith(".json") ? { "content-type": "application/json" } : {};
   return body === undefined ? new MFResponse("Not found", { status: 404 }) as unknown as Response : new MFResponse(body, { headers }) as unknown as Response;
+}
+
+const STRIPE_MOCK_ORIGIN = "https://stripe.example.test";
+
+type StripeMockSub = {
+  id: string;
+  customer: string;
+  status: string;
+  price_id: string;
+  current_period_end: number | null;
+  cancel_at: number | null;
+  cancel_at_period_end: boolean;
+  ended_at: number | null;
+  metadata: Record<string, string>;
+};
+
+type StripeMockSession = {
+  id: string;
+  url: string;
+  customer: string;
+  subscription: string | null;
+  client_reference_id: string | null;
+  price_id: string;
+  success_url: string;
+  cancel_url: string;
+  status: "open" | "complete" | "expired";
+  expires_at: number;
+};
+
+type StripeEnvStore = {
+  secret_key: string;
+  webhook_secret: string;
+  prices: { pro_monthly: string; pro_yearly: string; team_monthly: string; team_yearly: string };
+  customers: Map<string, { id: string; email: string; name: string; metadata: Record<string, string> }>;
+  sessions: Map<string, StripeMockSession>;
+  subscriptions: Map<string, StripeMockSub>;
+  nextSeq: number;
+};
+
+function createStripeMock(opts: { defaultEnv?: "live" | "test" | "off"; envs?: ("live" | "test")[]; secretKeys?: Partial<Record<"live" | "test", string>> }, now: () => number) {
+  const enabledEnvs = opts.envs ?? ["live", "test"];
+  const defaultEnv = opts.defaultEnv ?? (enabledEnvs.includes("live") ? "live" : "test");
+  const stores = new Map<"live" | "test", StripeEnvStore>();
+  const configEnvs: Record<string, unknown> = {};
+  const requests: { env: "live" | "test"; method: string; path: string; stripeVersion: string | null; idempotencyKey: string | null }[] = [];
+  let failAll = false;
+  let interceptor: ((env: "live" | "test", method: string, path: string, request: Request) => Promise<Response | null> | Response | null) | null = null;
+
+  for (const env of enabledEnvs) {
+    const store: StripeEnvStore = {
+      secret_key: opts.secretKeys?.[env] ?? (env === "live" ? "sk_live_testkey123" : "sk_test_testkey123"),
+      webhook_secret: env === "live" ? "whsec_live_secret123" : "whsec_test_secret123",
+      prices: {
+        pro_monthly: `price_${env}_pro_month`,
+        pro_yearly: `price_${env}_pro_year`,
+        team_monthly: `price_${env}_team_month`,
+        team_yearly: `price_${env}_team_year`,
+      },
+      customers: new Map(),
+      sessions: new Map(),
+      subscriptions: new Map(),
+      nextSeq: 1,
+    };
+    stores.set(env, store);
+    configEnvs[env] = {
+      secret_key: store.secret_key,
+      webhook_secret: store.webhook_secret,
+      prices: store.prices,
+      api_url: STRIPE_MOCK_ORIGIN,
+    };
+  }
+
+  const subToJson = (sub: StripeMockSub) => ({
+    id: sub.id,
+    object: "subscription",
+    customer: sub.customer,
+    status: sub.status,
+    cancel_at: sub.cancel_at,
+    cancel_at_period_end: sub.cancel_at_period_end,
+    ended_at: sub.ended_at,
+    metadata: sub.metadata,
+    items: {
+      data: [
+        {
+          price: { id: sub.price_id },
+          current_period_end: sub.current_period_end,
+        },
+      ],
+    },
+  });
+
+  const signWebhook = async (
+    env: "live" | "test",
+    payload: string | Uint8Array,
+    timestampSec = now(),
+    extraV1: string[] = [],
+  ) => {
+    const store = stores.get(env);
+    if (!store) throw new Error(`stripe mock env not enabled: ${env}`);
+    const enc = new TextEncoder();
+    const prefix = enc.encode(`${timestampSec}.`);
+    const bodyBytes = typeof payload === "string" ? enc.encode(payload) : payload;
+    const message = new Uint8Array(prefix.byteLength + bodyBytes.byteLength);
+    message.set(prefix, 0);
+    message.set(bodyBytes, prefix.byteLength);
+    const key = await crypto.subtle.importKey("raw", enc.encode(store.webhook_secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, message));
+    const hex = [...sig].map((b) => b.toString(16).padStart(2, "0")).join("");
+    return [`t=${timestampSec}`, ...extraV1.map((s) => `v1=${s}`), `v1=${hex}`].join(",");
+  };
+
+  const handle = async (request: Request): Promise<Response> => {
+    const auth = request.headers.get("authorization") ?? "";
+    const match = [...stores.entries()].find(([, s]) => auth === `Bearer ${s.secret_key}`);
+    if (!match) return MFResponse.json({ error: { message: "unauthorized" } }, { status: 401 }) as unknown as Response;
+    const [env, store] = match;
+    const url = new URL(request.url);
+    requests.push({
+      env,
+      method: request.method,
+      path: url.pathname,
+      stripeVersion: request.headers.get("stripe-version"),
+      idempotencyKey: request.headers.get("idempotency-key"),
+    });
+    if (failAll) return MFResponse.json({ error: { message: "stripe_down" } }, { status: 500 }) as unknown as Response;
+    if (interceptor) {
+      const custom = await interceptor(env, request.method, url.pathname, request);
+      if (custom) return custom;
+    }
+
+    if (request.method === "POST" && url.pathname === "/v1/customers") {
+      const form = new URLSearchParams(await request.text());
+      const id = `cus_${env}_${store.nextSeq++}`;
+      const customer = { id, email: form.get("email") ?? "", name: form.get("name") ?? "", metadata: { monoid_sub: form.get("metadata[monoid_sub]") ?? "" } };
+      store.customers.set(id, customer);
+      return MFResponse.json(customer) as unknown as Response;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/checkout/sessions") {
+      const form = new URLSearchParams(await request.text());
+      const id = `cs_${env}_${store.nextSeq++}`;
+      const customer = form.get("customer") ?? "";
+      const price_id = form.get("line_items[0][price]") ?? "";
+      const session: StripeMockSession = {
+        id,
+        url: `https://checkout.stripe.example/pay/${id}`,
+        customer,
+        subscription: null,
+        client_reference_id: form.get("client_reference_id"),
+        price_id,
+        success_url: form.get("success_url") ?? "",
+        cancel_url: form.get("cancel_url") ?? "",
+        status: "open",
+        expires_at: now() + 86400,
+      };
+      store.sessions.set(id, session);
+      return MFResponse.json({
+        id: session.id,
+        url: session.url,
+        customer: session.customer,
+        subscription: session.subscription,
+        client_reference_id: session.client_reference_id,
+        status: session.status,
+        expires_at: session.expires_at,
+      }) as unknown as Response;
+    }
+    const csExpireMatch = /^\/v1\/checkout\/sessions\/([^/]+)\/expire$/.exec(url.pathname);
+    if (request.method === "POST" && csExpireMatch) {
+      const session = store.sessions.get(decodeURIComponent(csExpireMatch[1]!));
+      if (!session) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      if (session.status !== "open") {
+        return MFResponse.json({ error: { message: `cannot expire session in status ${session.status}` } }, { status: 400 }) as unknown as Response;
+      }
+      session.status = "expired";
+      if (session.subscription) {
+        const sub = store.subscriptions.get(session.subscription);
+        if (sub && sub.status === "incomplete") sub.status = "incomplete_expired";
+      }
+      return MFResponse.json(session) as unknown as Response;
+    }
+    const csMatch = /^\/v1\/checkout\/sessions\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "GET" && csMatch) {
+      const session = store.sessions.get(decodeURIComponent(csMatch[1]!));
+      if (!session) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      return MFResponse.json(session) as unknown as Response;
+    }
+    if (request.method === "POST" && url.pathname === "/v1/billing_portal/sessions") {
+      const form = new URLSearchParams(await request.text());
+      const id = `bps_${env}_${store.nextSeq++}`;
+      return MFResponse.json({ id, url: `https://billing.stripe.example/portal/${id}?return=${encodeURIComponent(form.get("return_url") ?? "")}` }) as unknown as Response;
+    }
+    if (request.method === "GET" && url.pathname === "/v1/subscriptions") {
+      const customer = url.searchParams.get("customer") ?? "";
+      const limit = Math.max(1, Math.min(100, Number(url.searchParams.get("limit") ?? "20") || 20));
+      const startingAfter = url.searchParams.get("starting_after");
+      const all = [...store.subscriptions.values()].filter((s) => s.customer === customer);
+      let startIdx = 0;
+      if (startingAfter) {
+        const idx = all.findIndex((s) => s.id === startingAfter);
+        if (idx >= 0) startIdx = idx + 1;
+      }
+      const slice = all.slice(startIdx, startIdx + limit);
+      const has_more = startIdx + limit < all.length;
+      return MFResponse.json({ object: "list", data: slice.map(subToJson), has_more }) as unknown as Response;
+    }
+    const subMatch = /^\/v1\/subscriptions\/([^/]+)$/.exec(url.pathname);
+    if (request.method === "GET" && subMatch) {
+      const sub = store.subscriptions.get(decodeURIComponent(subMatch[1]!));
+      if (!sub) return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+      return MFResponse.json(subToJson(sub)) as unknown as Response;
+    }
+    if (request.method === "DELETE" && subMatch) {
+      const sub = store.subscriptions.get(decodeURIComponent(subMatch[1]!));
+      if (!sub) return MFResponse.json({ error: { code: "resource_missing", message: "not_found" } }, { status: 404 }) as unknown as Response;
+      sub.status = "canceled";
+      sub.cancel_at_period_end = false;
+      sub.ended_at = sub.ended_at ?? now();
+      return MFResponse.json(subToJson(sub)) as unknown as Response;
+    }
+    return MFResponse.json({ error: { message: "not_found" } }, { status: 404 }) as unknown as Response;
+  };
+
+  return {
+    config: { default_env: defaultEnv, envs: configEnvs },
+    stores,
+    requests,
+    handle,
+    signWebhook,
+    completeCheckout(env: "live" | "test", sessionId: string, subOverrides: Partial<StripeMockSub> = {}) {
+      const store = stores.get(env)!;
+      const session = store.sessions.get(sessionId)!;
+      const id = subOverrides.id ?? `sub_${env}_${store.nextSeq++}`;
+      const sub: StripeMockSub = {
+        id,
+        customer: session.customer,
+        status: subOverrides.status ?? "active",
+        price_id: subOverrides.price_id ?? session.price_id,
+        current_period_end: subOverrides.current_period_end ?? now() + 30 * 86400,
+        cancel_at: subOverrides.cancel_at ?? null,
+        cancel_at_period_end: subOverrides.cancel_at_period_end ?? false,
+        ended_at: subOverrides.ended_at ?? null,
+        metadata: subOverrides.metadata ?? (session.client_reference_id ? { monoid_sub: session.client_reference_id } : {}),
+      };
+      store.subscriptions.set(id, sub);
+      session.subscription = id;
+      session.status = "complete";
+      return sub;
+    },
+    setSubscription(env: "live" | "test", sub: StripeMockSub) {
+      stores.get(env)!.subscriptions.set(sub.id, sub);
+    },
+    setFail(next: boolean) {
+      failAll = next;
+    },
+    setInterceptor(next: typeof interceptor) {
+      interceptor = next;
+    },
+    jsonResponse(body: unknown, status = 200) {
+      return MFResponse.json(body, { status }) as unknown as Response;
+    },
+  };
 }

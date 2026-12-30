@@ -86,6 +86,9 @@ fn read_other_workspace_during_me_change(observed : Bool) -> Int {
   read_me(h, sess)
   let asked = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(call) => call; None => panic("no GET /v1/me") }
   h.reply(asked, 200, me_json("u-a", [IT_WS1, IT_WS2]).replace("\"name\":\"W0\"", "\"name\":\"Renamed\""))
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "me change refreshes drained")
   runtime_integration_must(emitted("\"id\":201,\"delta\"") == 1 && emitted("Renamed") >= 1, "changed workspace reaches its reader")
   runtime_integration_must(emitted("\"id\":202,\"delta\"") == 0, "same workspace sends no delta")
   let mut other = 0
@@ -134,6 +137,9 @@ test "runtime store: account, workspace and device record readers refresh indepe
   refresh_test_cloud_me(h, sess, me.replace("https://r1.example", "https://r2.example"))
   h.rt.advance(50)
   let _ = h.rt.run_ready()
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "account relay refreshes drained")
   runtime_integration_must(emitted("\"id\":220,\"delta\"") == 1 && emitted("r2.example") >= 1, "the account's relay list refreshes its own reader")
   runtime_integration_must(!reads.contains(IT_WS1 + "/choice:last") && !reads.contains(IT_WS2 + "/choice:last"), "account changes leave workspace choice readers alone")
   unsafe { pion_rt_test_emitted_clear() }
@@ -405,10 +411,19 @@ test "runtime store: a cloud commit makes the archive again only as what it show
     let _ = h.rt.run_ready()
     h.rt.advance(50)
     let _ = h.rt.run_ready()
+    let mut d1 = 0
+    while frame_refreshes_left([sess]) && d1 < 200 { let _ = drain_and_emit(sess); d1 += 1 }
+    runtime_integration_must(!frame_refreshes_left([sess]), "pre-drain bounded")
     made[0] = 0
     cloud_committed_told(sess, wss)
+    let mut d2 = 0
+    while frame_refreshes_left([sess]) && d2 < 200 { let _ = drain_and_emit(sess); d2 += 1 }
+    runtime_integration_must(!frame_refreshes_left([sess]), "post-cloud drain bounded")
     h.rt.advance(50)
     let _ = h.rt.run_ready()
+    let mut d3 = 0
+    while frame_refreshes_left([sess]) && d3 < 200 { let _ = drain_and_emit(sess); d3 += 1 }
+    runtime_integration_must(!frame_refreshes_left([sess]), "final drain bounded")
     made[0]
   }
   let up = [false]
@@ -419,4 +434,573 @@ test "runtime store: a cloud commit makes the archive again only as what it show
     runtime_integration_must(told(wss) == 1, "a station it names moved: made once, " + made[0].to_string())
     runtime_integration_must(told(wss) == 0, "then as it was: not made, " + made[0].to_string())
   }
+}
+
+test "runtime store: cloud_committed_told coalesces consecutive commits, yields when app_waits, and delivers all" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  sess.core.detach_station_transport(IT_WS1 + "/" + IT_ST1)
+  sess.core.switch_workspace(IT_WS1)
+  sess.core.db.verified_tables.set("station_fit", true)
+  let _ = h.rt.run_ready()
+  let mut warmup = 0
+  while frame_refreshes_left([sess]) && warmup < 200 { let _ = drain_and_emit(sess); warmup += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "warmup drained")
+  let seen : Array[(String, String)] = []
+  let eval = match sess.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  sess.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    let ws = match topic.param("workspace") { Some(base_codec::Json::Str(w)) => w; _ => "" }
+    seen.push((topic.name, ws))
+    eval(id, topic)
+  })
+  // Subscribe to CloudCommit topics across both workspaces plus archive.
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(301L, protocol::Topic::{ name: "workspaces", params: [] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(302L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(IT_WS1))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(303L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(IT_WS2))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(304L, protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(IT_WS1))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(305L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = h.rt.run_ready()
+  let mut warmup2 = 0
+  while frame_refreshes_left([sess]) && warmup2 < 200 { let _ = drain_and_emit(sess); warmup2 += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "warmup2 drained")
+  // Two consecutive commits must coalesce so queue depth stays bounded <= FRAME_REFRESHES_MOST.
+  seen.clear()
+  cloud_committed_told(sess, [IT_WS1])
+  let after_one = sess.refreshes.left()
+  cloud_committed_told(sess, [IT_WS2])
+  let after_two = sess.refreshes.left()
+  runtime_integration_must(after_one == 1 && after_two == 1 && sess.refreshes.cloud_in_waiting, "cloud backlog occupies 1 token slot in waiting: one=" + after_one.to_string() + " two=" + after_two.to_string())
+  runtime_integration_must(after_two <= FRAME_REFRESHES_MOST, "coalesced queue stays <= FRAME_REFRESHES_MOST, got " + after_two.to_string())
+  // While app_waits(), one drain_and_emit turn executes at most one queued topic and yields with work left.
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(frame_refreshes_left([sess]), "cloud_committed_told must yield when app_waits")
+  runtime_integration_must(seen.length() <= 1, "expected at most 1 topic eval on first slice, got " + seen.length().to_string())
+  // Clear app_waits() and drain the rest to completion.
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let mut turns = 1
+  while frame_refreshes_left([sess]) && turns <= 200 {
+    let _ = drain_and_emit(sess)
+    turns += 1
+  }
+  runtime_integration_must(!frame_refreshes_left([sess]) && sess.refreshes.left() == 0, "all refreshes drained")
+  // Both workspaces' workspace topics, workspaces, and chats must each be evaluated exactly once.
+  let count_of = fn(name : String, ws : String) -> Int {
+    let mut n = 0
+    for item in seen { if item.0 == name && item.1 == ws { n += 1 } }
+    n
+  }
+  runtime_integration_must(count_of("workspaces", "") == 1, "workspaces evaluated once")
+  runtime_integration_must(count_of("workspace", IT_WS1) == 1, "workspace WS1 evaluated once")
+  runtime_integration_must(count_of("workspace", IT_WS2) == 1, "workspace WS2 evaluated once")
+  runtime_integration_must(count_of("chats", "") == 1, "chats evaluated once")
+}
+
+test "runtime store: drain_slot_frame preserves new epoch refreshes on account switch and clears on invalid session" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(310L, protocol::Topic::{ name: "workspaces", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = h.rt.run_ready()
+  let old_epoch = sess.core.account_epoch
+  // Simulate same-turn account epoch bump followed by a new commit's queued refresh.
+  sess.core.account_epoch = old_epoch + 1L
+  cloud_committed_told(sess, [IT_WS1])
+  let queued = sess.refreshes.left()
+  runtime_integration_must(queued > 0 && sess.refreshes.epoch == sess.core.account_epoch, "new epoch refresh queued")
+  // drain_slot_frame called with the old captured_epoch must NOT discard the new epoch's queue.
+  let _ = drain_slot_frame(sess, old_epoch, None)
+  runtime_integration_must(sess.refreshes.left() == queued && sess.refreshes.epoch == sess.core.account_epoch, "new epoch refreshes preserved across stale captured_epoch")
+  // Unauthenticated / invalidated session MUST still clear the queue.
+  sess.core.membership.mark_session_invalidated()
+  let _ = drain_slot_frame(sess, old_epoch, None)
+  runtime_integration_must(sess.refreshes.left() == 0 && sess.refreshes.waiting.is_empty(), "invalidated session clears queued refreshes")
+}
+
+test "runtime store: retire_slot and stop_runtime_session clear queued frame refreshes" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(320L, protocol::Topic::{ name: "workspaces", params: [] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(321L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = h.rt.run_ready()
+  cloud_committed_told(sess, [IT_WS1])
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  let _ = drain_and_emit(sess)
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  runtime_integration_must(sess.refreshes.left() > 0, "refreshes pending after first slice")
+  retire_slot(sess)
+  runtime_integration_must(sess.refreshes.left() == 0 && sess.refreshes.waiting.is_empty() && !sess.refreshes.cloud_in_waiting && sess.refreshes.cloud_items.is_empty(), "retire_slot clears queued refreshes")
+}
+
+test "runtime store: 16 cloud topics plus 63 link refreshes yield at exact 64 boundary, re-queue passed topics, and wake immediately" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  answer_workspace(h, IT_WS2, [IT_ST2])
+  let _ = h.rt.run_ready()
+  let mut w0 = 0
+  while frame_refreshes_left([sess]) && w0 < 200 { let _ = drain_and_emit(sess); w0 += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "w0 drained")
+  let sub_topics = [
+    "workspaces", "stations", "station", "stationPart", "newChat", "pick", "profileFlow", "connectFlow",
+    "memberships", "stationDiag", "workspaceWays", "agentCard", "host", "way", "screens", "terminals",
+  ]
+  let mut sid = 500L
+  for t in sub_topics {
+    dispatch_to_core(sess, protocol::CoreRequest::Subscribe(sid, protocol::Topic::{ name: t, params: [] }, false, None, None, protocol::SubGen::none()))
+    sid += 1L
+  }
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(520L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(IT_WS1))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(521L, protocol::Topic::{ name: "chats", params: [("scope", base_codec::json_str(IT_WS1))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(522L, protocol::Topic::{ name: "chatListPluginData", params: [("scope", base_codec::json_str(IT_WS2))] }, false, None, None, protocol::SubGen::none()))
+  let _ = h.rt.run_ready()
+  let mut w1 = 0
+  while frame_refreshes_left([sess]) && w1 < 200 { let _ = drain_and_emit(sess); w1 += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "w1 drained")
+  // 63 ordinary refreshes + 1 cloud_batch token == FRAME_REFRESHES_MOST (64).
+  let link_hits = [0]
+  for _ in 0..<63 {
+    refresh_later(sess, "stations", only=Some(fn(_topic : protocol::Topic) -> Bool { link_hits[0] += 1; false }))
+  }
+  cloud_committed_told(sess, [IT_WS1])
+  runtime_integration_must(sess.refreshes.left() == FRAME_REFRESHES_MOST && sess.refreshes.cloud_in_waiting, "63 ordinary + 1 cloud token == 64")
+  // Under app_waits(), run_frame_refreshes runs exactly 1 item and yields (63 < 64).
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  let left1 = run_frame_refreshes(sess)
+  runtime_integration_must(left1 && link_hits[0] == 1 && sess.refreshes.left() == 63, "yielded at exact 64 boundary")
+  // Drain all 63 ordinary refreshes while app_waits clears.
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let mut turns = 0
+  while frame_refreshes_left([sess]) && turns < 200 {
+    let _ = drain_and_emit(sess)
+    turns += 1
+  }
+  runtime_integration_must(!frame_refreshes_left([sess]) && sess.refreshes.left() == 0 && link_hits[0] == 63, "all 63 ordinary + cloud backlog drained")
+  // With only cloud pending and app_waits cleared, drain_and_emit returns immediate wake (Some(now)).
+  cloud_committed_told(sess, [IT_WS2])
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  let _ = run_frame_refreshes(sess)
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  runtime_integration_must(sess.refreshes.cloud_in_waiting && sess.refreshes.left() == 1, "re-queued token waits after 1 cloud slice")
+  let delay = drain_and_emit(sess)
+  runtime_integration_must(delay == Some(h.rt.now()) || !frame_refreshes_left([sess]), "immediate wake or drained cleanly")
+  // stop_runtime_session clears both waiting and cloud_items.
+  cloud_committed_told(sess, [IT_WS1])
+  stop_runtime_session(sess)
+  runtime_integration_must(sess.refreshes.left() == 0 && sess.refreshes.waiting.is_empty() && !sess.refreshes.cloud_in_waiting && sess.refreshes.cloud_items.is_empty(), "stop_runtime_session clears cloud backlog")
+}
+
+test "runtime store: continuous ordinary and cloud re-enqueues never starve cloud topics or archive and compact cloud_items" {
+  // Scenario A: continuous ordinary `status` refreshes cannot starve queued cloud topics.
+  let h1 = Harness::new()
+  let s1 = signed_in_session(h1)
+  read_me(h1, s1)
+  answer_me(h1, [IT_WS1])
+  answer_workspace(h1, IT_WS1, [IT_ST1])
+  let _ = h1.rt.run_ready()
+  let mut w1 = 0
+  while frame_refreshes_left([s1]) && w1 < 200 { let _ = drain_and_emit(s1); w1 += 1 }
+  runtime_integration_must(!frame_refreshes_left([s1]), "w1 drained")
+  let eval_counts : Map[String, Int] = Map::new()
+  let eval1 = match s1.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  s1.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    eval_counts.set(topic.name, eval_counts.get(topic.name).unwrap_or(0) + 1)
+    eval1(id, topic)
+  })
+  dispatch_to_core(s1, protocol::CoreRequest::Subscribe(601L, protocol::Topic::{ name: "workspaces", params: [] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(s1, protocol::CoreRequest::Subscribe(602L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(IT_WS1))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(s1, protocol::CoreRequest::Subscribe(603L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = h1.rt.run_ready()
+  let mut w2 = 0
+  while frame_refreshes_left([s1]) && w2 < 200 { let _ = drain_and_emit(s1); w2 += 1 }
+  runtime_integration_must(!frame_refreshes_left([s1]), "w2 drained")
+  eval_counts.clear()
+  cloud_committed_told(s1, [IT_WS1])
+  // Keep injecting ordinary refreshes BEFORE stopping: cloud topics must still drain fairly.
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  for _ in 0..<40 {
+    refresh_later(s1, "status")
+    let _ = run_frame_refreshes(s1)
+  }
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  runtime_integration_must(eval_counts.get("workspaces").unwrap_or(0) >= 1 && eval_counts.get("workspace").unwrap_or(0) >= 1, "cloud topics not starved by continuous ordinary refreshes")
+
+  // Scenario B: 200 rounds of continuous cloud_committed_told still run archive and keep cloud_items bounded.
+  let h2 = Harness::new()
+  let s2 = signed_in_session(h2)
+  read_me(h2, s2)
+  answer_me(h2, [IT_WS1])
+  answer_workspace(h2, IT_WS1, [IT_ST1])
+  s2.core.detach_station_transport(IT_WS1 + "/" + IT_ST1)
+  s2.core.switch_workspace(IT_WS1)
+  s2.core.db.verified_tables.set("station_fit", true)
+  let _ = h2.rt.run_ready()
+  let mut w3 = 0
+  while frame_refreshes_left([s2]) && w3 < 200 { let _ = drain_and_emit(s2); w3 += 1 }
+  runtime_integration_must(!frame_refreshes_left([s2]), "w3 drained")
+  let arch_runs = [0]
+  let up = [false]
+  let eval2 = match s2.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  s2.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    if topic.name == "archive" { arch_runs[0] += 1 }
+    eval2(id, topic)
+  })
+  dispatch_to_core(s2, protocol::CoreRequest::Subscribe(611L, protocol::Topic::{ name: "workspaces", params: [] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(s2, protocol::CoreRequest::Subscribe(612L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(IT_WS1))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(s2, protocol::CoreRequest::Subscribe(613L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = h2.rt.run_ready()
+  let mut w4 = 0
+  while frame_refreshes_left([s2]) && w4 < 200 { let _ = drain_and_emit(s2); w4 += 1 }
+  runtime_integration_must(!frame_refreshes_left([s2]), "w4 drained")
+  arch_runs[0] = 0
+  let mut arch_popped = 0
+  let mut ws_runs = 0
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  for i in 0..<200 {
+    if i % 3 == 0 {
+      up[0] = !up[0]
+      s2.station_online.set(IT_WS1 + "/" + IT_ST1, up[0])
+    }
+    cloud_committed_told(s2, [IT_WS1])
+    if s2.refreshes.cloud_head < s2.refreshes.cloud_items.length() {
+      let next_it = s2.refreshes.cloud_items[s2.refreshes.cloud_head]
+      if next_it.1 { arch_popped += 1 }
+      if next_it.0 == "workspaces" { ws_runs += 1 }
+    }
+    let _ = run_frame_refreshes(s2)
+    h2.rt.advance(50)
+    let _ = h2.rt.run_ready()
+    runtime_integration_must(s2.refreshes.cloud_items.length() <= FRAME_REFRESHES_MOST * 2, "cloud_items stays bounded under continuous re-enqueue: " + s2.refreshes.cloud_items.length().to_string())
+  }
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  runtime_integration_must(arch_popped >= 50 && ws_runs >= 50, "fair round-robin popped archive and workspaces under continuous commits: arch_popped=" + arch_popped.to_string() + " ws_popped=" + ws_runs.to_string())
+  runtime_integration_must(arch_runs[0] >= 10, "archive must not starve under continuous cloud commits, ran=" + arch_runs[0].to_string() + " popped=" + arch_popped.to_string() + " ws_popped=" + ws_runs.to_string())
+}
+
+test "runtime store: 64-boundary cloud_from_batch continuation keeps left <= 64 across Readers and GaveWay" {
+  // Case 1 (Readers branch): real `runtime_subs` chat readers + `archive` at cloud tail,
+  // cloud batch token at waiting[0] + 63 ordinary `status` refreshes == 64.
+  let h1 = Harness::new()
+  let (s1, station1) = rsl2_scene(h1)
+  set_current_session(Some(s1))
+  dispatch_to_core(s1, protocol::CoreRequest::Subscribe(704L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = h1.rt.run_ready()
+  s1.refreshes.let_go()
+  let arch1 = [0]
+  let eval1 = match s1.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  s1.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    if id == 704L && topic.name == "archive" { arch1[0] += 1 }
+    eval1(id, topic)
+  })
+  rsl2_change(s1, h1, station1, true)
+  refresh_cloud_commit_later(s1, "chat")
+  refresh_cloud_commit_later(s1, "archive")
+  for _ in 0..<63 { refresh_later(s1, "status") }
+  let q1 = s1.refreshes
+  rsl2_must(q1.left() == FRAME_REFRESHES_MOST && q1.cloud_in_waiting && q1.waiting[q1.head].cloud_batch, "readers: cloud-first + 63 status == 64")
+  unsafe { pion_rt_test_set_queued(1L, 0L) }
+  rsl2_must(run_frame_refreshes(s1), "readers: turn 1 yielded")
+  rsl2_must(rsl2_said().length() == 1, "readers: turn 1 delivered 1 of 4 chats: " + emitted_text())
+  rsl2_must(q1.left() == FRAME_REFRESHES_MOST, "readers: left stayed 64 (never 65), got " + q1.left().to_string())
+  let r1_head = q1.waiting[q1.head]
+  rsl2_must(r1_head.cloud_from_batch && r1_head.skip_core_deltas && !r1_head.dirty_pages, "readers: head is cloud_from_batch continuation")
+  rsl2_must(match r1_head.cursor { Some(cur) => cur.readers.length() - cur.next_idx == 3; None => false }, "readers: 3 readers left in queue")
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let mut w1 = 0
+  while frame_refreshes_left([s1]) && w1 < 200 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    rsl2_must(q1.left() <= FRAME_REFRESHES_MOST, "readers: left exceeded 64: " + q1.left().to_string())
+    w1 += 1
+  }
+  h1.rt.advance(50)
+  let _ = h1.rt.run_ready()
+  rsl2_must(!frame_refreshes_left([s1]), "readers: drained via on_wake")
+  rsl2_each_once("readers 64-boundary")
+  rsl2_must(arch1[0] == 1, "readers: archive evaluated exactly once, got " + arch1[0].to_string())
+  stop_runtime_session(s1)
+
+  // Case 2 (GaveWay branch): real SQLite `chats` scene + real `open_waiting` via `cgr_wait(1L, 1L)`.
+  let c = cgr_scene()
+  dispatch_to_core(c.sess, protocol::CoreRequest::Subscribe(204L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  fsl_wakes(c.sess)
+  c.sess.refreshes.let_go()
+  let arch2 = [0]
+  let eval2 = match c.sess.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  c.sess.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    if id == 204L && topic.name == "archive" { arch2[0] += 1 }
+    eval2(id, topic)
+  })
+  unsafe { pion_rt_test_emitted_clear() }
+  c.retitle(1, "Boundary GaveWay")
+  refresh_cloud_commit_later(c.sess, "chats", wss=Some([IT_WS1]))
+  refresh_cloud_commit_later(c.sess, "archive")
+  for _ in 0..<63 { refresh_later(c.sess, "status") }
+  let q2 = c.sess.refreshes
+  cgr_must(q2.left() == FRAME_REFRESHES_MOST && q2.cloud_in_waiting && q2.waiting[q2.head].cloud_batch, "gaveway: cloud-first + 63 status == 64")
+  cgr_wait(1L, 1L)
+  cgr_must(run_frame_refreshes(c.sess), "gaveway: turn 1 yielded")
+  cgr_must(q2.left() == FRAME_REFRESHES_MOST, "gaveway: left stayed 64 (never 65), got " + q2.left().to_string())
+  let r2_head = c.next()
+  cgr_must(r2_head.cloud_from_batch && r2_head.gave == 1, "gaveway: cloud_from_batch truly yielded to open_waiting (gave=" + r2_head.gave.to_string() + ")")
+  cgr_must(cgr_said(202, "") == 0 && cgr_said(203, "") == 0, "gaveway: no chat list emitted while giving way")
+  // Foreground request executes immediately before continuation finishes.
+  pf_send("{\"id\":205,\"subscribe\":{\"topic\":\"status\"}}")
+  cgr_must(emitted("\"id\":205,") >= 1, "gaveway: foreground request answered immediately")
+  cgr_quiet()
+  let mut w2 = 0
+  while frame_refreshes_left([c.sess]) && w2 < 200 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    cgr_must(q2.left() <= FRAME_REFRESHES_MOST, "gaveway: left exceeded 64: " + q2.left().to_string())
+    w2 += 1
+  }
+  cgr_must(!frame_refreshes_left([c.sess]), "gaveway: drained via on_wake")
+  c.sess.core.rt.advance(50)
+  let _ = c.sess.core.rt.run_ready()
+  cgr_must(cgr_said(202, "Boundary GaveWay") == 1 && cgr_said(203, "Boundary GaveWay") == 1, "gaveway: both chat lists delivered exactly once")
+  cgr_must(arch2[0] == 1, "gaveway: archive evaluated exactly once, got " + arch2[0].to_string())
+  stop_runtime_session(c.sess)
+}
+
+test "runtime store: 64-boundary cloud_from_batch own_from foreground branch keeps left <= 64" {
+  let h = Harness::new()
+  let (sess, station) = rsl2_scene(h)
+  set_current_session(Some(sess))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(704L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = h.rt.run_ready()
+  sess.refreshes.let_go()
+  let arch3 = [0]
+  let eval3 = match sess.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  sess.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    if id == 704L && topic.name == "archive" { arch3[0] += 1 }
+    eval3(id, topic)
+  })
+  rsl2_change(sess, h, station, true)
+  let q = sess.refreshes
+  q.own_from = q.waiting.length()
+  q.own_ran = 0
+  refresh_cloud_commit_later(sess, "chat")
+  refresh_cloud_commit_later(sess, "archive")
+  for _ in 0..<63 { refresh_later(sess, "status") }
+  rsl2_must(q.left() == FRAME_REFRESHES_MOST && q.cloud_in_waiting && q.waiting[q.head].cloud_batch, "own: cloud-first + 63 status == 64")
+  sess.telemetry.steps.taken_at = 1_000_000L
+  unsafe { pion_rt_test_set_mono_us(1_000_000L + OWN_REFRESH_SLICE_US) }
+  rsl2_must(run_frame_refreshes(sess), "own: turn 1 yielded")
+  rsl2_must(rsl2_said().length() == 1, "own: first chat made at once, rest deferred: " + emitted_text())
+  rsl2_must(q.own_from == 0 && q.left() == FRAME_REFRESHES_MOST, "own: left stayed 64 (never 65), got " + q.left().to_string())
+  let head = q.waiting[0]
+  rsl2_must(head.cloud_from_batch && head.skip_core_deltas && !head.dirty_pages, "own: head is cloud_from_batch continuation")
+  rsl2_must(match head.cursor { Some(cur) => cur.readers.length() - cur.next_idx == 3; None => false }, "own: 3 readers left in queue")
+  q.own_from = -1
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  let mut w = 0
+  while frame_refreshes_left([sess]) && w < 200 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    rsl2_must(q.left() <= FRAME_REFRESHES_MOST, "own: left exceeded 64: " + q.left().to_string())
+    w += 1
+  }
+  rsl2_must(!frame_refreshes_left([sess]), "own: drained via on_wake")
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  rsl2_each_once("own 64-boundary")
+  rsl2_must(arch3[0] == 1, "own: archive evaluated exactly once, got " + arch3[0].to_string())
+  stop_runtime_session(sess)
+}
+
+test "runtime store: 64-boundary reverse order (64 status then cloud_committed_told) queues 65 then yields <= 64" {
+  let c = cgr_scene()
+  dispatch_to_core(c.sess, protocol::CoreRequest::Subscribe(204L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  fsl_wakes(c.sess)
+  c.sess.refreshes.let_go()
+  let arch = [0]
+  let eval = match c.sess.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  c.sess.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    if id == 204L && topic.name == "archive" { arch[0] += 1 }
+    eval(id, topic)
+  })
+  unsafe { pion_rt_test_emitted_clear() }
+  c.retitle(1, "Reverse 64 Boundary")
+  for _ in 0..<64 { refresh_later(c.sess, "status") }
+  let q = c.sess.refreshes
+  cgr_must(q.left() == FRAME_REFRESHES_MOST && !q.cloud_in_waiting, "rev: 64 ordinary status queued first")
+  cloud_committed_told(c.sess, [IT_WS1])
+  cgr_must(q.left() == FRAME_REFRESHES_MOST + 1 && q.cloud_in_waiting, "rev: cloud token enters at tail (instant left() == 65), got " + q.left().to_string())
+  cgr_wait(1L, 1L)
+  let _ = unsafe { pion_core_runtime_on_wake() }
+  cgr_must(q.left() <= FRAME_REFRESHES_MOST, "rev: after on_wake yield left() <= 64, got " + q.left().to_string())
+  cgr_quiet()
+  let mut w = 0
+  while frame_refreshes_left([c.sess]) && w < 200 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    cgr_must(q.left() <= FRAME_REFRESHES_MOST, "rev: left exceeded 64 during drain: " + q.left().to_string())
+    w += 1
+  }
+  cgr_must(!frame_refreshes_left([c.sess]), "rev: drained via on_wake")
+  c.sess.core.rt.advance(50)
+  let _ = c.sess.core.rt.run_ready()
+  cgr_must(cgr_said(202, "Reverse 64 Boundary") == 1 && cgr_said(203, "Reverse 64 Boundary") == 1, "rev: both chat lists delivered exactly once")
+  cgr_must(arch[0] == 1, "rev: archive evaluated exactly once, got " + arch[0].to_string())
+  stop_runtime_session(c.sess)
+}
+
+test "runtime store: pion_core_runtime_on_wake returns 0L when cloud refresh slice expires" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  set_current_session(Some(sess))
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  unsafe { pion_rt_test_set_mono_us(4_000_000L) }
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let _ = h.rt.run_ready()
+  let mut w0 = 0
+  while frame_refreshes_left([sess]) && w0 < 200 { let _ = drain_and_emit(sess); w0 += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "w0 drained")
+  let hits : Map[Int64, Int] = Map::new()
+  let orig_eval = match sess.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  sess.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    if id == 801L || id == 802L {
+      hits.set(id, hits.get(id).unwrap_or(0) + 1)
+      unsafe { pion_rt_test_set_mono_us(pion_core_mono_us() + 40_000L) }
+    }
+    orig_eval(id, topic)
+  })
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(801L, protocol::Topic::{ name: "workspaces", params: [] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(802L, protocol::Topic::{ name: "stations", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = h.rt.run_ready()
+  let mut w1 = 0
+  while frame_refreshes_left([sess]) && w1 < 200 { let _ = drain_and_emit(sess); w1 += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "w1 drained")
+  hits.clear()
+  cloud_committed_told(sess, [IT_WS1])
+  let due1 = unsafe { pion_core_runtime_on_wake() }
+  runtime_integration_must(due1 == 0L, "on_wake must return 0L while cloud topics remain after 32ms slice, got " + due1.to_string())
+  runtime_integration_must(frame_refreshes_left([sess]), "cloud refreshes still pending after first slow wake")
+  let mut wake_turns = 0
+  while frame_refreshes_left([sess]) && wake_turns < 20 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    wake_turns += 1
+  }
+  runtime_integration_must(!frame_refreshes_left([sess]), "cloud refreshes finished via on_wake")
+  runtime_integration_must(hits.get(801L).unwrap_or(0) >= 1 && hits.get(802L).unwrap_or(0) >= 1, "both subscribed cloud topics delivered via on_wake")
+  unsafe { pion_rt_test_set_mono_us(0L) }
+  stop_runtime_session(sess)
+}
+
+test "runtime store: PR-C emit_me_changes(sliced=true) and hub_transport callbacks coalesce, yield to app_waits/open_waiting, and keep exact scoping" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1, IT_WS2])
+  answer_workspace(h, IT_WS1, [])
+  answer_workspace(h, IT_WS2, [])
+  let _ = h.rt.run_ready()
+  let mut w0 = 0
+  while frame_refreshes_left([sess]) && w0 < 200 { let _ = drain_and_emit(sess); w0 += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "w0 drained")
+
+  // Attach 200 real runtime_subs chat subscriptions plus scoped workspace/workspaceWays/workspaceMarks/workspaces/connects.
+  let st1 = IT_WS1 + "/" + IT_ST1
+  for i in 0..<200 {
+    let tid = "t-" + i.to_string()
+    let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(st1)), ("thread", base_codec::json_str(tid))] }
+    let sid = (1000 + i).to_int64()
+    sess.runtime_subs.set(sid, topic, protocol::topic_key(topic), RuntimeSub::{
+      id: sid,
+      topic,
+      keyed: false,
+      last_val: None,
+      last_view: None,
+      last_err: None,
+      auth_gen: runtime_gens(sess, topic).0,
+      vault_gen: runtime_gens(sess, topic).1,
+      kept_token: None,
+      wire_from: None,
+      opening: None,
+      asked: None,
+      unseen_change: false,
+      unseen_focus_val: None,
+      source: None,
+      walks: protocol::DiffWork::new(),
+      chat_wire_head: None,
+      chat_wire_msgs: [],
+    })
+  }
+  let seen : Map[String, Int] = Map::new()
+  let orig_eval = match sess.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  sess.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    let ws = match topic.param("workspace") { Some(base_codec::Json::Str(w)) => w; _ => "" }
+    let k = topic.name + ":" + ws
+    seen.set(k, seen.get(k).unwrap_or(0) + 1)
+    orig_eval(id, topic)
+  })
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(901L, protocol::Topic::{ name: "workspaces", params: [] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(902L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(IT_WS1))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(903L, protocol::Topic::{ name: "workspace", params: [("workspace", base_codec::json_str(IT_WS2))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(904L, protocol::Topic::{ name: "workspaceWays", params: [("workspace", base_codec::json_str(IT_WS1))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(905L, protocol::Topic::{ name: "workspaceWays", params: [("workspace", base_codec::json_str(IT_WS2))] }, false, None, None, protocol::SubGen::none()))
+  dispatch_to_core(sess, protocol::CoreRequest::Subscribe(906L, protocol::Topic::{ name: "workspaceMarks", params: [] }, false, None, None, protocol::SubGen::none()))
+  let _ = h.rt.run_ready()
+  let mut w1 = 0
+  while frame_refreshes_left([sess]) && w1 < 200 { let _ = drain_and_emit(sess); w1 += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "w1 drained")
+
+  // Settle baseline /v1/me so only WS1's rename appears in changes.workspaces.
+  read_me(h, sess)
+  let base_me = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(call) => call; None => panic("no base GET /v1/me") }
+  h.reply(base_me, 200, me_json("u-a", [IT_WS1, IT_WS2]))
+  let mut w2 = 0
+  while frame_refreshes_left([sess]) && w2 < 200 { let _ = drain_and_emit(sess); w2 += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "w2 drained")
+
+  // 1. Trigger background /v1/me changing only IT_WS1 name: must queue into 1 cloud_batch slot (<= FRAME_REFRESHES_MOST),
+  //    run 0 synchronous evals, yield under app_waits/open_waiting, and deliver exact WS1-scoped topics + workspaceMarks.
+  seen.clear()
+  read_me(h, sess)
+  let asked = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(call) => call; None => panic("no GET /v1/me") }
+  h.reply(asked, 200, me_json("u-a", [IT_WS1, IT_WS2]).replace("\"name\":\"W0\"", "\"name\":\"Renamed\""))
+  let me_ws_keys = match sess.refreshes.cloud_topic_me_ws.get("workspace") { Some(m) => m.keys().join(","); None => "NONE" }
+  let c_ws_keys = match sess.refreshes.cloud_topic_ws.get("workspace") { Some(Some(m)) => m.keys().join(","); Some(None) => "ALL"; None => "NONE" }
+  runtime_integration_must(me_ws_keys == IT_WS1 && c_ws_keys == "NONE", "expected me_ws_keys=WS1 c_ws_keys=NONE, got me=" + me_ws_keys + " c=" + c_ws_keys)
+  runtime_integration_must(sess.refreshes.left() == 1 && sess.refreshes.cloud_in_waiting, "emit_me_changes(sliced=true) occupies 1 token slot, got " + sess.refreshes.left().to_string())
+  runtime_integration_must(sess.refreshes.left() <= FRAME_REFRESHES_MOST, "queue stays <= FRAME_REFRESHES_MOST")
+  runtime_integration_must(seen.get("workspace:" + IT_WS1).unwrap_or(0) == 0 && seen.get("workspaces:").unwrap_or(0) == 0 && seen.get("workspaceMarks:").unwrap_or(0) == 0, "emit_me_changes(sliced=true) does not synchronously evaluate queued topics")
+  unsafe { pion_rt_test_set_queued(1L, 1L) }
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(frame_refreshes_left([sess]), "yields when app_waits/open_waiting is set")
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let mut turns = 0
+  while frame_refreshes_left([sess]) && turns < 200 { let _ = drain_and_emit(sess); turns += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]) && sess.refreshes.left() == 0, "all sliced me refreshes drained")
+  runtime_integration_must(seen.get("workspaces:").unwrap_or(0) == 1, "workspaces delivered once")
+  runtime_integration_must(seen.get("workspace:" + IT_WS1).unwrap_or(0) == 1, "changed workspace WS1 delivered once")
+  runtime_integration_must(seen.get("workspace:" + IT_WS2).unwrap_or(0) == 0, "unchanged workspace WS2 not evaluated, got " + seen.get("workspace:" + IT_WS2).unwrap_or(0).to_string() + " ws1=" + seen.get("workspace:" + IT_WS1).unwrap_or(0).to_string() + " marks=" + seen.get("workspaceMarks:").unwrap_or(0).to_string() + " ways1=" + seen.get("workspaceWays:" + IT_WS1).unwrap_or(0).to_string() + " ways2=" + seen.get("workspaceWays:" + IT_WS2).unwrap_or(0).to_string())
+  runtime_integration_must(seen.get("workspaceWays:" + IT_WS1).unwrap_or(0) == 1, "changed workspaceWays WS1 delivered once")
+  runtime_integration_must(seen.get("workspaceWays:" + IT_WS2).unwrap_or(0) == 0, "unchanged workspaceWays WS2 not evaluated")
+  runtime_integration_must(seen.get("workspaceMarks:").unwrap_or(0) == 1, "workspaceMarks delivered once")
+
+  // 2. Coalescing cloud_committed_told([IT_WS1]) + emit_me_changes(sliced=true) changing IT_WS2 preserves union of both scopes.
+  seen.clear()
+  cloud_committed_told(sess, [IT_WS1])
+  read_me(h, sess)
+  let asked2 = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(call) => call; None => panic("no GET /v1/me 2") }
+  h.reply(asked2, 200, me_json("u-a", [IT_WS1, IT_WS2]).replace("\"name\":\"W1\"", "\"name\":\"Renamed2\""))
+  runtime_integration_must(sess.refreshes.left() == 1, "coalesced commit + me occupies 1 token slot")
+  let mut t2 = 0
+  while frame_refreshes_left([sess]) && t2 < 200 { let _ = drain_and_emit(sess); t2 += 1 }
+  runtime_integration_must(!frame_refreshes_left([sess]), "coalesced union drained")
+  runtime_integration_must(seen.get("workspace:" + IT_WS1).unwrap_or(0) == 1, "union keeps WS1")
+  runtime_integration_must(seen.get("workspace:" + IT_WS2).unwrap_or(0) == 1, "union keeps WS2")
+  runtime_integration_must(seen.get("workspaceMarks:").unwrap_or(0) == 1, "union delivers workspaceMarks")
+  stop_runtime_session(sess)
 }

@@ -37,7 +37,7 @@ fn lop_owner_steps(s : sqlite_shell::SqliteShell, start : Int, stmt : String) ->
 
 fn lop_cached_gen(c : ClientCore, st : String) -> Option[Int64] {
   match c.transcripts.listed_sessions_cache.get(st) {
-    Some(e) => Some(e.generation)
+    Some(e) => Some(e.guard_.gens[0])
     None => None
   }
 }

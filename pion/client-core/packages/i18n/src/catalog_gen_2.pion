@@ -709,6 +709,9 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.exitedRetryingagent 意外退出了agent 意外結束了The agent exited unexpectedlyagent が予期せず終了しましたagent가 예기치 않게 종료되었습니다
   #|core-views.notice.failed这轮出错了這輪出錯了This turn failedこのターンでエラーが発生しました이번 턴에서 오류가 발생했습니다
   #|core-views.notice.goOnNote再发一条消息就会接着做再發一則訊息就會接著做Send a message to continueメッセージを送ると続行します메시지를 보내면 이어서 진행합니다
+  #|core-views.notice.jobCheckFailed{name}：检查失败或没有回执{name}：檢查失敗或沒有回報{name}: a check failed or ended without a result{name}：チェックが失敗したか、結果が報告されませんでした{name}: 점검이 실패했거나 결과를 보고하지 않았습니다
+  #|core-views.notice.jobCheckMissed{name}：检查逾期或结束时没有回执{name}：檢查逾期或結束時沒有回報{name}: a check missed its deadline or stopped without a result{name}：チェックが期限を過ぎたか、結果を報告せずに終了しました{name}: 점검 시간이 지났거나 결과를 보고하지 않고 종료되었습니다
+  #|core-views.notice.jobCheckRecovered{name}：检查已恢复并报告成功{name}：檢查已恢復並回報成功{name}: a check reported success again{name}：チェックが復旧し、成功が報告されました{name}: 점검이 복구되어 성공을 보고했습니다
   #|core-views.notice.limitAccount这个账号的额度用完了這個帳號的額度用完了This account ran out of quotaこのアカウントの利用枠を使い切りました이 계정의 한도를 모두 사용했습니다
   #|core-views.notice.limitModel这个账号的 {model} 额度用完了這個帳號的 {model} 額度用完了This account ran out of {model} quotaこのアカウントの {model} の利用枠を使い切りました이 계정의 {model} 한도를 모두 사용했습니다
   #|core-views.notice.model模型服务出错了模型服務出錯了The model service failedモデルサービスでエラーが発生しました모델 서비스에서 오류가 발생했습니다
@@ -718,6 +721,8 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.networkRetrying和模型服务的连接断了和模型服務的連線斷了Lost the connection to the model serviceモデルサービスとの接続が切れました모델 서비스와의 연결이 끊겼습니다
   #|core-views.notice.noResult这轮没有发消息就停了這輪沒有發訊息就停了This turn stopped without a messageこのターンはメッセージを送らずに停止しました이번 턴은 메시지 없이 멈췄습니다
   #|core-views.notice.noResultSaid这轮没有发消息，停下时写到这里這輪沒有發訊息，停下時寫到這裡This turn stopped without a message; this is where it got toこのターンはメッセージを送らずに停止しました。ここまで書いていました이번 턴은 메시지 없이 멈췄습니다. 여기까지 작성했습니다
+  #|core-views.notice.openJobLog查看任务日志檢視任務日誌View job logタスクログを表示작업 로그 보기
+  #|core-views.notice.openJobs打开后台任务開啟背景任務Open background jobsバックグラウンドタスクを開く백그라운드 작업 열기
   #|core-views.notice.openTimedOutagent 启动超时，这轮停下了agent 啟動逾時，這輪停下了The agent took too long to start, so this turn stoppedagent の起動に時間がかかりすぎ、このターンは停止しましたagent 시작 시간이 초과되어 이번 턴이 멈췄습니다
   #|core-views.notice.openTimedOutRetryingagent 启动超时了agent 啟動逾時了The agent took too long to startagent の起動に時間がかかりすぎましたagent 시작 시간이 초과되었습니다
   #|core-views.notice.overage「{profile}」开始用积分了，还剩 {credits}「{profile}」開始用點數了，還剩 {credits}“{profile}” started using credits, {credits} left「{profile}」がクレジットの使用を開始しました（残り {credits}）“{profile}”에서 크레딧 사용을 시작했습니다(잔액 {credits})
@@ -725,6 +730,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.notice.overageUnlimited「{profile}」开始用积分了（不限额）「{profile}」開始用點數了（不限額）“{profile}” started using credits (unlimited)「{profile}」がクレジットの使用を開始しました（無制限）“{profile}”에서 크레딧 사용을 시작했습니다(무제한)
   #|core-views.notice.overloaded模型满载了模型滿載了The model was at capacityモデルが混雑していました모델이 혼잡했습니다
   #|core-views.notice.rateLimit额度用完了額度用完了Ran out of quota利用枠を使い切りました한도를 모두 사용했습니다
+  #|core-views.notice.rateLimitWhenNote{when}{when}{when}{when}{when}
   #|core-views.notice.reassignNone没有别的账号能接手沒有別的帳號能接手No other account could take over引き継げる別のアカウントがありませんでした이어받을 다른 계정이 없었습니다
   #|core-views.notice.reassignNoneNote可以换个模型，或者加个账号可以換個模型，或者加個帳號Pick another model, or add an accountモデルを変えるか、アカウントを追加してください모델을 바꾸거나 계정을 추가하세요
   #|core-views.notice.reassignPinned这个对话固定用这个账号，没有换這個對話固定用這個帳號，沒有換This chat keeps to its account, so it wasn't switchedこのチャットはアカウントが固定されているため、切り替えませんでした이 대화는 계정이 고정되어 있어 바꾸지 않았습니다

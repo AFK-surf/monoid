@@ -1,0 +1,108 @@
+// Zero-PII parent span `upload.file` wrapping a single `station_upload_k` run so child
+// `POST /uploads/parts` and `POST /uploads` requests aggregate under one file outcome.
+// Never record file names, paths, digests, upload keys, MIME types, chat IDs, or error bodies.
+import "base_codec"
+
+struct UploadFileTrace {
+  reports : ClientReports
+  span : ClientSpan
+  generation : Int64
+  mut mode : String
+  mut parts : Int
+  mut retries : Int
+}
+
+fn ClientReports::begin_upload_file(
+  r : ClientReports,
+  st : String,
+  source : String,
+  size : Int,
+  parent~ : Option[String] = None,
+) -> Option[UploadFileTrace] {
+  if !r.enabled || r.consent() == Some(false) {
+    return None
+  }
+  let span = r.start_span("upload.file", 1, parent=parent)
+  span.put("stillfail.station", base_codec::json_str(send_station_id(st)))
+  span.put("stillfail.upload.source", base_codec::json_str(source))
+  span.put("stillfail.upload.bytes", base_codec::json_int(size))
+  Some(UploadFileTrace::{
+    reports: r,
+    span,
+    generation: r.generation,
+    mode: "parts",
+    parts: 0,
+    retries: 0,
+  })
+}
+
+fn UploadFileTrace::child_headers(self : UploadFileTrace, headers : Array[(String, String)]) -> Array[(String, String)] {
+  if self.span.ended || self.generation != self.reports.generation || self.span.generation != self.reports.generation ||
+  !self.reports.enabled || self.reports.consent() == Some(false) {
+    return headers
+  }
+  station_trace_headers(headers, self.span, live=self.reports.may_send_sampled(self.generation))
+}
+
+fn UploadFileTrace::note_mode(self : UploadFileTrace, mode : String) -> Unit {
+  if !self.span.ended {
+    self.mode = mode
+  }
+}
+
+fn UploadFileTrace::note_part(self : UploadFileTrace) -> Unit {
+  if !self.span.ended {
+    self.parts += 1
+  }
+}
+
+fn UploadFileTrace::note_retry(self : UploadFileTrace) -> Unit {
+  if !self.span.ended {
+    self.retries += 1
+  }
+}
+
+fn UploadFileTrace::finish(self : UploadFileTrace, out : UploadOut, stands_ok~ : Bool = true) -> Unit {
+  if self.span.ended {
+    return
+  }
+  if self.generation != self.reports.generation || self.span.generation != self.reports.generation ||
+  !self.reports.enabled || self.reports.consent() == Some(false) {
+    self.span.ended = true
+    return
+  }
+  let span = self.span
+  span.put("stillfail.upload.mode", base_codec::json_str(self.mode))
+  span.put("stillfail.upload.parts", base_codec::json_int(self.parts))
+  span.put("stillfail.upload.retries", base_codec::json_int(self.retries))
+  match out {
+    UploadOut::Up(_) => {
+      span.put("stillfail.upload.outcome", base_codec::json_str("ok"))
+      span.failed = false
+    }
+    UploadOut::Refused(status, _) => {
+      span.put("stillfail.upload.outcome", base_codec::json_str("refused"))
+      if status > 0 {
+        span.put("http.response.status_code", base_codec::json_int(status))
+      }
+      span.failed = true
+    }
+    UploadOut::Failed(status, body) =>
+    if status == 0 && (bytes_to_str(body) == "auth_stale" || !stands_ok) {
+      span.put("stillfail.upload.outcome", base_codec::json_str("cancelled"))
+      span.put("stillfail.cancelled", base_codec::json_bool(true))
+      span.failed = false
+    } else {
+      span.put("stillfail.upload.outcome", base_codec::json_str("failed"))
+      if status > 0 {
+        span.put("http.response.status_code", base_codec::json_int(status))
+      }
+      span.failed = true
+    }
+    UploadOut::Unreached => {
+      span.put("stillfail.upload.outcome", base_codec::json_str("unreached"))
+      span.failed = true
+    }
+  }
+  self.reports.end_span(span)
+}

@@ -12,6 +12,7 @@
 // - `board_drafts` merge with target station + attachment upload references, zero polling.
 
 import "base_codec"
+import "core_bus"
 import "form"
 import "protocol"
 
@@ -920,7 +921,7 @@ pub fn pending_draft_uploads(
 pub fn project_board_drafts(
   drafts : Array[BoardDraftRecord],
   who_sub : String,
-) -> base_codec::Json {
+) -> core_bus::TypedBoardDraftsView {
   let live : Array[BoardDraftRecord] = []
   for i in 0..<drafts.length() {
     let d = drafts[i]
@@ -937,30 +938,28 @@ pub fn project_board_drafts(
     }
     live[j + 1] = cur
   }
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedBoardDraft] = []
   for i in 0..<live.length() {
     let d = live[i]
-    let fields : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(d.id)),
-      ("title", base_codec::json_str(d.title)),
-      ("station", base_codec::json_str(d.station)),
-      ("stationName", base_codec::json_str(d.station_name)),
-    ]
-    if d.encoding == 1 {
-      fields.push(("encoding", base_codec::json_int(1)))
-    }
-    if d.files.length() > 0 {
-      let fs : Array[base_codec::Json] = []
+    let files : Option[core_bus::Rows[core_bus::TypedBoardFile]] = if d.files.length() > 0 {
+      let fs : Array[core_bus::TypedBoardFile] = []
       for j in 0..<d.files.length() {
         let f = d.files[j]
-        fs.push(base_codec::json_obj([
-          ("id", base_codec::json_str(f.id)),
-          ("name", base_codec::json_str(f.name)),
-        ]))
+        fs.push(core_bus::TypedBoardFile::{ id: f.id, name: f.name })
       }
-      fields.push(("files", base_codec::json_arr(fs)))
+      Some(core_bus::Rows::of(fs))
+    } else {
+      None
     }
-    items.push(base_codec::json_obj(fields))
+    let encoding : Option[Int64] = if d.encoding == 1 { Some(1L) } else { None }
+    items.push(core_bus::TypedBoardDraft::{
+      id: d.id,
+      title: d.title,
+      station: d.station,
+      station_name: d.station_name,
+      files,
+      encoding,
+    })
   }
-  base_codec::json_obj([("drafts", base_codec::json_arr(items))])
+  core_bus::TypedBoardDraftsView::{ drafts: core_bus::Rows::of(items) }
 }

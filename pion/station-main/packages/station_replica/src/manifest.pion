@@ -1,7 +1,7 @@
 // Two-level 256-bucket canonical pure JSON `transcriptManifest` codec and strict validator.
 // 1:1 aligned with `station/src/replica/manifest.ts`.
 
-import "crypto"
+import "host_shim"
 import "station_common"
 
 pub let manifest_version : Int = 1
@@ -450,7 +450,7 @@ pub fn encode_transcript_manifest(files : Map[String, Int64]) -> Result[EncodedM
     if total_bytes > manifest_max_bytes {
       return Err("transcript manifest exceeds max bytes (" + manifest_max_bytes.to_string() + ")")
     }
-    let leaf_hash = crypto::sha256_hex(leaf_bytes)
+    let leaf_hash = host_shim::sha256_hex(leaf_bytes)
     buckets.set(bucket, leaf_hash)
     leaves.set(leaf_hash, ManifestLeafEncoded::{ bucket: bucket, bytes: leaf_bytes })
   }
@@ -474,7 +474,7 @@ pub fn encode_transcript_manifest(files : Map[String, Int64]) -> Result[EncodedM
   if total_bytes > manifest_max_bytes {
     return Err("transcript manifest exceeds max bytes (" + manifest_max_bytes.to_string() + ")")
   }
-  let root_hash = crypto::sha256_hex(root_bytes)
+  let root_hash = host_shim::sha256_hex(root_bytes)
   Ok(
     EncodedManifest::{
       root_hash: root_hash,
@@ -498,7 +498,7 @@ pub fn parse_root_manifest(
     return Err("transcript manifest exceeds max bytes (" + manifest_max_bytes.to_string() + ")")
   }
   budget.bytes = next_bytes
-  let actual = crypto::sha256_hex(bytes)
+  let actual = host_shim::sha256_hex(bytes)
   if actual != expected_hash {
     return Err("manifest root hash mismatch: expected " + expected_hash + ", got " + actual)
   }
@@ -558,7 +558,7 @@ pub fn parse_leaf_manifest(
     return Err("transcript manifest exceeds max bytes (" + manifest_max_bytes.to_string() + ")")
   }
   budget.bytes = next_bytes
-  let actual = crypto::sha256_hex(bytes)
+  let actual = host_shim::sha256_hex(bytes)
   if actual != expected_hash {
     return Err("manifest leaf hash mismatch: expected " + expected_hash + ", got " + actual)
   }

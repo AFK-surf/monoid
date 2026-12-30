@@ -22,10 +22,43 @@ mod winlog;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
+use iroh::Watcher;
 use tokio::sync::watch;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
+
+fn shutdown_runtime_bounded(rt: tokio::runtime::Runtime) {
+    rt.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
+}
+
+/// Races initial OS interface enumeration against daemon shutdown so a slow OS query
+/// never delays SIGTERM/SIGINT exit.
+async fn await_startup_snapshot_or_shutdown<Fut>(
+    capture_fut: Fut,
+    shutdown: &mut watch::Receiver<mesh::ShutdownMode>,
+) -> Result<Option<direct::LocalInterfaceSnapshot>, mesh::ShutdownMode>
+where
+    Fut: std::future::Future<Output = Option<direct::LocalInterfaceSnapshot>>,
+{
+    tokio::pin!(capture_fut);
+    loop {
+        if *shutdown.borrow() != mesh::ShutdownMode::Running {
+            return Err(*shutdown.borrow());
+        }
+        tokio::select! {
+            biased;
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() != mesh::ShutdownMode::Running {
+                    return Err(*shutdown.borrow());
+                }
+            }
+            snap = &mut capture_fut => return Ok(snap),
+        }
+    }
+}
 
 fn default_data_dir() -> PathBuf {
     if let Ok(v) = std::env::var("STILLFAIL_DATA") {
@@ -231,30 +264,51 @@ fn main() {
                         std::process::exit(1);
                     }
                 };
+                // Register shutdown handler immediately after bind so SIGTERM/SIGINT arriving
+                // during initial interface capture still exits cleanly without waiting for timeout.
+                tokio::spawn(async move {
+                    let _ = wait_shutdown().await;
+                    let _ = tx.send(mesh::ShutdownMode::Exit);
+                });
+                // Subscribe to endpoint address changes before reading the initial bind set so
+                // updates occurring during startup capture trigger an immediate coalesced refresh.
+                let mut addr_watcher = endpoint.watch_addr();
+                let raw_bind_addrs: Vec<std::net::SocketAddr> =
+                    addr_watcher.get().ip_addrs().copied().collect();
+                let mut rx = rx;
+                let startup_snapshot = match await_startup_snapshot_or_shutdown(
+                    direct::capture_interface_snapshot_with_timeout(
+                        direct::STARTUP_INTERFACE_CAPTURE_TIMEOUT,
+                    ),
+                    &mut rx,
+                )
+                .await
+                {
+                    Ok(snap) => snap,
+                    Err(mode) => {
+                        endpoint.close().await;
+                        return mode;
+                    }
+                };
+                let startup_snapshot_timed_out = startup_snapshot.is_none();
                 // Persist validated rescue-owned UDP bind addresses for the main station to sign in `binding v2`.
-                let raw_bind_addrs: Vec<String> = endpoint
-                    .addr()
-                    .ip_addrs()
-                    .map(ToString::to_string)
-                    .collect();
                 let direct_policy = direct::DirectDialPolicy {
                     allow_loopback: test_no_relays,
                 };
-                let validated_bind = direct::validate_direct_candidates(&raw_bind_addrs, direct_policy);
-                let mut direct_addrs_sync = mesh::DirectAddrsSyncState::new();
-                direct_addrs_sync.maybe_sync(
-                    validated_bind.accepted,
-                    std::time::Instant::now(),
-                    |addrs| identity::write_direct_addrs(&data, &rescue_id, addrs, audit::now_ms()),
+                let published_bind = direct::select_published_direct_addrs(
+                    &raw_bind_addrs,
+                    &startup_snapshot.unwrap_or_default(),
+                    direct_policy,
                 );
+                let mut direct_addrs_sync = mesh::DirectAddrsSyncState::new();
+                direct_addrs_sync.maybe_sync(published_bind, std::time::Instant::now(), |addrs| {
+                    identity::write_direct_addrs(&data, &rescue_id, addrs, audit::now_ms())
+                });
                 #[cfg(debug_assertions)]
                 if let Ok(addr_file) = std::env::var("STILLFAIL_RESCUE_TEST_ADDR_FILE") {
                     if !addr_file.is_empty() {
-                        let addrs: Vec<String> = endpoint
-                            .addr()
-                            .ip_addrs()
-                            .map(|a| a.to_string())
-                            .collect();
+                        let addrs: Vec<String> =
+                            raw_bind_addrs.iter().map(|a| a.to_string()).collect();
                         let payload = serde_json::json!({
                             "id": rescue_id,
                             "pid": std::process::id(),
@@ -268,13 +322,20 @@ fn main() {
                     }
                 }
                 eprintln!("stillfail-rescue {installed_version} listening on mesh id={rescue_id}");
-                tokio::spawn(async move {
-                    let _ = wait_shutdown().await;
-                    let _ = tx.send(mesh::ShutdownMode::Exit);
-                });
-                mesh::serve(endpoint, relay_state, trust, audit, ops, rx, direct_addrs_sync).await
+                mesh::serve_with_watcher(
+                    endpoint,
+                    relay_state,
+                    trust,
+                    audit,
+                    ops,
+                    rx,
+                    direct_addrs_sync,
+                    addr_watcher,
+                    startup_snapshot_timed_out,
+                )
+                .await
             });
-            drop(rt);
+            shutdown_runtime_bounded(rt);
             if final_mode == mesh::ShutdownMode::ExecUpgrade {
                 let target_bin = lifecycle::current_bin_path(&data_for_relaunch);
                 eprintln!("stillfail-rescue: self-exec upgraded binary {}", target_bin.display());
@@ -449,5 +510,86 @@ mod tests {
         assert_eq!(exit_code_for_shutdown(mode2), 0);
 
         let _ = std::fs::remove_dir_all(&data);
+    }
+
+    #[tokio::test]
+    async fn startup_snapshot_aborts_immediately_on_shutdown_signal() {
+        let (tx, mut rx) = watch::channel(mesh::ShutdownMode::Running);
+        let t0 = std::time::Instant::now();
+        let waiter = tokio::spawn(async move {
+            await_startup_snapshot_or_shutdown(
+                std::future::pending::<Option<direct::LocalInterfaceSnapshot>>(),
+                &mut rx,
+            )
+            .await
+        });
+        tokio::task::yield_now().await;
+        let _ = tx.send(mesh::ShutdownMode::Exit);
+        let res = waiter.await.unwrap();
+        assert_eq!(res, Err(mesh::ShutdownMode::Exit));
+        assert!(
+            t0.elapsed() < Duration::from_millis(300),
+            "startup snapshot did not abort promptly on shutdown: {:?}",
+            t0.elapsed()
+        );
+    }
+
+    #[test]
+    fn bounded_runtime_shutdown_does_not_hang_on_wedged_blocking_thread() {
+        use std::sync::{Condvar, Mutex};
+
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+
+        let started = Arc::new((Mutex::new(false), Condvar::new()));
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let started_worker = started.clone();
+        let gate_worker = gate.clone();
+
+        rt.spawn_blocking(move || {
+            {
+                let (lock, cvar) = &*started_worker;
+                *lock.lock().unwrap() = true;
+                cvar.notify_all();
+            }
+            let (lock, cvar) = &*gate_worker;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                let (guard, timeout_res) =
+                    cvar.wait_timeout(released, Duration::from_secs(5)).unwrap();
+                released = guard;
+                if timeout_res.timed_out() {
+                    break;
+                }
+            }
+        });
+
+        // Wait until the blocking thread is definitely running inside the runtime pool.
+        {
+            let (lock, cvar) = &*started;
+            let mut is_started = lock.lock().unwrap();
+            while !*is_started {
+                is_started = cvar.wait(is_started).unwrap();
+            }
+        }
+
+        let t0 = std::time::Instant::now();
+        shutdown_runtime_bounded(rt);
+        let elapsed = t0.elapsed();
+
+        // Release the blocking thread so the test process exits cleanly with zero orphan threads.
+        {
+            let (lock, cvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "shutdown_runtime_bounded hung waiting for wedged blocking thread: {elapsed:?}"
+        );
     }
 }

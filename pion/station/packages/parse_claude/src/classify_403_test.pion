@@ -1,0 +1,113 @@
+// Tests for 403 classification parity in `parse_claude::classify_result`.
+
+test "parse_claude: classify_result splits 403 into auth, refused, blocked, and denied" {
+  assert_eq_str(
+    classify_result("API Error: 403 OAuth token does not meet scope requirement"),
+    "auth",
+    "403 token/scope stays auth",
+  )
+  assert_eq_str(
+    classify_result("API Error: 403 Authentication failed"),
+    "auth",
+    "403 authentication stays auth",
+  )
+  assert_eq_str(
+    classify_result("API Error: 401 invalid x-api-key"),
+    "auth",
+    "401 stays auth",
+  )
+  assert_eq_str(
+    classify_result("API Error: 403 {\"error\":{\"type\":\"forbidden\",\"message\":\"Request not allowed\"}}"),
+    "refused",
+    "403 Request not allowed is refused",
+  )
+  assert_eq_str(
+    classify_result("API Error: 403 unsupported_country"),
+    "refused",
+    "403 unsupported_country is refused",
+  )
+  assert_eq_str(
+    classify_result("HTTP 403 <html><title>Just a moment...</title>Cloudflare</html>"),
+    "blocked",
+    "403 Cloudflare block page is blocked",
+  )
+  assert_eq_str(
+    classify_result("API Error: 403 {\"type\":\"error\",\"error\":{\"type\":\"permission_error\",\"message\":\"This organization has been disabled.\"}}"),
+    "denied",
+    "403 org disabled is denied (not misclassified as auth)",
+  )
+  assert_eq_str(
+    classify_result("API Error: 403 Access denied"),
+    "denied",
+    "bare 403 is denied",
+  )
+}
+
+test "parse_claude: system api_retry 403 frames split into auth, refused, blocked, and denied" {
+  let end = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"\"}"
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"Access denied\"}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"denied\",\"message\":\"403 Access denied\"}"],
+    "403 Access denied api_retry -> denied",
+  )
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"<html><title>Just a moment...</title>Cloudflare</html>\"}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"blocked\",\"message\":\"403 <html><title>Just a moment...</title>Cloudflare</html>\"}"],
+    "403 Cloudflare api_retry -> blocked",
+  )
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"OAuth token does not meet scope requirement\"}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"auth\",\"message\":\"403 OAuth token does not meet scope requirement\"}"],
+    "403 OAuth token api_retry -> auth",
+  )
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1,\"error\":\"\"}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"denied\",\"message\":\"403\"}"],
+    "bare 403 api_retry with empty error stays denied",
+  )
+  assert_eq_arr(
+    outcomes(
+      [
+        "{\"type\":\"system\",\"subtype\":\"api_retry\",\"error_status\":403,\"attempt\":1}",
+        end,
+      ],
+      Turn::new(),
+    ),
+    ["{\"kind\":\"failed\",\"reason\":\"denied\",\"message\":\"403\"}"],
+    "bare 403 api_retry without error field stays denied",
+  )
+  assert_eq_str(
+    auth_failure_reason("403 Forbidden: OAuth token scope"),
+    "auth",
+    "403 Forbidden with OAuth token scope stays auth",
+  )
+  assert_eq_str(
+    classify_result("403 Forbidden: OAuth token scope"),
+    "auth",
+    "classify_result 403 Forbidden with OAuth token scope stays auth",
+  )
+}

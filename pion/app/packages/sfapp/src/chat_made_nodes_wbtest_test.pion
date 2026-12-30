@@ -184,11 +184,11 @@ fn made_old_frames_opening(t : ui::Tester, p : sfbase::Page) -> Int {
 test "中屏 and 大屏, a chat's detail asked as a page (its agent's history, a service, a file) builds no old chat page from the frame it is opened: its chat the new page, it beside it in front, back where it went" {
   let file = sfdesk::file_tab("s-c1", "work/s-c1/release.html", "release.html")
   let r0 : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }
-  let cases : Array[(String, sfbase::Page, String, Bool)] = [("chat", .History(r0, "s-c1", Option::None), "s-c1", false), ("chat-info", .Service("ws1/st1", "j-web"), "service:j-web", true), ("chat-viz", .PreviewFile("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html"), file, true)]
+  let cases : Array[(String, sfbase::Page, String)] = [("chat", .History(r0, "s-c1", Option::None), "s-c1"), ("chat-info", .Service("ws1/st1", "j-web"), "service:j-web"), ("chat-viz", .PreviewFile("ws1/st1", "s-c1", "work/s-c1/release.html", "release.html"), file)]
   for screen in [("大屏", 1280.0, 800.0), ("中屏", 720.0, 800.0)] {
     let (name, w, h) = screen
     for case in cases {
-      let (mode, p, tab, under) = case
+      let (mode, p, tab) = case
       let (t, src, r) = made_beside_tester(mode, w, h)
       let before = sfbase::app.nav.pages()
       let old = made_old_frames_opening(t, p)
@@ -199,9 +199,9 @@ test "中屏 and 大屏, a chat's detail asked as a page (its agent's history, a
         // (asked with no ⌘ held: a service or a file over the whole window alone, never in the panel's tabs)
         let shown = if p is .History(_, _, _) { sfdesk::side_now(src, r).1 == tab } else { sfbase::tab_full_is(r.station, r.session, tab) && !sfdesk::side_now(src, r).0.contains(tab) }
         if !shown { panic("assert_eq failed at chat_made_nodes_wbtest.mbt:192: \{what}: not in front beside it, nor over the whole window alone") }
-        // (back where it went as before: to the chat it was asked from where it is that chat's, its own; else to that)
+        // (back where it went as before: to the chat it was asked from, its own, on the stack once)
         let pages = sfbase::app.nav.pages()
-        if !(pages.length() == (before.length() + (if under { 0 } else { 1 }))) { panic("assert_eq failed at chat_made_nodes_wbtest.mbt:195: \{what}: \{repr_array(collections::arr_map(collections::arr_map(pages, sfbase::page_kind), fn(x) { utf16::debug_quote(x) }))}") }
+        if !(pages.length() == before.length()) { panic("assert_eq failed at chat_made_nodes_wbtest.mbt:195: \{what}: \{repr_array(collections::arr_map(collections::arr_map(pages, sfbase::page_kind), fn(x) { utf16::debug_quote(x) }))}") }
         for k, b in before {
           if !(pages[k] == b) { panic("assertion failed at chat_made_nodes_wbtest.mbt:197: \{what}: under it \{repr_array(collections::arr_map(collections::arr_map(pages, sfbase::page_kind), fn(x) { utf16::debug_quote(x) }))}, was \{repr_array(collections::arr_map(collections::arr_map(before, sfbase::page_kind), fn(x) { utf16::debug_quote(x) }))}") }
         }

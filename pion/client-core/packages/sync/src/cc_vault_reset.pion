@@ -1062,8 +1062,10 @@ fn ClientCore::vault_take_reset_meta_inner(self : ClientCore, ws : String, stati
     return None
   }
   let has_cap_info = base_codec::json_get(bx, "serves").is_some() || base_codec::json_get(bx, "roles").is_some() || base_codec::json_get(bx, "chains").is_some()
+  let has_priors_cap = base_codec::json_get(bx, "boxes").is_some() || has_cap_info
   let serves_arr = vj_strings(base_codec::json_get(bx, "serves"))
   let supports_reset = serves_arr.contains("vault-reset")
+  let supports_priors = serves_arr.contains("vault-priors")
   let incoming_resets = vj_arr(base_codec::json_get(bx, "resets"))
   let checks = self.vault_verify_crypto()
   let pc = self.verified_person_crypto()
@@ -1090,6 +1092,12 @@ fn ClientCore::vault_take_reset_meta_inner(self : ClientCore, ws : String, stati
   let ok = self.vault_change(ws, fn(h : VaultHeldEdit) -> Unit {
     if has_cap_info {
       h.set_in("servesReset", station, Some(base_codec::json_bool(supports_reset)))
+    }
+    if has_priors_cap {
+      h.set_in("servesPriors", station, Some(base_codec::json_bool(supports_priors)))
+      if !supports_priors {
+        self.vault_station_priors_clear_station(ws, station)
+      }
     }
     if incoming_resets.length() > 0 {
       let by_sub : Map[String, Array[base_codec::Json]] = Map::new()

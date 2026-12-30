@@ -41,12 +41,31 @@ test "core-flows: an Android share starts a scoped native offer and stop closes 
   let offers : Array[HeldPhoneOffer] = []
   core.set_adb_lend_host(phone_lend_host(offers))
   let card = "{\"topic\":\"adbCard\",\"station\":\"" + st + "\"}"
-  ad_must(!ad_bool(ch_topic(core, 10, card), "lendable"), "desktop's own ADB cannot be lent")
+  match ch_wire(core, "{\"id\":10,\"subscribe\":" + card + "}") {
+    Some(frame) => {
+      let v = base_codec::json_get(frame, "value").unwrap_or(base_codec::json_null())
+      ad_must(adb_str(frame, "view") == Some("adbCard") && !ad_bool(v, "lendable") && !ad_bool(v, "sharing") && adb_str(v, "title").is_some() && adb_str(v, "line").is_some(), "desktop's own ADB cannot be lent: " + base_codec::json_stringify(frame))
+    }
+    None => panic("no unlendable adbCard")
+  }
   phone_device(core, 11)
-  ad_must(ad_bool(ch_topic(core, 12, card), "lendable"), "Android can lend its ADB")
+  match ch_wire(core, "{\"id\":12,\"subscribe\":" + card + "}") {
+    Some(frame) => {
+      let v = base_codec::json_get(frame, "value").unwrap_or(base_codec::json_null())
+      ad_must(adb_str(frame, "view") == Some("adbCard") && ad_bool(v, "lendable") && !ad_bool(v, "sharing") && adb_str(v, "title").is_some() && adb_str(v, "line").is_some(), "Android can lend its ADB: " + base_codec::json_stringify(frame))
+    }
+    None => panic("no lendable adbCard")
+  }
   let _ = ch_ok(core, 13, "adb.share", "{\"station\":\"" + st + "\",\"connect\":41234,\"pair\":41235,\"device\":\"Example phone\"}")
   let _ = rt.run_ready()
   ad_must(offers.length() == 1 && offers[0].station == st, "starting share reaches the authenticated host offer")
+  match ch_wire(core, "{\"id\":18,\"subscribe\":" + card + "}") {
+    Some(frame) => {
+      let v = base_codec::json_get(frame, "value").unwrap_or(base_codec::json_null())
+      ad_must(adb_str(frame, "view") == Some("adbCard") && ad_bool(v, "lendable") && ad_bool(v, "sharing"), "active share marks adbCard sharing: " + base_codec::json_stringify(frame))
+    }
+    None => panic("no sharing adbCard")
+  }
   let shared = phone_topic(core, 14)
   ad_must(ad_bool(shared, "sharing") && proto_int(shared, "connectPort") == Some(41234) && (base_codec::json_get(shared, "until") is Some(base_codec::Json::Num(_, _))), "the topic shows the active timed offer")
   ad_must(adb_str(shared, "serial") == Some("example-daemon"), "station's actual state reaches the topic")

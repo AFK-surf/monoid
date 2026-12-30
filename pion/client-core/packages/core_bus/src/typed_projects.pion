@@ -1,0 +1,55 @@
+// A workspace's projects (`projects`, `ProjectsView` / `ProjectSummary`) and one project's page (`project`,
+// `ProjectDetailView`), as the core makes them and the app reads them, whole (`view_pipe.pion`). Names and wire
+// contract match `shapes_gen.pion` 1:1: optional (`2:?`) fields accept omitted or explicit `null` as `None` and are
+// omitted when serialized via `strip_null_fields`; `ProjectDetailView.refs` defaults to `[]` when omitted and rejects
+// explicit `null` or non-string elements.
+
+import "json"
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase", omit_default)
+pub struct TypedProjectSummary {
+  pub name : String
+  pub chat_count : Int64
+  pub running_count : Int64
+  pub waiting_count : Option[Int64]
+  pub alert_count : Option[Int64]
+  pub asking_count : Option[Int64]
+  pub unread_count : Option[Int64]
+  pub latest_active_at : Int64
+  pub has_info : Bool
+  pub icon : Option[String]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase", omit_default)
+pub struct TypedProjectsView {
+  pub items : Rows[TypedProjectSummary]
+  pub total : Int64
+  pub unclassified_count : Int64
+  pub cross_count : Int64
+  pub next_cursor : Option[String]
+  pub stale_cursor : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedProjectDetailView {
+  pub name : String
+  #json(omit_default)
+  pub note : Option[String]
+  #json(default = Rows::of([]))
+  pub refs : Rows[String]
+  pub chat_count : Int64
+  pub running_count : Int64
+  #json(omit_default)
+  pub waiting_count : Option[Int64]
+  pub latest_active_at : Int64
+  pub has_info : Bool
+  #json(omit_default)
+  pub icon : Option[String]
+  #json(omit_default)
+  pub info_revision : Option[String]
+  #json(omit_default)
+  pub next_cursor : Option[String]
+}

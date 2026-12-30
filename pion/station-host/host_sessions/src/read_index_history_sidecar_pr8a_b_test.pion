@@ -1,0 +1,279 @@
+// Round 2 regression tests for Wave P5-PR8A (split to keep every host_sessions file < 800 lines):
+// - P1-2: exhausted unstable `racy_retry` after periodic seal never drops Step 2.5 wake for later fids.
+// - P1-3: staged `fid` promoted after `prepare_history_writer` freezes `max_fid` is never rebuilt twice.
+// - P1-4: resumed unpublished compaction gen `g2` carrying legacy multi-entry `unindexed=1` heals after publish.
+
+import "builders_core"
+import "builders_search"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+test "history_sidecar_pr8a_b: P1-2 exhausted unstable racy_retry still wakes and heals later fid" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("pr8a-b-p12")
+  rhs_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = pr8a_seed_sessions(dir, db, 3)
+  let wall = host_shim::wall_ms() + 10000L
+
+  rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  rhs_assert(pr8a_mark_blocks_legacy_unindexed(g1, builders_search::history_sidecar_seal_path(dir, 1L)) == 3L, "marked 3 legacy blocks")
+
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  st.rebuild_fid = sql_db::file_id_of(db_path).unwrap_or("")
+  st.scan_done = true
+  st.scan_initialized = true
+  st.startup_seal_checked = true
+  // Seed fid 1 as final unstable racy_retry (attempts=4, force_rebuild=true), with writer closed (as after periodic seal).
+  let now0 = 1000L
+  st.enqueue_racy_retry(paths[0], "claude", now0, force_rebuild=true, attempts=4)
+  let due1 = st.racy_retry[0].2
+  let live_wall = host_shim::wall_ms()
+  // Set wall slightly before file mtime so `history_file_time_is_stable` reports unstable (`Ok(false)`).
+  let unstable_wall = live_wall - 5000L
+  match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { due1 }, wall_override=Some(fn() -> Int64 { unstable_wall }), w_opt=Some(w)) {
+    Ok(false) => ()
+    Ok(true) => panic("P1-2: must NOT return Ok(true) idle when exhausted racy_retry drops with Step 2.5 pending")
+    Err(e) => panic("unexpected err: " + match e { builders_core::StepError::Sql(se) => se.message; _ => "err" })
+  }
+  rhs_assert(st.racy_retry.length() == 0, "exhausted racy_retry dropped at max attempts")
+  rhs_assert(st.has_pending_multi_unidx_heal() && !st.racy_idle_result(due1), "P1-2: Step 2.5 remains pending & non-idle")
+  rhs_assert(st.next_racy_retry_wait_ms(due1) == Some(0L), "P1-2: next_racy_retry_wait_ms wakes immediately for Step 2.5")
+
+  // Drive worker to idle -> automatically reopens and heals all remaining legacy blocks (including fid 3).
+  rhs_run_builder_to_idle(b, db, st, w, wall, [])
+  rhs_assert(st.multi_unidx_heal_done && pr8a_multi_unidx_count(g1) == 0L, "P1-2: healed fid 3 after racy_retry exhaustion")
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_pr8a_b: P1-3 staged fid promoted after freeze is not rebuilt twice" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("pr8a-b-p13")
+  rhs_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = pr8a_seed_sessions(dir, db, 1)
+  let wall = host_shim::wall_ms() + 10000L
+
+  // Step 1: publish gen 1 with fid 1 live.
+  rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let nf_after_g1 = pr8a_next_fid(g1)
+  rhs_assert(nf_after_g1 == 2L, "gen 1 starts with next_fid=2")
+
+  // Open worker on gen 1 (calls prepare_history_writer -> prunes staged=0 -> freezes max_fid=1!).
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  st.rebuild_fid = sql_db::file_id_of(db_path).unwrap_or("")
+  st.scan_done = true
+  st.scan_initialized = true
+  st.startup_seal_checked = true
+  let wr = match b.prepare_history_writer(st, dir, db_path, 1000L, fn() -> Int64 { clock_monotonic_us() }, wall, Some(w), None) {
+    Ok(Some(x)) => x
+    _ => panic("prepare_history_writer failed")
+  }
+  rhs_assert(st.multi_unidx_heal_gen == 1L && st.multi_unidx_heal_max_fid == 1L && !st.multi_unidx_heal_done, "P1-3: max_fid frozen at 1 before writes")
+
+  // Simulate real staged status=1 row (fid=2 > max_fid=1) created after freeze, then promoted to status=0 before Step 2.5.
+  let body_sz = rhsv8_write_rich(paths[0], 5242880L, "P13_HEAD_01", "P13_MID_02", "P13_TAIL_03")
+  rhs_assert(body_sz >= 5242880L, "rich file >= 5 MiB for staged commit")
+  let mut p13_calls = 0
+  let p13_cancel = Some(fn() -> Bool {
+    p13_calls = p13_calls + 1
+    p13_calls > 12
+  })
+  match wr.index_file(paths[0], "claude", world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true, is_cancelled=p13_cancel) {
+    Err("cancelled") => ()
+    _ => panic("P1-3: expected cancelled after first staged batch")
+  }
+  let s1_rows = rhsv8_read_rows_for_path(g1, paths[0])
+  rhs_assert(s1_rows.length() == 2 && s1_rows[0].0 == 1L && s1_rows[0].4 == 0 && s1_rows[1].0 == 2L && s1_rows[1].4 == 1, "P1-3: live fid=1 and real status=1 staged fid=2 coexist")
+  match wr.index_file(paths[0], "claude", world=Some(w), trust_append_only=true, wall_ms=wall, force_rebuild=true) {
+    Ok(builders_search::HistoryIndexFileOutcome::Rebuilt(new_fid, _, _)) => rhs_assert(new_fid == 2L, "promoted staged fid is 2 (> max_fid=1)")
+    _ => panic("expected Rebuilt -> promoted fid 2")
+  }
+  rhs_assert(pr8a_mark_blocks_legacy_unindexed(g1, builders_search::history_sidecar_seal_path(dir, 1L)) >= 1L, "P1-3: marked promoted fid 2 legacy unindexed")
+  let nf_after_promote = pr8a_next_fid(g1)
+  rhs_assert(nf_after_promote == 3L, "next_fid is now 3")
+  // Step 2.5 runs with frozen max_fid=1 -> sees old fid 1 is gone (status=2) and does NOT touch newly promoted fid 2!
+  match b.step_history_sidecar(Some(db), st, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+    Ok(true) => ()
+    Ok(false) => {
+      let _ = b.step_history_sidecar(Some(db), st, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
+    }
+    Err(e) => panic("step failed: " + match e { builders_core::StepError::Sql(se) => se.message; _ => "err" })
+  }
+  rhs_assert(st.multi_unidx_heal_done && pr8a_next_fid(g1) == nf_after_promote, "P1-3: newly promoted fid 2 was NOT rebuilt a second time")
+  wr.close()
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_pr8a_b: P1-4 resumed unpublished compaction gen heals after publish" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("pr8a-b-p14")
+  rhs_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = pr8a_seed_sessions(dir, db, 2)
+  let wall = host_shim::wall_ms() + 10000L
+
+  // Step 1: publish g1.
+  let b0 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st0 = HistorySidecarWorkerState::new()
+  rhs_run_builder_to_idle(b0, db, st0, w, wall, [])
+  rhs_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "g1 published")
+
+  // Step 2: create an unpublished resumable compaction gen g2 with paths[0] indexed, then mark paths[0] in g2 as legacy unindexed=1.
+  let _ = st0.schedule_rotation(dir, host_shim::now_ms(), false)
+  let _ = b0.step_history_sidecar(Some(db), st0, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w))
+  let g2 = builders_search::history_sidecar_db_path(dir, 2L)
+  rhs_assert(st0.active_gen == 2L && st0.active_is_new && st0.cnt_indexed == 1 && !st0.scan_done, "g2 partially built")
+  st0.flush_and_close(db_path, wall_ms=wall, w_opt=Some(w), reason="stop")
+  rhs_assert(pr8a_mark_blocks_legacy_unindexed(g2, builders_search::history_sidecar_seal_path(dir, 2L)) == 1L, "marked legacy block in unpublished g2")
+  rhs_assert(match builders_search::probe_history_sidecar_resumable(g2) { Ok(true) => true; _ => false }, "g2 remains resumable")
+  // Round 3 P1-4: swap paths[1] to a single-line multi-entry overflow file BEFORE resuming g2.
+  // Resuming g2 assigns fid 2 to paths[1] (> pre-resume max_fid=1). Healing must rebuild ONLY old fid 1 -> 3 (next_fid == 4, NOT 5!).
+  rhs_write(paths[1], pr8a_single_line_multi_entry_overflow("res_new"))
+
+  // Step 3: fresh worker resumes g2 (freezes max_fid=1), publishes g2, reopens g2, and heals ONLY old fid 1!
+  let b1 = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st1 = HistorySidecarWorkerState::new()
+  rhs_run_builder_to_idle(b1, db, st1, w, wall, [])
+  let g2_fid = sql_db::file_id_of(g2).unwrap_or("")
+  rhs_assert(builders_search::read_history_sidecar_current(dir) == Some(2L), "g2 published")
+  rhs_assert(pr8a_next_fid(g2) == 4L, "P1-4: resumed g2 rebuilt ONLY old fid 1 -> 3, never fid 2 (expected next_fid=4, got " + pr8a_next_fid(g2).to_string() + ")")
+  rhs_assert(pr8a_multi_unidx_count(g2) == 1L, "P1-4: only newly written single-line overflow fid 2 remains unindexed")
+  rhs_assert(st1.multi_unidx_heal_done && st1.multi_unidx_heal_gen == 2L && st1.multi_unidx_heal_fid == g2_fid && g2_fid != "", "P1-4: cursor bound to published (g2, g2_fid)")
+
+  // Round 3 P1-3: BEGIN IMMEDIATE blocking initial `prune_abandoned_staged` returns busy Err (never yields unfrozen writer).
+  let d_bp = dir + "/bp_data"
+  rhs_assert(station_sys::mkdir_p(builders_search::history_sidecar_dir(d_bp)), "mkdir bp_data")
+  let (bp_main_p, bp_main_db) = rhs_open_db(d_bp)
+  let bp_paths = pr8a_seed_sessions(d_bp, bp_main_db, 1)
+  let bpg1 = builders_search::history_sidecar_db_path(d_bp, 1L)
+  let wr_bp0 = match builders_search::HistorySidecarWriter::open(bpg1, bp_main_p) { Ok(x) => x; Err(e) => panic(e) }
+  let bp_fp = bp_paths[0]
+  rhs_write(bp_fp, pr8a_single_line_multi_entry_overflow("bp_ov"))
+  let _ = wr_bp0.index_file(bp_fp, "claude", world=Some(w), wall_ms=wall)
+  wr_bp0.close()
+  let _ = builders_search::write_history_sidecar_current(d_bp, 1L)
+  let locker = match sql_db::Db::attach_isolated(bpg1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  rhs_assert(locker.exec("BEGIN IMMEDIATE").is_ok(), "locker BEGIN IMMEDIATE")
+  let b_bp = ReadIndexBuilder::new(bp_main_p, host_runtime::CancelToken::new(), handover_open=true)
+  let st_bp = HistorySidecarWorkerState::new()
+  match b_bp.prepare_history_writer(st_bp, d_bp, bp_main_p, 1000L, fn() -> Int64 { clock_monotonic_us() }, wall, Some(w), None) {
+    Err(e) => rhs_assert(is_step_busy(e), "P1-3: prune busy must return busy Err")
+    Ok(_) => panic("P1-3: must NOT return Ok(Some(wr)) or Ok(None) when prune_abandoned_staged is busy")
+  }
+  let _ = locker.exec("ROLLBACK")
+  locker.close()
+  st_bp.close_writer_discard()
+  let _ = match b_bp.prepare_history_writer(st_bp, d_bp, bp_main_p, 1000L, fn() -> Int64 { clock_monotonic_us() }, wall, Some(w), None) {
+    Ok(Some(_)) => ()
+    _ => panic("P1-3: reopen after unlock failed")
+  }
+  rhs_assert(st_bp.multi_unidx_heal_gen == 1L && st_bp.multi_unidx_heal_max_fid == 1L, "P1-3: froze max_fid=1 after prune unlocked")
+  st_bp.scan_done = true
+  st_bp.scan_initialized = true
+  st_bp.startup_seal_checked = true
+  rhs_run_builder_to_idle(b_bp, bp_main_db, st_bp, w, wall, [])
+  rhs_assert(st_bp.multi_unidx_heal_done && pr8a_next_fid(bpg1) == 3L, "P1-3: single-line overflow rebuilt strictly once after unlock")
+  bp_main_db.close()
+  let _ = rhs_cleanup(d_bp)
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_pr8a_b: Round 4 P1-2 retained writer with need_prune_on_open retries prune before Step 2.5" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("pr8a-b-r4p12")
+  rhs_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = pr8a_seed_sessions(dir, db, 1)
+  let wall = host_shim::wall_ms() + 10000L
+
+  // Step 1: publish g1 with file A (fid=1), mark A as legacy multi-entry unindexed=1, unlink seal.
+  rhs_run_builder_to_idle(ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true), db, HistorySidecarWorkerState::new(), w, wall, [])
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  rhs_assert(pr8a_mark_blocks_legacy_unindexed(g1, seal1) == 1L, "marked A legacy unindexed")
+  let _ = sql_db::unlink_file(seal1)
+
+  // Step 2: create orphan status=1 staged row for file B (fid=2) from a separate closed writer.
+  let b_fp = dir + "/orphan_b.jsonl"
+  let b_sz = rhsv8_write_rich(b_fp, 5242880L, "R4B_H", "R4B_M", "R4B_T")
+  rhs_assert(b_sz >= 5242880L, "orphan B >= 5 MiB")
+  let wr_tmp = match builders_search::HistorySidecarWriter::open(g1, db_path) { Ok(x) => x; Err(e) => panic(e) }
+  // Always-on verification + staging-progress-driven cancellation so debug and `--release`
+  // behave identically and never depend on fixed `is_cancelled` tick counts.
+  match wr_tmp.verify_integrity() {
+    Ok(true) => ()
+    Ok(false) => { wr_tmp.close_no_ckpt(); panic("verify unsealed g1 before staging B returned Ok(false)") }
+    Err(e) => { wr_tmp.close_no_ckpt(); panic("verify unsealed g1 before staging B failed: " + e) }
+  }
+  let tmp_cancel = Some(fn() -> Bool { wr_tmp.has_in_session_staged() })
+  match wr_tmp.index_file(b_fp, "claude", world=Some(w), trust_append_only=true, wall_ms=wall, is_cancelled=tmp_cancel) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled after staging B")
+  }
+  if !wr_tmp.has_in_session_staged() {
+    wr_tmp.close_no_ckpt()
+    panic("expected wr_tmp to have committed an in-session staged batch before cancel")
+  }
+  wr_tmp.close()
+  let b_rows0 = rhsv8_read_rows_for_path(g1, b_fp)
+  if !(b_rows0.length() == 1 && b_rows0[0].0 == 2L && b_rows0[0].4 == 1) {
+    panic("orphan B status=1 row must be committed at fid=2")
+  }
+  if pr8a_next_fid(g1) != 3L {
+    panic("next_fid must be 3 before retry")
+  }
+
+  // Step 3: retain writer with `need_prune_on_open = true`, hold write lock so prune returns busy Err without dropping writer.
+  let wr_keep = match builders_search::HistorySidecarWriter::open(g1, db_path) { Ok(x) => x; Err(e) => panic(e) }
+  let b = ReadIndexBuilder::new(db_path, host_runtime::CancelToken::new(), handover_open=true)
+  let st = HistorySidecarWorkerState::new()
+  st.writer = Some(wr_keep)
+  st.active_gen = 1L
+  st.active_gen_path = g1
+  st.active_gen_fid = sql_db::file_id_of(g1).unwrap_or("")
+  st.active_base_current = builders_search::read_history_sidecar_current_status(dir)
+  st.active_is_new = false
+  st.need_prune_on_open = true
+  st.rebuild_fid = sql_db::file_id_of(db_path).unwrap_or("")
+  st.scan_done = true
+  st.scan_initialized = true
+  st.startup_seal_checked = true
+  let locker = match sql_db::Db::attach_isolated(g1, wait_ms=0) { Ok(d) => d; Err(e) => panic(e.message) }
+  rhs_assert(locker.exec("BEGIN IMMEDIATE").is_ok(), "locker BEGIN IMMEDIATE")
+  match b.step_history_sidecar(Some(db), st, wall_override=Some(fn() -> Int64 { wall }), w_opt=Some(w)) {
+    Err(e) => rhs_assert(is_step_busy(e), "R4 P1-2: busy Err when prune locked")
+    Ok(v) => panic("R4 P1-2: expected busy Err, got Ok(" + v.to_string() + ")")
+  }
+  rhs_assert(st.writer.is_some() && st.need_prune_on_open && !st.multi_unidx_heal_done, "R4 P1-2: writer retained and Step 2.5 skipped while need_prune_on_open")
+  let _ = locker.exec("ROLLBACK")
+  locker.close()
+
+  // Step 4: after unlock, worker retries prune (clears orphan B), freezes max_fid, and rebuilds ONLY A once (next_fid == 4L).
+  rhs_run_builder_to_idle(b, db, st, w, wall, [])
+  let b_rows1 = rhsv8_read_rows_for_path(g1, b_fp)
+  rhs_assert(b_rows1.length() == 0, "R4 P1-2: orphan B status=1 pruned before Step 2.5")
+  rhs_assert(!st.need_prune_on_open && st.multi_unidx_heal_done, "R4 P1-2: prune cleared and heal finished")
+  rhs_assert(pr8a_multi_unidx_count(g1) == 0L && pr8a_next_fid(g1) == 4L && paths.length() == 1, "R4 P1-2: ONLY file A rebuilt once (next_fid=4)")
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

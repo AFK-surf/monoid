@@ -72,7 +72,9 @@ fn mfh_describes(turns : Int, fast : Bool, modern~ : Bool = true) -> base_codec:
 }
 
 fn mfh_connect_job(dir : String, key : String, reason : String, to : Array[(String, String)], runtime : String, speed : String, fast : Option[Bool]) -> CrossStationHandoffJob {
-  CrossStationHandoffJob::{ ..csh_make_job(dir, key, reason, to, MFC_NOW), runtime, model: MFC_MODEL, speed, fast, explicit_to: if reason == "manual" { to[0].0 } else { "" } }
+  let job = csh_make_job(dir, key, reason, to, MFC_NOW)
+  let threads = ImmArray::from_array([HandoffThreadSpec::{ ..job.threads[0], thread_ts: "om_" + key }])
+  CrossStationHandoffJob::{ ..job, runtime, model: MFC_MODEL, speed, fast, threads, explicit_to: if reason == "manual" { to[0].0 } else { "" } }
 }
 
 test "mar fast: a Connect chat handed over says its Fast turned off apart from never chosen, whoever moves it" (w : World) {

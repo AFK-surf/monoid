@@ -167,7 +167,7 @@ test "thread lasts: a cold list's chats let go to the cloud archive are planned 
   }
   hrb_must(tlr_list(core, rt, fs, DL_ST, "c.1", TLR_GET, tlr_whole(rows)) == [true], "cold list")
   sh.ran.clear()
-  for id in tlr_ids(51, 100) { hrb_must(!core.history_thread_behind(DL_ST, id), "let go: not behind") }
+  for id in tlr_ids(51, 100) { hrb_must(core.history_thread_behind(DL_ST, id) == Some(false), "let go: not behind") }
   hrb_must(sh.ran.length() == 0, "behind of one let go asks nothing: " + sh.ran.join(" | "))
   sh.ran.clear()
   let sums = tlr_sums(core, DL_ST, ids)
@@ -190,7 +190,7 @@ test "thread lasts: a cold list's chats let go to the cloud archive are planned 
   let s = tlr_sum(back, 77)
   hrb_must(!s.cloud_evicted && s.cnt == 20 && s.min_n == 1 && s.max_n == 20 && s.last == 40, "its span as kept")
   hrb_must(core.history.entry_spans.get(entry_span_key(DL_ST, 77)) == Some(Some((1, 20, 20))), "held now")
-  hrb_must(core.history_thread_behind(DL_ST, 77) && !core.history_thread_behind(DL_ST, 78), "77 behind again, 78 not")
+  hrb_must(core.history_thread_behind(DL_ST, 77) == Some(true) && core.history_thread_behind(DL_ST, 78) == Some(false), "77 behind again, 78 not")
   core.stop()
   core.db.close()
   sh.dispose()

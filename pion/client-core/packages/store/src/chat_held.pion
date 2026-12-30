@@ -1420,10 +1420,7 @@ pub fn find_said_in_threads(
 pub fn put_thread_json(db : sql::Sql, station : String, thread : Int, json : String) -> sql::SqlResult[Int] {
   thread_json_edit(db, station, thread, None)
   if thread_settle_soon(db) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-  let before = db.table_generation("thread")
-  let result = db.run_typed("UPDATE thread SET json = ? WHERE station = ? AND id = ?", params=[sql::SqlParam::Text(json), sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
-  thread_written(db, station, thread, "row", before, result)
-  result
+  thread_db_run_typed(db, station, thread, "row", "UPDATE thread SET json = ? WHERE station = ? AND id = ?", [sql::SqlParam::Text(json), sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 
 /// Person entries in `(station, thread)` whose `text` is empty, `agyText` is absent, and JSON carries an Antigravity

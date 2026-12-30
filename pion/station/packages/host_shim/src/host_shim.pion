@@ -49,6 +49,7 @@ extern "C" fn sth_open_fd_count() -> Int
 extern "C" fn sth_open_thread_count() -> Int
 extern "C" fn sth_build_info(out_len : Ptr) -> Ptr
 extern "C" fn sth_disable_thp() -> Unit
+extern "C" fn sth_set_thread_bg_io() -> Int
 extern "C" fn sth_malloc_trim() -> Unit
 extern "C" fn sth_malloc_stats(arena : Ptr, used : Ptr, freed : Ptr, mmap : Ptr) -> Int
 extern "C" fn pion_rt_trim() -> Unit
@@ -867,6 +868,12 @@ pub fn LineReader::push(self : LineReader, chunk : Bytes) -> Array[LineItem] {
 /// Inherited across fork/exec: call only from leaf processes that never spawn user children (e.g. mesh front).
 pub fn disable_thp() -> Unit {
   unsafe { sth_disable_thp() }
+}
+
+/// Lower the calling thread's CPU and disk I/O scheduling priority for background work.
+/// Returns 0 on success, or -1 if any platform call failed (non-fatal).
+pub fn set_thread_background_io() -> Int {
+  unsafe { sth_set_thread_bg_io() }
 }
 
 // Pion's slab pages first: exiting threads hand theirs to a shared pool and only a trim gives them back.

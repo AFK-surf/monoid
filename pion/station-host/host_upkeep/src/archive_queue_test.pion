@@ -49,7 +49,7 @@ fn queue_restart(rig : CaRig) -> CaRig {
 }
 
 fn queue_picture(current : Bool) -> Unit {
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let dest = queue_trio(rig,current)
   let db = rig.db
   let cloud = rig.cloud()
@@ -98,7 +98,7 @@ test "archive queue keeps v2 transfers in order across a failed page and restart
 
 test "archive queue excludes unready and busy chains before the page limit" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let db = rig.db
   let add = fn(id : String,binding : String,ws : String,origin : String) {
     live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(db,id,ws,origin,"gone","shared","","","","",1L,target_scope=binding)))
@@ -121,7 +121,7 @@ test "archive queue excludes unready and busy chains before the page limit" (w :
 
 test "archive queue retains successors if the first acknowledgement fails" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let db = rig.db
   let _ = queue_trio(rig,true)
   cb_run(db,"CREATE TRIGGER queue_failure BEFORE DELETE ON cloud_delete_queue WHEN OLD.session_key='a' " +
@@ -137,7 +137,7 @@ test "archive queue retains successors if the first acknowledgement fails" (w : 
 
 test "archive queue blocks tag-only transfers but not ordinary deletions" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let db = rig.db
   let dest = delete_target_scope(rig.cloud().targets(false)[0])
   for name in ["a","b","plain","empty"] {
@@ -159,7 +159,7 @@ test "archive queue blocks tag-only transfers but not ordinary deletions" (w : W
 
 test "archive queue blocks a transfer before publishing marks if its predecessor fails preflight" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let cat = old_catalog(rig)
   let lost = old_fixture(rig,cat,"a",[])
   let _ = rig.bucket.objects.remove(lost.manifest_key)

@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "station_jobs"
 import "station_sessions_host"
+import "station_store"
 import "station_sys"
 
 fn rrc_room_dir(remote : Remoting, ws : String, peer : String, session : String) -> String {
@@ -14,6 +15,24 @@ fn rrc_room_dir(remote : Remoting, ws : String, peer : String, session : String)
 fn rrc_proc_exit_bytes() -> Bytes {
   let b = Bytes::new(9)
   b[0] = 14 as Byte
+  b
+}
+
+fn rrc_proc_exit_frame(code : Int, sig : Int, sig_name : String) -> Bytes {
+  let nb = sig_name.to_bytes()
+  let b = Bytes::new(9 + nb.length())
+  b[0] = 14 as Byte
+  b[1] = (code & 0xFF) as Byte
+  b[2] = ((code >> 8) & 0xFF) as Byte
+  b[3] = ((code >> 16) & 0xFF) as Byte
+  b[4] = ((code >> 24) & 0xFF) as Byte
+  b[5] = (sig & 0xFF) as Byte
+  b[6] = ((sig >> 8) & 0xFF) as Byte
+  b[7] = ((sig >> 16) & 0xFF) as Byte
+  b[8] = ((sig >> 24) & 0xFF) as Byte
+  for i in 0..<nb.length() {
+    b[9 + i] = nb[i]
+  }
   b
 }
 
@@ -445,6 +464,130 @@ test "room_size_cache skips rooms with sync staging dir and caches smaller size 
   })
   ds_must(DsHarness::pump_waits(st) && b2[0] > 0L && b2[0] < b1[0], "measured smaller size after sync.abort cleanup")
   ds_must(remote.room_size_cache.contains(room), "clean room without sync staging is now cached")
+
+  st.close()
+  ds_rm_rf(root)
+}
+
+test "remote_proc_exit_code and on_sys persist POSIX signal exit code instead of -1" (w : World) {
+  // Pure helper cases.
+  ds_must(
+    remote_proc_exit_code(None, station_sys::ExitStatus::{ code: -1, signal: 15, signal_name: "SIGTERM" }) == Some(143),
+    "SIGTERM without exit file maps to 143",
+  )
+  ds_must(
+    remote_proc_exit_code(None, station_sys::ExitStatus::{ code: 7, signal: 0, signal_name: "" }) == Some(7),
+    "normal exit 7 without exit file stays 7",
+  )
+  ds_must(
+    remote_proc_exit_code(None, station_sys::ExitStatus::{ code: -1073741510, signal: 0, signal_name: "" }) == Some(-1073741510),
+    "Windows NTSTATUS 0xC000013A without signal is preserved",
+  )
+  ds_must(
+    remote_proc_exit_code(None, station_sys::ExitStatus::{ code: -1, signal: 0, signal_name: "" }) == Some(-1),
+    "Windows 0xFFFFFFFF (-1) without signal is preserved",
+  )
+  ds_must(
+    remote_proc_exit_code(Some(42), station_sys::ExitStatus::{ code: -1, signal: 15, signal_name: "SIGTERM" }) == Some(42),
+    "exit file takes precedence over signal",
+  )
+
+  // End-to-end Remoting::on_sys -> emit_job_exited -> persisted job.exit_code, state, and ended_at.
+  station_sys::set_world(w)
+  let root = ds_tmp("rrc-exit-code")
+  let st = ds_open_station("jobs", root + "/data", [1700000000000L], 0L, 1L)
+  let remote = st.remoting
+  ds_must(
+    st.db.run(
+      "INSERT OR REPLACE INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('s1','chat','thread','claude','p','/tmp','s1',0,1,1,'ws-1')",
+      [],
+    ).is_ok(),
+    "seed session",
+  )
+  let run_case = fn(
+    ev_id : Int64,
+    job_id : String,
+    exit_file_text : Option[String],
+    stop_first : Bool,
+    frame : Bytes,
+    expected_state : String,
+    expected : Option[Int64],
+    label : String,
+  ) -> Unit {
+    match exit_file_text {
+      Some(txt) => ds_write(remote.jobs.exit_file(job_id), txt)
+      None => ()
+    }
+    let child = match station_sys::proc_spawn(ev_id, station_sys::SpawnOptions::{
+      program: "/bin/sh",
+      args: if stop_first { ["-c", "trap '' TERM; read _x"] } else { ["-c", "exit 0"] },
+      env: None,
+      cwd: root,
+      new_pgid: stop_first,
+      strip_malloc_space_efficient: false,
+      pipe_stdin: stop_first,
+      pipe_stdout: false,
+      pipe_stderr: false,
+    }) {
+      Ok(c) => c
+      Err(e) => panic("proc_spawn failed: " + e)
+    }
+    let rec = station_jobs::JobRecord::{
+      id: job_id,
+      session: "s1",
+      name: job_id,
+      command: "true",
+      cwd: root,
+      port: None,
+      token: "tok-" + job_id,
+      state: station_jobs::JobState::Running,
+      pgid: Some(child.pid),
+      start_time_ms: Some(1700000000000L),
+      exit_code: None,
+      started_at: 1700000000000L,
+      ended_at: None,
+      restarts: 0,
+      log_path: "",
+      watch: false,
+      queued: false,
+      screen: false,
+      small: false,
+      ran_at: Some(1700000000000L),
+      notices: [],
+      next_restart_at: None,
+      stop_deadline_at: None,
+    }
+    ds_must(station_store::insert_job(st.db, saved_job(rec)).is_ok(), "insert " + job_id)
+    ds_must(remote.jobs.load_from_store(rec), "load " + job_id)
+    remote.procs.set(ev_id, TaskProc::{ id: job_id, pgid: child.pid, child, ran_at: 1700000000000L })
+    if stop_first {
+      match remote.hosts {
+        Some(h) => {
+          let _ = h.actors.call_raw("#jobs", "relaunch", [base_codec::json_obj([])], fn(_ : Result[base_codec::Json, String]) -> Unit {})
+          let _ = h.jobs.stop(job_id, fn(_ : Result[base_codec::Json, String]) -> Unit {})
+        }
+        None => panic("missing remoting.hosts")
+      }
+      let _ = child.close_stdin()
+      let _ = child.kill(station_sys::SIG_KILL, true)
+    }
+    ds_must(remote.on_sys(ev_id, frame), "on_sys handled " + job_id)
+    match station_store::get_job(st.db, job_id) {
+      Ok(Some(row)) => {
+        ds_must(row.state == expected_state, label + " got state=" + row.state)
+        ds_must(row.ended_at.is_some(), label + " ended_at must be set")
+        ds_must(row.exit_code == expected, label + " got exit_code=" + (match row.exit_code { Some(v) => v.to_string(); None => "None" }))
+      }
+      Ok(None) => panic(label + ": job row missing")
+      Err(e) => panic(label + ": get_job failed: " + e.message)
+    }
+  }
+  run_case(PROC_BASE + 11L, "remote_exit_sigterm", None, false, rrc_proc_exit_frame(-1, 15, "SIGTERM"), "exited", Some(143L), "SIGTERM without exit file")
+  run_case(PROC_BASE + 12L, "remote_exit_stopped_sigterm", None, true, rrc_proc_exit_frame(-1, 15, "SIGTERM"), "stopped", Some(143L), "active stop SIGTERM without exit file")
+  run_case(PROC_BASE + 13L, "remote_exit_code7", None, false, rrc_proc_exit_frame(7, 0, ""), "exited", Some(7L), "exit 7 without exit file")
+  run_case(PROC_BASE + 14L, "remote_exit_win_ntstatus", None, false, rrc_proc_exit_frame(-1073741510, 0, ""), "exited", Some(-1073741510L), "Windows NTSTATUS 0xC000013A without signal")
+  run_case(PROC_BASE + 15L, "remote_exit_win_neg1", None, false, rrc_proc_exit_frame(-1, 0, ""), "exited", Some(-1L), "Windows 0xFFFFFFFF (-1) without signal")
+  run_case(PROC_BASE + 16L, "remote_exit_file42", Some("42"), false, rrc_proc_exit_frame(-1, 15, "SIGTERM"), "exited", Some(42L), "exit file overrides SIGTERM")
 
   st.close()
   ds_rm_rf(root)

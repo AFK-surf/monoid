@@ -1053,6 +1053,21 @@ fn ClientCore::vault_pre_replace(self : ClientCore, ws : String, sub : String, m
   out
 }
 
+/// Whether `unrecoverableReanchor[vault][id]` and `unrecoverableSigs[vault][id]` both match `it`.
+/// Legacy records holding only the version number (without `unrecoverableSigs`) return `false` so `it` is
+/// re-evaluated once without hiding a different-signature item at the same version.
+fn vault_unrec_matches(ver_entry : Option[base_codec::Json], sig_entry : Option[base_codec::Json], it : base_codec::Json) -> Bool {
+  let it_sig = vj_sig(it)
+  if it_sig.length() == 0 {
+    return false
+  }
+  match (ver_entry, sig_entry) {
+    (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Str(s))) =>
+    n.to_int64() == vj_num(it, "version") && s.length() > 0 && s == it_sig
+    _ => false
+  }
+}
+
 /// Whether `v`, already re-anchored on the root pinned, still has items from before its lock was replaced not
 /// written again, nor marked as never to be, or a read of a station that failed (`hasUnfinishedReanchor`).
 fn ClientCore::vault_unfinished_reanchor(self : ClientCore, ws : String, lock : vault::LockView, sub : String, my_root : Option[String], h : VaultHeldEdit, v : base_codec::Json) -> Bool {
@@ -1076,30 +1091,120 @@ fn ClientCore::vault_unfinished_reanchor(self : ClientCore, ws : String, lock : 
     return false
   }
   let skipped = vj_fields(h.get_in("unrecoverableReanchor", id))
+  let skipped_sigs = vj_fields(h.get_in("unrecoverableSigs", id))
   for it in self.vault_items_or_none(ws, id) {
     let ie = vj_num(it.1, "epoch")
     if vj_true(it.1, "deleted") || ie >= epoch || ie > max_re {
       continue
     }
-    match base_codec::json_obj_get(skipped, it.0) {
-      Some(base_codec::Json::Num(n, _)) => if n.to_int64() == vj_num(it.1, "version") { continue }
-      Some(_) => ()
-      None => ()
+    if vault_unrec_matches(base_codec::json_obj_get(skipped, it.0), base_codec::json_obj_get(skipped_sigs, it.0), it.1) {
+      continue
     }
     return true
   }
   false
 }
 
-/// Whether the vaults' page offers the words to bring back the vaults a replaced lock left (`canRecoverReplaced`).
+/// Whether `v` has unfinished ordinary or safe-mode 24-word recovery work on this device: an incomplete read
+/// persisted in `incompleteWordRecovery[id]`, or (for vaults recovered by 24 words on this device) an unrecovered item
+/// matching a trusted recovery prior not keyed to this device.
+fn ClientCore::vault_unfinished_word_recovery(self : ClientCore, ws : String, lock : vault::LockView, sub : String, h : VaultHeldEdit, v : base_codec::Json) -> Bool {
+  if vj_true(v, "deleted") || vault_is_ws(v) || vj_text(v, "owner") != sub || (!self.vault_trusted(lock, v) && self.vault_waiting_as(ws, lock, v).is_none()) {
+    return false
+  }
+  let id = vj_text(v, "id")
+  if vault_incomplete_word(h, id) {
+    return true
+  }
+  match h.get_in("recoveredByWords", id) {
+    Some(base_codec::Json::Bool(true)) => ()
+    _ => return false
+  }
+  if self.vault_ws_save_failed_count(ws, Some(h)) > 0 {
+    return true
+  }
+  let (device, here_box) = match self.vault_me(ws, lock) {
+    Some((d, _)) =>
+    match self.vault_box_for(h, lock, d, sub) {
+      Some(c) => (d, vj_text(c, "box"))
+      None => (d, "")
+    }
+    None => return false
+  }
+  let cur_ep = vj_num(v, "epoch")
+  let cands : Array[(base_codec::Json, vault::LockView)] = []
+  for p in vault_all_prior_candidates(h, id, exclude_sig=vj_sig(v)) {
+    if vj_num(p, "epoch") <= cur_ep &&
+    vj_field(p, "recovery").is_some() &&
+    !vault_keyed_to(p, device, here_box) {
+      let p_lock = if self.vault_trusted(lock, p) {
+        Some(lock)
+      } else {
+        self.vault_took_as(ws, p)
+      }
+      match p_lock {
+        Some(pl) => cands.push((p, pl))
+        None => ()
+      }
+    }
+  }
+  if cands.length() == 0 {
+    return false
+  }
+  let skipped = vj_fields(h.get_in("unrecoverableReanchor", id))
+  let skipped_sigs = vj_fields(h.get_in("unrecoverableSigs", id))
+  let k_cur_opt = self.vault_kept_key(ws, v)
+  for it in self.vault_items_or_none(ws, id) {
+    if vj_true(it.1, "deleted") {
+      continue
+    }
+    if vault_unrec_matches(base_codec::json_obj_get(skipped, it.0), base_codec::json_obj_get(skipped_sigs, it.0), it.1) {
+      continue
+    }
+    let ie = vj_num(it.1, "epoch")
+    if ie < cur_ep {
+      for c in cands {
+        if vj_num(c.0, "epoch") == ie &&
+        vault::item_ok(c.1, codec_to_form(c.0), None, codec_to_form(it.1), true, self.vault_verify_crypto()).is_none() {
+          return true
+        }
+      }
+    } else if ie == cur_ep {
+      let mut has_diff_prior = false
+      for c in cands {
+        if vj_num(c.0, "epoch") == cur_ep &&
+        !vault_share_key_enc(c.0, v) &&
+        vault::item_ok(c.1, codec_to_form(c.0), None, codec_to_form(it.1), true, self.vault_verify_crypto()).is_none() {
+          has_diff_prior = true
+          break
+        }
+      }
+      if has_diff_prior {
+        match k_cur_opt {
+          Some(k_cur) => {
+            if !vault_decrypt_ok(k_cur, vj_text(it.1, "ct"), vault_core::item_context(ws, id, it.0, vj_num(it.1, "version"), ie)) {
+              return true
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  false
+}
+
+/// Whether the vaults' page offers the words to retry lock-replacement re-anchoring or unfinished ordinary/safe-mode
+/// 24-word recovery work (`canRecoverReplaced`).
 fn ClientCore::vault_can_recover_replaced(self : ClientCore, ws : String, lock : vault::LockView, sub : Option[String], h : VaultHeldEdit) -> Bool {
   let s = match sub { Some(x) => x; None => return false }
   let root = self.vault_person_root(ws, s)
-  if root.is_none() {
-    return false
-  }
   for f in h.map("vaults") {
-    if self.vault_replace_candidate(ws, lock, s, root, h, f.1) || self.vault_unfinished_reanchor(ws, lock, s, root, h, f.1) {
+    let repl = match root {
+      Some(_) => self.vault_replace_candidate(ws, lock, s, root, h, f.1) || self.vault_unfinished_reanchor(ws, lock, s, root, h, f.1)
+      None => false
+    }
+    if repl || self.vault_unfinished_word_recovery(ws, lock, s, h, f.1) {
       return true
     }
   }
@@ -1109,6 +1214,14 @@ fn ClientCore::vault_can_recover_replaced(self : ClientCore, ws : String, lock :
 /// Whether a read of a station that failed keeps vault `id`'s re-anchoring to be gone on (`incompleteReanchor[id]`).
 fn vault_incomplete(h : VaultHeldEdit, id : String) -> Bool {
   match h.get_in("incompleteReanchor", id) {
+    Some(base_codec::Json::Bool(b)) => b
+    _ => false
+  }
+}
+
+/// Whether ordinary or safe-mode 24-word recovery on vault `id` left an incomplete read (`incompleteWordRecovery[id]`).
+fn vault_incomplete_word(h : VaultHeldEdit, id : String) -> Bool {
+  match h.get_in("incompleteWordRecovery", id) {
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }

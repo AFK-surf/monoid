@@ -782,6 +782,11 @@ fn run_native_chat_handoff_job(w : World, job : NativeChatHandoffJob, sched_cach
 
 /// Core Phase 2 off-actor staging (`prepare` + paginated `rows`), testable with injected `ask_fn`. One that ends while the
 /// target may have been given something says which hand-over that was: the actor calls it off (`handoff_call_off`).
+fn handoff_target_supports_subscription(desc : base_codec::Json, manual : Bool) -> Bool {
+  prop(desc, "sessionSubscriptionHandoff") is Bool(true) &&
+  (!manual || prop(desc, HANDOFF_MOVE_POST_GUARDS_FLAG) is Bool(true))
+}
+
 fn execute_native_chat_handoff_with(
   job : NativeChatHandoffJob,
   ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
@@ -854,8 +859,9 @@ fn execute_native_chat_handoff_with(
         if job.exact_model && !(prop(desc, HANDOFF_CHAT_MODEL_FLAG) is Bool(true)) { continue }
         if (job.allow_active_jobs_leave || job.left_job_sources_json != "") && !(prop(desc, HANDOFF_CHAT_ACTIVE_JOBS_FLAG) is Bool(true)) { continue }
         // (asked for a subscription alone: a station from before ignores it and could take it on a key; one's metered
-        // buckets are none of it, its subscriptions' circuits kept for a policy's spillover)
-        if job.subscription_only && !(prop(desc, "sessionSubscriptionHandoff") is Bool(true)) { continue }
+        // buckets are none of it, its subscriptions' circuits kept for a policy's spillover; manual handoffs also
+        // require HANDOFF_MOVE_POST_GUARDS_FLAG so target `handoff_kept_waits` honours `only_paid=subscription_only`)
+        if job.subscription_only && !handoff_target_supports_subscription(desc, job.reason == "manual") { continue }
         if !refused_heeded(desc, job.refused) { continue }
         let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
         probed.push((c.0, desc))

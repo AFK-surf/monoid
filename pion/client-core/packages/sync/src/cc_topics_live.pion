@@ -328,14 +328,14 @@ fn ClientCore::evaluate_live_topic(self : ClientCore, id : Int64, topic : protoc
   let key = topic_text(topic, "key")
   let view = match self.transcript_view(st, key) {
     Some(v) => v
-    None => return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([]), None))
+    None => return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Live(core_bus::TypedLiveView::{ activity: None })))
   }
   let cached = self.live_timeline_of(st, key)
   let stations = self.station_names(present::choose_scope_of(st))
   let (base, scanned) = cached.log.activity(stations, self.lang, calls=view.calls_shown(cached.end))
   if scanned { self.transcripts.activity_scans += 1 }
-  let act = present::live_activity_value(cached.end, view, base, self.lang, offset_min=self.utc_offset_min)
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("Live", base_codec::json_obj([("activity", act)])), None))
+  let act = present::live_activity_typed(cached.end, view, base, self.lang, offset_min=self.utc_offset_min)
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Live(core_bus::TypedLiveView::{ activity: Some(act) })))
 }
 
 /// A session as the clients show it (`present.ts` `session`: its status in words, its model's names), its times in
@@ -408,19 +408,22 @@ fn ClientCore::evaluate_sessions_topic(self : ClientCore, id : Int64, topic : pr
 
 /// `views.ts` `chatTitleOfLink`: the title of a chat a link names (`here`: the history's station; none, `""`, for a
 /// link alone, as `history.tool` asks), as the device's lists have it (where it is now).
-pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : String) -> Option[String] {
+pub fn ClientCore::chat_title_of_link(self : ClientCore, link : String, here : String, deps_out~ : Option[Map[String, Bool]] = None) -> Option[String] {
   match self.chat_find_by_links([link], here=here, columns_only=true, check_chats_key=true).get(link) {
     Some(row) => Some(views::chat_title_or_new(row.title, self.lang))
-    None => None
+    None => match chat_link_target(link, here, cloud_origin=self.cloud_origin) {
+      Some((station, id)) => self.linked_meta_title_at(station, id, deps_out=deps_out)
+      None => None
+    }
   }
 }
 
 /// `views.ts` `#chatTitleAt`: the title of chat `id` of station `station` (where it is now) as its lists have it; none
 /// for one no list has, 新对话 for one never titled.
-pub fn ClientCore::chat_title_at(self : ClientCore, station : String, id : String) -> Option[String] {
+pub fn ClientCore::chat_title_at(self : ClientCore, station : String, id : String, deps_out~ : Option[Map[String, Bool]] = None) -> Option[String] {
   match self.chat_find_by_ids([(station, id)], columns_only=true, check_chats_key=true).get(station + "\u{1}" + id) {
     Some(row) => Some(views::chat_title_or_new(row.title, self.lang))
-    None => None
+    None => self.linked_meta_title_at(station, id, deps_out=deps_out)
   }
 }
 
@@ -506,7 +509,7 @@ fn ClientCore::evaluate_history_topic(self : ClientCore, id : Int64, topic : pro
     None => ()
   }
   let raw_md_bus = self.cloud_origin == "" || views::is_cloud_origin_url(self.cloud_origin)
-  Some(protocol::CoreEvent::View(id, core_bus::TypedView::History(self.read_history_view(st, key, raw_md_bus=raw_md_bus))))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::History(self.read_history_view(st, key, raw_md_bus=raw_md_bus, topic_key=Some(protocol::topic_key(topic))))))
 }
 
 /// What the `history` topic says of `key` on `st`.
@@ -522,7 +525,7 @@ pub fn ClientCore::history_used_at(self : ClientCore, st : String, key : String)
   self.transcripts.history_used.get(tk(st, key)).unwrap_or(0L)
 }
 
-fn ClientCore::read_history_view(self : ClientCore, st : String, key : String, raw_md_bus : Bool = false) -> core_bus::TypedHistoryView {
+fn ClientCore::read_history_view(self : ClientCore, st : String, key : String, raw_md_bus : Bool = false, topic_key~ : Option[String] = None) -> core_bus::TypedHistoryView {
   let kept = self.history_detail_value(st, key)
   let owner = tk(st, key)
   let detail = if self.transcripts.volatile_usage.contains(owner) && base_codec::json_get(kept, "session") is Some(s) {
@@ -557,6 +560,8 @@ fn ClientCore::read_history_view(self : ClientCore, st : String, key : String, r
   // (kept as the session's own, `s:`, so a chat's cache let go of and a newer reading ahead both find them)
   let of_ = "s:" + key
   let titles : Map[String, Option[String]] = Map::new()
+  let lm_deps : Map[String, Bool] = Map::new()
+  let lm_deps_out : Option[Map[String, Bool]] = if topic_key.is_some() { Some(lm_deps) } else { None }
   let md_preload = Some(fn(texts : Array[String]) -> Unit { views::md_preload_texts(md, texts, older=false) })
   let prefetch_chat_titles = Some(fn(links : Array[String]) -> Unit {
     let missing : Array[String] = []
@@ -569,10 +574,35 @@ fn ClientCore::read_history_view(self : ClientCore, st : String, key : String, r
     }
     if missing.length() == 0 { return }
     let found = self.chat_find_by_links(missing, here=st, columns_only=true, check_chats_key=true)
+    let lm_ask : Array[(String, String)] = []
+    let lm_seen : Map[String, Bool] = Map::new()
+    let lm_targets : Map[String, String] = Map::new()
+    for link in missing {
+      if found.get(link).is_none() {
+        match chat_link_target(link, st, cloud_origin=self.cloud_origin) {
+          Some((station, id)) => {
+            let k = station + "\u{1}" + id
+            lm_targets.set(link, k)
+            if !lm_seen.contains(k) {
+              lm_seen.set(k, true)
+              lm_ask.push((station, id))
+            }
+          }
+          _ => ()
+        }
+      }
+    }
+    let lm_titles = self.linked_meta_titles_resolved(lm_ask, deps_out=lm_deps_out)
     for link in missing {
       match found.get(link) {
         Some(row) => titles.set(link, Some(views::chat_title_or_new(row.title, self.lang)))
-        None => titles.set(link, None)
+        None => {
+          let fb = match lm_targets.get(link) {
+            Some(k) => lm_titles.get(k)
+            None => None
+          }
+          titles.set(link, fb)
+        }
       }
     }
   })
@@ -584,7 +614,7 @@ fn ClientCore::read_history_view(self : ClientCore, st : String, key : String, r
       _ => core_bus::TypedMd::{ raw: base_codec::json_stringify(j) }
     }
   }
-  present::history_topic_value(
+  let view = present::history_topic_value(
     self.live_fields(st, key, cached, include_activity=false),
     detail,
     self.chat_overview_warm(st).unwrap_or(base_codec::Json::Null),
@@ -597,7 +627,7 @@ fn ClientCore::read_history_view(self : ClientCore, st : String, key : String, r
     fn(link : String) -> Option[String] {
       match titles.get(link) {
         Some(t) => t
-        None => { let t = self.chat_title_of_link(link, st); titles.set(link, t); t }
+        None => { let t = self.chat_title_of_link(link, st, deps_out=lm_deps_out); titles.set(link, t); t }
       }
     },
     fn(path : String) -> Option[String] {
@@ -627,6 +657,17 @@ fn ClientCore::read_history_view(self : ClientCore, st : String, key : String, r
     md_preload=md_preload,
     prefetch_chat_titles=prefetch_chat_titles,
   )
+  match topic_key {
+    Some(tkey) => {
+      if lm_deps.length() == 0 {
+        self.history_lm_deps.remove(tkey)
+      } else {
+        self.history_lm_deps.set(tkey, lm_deps)
+      }
+    }
+    None => ()
+  }
+  view
 }
 
 /// The most histories whose making is held (`histories`), the least recently shown let go of first.

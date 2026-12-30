@@ -214,6 +214,7 @@
   "station.refused.profile.consoleManaged": "此 station 的帳號由 Monoid Console 統一託管，請在 Monoid Console 中管理或聯絡管理員。",
   "station.refused.profile.managersOnly": "只有 workspace 的擁有者和管理員可以啟用或停用 Profile，請聯絡他們",
   "station.refused.profile.noModelEnabled": "沒有任何 Profile 為 {runtime} 開啟了模型，請先開啟一個",
+  "station.refused.profile.orgArtifactsDisabled": "組織已為該工作區停用 Claude Code Artifacts，如需開啟請聯絡組織管理員。",
   "station.refused.profile.poolArtifactsUnavailable": "號池帳號不支援 Claude Code Artifacts，請使用自己的 Claude 帳號啟用此功能。",
   "station.refused.profile.poolConcurrencyLimit": "號池最多允許 {max} 個並行工作階段，請調低設定值或恢復跟隨號池。",
   "station.refused.profile.poolContextLimit": "號池的預設上下文上限為 {max} 個 token，請調低設定值或恢復跟隨號池。",
@@ -276,5 +277,7 @@
   "station.refused.scheduling.changed": "策略剛被別人改過，這張卡已作廢，請讓 agent 按最新的重新提一次",
   "station.refused.scheduling.expired": "這張卡超過 24 小時，已作廢，請讓 agent 重新提一次",
   "station.refused.scheduling.notSaved": "沒能儲存，什麼都沒改，請再點一次",
-  "station.refused.chat.handoffJobs": "這個對話有 {n} 個背景任務正在執行，換站會遺失任務通知：請先停掉任務再試。"
+  "station.refused.chat.handoffJobs": "這個對話有 {n} 個背景任務正在執行，換站會遺失任務通知：請先停掉任務再試。",
+  "station.refused.chat.activeJobsChanged": "這個對話的背景任務已變化（目前 {n} 個），尚未停止任何任務，請重新確認後再切換。",
+  "station.refused.records.teamChatViewLimit": "團隊檢視數量已達上限，請先刪除不用的檢視再試"
 }

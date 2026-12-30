@@ -64,11 +64,17 @@ function makeUnitHarness() {
     lockMembers: () => null,
     lockRequestCount: () => 0,
     gardenRemoved: () => {},
+    replicaRemoveWorkspaceTx: () => {},
     resetDevicesSeen: () => {},
     delivered: async () => {},
     revoke: () => {},
     forgetMailRetry: () => {},
     wakePersonLocks: () => {},
+    activePaidPlan: () => null,
+    hasActiveSubscription: () => false,
+    hasBlockingSubscriptionAnyEnv: () => false,
+    hasUnexpiredPendingCheckoutAnyEnv: () => false,
+    isCreatingManaged: () => false,
   } as unknown as DirectoryHost;
 
   const workspaces = new DirectoryWorkspaces(db, host);

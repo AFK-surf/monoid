@@ -103,30 +103,42 @@ test "prefs.set of the page's chrome: no statement read, nothing parsed again, e
     Err((c, m)) => panic("prefs_set_reads_test: patch: " + c + " " + m)
   }
   psr_cold_same(core, 31, "patch")
+  core.stop()
+  core.db.close()
+  r.s.dispose()
 }
 
 test "prefs.set: SQLite's prefs read this turn are never taken past another write" {
   let r = psr_rig("psr-stale")
   let core = r.core
   let before = psr_db_prefs(core)
-  let read_gen = core.db.table_generation("account_doc")
-  // (another row written since: the generation moved, so what was read is read again, never taken)
+  let read_guard = match prefs_read_guard(core.db) {
+    Some(g) => g
+    None => panic("prefs_set_reads_test: expected writable guard")
+  }
+  // (another row written since: the guard moved, so what was read is read again, never taken)
   fst_ok(store::put_account_doc(core.db, "zz-other", "{}"), "other row")
   let stale = base_codec::json_obj([("workspace", base_codec::json_str("ws-stale"))])
-  match core.commit_prefs_doc(base_codec::json_obj([("appearance", base_codec::json_str("dark"))]), existing_db_prefs=Some((stale, read_gen))) {
+  match core.commit_prefs_doc(base_codec::json_obj([("appearance", base_codec::json_str("dark"))]), existing_db_prefs=Some((stale, read_guard))) {
     Ok(doc) => psr_must(proto_str(doc, "workspace") == Some(OPS_WS), "workspace kept of SQLite: " + base_codec::json_stringify(doc))
     Err(e) => panic("prefs_set_reads_test: commit: " + e)
   }
   psr_must(proto_str(psr_db_prefs(core), "workspace") == Some(OPS_WS), "SQLite's workspace kept")
   // (nothing written since: what was read is taken)
-  let now_gen = core.db.table_generation("account_doc")
+  let now_guard = match prefs_read_guard(core.db) {
+    Some(g) => g
+    None => panic("prefs_set_reads_test: expected writable guard")
+  }
   let cur = psr_db_prefs(core)
-  match core.commit_prefs_doc(base_codec::json_obj([("appearance", base_codec::json_str("light"))]), existing_db_prefs=Some((cur, now_gen))) {
+  match core.commit_prefs_doc(base_codec::json_obj([("appearance", base_codec::json_str("light"))]), existing_db_prefs=Some((cur, now_guard))) {
     Ok(doc) => psr_must(proto_str(doc, "workspace") == Some(OPS_WS), "workspace of what was read")
     Err(e) => panic("prefs_set_reads_test: commit: " + e)
   }
   let _ = before
   psr_cold_same(core, 40, "stale")
+  core.stop()
+  core.db.close()
+  r.s.dispose()
 }
 
 test "prefs.set: an override held, a workspace not this account's, a workspace moved, as read cold" {
@@ -160,4 +172,7 @@ test "prefs.set: an override held, a workspace not this account's, a workspace m
   psr_must(psr_get(core, 60).contains("\"appearance\":\"light\""), "said as set")
   core.db.set_read_only(false)
   psr_must(base_codec::json_stringify(psr_db_prefs(core)) == kept, "SQLite untouched")
+  core.stop()
+  core.db.close()
+  r.s.dispose()
 }

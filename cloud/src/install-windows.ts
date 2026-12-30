@@ -334,7 +334,7 @@ function Download([string]$url, [string]$file) {
         if ($total -and $total -eq 1) { return }
       }
       if ($total -and $total -ge $minPar -and $jobs -gt 1 -and $etag) {
-        $pdir = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-dl-' + [guid]::NewGuid().ToString('N'))
+        $pdir = Join-Path (Split-Path -Parent $file) ('stillfail-dl-' + [guid]::NewGuid().ToString('N'))
         New-Object IO.DirectoryInfo($pdir) | Out-Null
         [IO.Directory]::CreateDirectory($pdir) | Out-Null
         try {
@@ -740,9 +740,60 @@ if ($env:STILLFAIL_BIN) { $binApart = $env:STILLFAIL_BIN } elseif ($apart.bin) {
 # registering a Highest task does; on a machine whose user is not an administrator it is left Limited.
 $adminRun = $Admin -or ($apart.admin -eq $true) -or ($env:STILLFAIL_ADMIN -eq '1')
 $runLevel = if ($adminRun) { 'Highest' } else { 'Limited' }
-$tmp = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-' + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force $tmp | Out-Null
+$moveLock = $null
+$tmp = $null
 try {
+if (-not $env:STILLFAIL_INSTALLER_HANDED) {
+  $lockBase = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { [IO.Path]::GetTempPath() }
+  $moveLockDir = Join-Path $lockBase 'stillfail-locks'
+  try {
+    [IO.Directory]::CreateDirectory($moveLockDir) | Out-Null
+  } catch {
+    $tells.why = 'unwritable'
+    Fail ('cannot create station lock directory ' + $moveLockDir + ': ' + $_.Exception.Message)
+  }
+  $normData = try { [IO.Path]::GetFullPath($data).TrimEnd('\\', '/').ToLowerInvariant() } catch { $data.ToLowerInvariant() }
+  $dmSha = [Security.Cryptography.SHA256]::Create()
+  $dmBytes = $dmSha.ComputeHash([Text.Encoding]::UTF8.GetBytes($normData))
+  $dmSha.Dispose()
+  $moveLockFile = Join-Path $moveLockDir ('data-' + ([BitConverter]::ToString($dmBytes).Replace('-', '').ToLowerInvariant().Substring(0, 32)) + '.lock')
+  $dmDeadline = (Get-Date).AddSeconds(3)
+  while (-not $moveLock) {
+    try {
+      $moveLock = New-Object IO.FileStream($moveLockFile, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::Write, [IO.FileShare]::Write)
+    } catch {
+      $isSharing = $false
+      $ex = $_.Exception
+      while ($ex) {
+        if ($ex.HResult -in (-2147024864, -2147024863)) { $isSharing = $true; break }
+        $ex = $ex.InnerException
+      }
+      if ($isSharing) {
+        if ((Get-Date) -ge $dmDeadline) {
+          Fail 'a station move is currently running for this station'
+        }
+        Start-Sleep -Milliseconds 150
+      } else {
+        $tells.why = 'unwritable'
+        Fail ('cannot open station lock ' + $moveLockFile + ': ' + $_.Exception.Message)
+      }
+    }
+  }
+}
+if (Test-Path -LiteralPath $data -PathType Container) {
+  if (-not (Test-Path -LiteralPath $run) -or (Test-Path -LiteralPath $run -PathType Container)) {
+    try {
+      [IO.Directory]::CreateDirectory($run) | Out-Null
+      $cand = Join-Path $run ('install-tmp-' + [guid]::NewGuid().ToString('N'))
+      [IO.Directory]::CreateDirectory($cand) | Out-Null
+      $tmp = $cand
+    } catch { $tmp = $null }
+  }
+}
+if (-not $tmp) {
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force $tmp | Out-Null
+}
 $channel = if ($env:STILLFAIL_CHANNEL) { $env:STILLFAIL_CHANNEL } else { '__CHANNEL__' }
 # Remind before downloading when run by a person (not a silent self-update or handoff) so they can install Git in parallel.
 if (-not $env:STILLFAIL_INSTALLER_HANDED -and -not $env:STILLFAIL_RELEASE_SHA256 -and -not (Test-GitBash)) {
@@ -812,7 +863,7 @@ if ($env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED -and
   if (Extract-ZipMember $zip "stillfail/bin/install.$lang.ps1" $itsOwn) {
     # (here too: the installer handed on to may be one from before it looked)
     StandDown
-    $keep = Join-Path ([IO.Path]::GetTempPath()) ('stillfail-handed-' + [guid]::NewGuid().ToString('N'))
+    $keep = Join-Path (Split-Path -Parent $tmp) ('stillfail-handed-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force $keep | Out-Null
     Move-Item -LiteralPath $zip (Join-Path $keep 'stillfail.zip')
     Move-Item -LiteralPath $itsOwn (Join-Path $keep 'install.ps1')
@@ -1727,6 +1778,15 @@ try {
   KeepApart $task
   # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
   Remove-Item (Join-Path $data 'uninstalled') -ErrorAction SilentlyContinue
+  if (-not $runId -and -not $env:STILLFAIL_SELF_HEAL -and -not $env:STILLFAIL_BACKGROUND_UPDATE -and -not $env:STILLFAIL_RELEASE_SHA256 -and -not $env:STILLFAIL_INSTALLER_HANDED) {
+    $stoppedPath = Join-Path $data 'stopped'
+    if (Test-Path -LiteralPath $stoppedPath -PathType Leaf) {
+      $stoppedItem = Get-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue
+      if ($stoppedItem -and -not ($stoppedItem.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Remove-Item -LiteralPath $stoppedPath -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
   $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
   if (-not $binApart -and -not (($userPath -split ';') -contains $bin)) {
     [Environment]::SetEnvironmentVariable('Path', ((@($bin) + @($userPath -split ';' | Where-Object { $_ })) -join ';'), 'User')
@@ -1826,7 +1886,8 @@ $tells.end = 'done'
     try { $installLock.Dispose() } catch {}
     Remove-Item -LiteralPath $lockDir -Recurse -Force -ErrorAction SilentlyContinue
   }
-  Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+  if ($tmp) { Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue }
+  if ($moveLock) { try { $moveLock.Dispose() } catch {} }
   EndApp
 }
 `;

@@ -34,7 +34,7 @@ struct NrPool {
 
 fn nr_pool_new(w : World, name : String) -> NrPool {
   station_sys::set_world(w)
-  let cr = cr_pool_new("nr-" + name)
+  let cr = cr_pool_new("nr-" + name, mem=false)
   cr_assert_table_cols(cr.db, "opened_chats", 11)
   cr_assert_table_cols(cr.db, "turns", 25)
   let base_triggers : Map[String, Bool] = Map::new()

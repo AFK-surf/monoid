@@ -16,8 +16,8 @@ import "ui"
 
 ///|
 /// The fixture's chat on 大屏 with a Mac's keys, its calls kept in `calls` and answered; its agents' `status` as given,
-/// their session's lead `lead` (`watch`: keeping watch, 监控中) where given.
-fn keyed_chat(calls : Array[Made], status? : String, lead? : String, mode? : String, watch? : String, newer? : Bool, focus_keys? : Array[(String, String)], h? : Double, archive_key? : (String, String)) -> ui::Tester {
+/// their session's lead `lead` (`watch`: keeping watch, 监控中) where given. `held`: a call not answered.
+fn keyed_chat(calls : Array[Made], status? : String, lead? : String, mode? : String, watch? : String, newer? : Bool, focus_keys? : Array[(String, String)], h? : Double, archive_key? : (String, String), held? : String) -> ui::Tester {
   let status = match status { Some(x) => x, None => "idle" }
   let lead = match lead { Some(x) => x, None => "" }
   let mode = match mode { Some(x) => x, None => "chat" }
@@ -32,6 +32,7 @@ fn keyed_chat(calls : Array[Made], status? : String, lead? : String, mode? : Str
   let base = sffixture::fixture(mode)
   let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
     calls.push(Made::{ name: name, params: params, bytes: Option::None, done: done })
+    if held == Some(name) { return }
     if name.starts_with("composer.") {
       (base.call)(name, params, done)
     } else {
@@ -131,13 +132,13 @@ test "⌘. stops each of the chat's agents at work (session.stop by its key), an
 }
 
 ///|
-test "the head of an agent's history beside the chat stops its turn while it works (session.stop by its key), a chip as 只看收发 is, before it on its row; at rest it has no stop" {
+test "the head of an agent's history beside the chat stops its turn while it works (session.stop by its key), a chip as 只看收发 is, before it on its row, there as it was while that is asked, a ring in its mark's place; at rest it has no stop" {
   let in_panel = fn(t : ui::Tester, label : String) {
     collections::arr_filter(t.all(.Button, label=label), fn(b) { b.rect.0 > 800.0 })
   }
   for status in ["running", "queued"] {
     let calls : Array[Made] = []
-    let t = keyed_chat(calls, status=status, mode="chat-history-side")
+    let t = keyed_chat(calls, status=status, mode="chat-history-side", held="session.stop")
     t.frame()
     t.frame()
     let stops = in_panel(t, "停止")
@@ -155,6 +156,15 @@ test "the head of an agent's history beside the chat stops its turn while it wor
     let made = named(calls, "session.stop")
     if !(made.length() == 1) { panic("assert_eq failed at chat_keys_wbtest.mbt:134: " + status) }
     if !(settings::text(Some(made[0].params), "key") == "s-c1") { panic("assert_eq failed at chat_keys_wbtest.mbt:135") }
+    for _ in 0..<24 {
+      let asked = in_panel(t, "停止")
+      if asked.length() != 1 || asked[0].rect != stops[0].rect || in_panel(t, "只看收发")[0].rect != ios[0].rect { panic("\{status}: 停止 \{w} wide at \{x}, then while that is asked: " + t.semantics_dump()) }
+      t.frame()
+    }
+    if !collections::arr_any(t.drawn_arcs(), fn(a) { a.0 > x && a.0 < x + w / 2.0 && a.1 > y && a.1 < y + h }) { panic(status + ": asked, no ring in its mark's place") }
+    t.tap(x + w / 2.0, y + h / 2.0)
+    t.draw()
+    if named(calls, "session.stop").length() != 1 { panic(status + ": asked twice") }
   }
   let calls : Array[Made] = []
   let t = keyed_chat(calls, mode="chat-history-side")

@@ -261,6 +261,10 @@ fn complete_turn_after_settle(
   on_finished_held~ : () -> Unit = fn() -> Unit {},
   slack_live~ : Option[(String, String, String, String, SlackLiveAction) -> Unit] = None,
 ) -> Bool {
+  let error = match error {
+    Some(e) if is_missing_or_disabled_profile_error(e) => Some(format_missing_profile_user_error_for_session(w_opt, db, owner, key, run.profile, e))
+    _ => error
+  }
   let turn = run.turn
   let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
   let opener_said = gave_up_kept(owner, key, turn)

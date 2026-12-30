@@ -384,8 +384,12 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     }
     // (opened from a folder's +: the chat made in it, the folder let go of once it is)
     let folder_ws = settings::workspace_of(station)
-    if stays is Option::None {
+    let pending_tags : Array[String] = if stays is Option::None {
       sfbase::new_chat_folder_into(folder_ws, made_params)
+      sfbase::new_chat_tags_into(folder_ws, made_params)
+      signals::untracked(fn() { sfbase::new_chat_tags(folder_ws) })
+    } else {
+      []
     }
     if sfbase::local_space_is(folder_ws) {
       let cwd = signals::untracked(fn() { sfbase::local_folder(settings::machine_sessions_of(station)) })
@@ -394,10 +398,21 @@ fn new_send_go(src : sfbase::Source, sent : (sfbase::ChatRef) -> Unit, v : Optio
     let in_folder = made_params.contains("folder")
     (src.call)("newChat.create", codec::Json::Object(made_params), fn(res) {
       match res {
-        Ok(_) => {
+        Ok(created_val) => {
           made.v = true
           if in_folder {
             sfbase::set_new_chat_folder(folder_ws, Option::None)
+          }
+          if pending_tags.length() > 0 {
+            let _ = sfbase::take_new_chat_tags(folder_ws)
+            let created_st = settings::text(Some(created_val), "station")
+            let final_st = if created_st != "" { created_st } else { station }
+            let th = settings::number(Some(created_val), "thread")
+            if th > 0.0 {
+              sfbase::chat_classify(src, final_st, th, pending_tags)
+            } else {
+              sfbase::watch_new_chat_tags(src, final_st, key, pending_tags)
+            }
           }
           send()
         }

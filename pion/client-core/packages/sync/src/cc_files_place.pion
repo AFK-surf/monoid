@@ -7,6 +7,7 @@
 // are the prefs'. A workspace the account does not hold says nothing of either.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -103,17 +104,36 @@ fn ClientCore::files_tabs_kept(self : ClientCore, ws : String) -> Option[present
   present::read_tabs(raw)
 }
 
+fn typed_files_pane(p : present::FilesPane) -> core_bus::TypedFilesPane {
+  core_bus::TypedFilesPane::{ station: p.station, root: p.root, path: p.path }
+}
+
+fn typed_files_tabs_view(s : present::FilesTabs) -> core_bus::TypedFilesTabsView {
+  let tabs : Array[core_bus::TypedFilesTab] = []
+  for t in s.tabs {
+    let panes : Array[core_bus::TypedFilesPane] = []
+    for p in t.panes {
+      panes.push(typed_files_pane(p))
+    }
+    tabs.push(core_bus::TypedFilesTab::{ id: t.id, panes: core_bus::Rows::of(panes), front: t.front.to_int64() })
+  }
+  core_bus::TypedFilesTabsView::{
+    tabs: core_bus::Rows::of(tabs),
+    current: s.current,
+    front: typed_files_pane(present::tabs_front(s)),
+  }
+}
+
 /// The `filesTabs` topic (`tabsView`): the workspace's tabs as kept; null before any.
 fn ClientCore::evaluate_files_tabs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let ws = match topic.param("workspace") {
     Some(base_codec::Json::Str(s)) => s
     _ => ""
   }
-  let v = match self.files_tabs_kept(ws) {
-    Some(s) => present::tabs_view_json(s)
-    None => base_codec::json_null()
+  match self.files_tabs_kept(ws) {
+    Some(s) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::FilesTabs(typed_files_tabs_view(s))))
+    None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
   }
-  Some(protocol::CoreEvent::Value(id, v, None))
 }
 
 /// A new tab's id (`newId`): six random bytes in hex.
@@ -212,6 +232,38 @@ fn drive_place_key(owner : String, station : String, root : String, path : Strin
   owner + "\u{0}" + station + "\u{0}" + root + "\u{0}" + path
 }
 
+fn place_num_i64(n : Double, repr : String) -> Option[Int64] {
+  if repr.length() > 0 {
+    return core_bus::parse_exact_json_i64(repr)
+  }
+  if n.is_finite() && n == n.floor() && n >= -9007199254740991.0 && n <= 9007199254740991.0 {
+    Some(n.to_int64())
+  } else {
+    None
+  }
+}
+
+fn typed_drive_place_of(v : base_codec::Json) -> Option[core_bus::TypedDrivePlace] {
+  match v {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let at = match base_codec::json_get(v, "at") {
+    Some(base_codec::Json::Num(n, _)) => if n.is_finite() { n } else { return None }
+    _ => return None
+  }
+  let of : Option[Double] = match base_codec::json_get(v, "of") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Num(n, _)) => if n.is_finite() { Some(n) } else { return None }
+    _ => return None
+  }
+  let changed = match base_codec::json_get(v, "changed") {
+    Some(base_codec::Json::Num(n, repr)) => match place_num_i64(n, repr) { Some(c) => c; None => return None }
+    _ => return None
+  }
+  Some(core_bus::TypedDrivePlace::{ at, of, changed })
+}
+
 /// The `drivePlace` topic: where a file of a drive was left on this device (null: never opened here, or not read).
 fn ClientCore::evaluate_drive_place_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let station = topic_text(topic, "station")
@@ -220,19 +272,25 @@ fn ClientCore::evaluate_drive_place_topic(self : ClientCore, id : Int64, topic :
     None => return Some(protocol::CoreEvent::Waiting(id))
   }
   let key = drive_place_key(owner, station, topic_text(topic, "root"), topic_text(topic, "path"))
-  let v = match self.device_pages.places {
+  match self.device_pages.places {
     Some(ps) => {
-      let mut found = base_codec::json_null()
+      let mut found : Option[base_codec::Json] = None
       for p in ps {
         if p.0 == key {
-          found = p.1
+          found = Some(p.1)
         }
       }
-      found
+      match found {
+        Some(raw) =>
+        match typed_drive_place_of(raw) {
+          Some(place) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::DrivePlace(place)))
+          None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+        }
+        None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+      }
     }
-    None => base_codec::json_null()
+    None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
   }
-  Some(protocol::CoreEvent::Value(id, v, None))
 }
 
 /// `drive.place`: where a file of a drive was left (a book's place, a video's time), kept on this device with when

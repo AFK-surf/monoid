@@ -158,6 +158,7 @@ fn switch_stage_k(sess : RuntimeSession, target : AccountInfo, expired : () -> B
         }
         Ok(_) => ()
       }
+      settle_owner_asleep_calls(sess)
       sess.login_gen += 1L
       sess.active_account_gen += 1L
       let _ = bump_runtime_session_gen(sess)

@@ -6,6 +6,7 @@
 // (`POST /v1/presence`).
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 
@@ -125,34 +126,19 @@ pub fn ClientCore::notify_rest_fields(self : ClientCore) -> Array[(String, base_
   ]
 }
 
-/// The `notify` topic's value with its rest put in (`attend.ts` `value`): `dndUntil` while it holds, else 0.
-pub fn ClientCore::notify_with_rest(self : ClientCore, j : base_codec::Json) -> base_codec::Json {
-  let fs = match j {
-    base_codec::Json::Obj(fs) => fs
-    _ => return j
-  }
+/// The `notify` topic's typed value with its rest put in (`attend.ts` `value`): `dndUntil` while it holds, else 0.
+pub fn ClientCore::notify_with_rest_typed(self : ClientCore, v : core_bus::TypedNotifyView) -> core_bus::TypedNotifyView {
   let now = self.choose_now()
   let dnd = if self.notify_rest.dnd_until > now { self.notify_rest.dnd_until } else { 0L }
-  let tags : Array[base_codec::Json] = []
-  for t in self.notify_rest.withdrawn {
-    tags.push(base_codec::json_str(t))
+  core_bus::TypedNotifyView::{
+    ..v,
+    dnd_until: dnd,
+    suppress_when_active: self.notify_rest.suppress_when_active,
+    withdraw: core_bus::TypedNotifyWithdraw::{
+      seq: self.notify_rest.withdraw_seq,
+      tags: core_bus::Rows::of(self.notify_rest.withdrawn.copy()),
+    },
   }
-  let out : Array[(String, base_codec::Json)] = []
-  for f in fs {
-    if f.0 == "dndUntil" || f.0 == "suppressWhenActive" || f.0 == "withdraw" {
-      continue
-    }
-    if f.0 == "show" {
-      out.push(("dndUntil", base_codec::json_int64(dnd)))
-      out.push(("suppressWhenActive", base_codec::json_bool(self.notify_rest.suppress_when_active)))
-    }
-    out.push(f)
-  }
-  out.push(("withdraw", base_codec::json_obj([
-    ("seq", base_codec::json_int64(self.notify_rest.withdraw_seq)),
-    ("tags", base_codec::json_arr(tags)),
-  ])))
-  base_codec::json_obj(out)
 }
 
 /// `attend.ts` `withdrew`: a chat read, archived, dismissed or snoozed elsewhere: its base tag said for the app to
@@ -161,13 +147,31 @@ pub fn ClientCore::notify_withdrew(self : ClientCore, tag : String) -> Unit {
   if tag == "" {
     return
   }
+  // Clear matching notices on the source account first so primary's merge sees the removal immediately.
+  let urgent = tag + "#urgent"
+  let shows : Array[NotifyShown] = []
+  let mut removed_show = false
+  for s in self.notices.show {
+    if s.notice.tag != tag && s.notice.tag != urgent {
+      shows.push(s)
+    } else {
+      removed_show = true
+    }
+  }
+  self.notices.show.clear()
+  for s in shows {
+    self.notices.show.push(s)
+  }
   // (the device's one list, kept by the core that answers the device: another account's core hands it there)
   if !self.answers_device() {
-    match self.all_cores() {
-      Some(cs) => {
-        for c in cs {
+    match self.slot_peers {
+      Some(p) => {
+        for c in (p.cores)() {
           if !physical_equal(c, self) && c.answers_device() {
             c.notify_withdrew(tag)
+            if removed_show {
+              self.push_topic_changes("notify")
+            }
             return
           }
         }
@@ -189,17 +193,6 @@ pub fn ClientCore::notify_withdrew(self : ClientCore, tag : String) -> Unit {
     self.notify_rest.withdrawn.push(kept[i])
   }
   self.notify_rest.withdraw_seq = self.notify_rest.withdraw_seq + 1L
-  let urgent = tag + "#urgent"
-  let shows : Array[NotifyShown] = []
-  for s in self.notices.show {
-    if s.notice.tag != tag && s.notice.tag != urgent {
-      shows.push(s)
-    }
-  }
-  self.notices.show.clear()
-  for s in shows {
-    self.notices.show.push(s)
-  }
   self.push_topic_changes("notify")
 }
 

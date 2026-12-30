@@ -1,0 +1,118 @@
+test "screenCard round-trips exact eight fields, validates u32 dimensions, ignores extra keys, is non-sensitive, and rejects invalid shapes" {
+  let raw = "{\"kind\":\"browser\",\"title\":\"Docs\",\"line\":\"Browser · 1280×800\",\"link\":\"/w/ws1/s/st1/screen/browser%3At1\",\"gone\":false,\"peek\":true,\"width\":1280,\"height\":800}"
+  guard view_read("screenCard", raw) is Some(TypedView::ScreenCard(card)) else {
+    panic("screenCard not read")
+  }
+  if card.kind != "browser" || card.title != "Docs" || card.line != "Browser · 1280×800" ||
+  card.link != "/w/ws1/s/st1/screen/browser%3At1" || card.gone || !card.peek ||
+  card.width != 1280L || card.height != 800L {
+    panic("screenCard fields wrong")
+  }
+  let (name, text) = view_text(TypedView::ScreenCard(card))
+  if name != "screenCard" || text != raw {
+    panic("screenCard round-trip mismatch: " + text)
+  }
+  if !is_view_topic("screenCard") { panic("screenCard must be a view topic") }
+  if view_is_sensitive(TypedView::ScreenCard(card)) { panic("screenCard must not be sensitive") }
+
+  let gone_raw = "{\"kind\":\"desktop\",\"title\":\"Desktop\",\"line\":\"Gone\",\"link\":\"/w/ws1/s/st1/screen/desktop\",\"gone\":true,\"peek\":false,\"width\":0,\"height\":0}"
+  guard view_read("screenCard", gone_raw) is Some(TypedView::ScreenCard(gone)) && gone.gone && !gone.peek && gone.width == 0L && gone.height == 0L else {
+    panic("gone screenCard not read")
+  }
+  if view_text(TypedView::ScreenCard(gone)).1 != gone_raw {
+    panic("gone screenCard round-trip mismatch")
+  }
+
+  for dim_str in ["0", "2147483647", "2147483648", "4294967295"] {
+    let dim_raw = "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":" + dim_str + ",\"height\":" + dim_str + "}"
+    guard view_read("screenCard", dim_raw) is Some(TypedView::ScreenCard(d)) else {
+      panic("valid u32 dim rejected: " + dim_str)
+    }
+    let (_, emitted) = view_text(TypedView::ScreenCard(d))
+    if emitted != dim_raw {
+      panic("u32 dim emitted wrong: " + emitted)
+    }
+  }
+
+  let with_extra = "{\"kind\":\"browser\",\"title\":\"Docs\",\"line\":\"Browser · 1280×800\",\"link\":\"/w/ws1/s/st1/screen/browser%3At1\",\"gone\":false,\"peek\":true,\"width\":1280,\"height\":800,\"extra\":true,\"nested\":{\"a\":[1,2]}}"
+  guard view_read("screenCard", with_extra) is Some(TypedView::ScreenCard(ex)) else {
+    panic("screenCard must ignore unknown extra keys")
+  }
+  let (_, ex_text) = view_text(TypedView::ScreenCard(ex))
+  if ex_text != raw {
+    panic("screenCard must emit exact eight keys: " + ex_text)
+  }
+
+  let bad = [
+    "{}",
+    "null",
+    "[]",
+    "\"str\"",
+    "{\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0}",
+    "{\"kind\":1,\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":null,\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":false,\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":{},\"gone\":false,\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":\"false\",\"peek\":false,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":1,\"width\":0,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":\"0\",\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":null}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":-1,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":-1}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":4294967296,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":4294967296}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":12.5,\"height\":0}",
+    "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":12.5}",
+  ]
+  for s in bad {
+    if view_read("screenCard", s) is Some(_) { panic("invalid screenCard accepted: " + s) }
+  }
+
+  let copy = TypedScreenCardView::{
+    kind: card.kind,
+    title: card.title,
+    line: card.line,
+    link: card.link,
+    gone: card.gone,
+    peek: card.peek,
+    width: card.width,
+    height: card.height,
+  }
+  if !same_view(Some(TypedView::ScreenCard(card)), Some(TypedView::ScreenCard(copy))) {
+    panic("same_view failed on equal screenCard")
+  }
+  if same_view(Some(TypedView::ScreenCard(card)), Some(TypedView::ScreenCard(TypedScreenCardView::{ ..card, kind: "desktop" }))) {
+    panic("same_view ignored kind change")
+  }
+  if same_view(Some(TypedView::ScreenCard(card)), Some(TypedView::ScreenCard(TypedScreenCardView::{ ..card, title: "Other" }))) {
+    panic("same_view ignored title change")
+  }
+  if same_view(Some(TypedView::ScreenCard(card)), Some(TypedView::ScreenCard(TypedScreenCardView::{ ..card, line: "Other" }))) {
+    panic("same_view ignored line change")
+  }
+  if same_view(Some(TypedView::ScreenCard(card)), Some(TypedView::ScreenCard(TypedScreenCardView::{ ..card, link: "/other" }))) {
+    panic("same_view ignored link change")
+  }
+  if same_view(Some(TypedView::ScreenCard(card)), Some(TypedView::ScreenCard(TypedScreenCardView::{ ..card, gone: true }))) {
+    panic("same_view ignored gone change")
+  }
+  if same_view(Some(TypedView::ScreenCard(card)), Some(TypedView::ScreenCard(TypedScreenCardView::{ ..card, peek: false }))) {
+    panic("same_view ignored peek change")
+  }
+  if same_view(Some(TypedView::ScreenCard(card)), Some(TypedView::ScreenCard(TypedScreenCardView::{ ..card, width: 1281L }))) {
+    panic("same_view ignored width change")
+  }
+  if same_view(Some(TypedView::ScreenCard(card)), Some(TypedView::ScreenCard(TypedScreenCardView::{ ..card, height: 801L }))) {
+    panic("same_view ignored height change")
+  }
+  if same_view(Some(TypedView::ScreenCard(card)), None) {
+    panic("same_view equated Some and None")
+  }
+}

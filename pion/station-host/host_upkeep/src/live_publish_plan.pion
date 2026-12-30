@@ -135,6 +135,14 @@ fn live_collect_previous(
   previous
 }
 
+fn live_replace_cached_heads(cache : Map[String, LiveHead], heads : Map[String, LiveHead]) -> Unit {
+  cache.clear()
+  for g in heads.keys() {
+    let h = heads[g]
+    if !h.legacy && h.key != "" { cache.set(h.key, h) }
+  }
+}
+
 fn live_build_plan(
   level : S3Level, head : station_replica::Head, originals : Bool, light : Map[String, Int64],
   tf : Map[String, Int64], retire : Bool, seen : (String) -> Unit, open_catalog : () -> Result[Catalog, String],
@@ -143,6 +151,7 @@ fn live_build_plan(
   has_newer_head : () -> Bool, now_mono_ms : () -> Int64,
   hot_chunks : Option[Map[String, Bool]] = None, step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
   open_plan : Option[() -> Result[LiveInit, String]] = None,
+  cached_heads : Option[Map[String, LiveHead]] = None,
 ) -> Result[LivePlanOutcome, String] {
   let gen = head.gen
   let ws = head.workspace
@@ -173,7 +182,7 @@ fn live_build_plan(
     base = match verified { Some(h) if live_append(h, head, tf) => verified; _ => None }
     let heads_res : Result[Map[String, LiveHead], String] = match base {
       Some(h) => { let map : Map[String, LiveHead] = Map::new(); map.set(gen, h); Ok(map) }
-      None => s3_step("heads", fn() { snap.view.all_heads(verified=verified) })
+      None => s3_step("heads", fn() { snap.view.all_heads(verified=verified, cached_heads=cached_heads) })
     }
     match heads_res {
       Ok(hs) => { heads = hs; break }

@@ -101,7 +101,7 @@ fn w10h2_rel_run(run : W10h2RelRun) -> W10h2RelEnd {
     w10h2_rel_drop_heads(rig, open_cat())
     pin_box = W10dPinBox::from_client(level.client)
   }
-  let open_l = fn() { Ok(w10d_open_pinned(level.client, pin_box)) }
+  let open_l = fn() -> Result[Catalog, String] { Ok(w10d_open_pinned(level.client, pin_box)) }
   let vp = LiveVerifiedPacks::new()
   let all : Map[String, Int64] = Map::new()
   let first = if run.shared_leaf { Some(open_cat()) } else { None }

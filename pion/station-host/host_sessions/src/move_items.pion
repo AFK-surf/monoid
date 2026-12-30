@@ -379,9 +379,13 @@ fn job_start(w : World, data : String, box : host_runtime::Mailbox[Request], req
     Ok(db) => {
       let r = db.first("SELECT workspace FROM sessions WHERE key=?1", [base_codec::json_str(session)])
       db.close()
-      match r { Ok(Some(row)) => match sql_db::row_val(row, "workspace") { Str(w) => Some(w); _ => None }; _ => None }
+      match r {
+        Ok(Some(row)) => match sql_db::row_val(row, "workspace") { Str(w) => Some(w); _ => None }
+        Ok(None) => None
+        Err(e) => return Err("transient: " + e.message)
+      }
     }
-    Err(e) => return Err(e.message)
+    Err(e) => return Err("transient: " + e.message)
   }
   let workspace = match room { Some(r) => r; None => return Err("its chat is not here") }
   // (in its chat's directory as it is here: what was under the other's data directory is under this one's)

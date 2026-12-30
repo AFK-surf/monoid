@@ -11,7 +11,6 @@ import "readops_core"
 import "sql_db"
 import "station_common"
 import "station_drivers"
-import "station_mesh"
 import "station_sys"
 
 let HANDOFF_PREPARE : String = "session.handoff"
@@ -138,6 +137,8 @@ pub struct HandoffVerifyPreparedJob {
   pub handoff_id : String
   pub connect : String
   pub threads : ImmArray[(String, String)]
+  // Whether its last station said that it takes no thread back once one went (`onlyForward`): one from before does.
+  pub only_forward : Bool
   pub stop : host_runtime::CancelToken
   pub plane : host_mesh::PlaneInbox
   pub box : host_runtime::Mailbox[Request]
@@ -309,14 +310,14 @@ fn is_route_conflict_error(err : String) -> Bool {
 /// still counts, its target refusing for itself (`handoff_admit_local`).
 /// `speed`: what the chat runs at; one at MAR's Fast goes only where an account is said to run it.
 fn peer_summary_capacity(described : base_codec::Json, runtime : String, model : Option[String], subscription_only~ : Bool = false, speed~ : String = "") -> String {
+  let m = model.unwrap_or("")
   let summary = match prop(prop(described, "scheduling"), "accountSummary") {
     Arr(xs) => xs
-    _ => return if summary_speed_refused(base_codec::json_null(), runtime, speed) { "none" } else { "unknown" }
+    _ => return if summary_speed_refused(base_codec::json_null(), runtime, speed, model=m) { "none" } else { "unknown" }
   }
   if summary.length() == 0 { return "none" }
-  let m = model.unwrap_or("")
   for bucket in summary {
-    if !is_obj(bucket) || !summary_bucket_runs(bucket, runtime, m) || summary_speed_refused(bucket, runtime, speed) { continue }
+    if !is_obj(bucket) || !summary_bucket_runs(bucket, runtime, m) || summary_speed_refused(bucket, runtime, speed, model=m) { continue }
     if subscription_only && field(bucket, "billing") == "metered" { continue }
     if summary_bucket_empty(bucket) || summary_bucket_open(bucket) || summary_bucket_full(bucket) || summary_model_refused(bucket, m) { continue }
     return "usable"
@@ -434,7 +435,7 @@ fn handoff_check_eligibility(
     return Err("native chats are not eligible for Phase 1 cross-station handoff")
   }
   let rows = match db.all(
-    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY CASE WHEN t.surface IN ('chat','stillfail','ember') THEN 1 ELSE 0 END ASC, m.rowid DESC LIMIT 20",
+    "SELECT t.id, t.surface, t.channel, t.thread_ts, t.title, t.auto_title, m.connect FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE m.session=?1 AND m.left_at IS NULL ORDER BY CASE WHEN t.surface IN ('chat','stillfail','ember') THEN 1 ELSE 0 END ASC, m.rowid DESC",
     [base_codec::json_str(key)],
   ) {
     Ok(rs) => rs
@@ -671,14 +672,7 @@ fn handoff_local_route_cas_db(
   expected : String,
 ) -> Result[Unit, String] {
   handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-    let cur = match t.first(
-      "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
-      [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],
-    ) {
-      Ok(Some(r)) => { let s = text_column(r, "station"); if s == "" { here } else { s } }
-      Ok(None) => here
-      Err(e) => return Err(e.message)
-    }
+    let cur = handoff_own_route(t, here, cid, ch, tts)?
     if cur != expected {
       return Err("thread route conflict: expected " + expected + ", owned by " + cur)
     }
@@ -713,118 +707,23 @@ fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOw
   if look { owner.failover.handoff_sweep_next_mono = 1L }
 }
 
-/// Checks whether a remote Station connect host advertises `connectRouteCas: true` (P1-1 mixed-version guard).
-fn handoff_remote_host_has_cas(
-  plane : host_mesh::PlaneInbox,
-  stop : host_runtime::CancelToken,
-  ws : String,
-  host_st : String,
-) -> Bool {
-  let rep = plane.ask_cancel_reply(stop, Some(ws), host_st, build_connect_describe_request(ws), None)
-  match rep.result {
-    Ok(ans) => prop(ans.json(), "connectRouteCas") is Bool(true)
-    Err(_) => false
-  }
-}
-
-/// The station that runs connect `cid` ("": this one, or none that is known here). Where that cannot be read it is an error: taken
-/// for this one's own, all of its threads would be too.
-fn handoff_connect_station(data : String, cid : String) -> Result[String, String] {
-  match handoff_record(data + "/" + REMOTE_FILE)? { Some(kept) => Ok(field(prop(kept, cid), "station")); None => Ok("") }
-}
-
-/// Reads authoritative route owner for `(ws, cid, ch, tts)` off-actor (with `query_only` for local DB and `connectRouteCas` guard for remote Station host).
-fn handoff_read_route_owner_off_actor(
-  data : String,
-  here : String,
-  plane : host_mesh::PlaneInbox,
-  stop : host_runtime::CancelToken,
-  cas_checked : Map[String, Bool],
-  ws : String,
-  cid : String,
-  ch : String,
-  tts : String,
-) -> Result[String, String] {
-  match handoff_connect_station(data, cid)? {
-    st if st == station_mesh::HUB_PEER => {
-      let hub_cid = remote_hub_wire_id(data, cid)
-      let read_req = base_codec::json_obj([
-        ("connectId", base_codec::json_str(hub_cid)),
-        ("channel", base_codec::json_str(ch)),
-        ("threadTs", base_codec::json_str(tts)),
-        ("read", base_codec::json_bool(true)),
-      ])
-      match plane.connector_ask(stop, ws, "connect.route", read_req) {
-        Ok(cur) => Ok(field(cur, "station"))
-        Err(e) => Err(e)
-      }
-    }
-    st if st != "" => {
-      let has_cas = match cas_checked.get(st) {
-        Some(v) => v
-        None => {
-          let v = handoff_remote_host_has_cas(plane, stop, ws, st)
-          cas_checked.set(st, v)
-          v
-        }
-      }
-      if !has_cas { return Err("remote connect host " + st + " does not support connectRouteCas") }
-      let (kid, korg) = match cid.index_of("@") {
-        i if i > 0 => (cid.slice(0, i), cid.slice(i + 1, cid.length()))
-        _ => (cid, st)
-      }
-      let read_req = base_codec::json_obj([
-        ("method", base_codec::json_str("connect.route")),
-        ("workspace", base_codec::json_str(ws)),
-        ("connect", base_codec::json_obj([("id", base_codec::json_str(kid)), ("origin", base_codec::json_str(korg))])),
-        ("channel", base_codec::json_str(ch)),
-        ("threadTs", base_codec::json_str(tts)),
-        ("read", base_codec::json_bool(true)),
-      ])
-      let rep = plane.ask_cancel_reply(stop, Some(ws), st, read_req, None)
-      match rep.result { Ok(ans) => Ok(field(ans.json(), "station")); Err(e) => Err(e) }
-    }
-    _ => {
-      match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
-        Ok(db) => {
-          let _ = db.set_query_only(true)
-          let cur = match db.first(
-            "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
-            [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts)],
-          ) {
-            Ok(Some(r)) => { let s = text_column(r, "station"); Ok(if s == "" { here } else { s }) }
-            Ok(None) => Ok(here)
-            Err(e) => Err(e.message)
-          }
-          db.close()
-          cur
-        }
-        Err(e) => Err(e.message)
-      }
-    }
-  }
-}
-
-/// Off-actor route-truth verifier for `prepared` S_B (Fence 4): verifies ALL threads belong to `here` before activating,
-/// and verifies NONE belong to `here` before allowing expired orphan cleanup (P2-A).
+/// Off-actor route-truth verifier for `prepared` S_B (Fence 4): it is this station's once ONE of its threads belongs to `here`, as its last
+/// station takes none back then, and has the others follow (`handoff_threads_stand`). Where that one did not say so (`only_forward`), once
+/// ALL of them do. It verifies that NONE does before allowing expired orphan cleanup (P2-A).
 fn run_handoff_verify_prepared_job(job : HandoffVerifyPreparedJob) -> Unit {
-  let cas_checked : Map[String, Bool] = Map::new()
-  let mut all_on_here = job.threads.length() > 0
-  let mut none_on_here = true
-  // (a connect that this station neither runs nor finds elsewhere now tells nothing of its threads)
-  let mut read_failed = match handoff_connect_station(job.data, job.connect) {
-    Ok("") => local_connect_entry(job.data, job.connect).is_none()
-    said => said.is_err()
-  }
-  for pair in job.threads {
-    if read_failed { break }
-    match handoff_read_route_owner_off_actor(job.data, job.here, job.plane, job.stop, cas_checked, job.ws, job.connect, pair.0, pair.1) {
-      Ok(o) => {
-        if o == job.here { none_on_here = false } else { all_on_here = false }
+  let mut ours = 0
+  let mut told = false
+  // (a connect that nobody runs tells nothing of its threads)
+  if let Ok(Some(keeper)) = handoff_keeper_of(job.data, job.here, job.ws, job.connect) {
+    let routes = handoff_routes(job.data, job.here, job.ws, job.connect, keeper, job.stop, job.plane, job.box)
+    told = true
+    for pair in job.threads {
+      match (routes.read)(pair.0, pair.1) {
+        Ok(at) => if at == job.here { ours += 1; if job.only_forward { break } }
+        Err(_) => { told = false; break }
       }
-      Err(_) => { read_failed = true; break }
     }
   }
-  let (eff_all, eff_none) = if read_failed { (false, false) } else { (all_on_here, none_on_here) }
-  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, eff_all, eff_none, "")) { wake() }
+  let is_here = ours > 0 && (job.only_forward || told && ours == job.threads.length())
+  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, is_here, told && ours == 0, "")) { wake() }
 }

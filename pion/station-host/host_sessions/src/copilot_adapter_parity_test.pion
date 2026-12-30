@@ -374,3 +374,59 @@ test "parity(copilot): check_copilot_profile_with and copilot_models_with cover 
 
   rl_rm_tree(dir)
 }
+
+test "parity(copilot): missing Node falls back to HTTP /models (offline error -> recovered ok), 401 never falls back, and SDK wins once Node exists" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("copilot-nonode-fallback")
+  let home = dir + "/h1"
+  let sdk = dir + "/sdk"
+  let empty_sys = dir + "/empty-sys"
+  debug_assert(station_sys::mkdir_p(home + "/copilot"), "mkdir copilot home")
+  debug_assert(station_sys::mkdir_p(sdk), "mkdir sdk")
+  debug_assert(station_sys::mkdir_p(empty_sys), "mkdir empty_sys")
+  debug_assert(station_sys::write_file_atomic(home + "/copilot/github-token", "gho_profile\n".to_bytes()), "write token")
+  let prof = station_drivers::Profile::default("cp-nonode", Some(station_drivers::RuntimeKind::Copilot), home)
+  let words = ac_en()
+  let station_env : Array[(String, String)] = [("PATH", empty_sys)]
+
+  let mut http_calls = 0
+  let mut http_mode = "offline"
+  let fake_http = fn(url : String, _hdrs : Array[(String, String)]) -> Result[(Int, String), String] {
+    http_calls = http_calls + 1
+    debug_assert(url.ends_with("/models"), "fallback hits /models")
+    if http_mode == "offline" { return Err("connect failed: ENETUNREACH") }
+    Ok((200, "{\"data\":[{\"id\":\"gpt-5.4\",\"model_picker_enabled\":true,\"capabilities\":{\"type\":\"chat\"}}]}"))
+  }
+  let missing_node_runner = fn(_ne : String, _bp : String, _cwd : String, _env_p : Array[(String, String)], _sin : String, _tms : Int64) -> Result[(Int, String, String), String] {
+    Err("spawn node ENOENT")
+  }
+
+  // 1. SDK dir exists, Node missing, HTTP offline -> transient failure.
+  let c1 = check_copilot_profile_with(w, 1000L, words, dir, prof, None, "node", dir + "/copilot-bridge.mjs", Some(sdk), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(missing_node_runner), fake_http)
+  debug_assert(field(c1, "state") == "failed" && field(c1, "reason") == "transient", "offline fallback returns transient failure")
+  debug_assert(http_calls == 1, "missing Node fell back to HTTP /models")
+
+  // 2. SDK dir exists, Node missing, HTTP recovers -> ok with catalog.
+  http_mode = "ok"
+  let c2 = check_copilot_profile_with(w, 2000L, words, dir, prof, None, "node", dir + "/copilot-bridge.mjs", Some(sdk), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(missing_node_runner), fake_http)
+  debug_assert(field(c2, "state") == "ok" && string_items(prop(c2, "models")) == ["gpt-5.4"], "recovered HTTP fallback succeeds")
+  debug_assert(http_calls == 2, "second fallback hit HTTP /models")
+
+  // 3. SDK returns 401 -> login state, zero HTTP fallback.
+  let auth_runner = fn(_ne : String, _bp : String, _cwd : String, _env_p : Array[(String, String)], _sin : String, _tms : Int64) -> Result[(Int, String, String), String] {
+    Ok((1, "{\"error\":\"Request models.list failed: {\\\"status\\\": 401}\"}\n", ""))
+  }
+  let c3 = check_copilot_profile_with(w, 3000L, words, dir, prof, Some(["cached"]), "node", dir + "/copilot-bridge.mjs", Some(sdk), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(auth_runner), fake_http)
+  debug_assert(field(c3, "state") == "login" && string_items(prop(c3, "models")) == ["cached"], "401 returns login preserving prior models")
+  debug_assert(http_calls == 2, "401 never falls back to HTTP /models")
+
+  // 4. Once Node is installed and SDK succeeds -> SDK path is preferred with 0 HTTP calls.
+  let sdk_ok_runner = fn(_ne : String, _bp : String, _cwd : String, _env_p : Array[(String, String)], _sin : String, _tms : Int64) -> Result[(Int, String, String), String] {
+    Ok((0, "{\"models\":[{\"id\":\"sdk-preferred\",\"capabilities\":{\"type\":\"chat\"}}]}\n", ""))
+  }
+  let c4 = check_copilot_profile_with(w, 4000L, words, dir, prof, None, "node", dir + "/copilot-bridge.mjs", Some(sdk), Some("http://127.0.0.1:49999"), station_env, 5000L, None, Some(sdk_ok_runner), fake_http)
+  debug_assert(field(c4, "state") == "ok" && string_items(prop(c4, "models")) == ["sdk-preferred"], "SDK preferred once Node exists")
+  debug_assert(http_calls == 2, "SDK success makes zero HTTP calls")
+
+  rl_rm_tree(dir)
+}

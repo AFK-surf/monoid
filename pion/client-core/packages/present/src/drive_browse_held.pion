@@ -6,6 +6,7 @@
 // (`BrowseDevice`); whom to tell is answered as `BrowseChange`s, the order's change as a `driveViews` patch.
 
 import "base_codec"
+import "core_bus"
 import "views"
 
 /// The most folders each of what is held keeps (`KEPT`).
@@ -333,25 +334,26 @@ fn BrowseHeld::chosen_at(self : BrowseHeld, at : BrowseAt) -> Chosen {
 }
 
 /// An object's keys as JavaScript orders them: array indexes first, from the least, then the rest as put.
-fn db_js_ordered(fields : Array[(String, base_codec::Json)]) -> base_codec::Json {
-  let index_of = fn(k : String) -> Option[Int64] {
-    if k == "" || k.length() > 10 || (k.length() > 1 && k.code_unit_at(0) == 48) {
+fn db_js_order_index(k : String) -> Option[Int64] {
+  if k == "" || k.length() > 10 || (k.length() > 1 && k.code_unit_at(0) == 48) {
+    return None
+  }
+  let mut n = 0L
+  for i in 0..<k.length() {
+    let u = k.code_unit_at(i)
+    if u < 48 || u > 57 {
       return None
     }
-    let mut n = 0L
-    for i in 0..<k.length() {
-      let u = k.code_unit_at(i)
-      if u < 48 || u > 57 {
-        return None
-      }
-      n = n * 10L + (u - 48).to_int64()
-    }
-    if n < 4294967295L { Some(n) } else { None }
+    n = n * 10L + (u - 48).to_int64()
   }
-  let indexed : Array[(Int64, (String, base_codec::Json))] = []
-  let rest : Array[(String, base_codec::Json)] = []
+  if n < 4294967295L { Some(n) } else { None }
+}
+
+fn db_js_order_pairs[T](fields : Array[(String, T)]) -> Array[(String, T)] {
+  let indexed : Array[(Int64, (String, T))] = []
+  let rest : Array[(String, T)] = []
   for f in fields {
-    match index_of(f.0) {
+    match db_js_order_index(f.0) {
       Some(n) => {
         let mut at = indexed.length()
         while at > 0 && indexed[at - 1].0 > n {
@@ -368,39 +370,39 @@ fn db_js_ordered(fields : Array[(String, base_codec::Json)]) -> base_codec::Json
       None => rest.push(f)
     }
   }
-  let out : Array[(String, base_codec::Json)] = []
+  let out : Array[(String, T)] = []
   for x in indexed {
     out.push(x.1)
   }
   for f in rest {
     out.push(f)
   }
-  base_codec::json_obj(out)
+  out
 }
 
-fn db_names_json(es : Array[BrowseEntry]) -> base_codec::Json {
-  let names : Array[base_codec::Json] = []
+fn db_entry_names(es : Array[BrowseEntry]) -> core_bus::Rows[String] {
+  let names : Array[String] = []
   for e in es {
-    names.push(base_codec::json_str(e.name))
+    names.push(e.name)
   }
-  base_codec::json_arr(names)
+  core_bus::Rows::of(names)
 }
 
-/// `view`: the `driveBrowse` topic's value: each folder the place shows, its entries' names in the order shown, what is
-/// chosen, the tree's folders open, the columns' widths dragged, the keys that act now.
-pub fn BrowseHeld::view(self : BrowseHeld, topic : base_codec::Json, d : BrowseDevice) -> base_codec::Json {
+/// `view_typed`: the `driveBrowse` topic's value: each folder the place shows, its entries' names in the order shown,
+/// what is chosen, the tree's folders open, the columns' widths dragged, the keys that act now.
+pub fn BrowseHeld::view_typed(self : BrowseHeld, topic : base_codec::Json, d : BrowseDevice) -> core_bus::TypedDriveBrowseView {
   let at = db_at_of(topic)
   let a = arrangement_of(d.views)
   let (place, shown, has_hidden) = self.place_of(at, a, d)
   let chosen = db_shown_only(at, place, shown, self.chosen_at(at))
-  let folders : Array[(String, base_codec::Json)] = []
-  let count : Array[String] = []
+  let folder_pairs : Array[(String, core_bus::Rows[String])] = []
+  let mut count_text : Option[String] = None
   // (the count is of the folder whole, whatever it is filtered by: what is in it, not what matches)
   let add = fn(folder : String) -> Array[BrowseEntry] {
     match shown(folder) {
       Some(es) => {
         let rows = (place.entries)(folder)
-        folders.push((folder, db_names_json(rows)))
+        folder_pairs.push((folder, db_entry_names(rows)))
         if folder == at.path {
           let mut dirs = 0
           for e in es {
@@ -408,7 +410,7 @@ pub fn BrowseHeld::view(self : BrowseHeld, topic : base_codec::Json, d : BrowseD
               dirs += 1
             }
           }
-          count.push((d.count_text)(dirs, es.length() - dirs, es.length() == 0 && has_hidden(folder)))
+          count_text = Some((d.count_text)(dirs, es.length() - dirs, es.length() == 0 && has_hidden(folder)))
         }
         rows
       }
@@ -445,35 +447,39 @@ pub fn BrowseHeld::view(self : BrowseHeld, topic : base_codec::Json, d : BrowseD
   } else {
     let _ = add(at.path)
   }
-  let widths : Array[(String, base_codec::Json)] = []
+  let width_pairs : Array[(String, Int64)] = []
   if at.view == "columns" {
     for folder in columns {
       match self.widths.map.get(db_key_of(at.owner, at.station, at.root, folder)) {
-        Some(w) => widths.push((folder, w))
-        None => ()
+        Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n <= 4294967295.0 && n == n.floor() => width_pairs.push((folder, n.to_int64()))
+        _ => ()
       }
     }
   }
+  let folder_entries : Array[core_bus::TypedDriveBrowseFolder] = []
+  for p in db_js_order_pairs(folder_pairs) {
+    folder_entries.push(core_bus::TypedDriveBrowseFolder::{ folder: p.0, names: p.1 })
+  }
+  let width_entries : Array[core_bus::TypedDriveBrowseWidth] = []
+  for p in db_js_order_pairs(width_pairs) {
+    width_entries.push(core_bus::TypedDriveBrowseWidth::{ folder: p.0, width: p.1 })
+  }
   let rows = browse_rows(place, chosen)
-  let keys : Array[base_codec::Json] = []
+  let keys : Array[String] = []
   for k in browse_keys() {
     if browse_key(place, chosen, rows, k, false, a.hidden).is_some() {
-      keys.push(base_codec::json_str(k))
+      keys.push(k)
     }
   }
-  let open : Array[base_codec::Json] = []
-  for o in place.open {
-    open.push(base_codec::json_str(o))
+  core_bus::TypedDriveBrowseView::{
+    arrangement: core_bus::TypedDriveArrangement::{ by: a.by, down: a.down, hidden: a.hidden },
+    folders: core_bus::Rows::of(folder_entries),
+    count_text,
+    chosen: core_bus::TypedDriveChosen::{ folder: chosen.folder, names: core_bus::Rows::of(chosen.names.copy()), anchor: chosen.anchor, lead: chosen.lead },
+    open: core_bus::Rows::of(place.open.copy()),
+    widths: core_bus::Rows::of(width_entries),
+    keys: core_bus::Rows::of(keys),
   }
-  let f = [("arrangement", arrangement_json(a)), ("folders", db_js_ordered(folders))]
-  if count.length() > 0 {
-    f.push(("countText", base_codec::json_str(count[count.length() - 1])))
-  }
-  f.push(("chosen", chosen_json(chosen)))
-  f.push(("open", base_codec::json_arr(open)))
-  f.push(("widths", db_js_ordered(widths)))
-  f.push(("keys", base_codec::json_arr(keys)))
-  base_codec::json_obj(f)
 }
 
 /// `started`: a topic of `place` begun.
@@ -630,7 +636,8 @@ fn BrowseHeld::browse(self : BrowseHeld, p : base_codec::Json, d : BrowseDevice)
         _ => return Err("width")
       }
       let r = (w + 0.5).floor()
-      self.widths.keep(folder_key, if r < 9.0e15 { base_codec::json_int64(r.to_int64()) } else { base_codec::json_num(r) })
+      if r > 4294967295.0 { return Err("width") }
+      self.widths.keep(folder_key, base_codec::json_int64(r.to_int64()))
       return Ok(db_out(base_codec::Json::Null, [theirs]))
     }
     _ => ()

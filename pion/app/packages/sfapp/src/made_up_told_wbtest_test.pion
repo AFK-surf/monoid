@@ -1,6 +1,5 @@
 import "codec"
 import "collections"
-import "settings"
 import "sfbase"
 import "sffixture"
 import "signals"
@@ -12,8 +11,12 @@ import "signals"
 ///|
 /// The words of the made-up chat's agent's step (chat-working's `live`), as `src` has them by now: none till it came.
 fn live_step(src : sfbase::Source) -> Option[String] {
-  match src.topic("live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1"))]; collections::ordered_map_from_array(pairs) })).get().value {
-    Some(v) => settings::opt_text(settings::field(settings::field(Some(v), "activity"), "now"), "text")
+  let v = src.topic("live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("ws1/st1")), ("key", codec::Json::String("s-c1"))]; collections::ordered_map_from_array(pairs) })).get().value
+  match sfbase::live_view_of(v) {
+    Some(lv) => match lv.activity {
+      Some(act) => Some(act.now.text)
+      Option::None => Option::None
+    }
     Option::None => Option::None
   }
 }

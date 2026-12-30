@@ -121,9 +121,9 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
       here_options
     }
   } else {
-    let preloaded = [false]
+    let borrow_stage = [0]
     any_borrowable = full && !is_hub && present::has_borrowable_options_lazy(stations, station, borrow_ov(station), own, fixed_rt, fn(st : String) -> base_codec::Json {
-      self.choose_borrow_overview_lazy(station, stations, st, preloaded, edited)
+      self.choose_borrow_overview_lazy(station, stations, st, borrow_stage, edited)
     })
     here_options
   }
@@ -871,14 +871,7 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
   let shown : Array[base_codec::Json] = []
   for i in 0..<listed.length() {
     let opt = listed[i]
-    let missing = match agg {
-      Some(a) if cj_string(opt, "availability") != Some("borrowable") => {
-        let n = present::cj_arr(opt, "runtimes").length()
-        n > 0 && a.missing(opt, lang).length() == n
-      }
-      // (had by going there, it runs there)
-      _ => present::elsewhere_route(opt) == "" && present::option_unrunnable_in(uninstalled, opt)
-    }
+    let missing = choose_option_unrunnable(opt, agg, uninstalled, lang)
     if missing {
       unavailable.set(auto_option_key(opt), true)
       unrunnable += 1

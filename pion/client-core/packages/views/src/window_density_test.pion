@@ -270,12 +270,15 @@ test "w203 rows memo: legacy advance_over_unread keeps peer stations warm across
   let memo = RowsMemo::new()
   let marks = ViewerMarks::new("alice@example.com")
   let _ = cab_ok(project_chats(db, "ws", stations, 90000L, memo, marks, window_limit=200))
-  let g0 = overlay_table_gen(db, "chat")
+  let g_chat = store::DbGuard::new(["chat"])
+  let _ = g_chat.settle(db)
+  let g0 = g_chat.gen_at(0)
   let _ = cab_ok(db.run_typed(
     "UPDATE chat SET json = json_set(json, '$.title', 'UpdatedS0') WHERE station = 'ws/st-0' AND id = 'c-0-5'",
     params=[],
   ))
-  let g1 = overlay_table_gen(db, "chat")
+  let _ = g_chat.settle(db)
+  let g1 = g_chat.gen_at(0)
   memo.advance_over_unread(db, "ws/st-0", g0, g1, 1, 1, [])
   memo.reset_counters()
   let from = sh.ran.length()
@@ -330,13 +333,16 @@ test "w203 bench views: W203_BENCH=1 dual-binary benchmark (views)" {
   let mut memo_out = base_codec::json_stringify(tv_chats_json(cab_ok(project_chats(db2, "ws", stations, 90000L, memo, marks, window_limit=200))))
   let t0_m = clock_monotonic_us()
   for r in 0..<10 {
-    let g0 = overlay_table_gen(db2, "chat")
+    let g_chat = store::DbGuard::new(["chat"])
+    let _ = g_chat.settle(db2)
+    let g0 = g_chat.gen_at(0)
     let title = "Round" + r.to_string()
     let _ = cab_ok(db2.run_typed(
       "UPDATE chat SET json = json_set(json, '$.title', ?) WHERE station = 'ws/st-0' AND id = 'c-0-5'",
       params=[sql::SqlParam::Text(title)],
     ))
-    let g1 = overlay_table_gen(db2, "chat")
+    let _ = g_chat.settle(db2)
+    let g1 = g_chat.gen_at(0)
     memo.advance_over_unread(db2, "ws/st-0", g0, g1, 1, 1, [])
     memo_out = base_codec::json_stringify(tv_chats_json(cab_ok(project_chats(db2, "ws", stations, 90000L, memo, marks, window_limit=200))))
   }

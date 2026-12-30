@@ -31,9 +31,6 @@
 #   sh pion/station/scripts/ensure-pionc.sh --verify-linux-x64 BINARY [ARCHIVE_OR_OBJ...]
 set -eu
 
-# A pinned compiler may have been built on a newer CPU than the release
-# target. pionc otherwise takes its own SIMD archive even with PION_RT_LIB set.
-SIMD_COMPANIONS="share/pion/runtime/pion_simd_strip.c share/pion/runtime/pion_simd_f32.c share/pion/runtime/pion_simd_bytes.c share/pion/runtime/pion_simd_crc32.c share/pion/runtime/pion_simd_crc32c.c"
 is_zig_cc() {
   [ "${2:-}" = cc ] && { [ "${1##*/}" = zig ] || [ "${3:-}" = -target ]; }
 }
@@ -50,6 +47,11 @@ if [ "${1:-}" = --linux-x64-cpu ]; then
   exit 0
 fi
 
+# A pinned compiler may have been built on a newer CPU than the release
+# target. pionc otherwise takes its own SIMD archive even with PION_RT_LIB set.
+# It refuses an archive that lacks one of its own SIMD sources, and then makes
+# scalar code with only a warning. A new compiler can add a source, so take
+# each one its runtime has instead of a list of names.
 build_simd() {
   target=$1 work=$2
   shift 2
@@ -62,9 +64,8 @@ build_simd() {
   if [ "$target" = linux-x64 ]; then
     set -- "$@" "$(linux_x64_cpu "$@")"
   fi
-  for source in pion_simd.c $SIMD_COMPANIONS; do
-    name=${source##*/}
-    src="$PION_RT_DIR/$name"
+  for src in "$PION_RT_DIR"/pion_simd*.c; do
+    name=${src##*/}
     # Zig 0.16 Clang requires crc32 explicitly for the CRC32C intrinsics.
     # Limit it to crc32c_hw, behind the existing SSE4.2 check.
     if [ "$name" = pion_simd_crc32c.c ] && grep -Fq 'target("sse4.2")' "$src"; then
@@ -72,7 +73,7 @@ build_simd() {
       src="$work/simd/$name"
     fi
     sections=
-    case "$target/$name" in linux-*/pion_simd_bytes.c) sections="-ffunction-sections -fdata-sections" ;; esac
+    case "$target/$name" in linux-*/pion_simd_bytes.c | linux-*/pion_simd_teddy.c) sections="-ffunction-sections -fdata-sections" ;; esac
     # shellcheck disable=SC2086
     "$@" -std=c11 -O2 -g0 -ffp-contract=off -fno-sanitize=undefined $sections -I"$PION_RT_DIR" -c "$src" -o "$work/simd/${name%.c}.o"
   done
@@ -194,12 +195,59 @@ def lines(*args):
 
 # QBE's amd64/elf.c emitjtbl embeds 32-bit offsets in the instruction stream.
 # objdump decodes them as AVX and can lose sync past the last entry. Recognize
-# the bounds check (or a byte index), RIP-relative lea, scaled load and jump.
+# the bounds check (including REX.B %r8d..%r15d) or a byte index (including
+# REX.R/REX.B, disp8/disp32 and SIB addressing) into the same index register,
+# followed by RIP-relative lea, optional mov to %r10d, scaled load and jump.
 dispatch = re.compile(
-    rb"(?:(?:\x83[\xf8-\xff](.)|(?:\x81[\xf8-\xff]|\x3d)(....))(?:\x73.|\x0f\x83....)"
-    rb"|\x44\x0f\xb6(?:[\x10-\x17\xd0-\xd7]|[\x50-\x57].))"
-    rb"\x4c\x8d\x1d([\x0a-\x10]\0\0\0)(?:[\x41\x45]\x89.)?"
-    rb"[\x4d\x4f]\x63\x14.\x4d\x01\xd3\x41\xff\xe3", re.S)
+    rb"\x4c\x8d\x1d([\x0a-\x10]\0\0\0)((?:[\x41\x45]\x89[\xc2\xca\xd2\xda\xe2\xea\xf2\xfa])?)"
+    rb"([\x4d\x4f])\x63\x14([\x83\x8b\x93\x9b\xa3\xab\xb3\xbb])\x4d\x01\xd3\x41\xff\xe3", re.S)
+
+def movzbl_len(data, pos, limit):
+    rex = data[pos] if data[pos] in (0x40, 0x41, 0x44, 0x45) else 0
+    off = pos + (1 if rex else 0)
+    if off + 3 > limit or data[off] != 0x0f or data[off + 1] != 0xb6:
+        return None
+    modrm = data[off + 2]
+    mod, reg, rm = modrm >> 6, ((modrm >> 3) & 7) | (8 if rex & 4 else 0), modrm & 7
+    if mod == 3:
+        n = 3
+    elif mod == 1:
+        n = 5 if rm == 4 else 4
+    elif mod == 2:
+        n = 8 if rm == 4 else 7
+    elif rm == 4:
+        if off + 4 > limit:
+            return None
+        n = 8 if (data[off + 3] & 7) == 5 else 4
+    elif rm == 5:
+        n = 7
+    else:
+        n = 3
+    end = off + n
+    return (end - pos, reg) if end <= limit else None
+
+def dispatch_count(data, start, pos, idx_hw):
+    for jae_len in (2, 6):
+        c = pos - jae_len
+        if c < start:
+            continue
+        if (jae_len == 2 and data[c] != 0x73) or (jae_len == 6 and data[c:c + 2] != b"\x0f\x83"):
+            continue
+        if idx_hw < 8 and c - 3 >= start and data[c - 3] == 0x83 and data[c - 2] == (0xf8 | idx_hw):
+            return data[c - 1] if 0 < data[c - 1] < 128 else 0
+        if idx_hw >= 8 and c - 4 >= start and data[c - 4:c - 2] == bytes((0x41, 0x83)) and data[c - 2] == (0xf8 | (idx_hw & 7)):
+            return data[c - 1] if 0 < data[c - 1] < 128 else 0
+        if idx_hw == 0 and c - 5 >= start and data[c - 5] == 0x3d:
+            return struct.unpack_from("<I", data, c - 4)[0]
+        if idx_hw < 8 and c - 6 >= start and data[c - 6] == 0x81 and data[c - 5] == (0xf8 | idx_hw):
+            return struct.unpack_from("<I", data, c - 4)[0]
+        if idx_hw >= 8 and c - 7 >= start and data[c - 7:c - 5] == bytes((0x41, 0x81)) and data[c - 5] == (0xf8 | (idx_hw & 7)):
+            return struct.unpack_from("<I", data, c - 4)[0]
+    for mov_start in range(max(start, pos - 9), pos - 2):
+        hit = movzbl_len(data, mov_start, pos)
+        if hit and mov_start + hit[0] == pos and hit[1] == idx_hw:
+            return 256
+    return None
 
 def executable_sections(data, start, size):
     # ELF64 little-endian. All offsets in a member are relative to its start.
@@ -221,12 +269,14 @@ def executable_sections(data, start, size):
 
 def mask_tables(data, start, limit):
     for m in dispatch.finditer(data, start, limit):
-        # CMP r/m32, imm8 sign-extends the immediate. A byte index without
-        # a comparison needs the full 256 entries.
-        if m[1] and not 0 < m[1][0] < 128:
-            return m.start()
-        count = int.from_bytes(m[1] or m[2], "little") if m[1] or m[2] else 256
-        base = m.end(3) + m[3][0]
+        if m[2]:
+            idx_hw = ((m[2][2] >> 3) & 7) | (8 if m[2][0] & 4 else 0)
+        else:
+            idx_hw = ((m[4][0] >> 3) & 7) | (8 if m[3][0] & 2 else 0)
+        count = dispatch_count(data, start, m.start(), idx_hw)
+        if count is None:
+            continue
+        base = m.end(1) + m[1][0]
         end = base + 4 * count
         padding = base - m.end()
         if not count or end > limit or not 0 <= padding <= 3 or data[m.end():base] != bytes(padding):
@@ -399,7 +449,19 @@ if [ "${#PINNED_SHA}" -ne 40 ]; then
 fi
 
 REQUIRED_FILES="bin/pionc bin/qbe lib/libpionrt.a share/pion/runtime/pion_rt.c share/pion/runtime/pion_rt.h"
-OPTIONAL_SIMD_FILES="lib/libpionrt_simd.a share/pion/runtime/pion_simd.c $SIMD_COMPANIONS"
+
+# The SIMD archive and sources that a toolchain has or that its checksums name.
+simd_files() {
+  {
+    echo lib/libpionrt_simd.a
+    for sf in "$1"/share/pion/runtime/pion_simd*.c; do
+      if [ -e "$sf" ] || [ -L "$sf" ]; then echo "share/pion/runtime/${sf##*/}"; fi
+    done
+    if [ -f "$1/SHA256SUMS" ]; then
+      awk '$2 ~ /^share\/pion\/runtime\/pion_simd/ { print $2 }' "$1/SHA256SUMS"
+    fi
+  } | sort -u
+}
 
 is_regular_nonempty() {
   [ -f "$1" ] && [ ! -L "$1" ] && [ -s "$1" ]
@@ -463,7 +525,7 @@ verify_sums() {
     fi
   done
   has_any_simd=0
-  for opt in $OPTIONAL_SIMD_FILES; do
+  for opt in $(simd_files "$dir"); do
     if ! want="$(sum_lookup "$sums" "$opt")"; then
       echo "ensure-pionc.sh: duplicate or malformed checksum entry for $opt in $sums" >&2
       return 1
@@ -508,7 +570,7 @@ write_sums() {
     fi
     printf '%s  %s\n' "$(sha256_file "$dir/$rel")" "$rel" >> "$tmp"
   done
-  for rel in $OPTIONAL_SIMD_FILES; do
+  for rel in $(simd_files "$dir"); do
     if [ -e "$dir/$rel" ] || [ -L "$dir/$rel" ]; then
       if ! is_regular_nonempty "$dir/$rel"; then
         rm -f "$tmp"
@@ -773,7 +835,7 @@ try_prebuilt() {
     [ -f "$STAGE_DIR/$req" ] || return 1
   done
   pb_has_simd=0
-  for opt in $OPTIONAL_SIMD_FILES; do
+  for opt in $(simd_files "$STAGE_DIR"); do
     if [ -e "$STAGE_DIR/$opt" ] || [ -L "$STAGE_DIR/$opt" ]; then
       pb_has_simd=1
       is_regular_nonempty "$STAGE_DIR/$opt" || return 1

@@ -131,6 +131,14 @@ test "4H-18 drive.transfer.cancel / retry: POSTed to its station, put in place a
   let one = match frame_of(f, 1) { Some(x) => x; None => panic("no answer") }
   let shown = ww_ok(one)
   ww_must(shown.contains("\"state\":\"cancelled\"") && shown.contains("\"stationName\":\"Maple\"") && shown.contains("\"toText\":\"Maple › x\""), "shown: " + shown)
+  ww_must(!shown.contains("\"current\"") && !shown.contains("\"error\"") && !shown.contains("\"endedAt\""), "cancel response omits None optionals: " + shown)
+  match base_codec::json_get(one, "ok") {
+    Some(ok) => match base_codec::json_get(ok, "transfer") {
+      Some(tr) => ww_must(base_codec::json_get(tr, "current") is None && base_codec::json_get(tr, "error") is None && base_codec::json_get(tr, "endedAt") is None, "cancel transfer object omits None keys: " + base_codec::json_stringify(tr))
+      None => panic("missing ok.transfer in cancel response: " + shown)
+    }
+    None => panic("missing ok in cancel response: " + shown)
+  }
   let held = match core.drive_transfers_now(station) { Some(h) => h.transfers; None => [] }
   ww_must(held.length() == 1, "put in place: " + held.length().to_string())
   // retry refused by the station: its refusal said
@@ -156,6 +164,23 @@ test "4H-18 drive.transfer.cancel / retry: POSTed to its station, put in place a
   let six = ww_now(core, "{\"id\":6,\"call\":\"drive.transfer.retry\",\"params\":{\"station\":\"" + station + "\",\"id\":\"t3\"}}")
   ww_must(ww_code(six) == "unauthenticated", "signed out: " + base_codec::json_stringify(six))
   ww_must(st.seen.length() == 2, "still nothing more sent: " + st.seen.join(" | "))
+}
+
+test "4H-18 drive.transfer.retry: ok response preserves non-null optional fields and move rename" {
+  let rt = effect::Runtime::new()
+  let st = HeldStation::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), st)
+  dt_put_workspace(core)
+  let station = OPS_WS + "/st1"
+  core.attach_station_transport(station, st.transport(), workspace=OPS_WS)
+  ww_later(core, "{\"id\":10,\"call\":\"drive.transfer.retry\",\"params\":{\"station\":\"" + station + "\",\"id\":\"t9\"}}")
+  let _ = rt.run_ready()
+  ww_must(st.seen.length() == 1 && st.seen[0] == "POST /drive/transfers/t9/retry", "retry posted: " + st.seen.join(" | "))
+  st.answer(200, "{\"transfer\":{\"id\":\"t9\",\"state\":\"failed\",\"move\":true,\"total\":4096,\"copied\":1024,\"count\":2,\"files\":2,\"current\":\"b.png\",\"error\":\"disk full\",\"createdAt\":100,\"endedAt\":200,\"from\":{\"names\":[\"a.png\",\"b.png\"]},\"to\":{\"root\":\"/d\",\"path\":\"out\"}}}")
+  let _ = rt.run_ready()
+  let ten = match frame_of(ops_frames(core), 10) { Some(x) => x; None => panic("no retry answer") }
+  let shown = ww_ok(ten)
+  ww_must(shown.contains("\"move\":true") && shown.contains("\"current\":\"b.png\"") && shown.contains("\"error\":\"disk full\"") && shown.contains("\"endedAt\":200") && !shown.contains("\"isMove\""), "retry optional fields: " + shown)
 }
 
 test "4H-18 cache.*, drive.kept.clear: refused signed out or of a station not readable; answered null; cache.usage answered once counted" {

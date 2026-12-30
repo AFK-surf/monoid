@@ -5,6 +5,14 @@ import "views"
 // `quota_last.pion`): shown greyed with its age. It stands beside `windows`, which stay empty, so nothing that picks an
 // account or warns of a limit reads it. A station from before tells none.
 
+fn quota_last_end(w : base_codec::Json, checked : Double) -> Option[Double] {
+  match (cj_num(w, "resetsAt"), cj_num(w, "minutes")) {
+    (Some(at), _) => Some(at)
+    (None, Some(m)) => Some(checked + m * 60000.0)
+    _ => None
+  }
+}
+
 /// `last` as drawn at `c`, its windows drawn already: how long ago it was read (`ago`), each window's refill said of
 /// now, one whose time to refill has come left out; `Null` where none is left.
 pub fn quota_last_said(last : base_codec::Json, c : PresentClock) -> base_codec::Json {
@@ -15,12 +23,7 @@ pub fn quota_last_said(last : base_codec::Json, c : PresentClock) -> base_codec:
   let now = c.now.to_double()
   let shown : Array[base_codec::Json] = []
   for w in cj_arr(last, "windows") {
-    let ends = match (cj_num(w, "resetsAt"), cj_num(w, "minutes")) {
-      (Some(at), _) => Some(at)
-      (None, Some(m)) => Some(checked + m * 60000.0)
-      _ => None
-    }
-    match ends {
+    match quota_last_end(w, checked) {
       Some(at) if at <= now => ()
       _ => shown.push(kept_window_refills(w, c))
     }
@@ -38,4 +41,97 @@ pub fn quota_row_last_said(quota : base_codec::Json, c : PresentClock, sig : Arr
   sig.push(cj_string(said, "ago").unwrap_or(""))
   for w in cj_arr(said, "windows") { sig.push(cj_string(w, "refills").unwrap_or("")) }
   cj_with(quota, "last", said)
+}
+
+fn pt_min_round_change(at : Double, lo0 : Int64, hi0 : Int64) -> Int64 {
+  let r0 = ch_round((at - lo0.to_double()) / 60000.0)
+  if ch_round((at - hi0.to_double()) / 60000.0) == r0 { return hi0 + 1L }
+  let mut lo = lo0 + 1L
+  let mut hi = hi0
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2L
+    if ch_round((at - mid.to_double()) / 60000.0) == r0 { lo = mid + 1L } else { hi = mid }
+  }
+  lo
+}
+
+fn pt_rel_time_change(at_ms : Int64, c : PresentClock, lo0 : Int64, hi0 : Int64) -> Int64 {
+  let s0 = views::format_relative_time(at_ms, lo0, c.offset_min, c.lang)
+  if views::format_relative_time(at_ms, hi0, c.offset_min, c.lang) == s0 { return hi0 + 1L }
+  let mut lo = lo0 + 1L
+  let mut hi = hi0
+  while lo < hi {
+    let mid = lo + (hi - lo) / 2L
+    if views::format_relative_time(at_ms, mid, c.offset_min, c.lang) == s0 { lo = mid + 1L } else { hi = mid }
+  }
+  lo
+}
+
+/// Earliest instant in `(c.now, cap]` where `profile`'s clock-dependent output (`reauthAt`, `quota.windows`,
+/// `quota.last`) may change from `c.now`.
+pub fn profile_clock_valid_before(profile : base_codec::Json, c : PresentClock, cap : Int64) -> Int64 {
+  let mut lim = cap
+  if lim <= c.now + 1L { return lim }
+  match cj_num(profile, "reauthAt") {
+    Some(at) => {
+      if at > 0.0 {
+        let at_i = at.to_int64()
+        if at_i > c.now && at_i < lim { lim = at_i }
+      }
+    }
+    None => ()
+  }
+  if lim <= c.now + 1L { return lim }
+  let quota = cj_at(profile, "quota")
+  if !cj_is_obj(quota) { return lim }
+  for w in cj_arr(quota, "windows") {
+    if lim <= c.now + 1L { return lim }
+    match cj_num(w, "resetsAt") {
+      Some(at) => {
+        let chg = pt_min_round_change(at, c.now, lim - 1L)
+        if chg < lim { lim = chg }
+      }
+      None => ()
+    }
+  }
+  let last = cj_at(quota, "last")
+  if !cj_is_obj(last) { return lim }
+  let checked = match cj_num(last, "checkedAt") {
+    Some(at) => if at > 0.0 { at } else { return lim }
+    None => return lim
+  }
+  let last_ws = cj_arr(last, "windows")
+  if last_ws.length() == 0 { return lim }
+  let mut any_live = false
+  let now_d = c.now.to_double()
+  for w in last_ws {
+    match quota_last_end(w, checked) {
+      Some(at) => {
+        if at <= now_d { continue }
+        let em = at.ceil().to_int64()
+        if em > c.now && em < lim { lim = em }
+      }
+      None => ()
+    }
+    any_live = true
+  }
+  if !any_live || lim <= c.now + 1L { return lim }
+  for w in last_ws {
+    if lim <= c.now + 1L { return lim }
+    match quota_last_end(w, checked) {
+      Some(at) => if at <= now_d { continue }
+      None => ()
+    }
+    match cj_num(w, "resetsAt") {
+      Some(at) => {
+        let chg = pt_min_round_change(at, c.now, lim - 1L)
+        if chg < lim { lim = chg }
+      }
+      None => ()
+    }
+  }
+  if lim <= c.now + 1L { return lim }
+  let chg = pt_rel_time_change(checked.floor().to_int64(), c, c.now, lim - 1L)
+  if chg < lim { lim = chg }
+  lim
 }

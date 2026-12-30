@@ -169,7 +169,7 @@ fn ct_lists(corpus : Array[String]) -> (signals::KeyedList[String, codec::Json],
 ///|
 fn ct_said_same(a : ChatSaid, b : ChatSaid) -> Bool {
   a.seq == b.seq && a.ts == b.ts && a.outgoing == b.outgoing && a.elsewhere == b.elsewhere && a.mine == b.mine && a.system == b.system &&
-  a.said == b.said && a.author_kind == b.author_kind && a.notice_foldable == b.notice_foldable && a.notice_count == b.notice_count &&
+  a.said == b.said && a.author_kind == b.author_kind && a.notice_fold_kind == b.notice_fold_kind && a.notice_count == b.notice_count &&
   a.notice_last_seq == b.notice_last_seq && a.notice_failed == b.notice_failed && a.notice_stands_of == b.notice_stands_of
 }
 
@@ -194,7 +194,7 @@ test "what the list reads of every message handed typed is what it reads of its 
     }
   }
   plugins_feature.set(false)
-  ct_must(by_typed.said("[5,null]") is Some(s) && s.notice_stands_of == "s" && !s.notice_foldable, "whose standing its notice says")
+  ct_must(by_typed.said("[5,null]") is Some(s) && s.notice_stands_of == "s" && s.notice_fold_kind == 0, "whose standing its notice says")
   // (the slices of the agent's tables, lists and quotes: as sf cuts them)
   ct_must(by_typed.slices("[1,null]") > 4, "an agent's sliced words")
   // (none decoded through chat_msg_wire_text; pluginAsk reads pa.ws directly)
@@ -868,6 +868,7 @@ test "direct-read batch B structs preserve vault, decision, standing, and linked
   let lc = core_bus::TypedLinkedChat::{
     href: "https://app.still.fail/o/ws1/st1/s2",
     title: "T",
+    untitled: Option::None,
     archived: Option::None,
     note: Option::None,
     thread: Some(7L),
@@ -877,6 +878,7 @@ test "direct-read batch B structs preserve vault, decision, standing, and linked
       core_bus::TypedLinkedAgent::{ runtime: "codex", maker: Option::None },
       core_bus::TypedLinkedAgent::{ runtime: "codex", maker: Some("") },
     ])),
+    status: Option::None,
   }
   let agents = linked_chat_agents(lc)
   ct_must(agents == [("anthropic", "claude"), ("", "codex")], "linked_chat_agents deduplicates by maker or runtime")
@@ -915,4 +917,28 @@ test "direct-read batch C drops empty-id switch_station targets without creating
   let scv = chat_view_from_head(core_bus::typed_chat_head_only(ct_snap(skip_clock_only)), [], Option::None)
   guard scv.switch_station is Some(scw) else { panic("expected 0-target skip/clock switch_station kept") }
   ct_must(switch_targets(scw).length() == 0 && scw.handoff_skip_reason == Some("single_station") && scw.reset_at == Some(9000000L), "0-target skip/clock fields preserved")
+}
+
+test "msg_without_trees strips card.contextMd while keeping other card fields" {
+  let raw = ctw_parse_codec("{\"seq\":1,\"ts\":\"t1\",\"card\":{\"type\":\"options\",\"title\":\"Deploy?\",\"context\":\"See plan\",\"contextMd\":[[\"p\",[\"See plan\"]]],\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}}")
+  let stripped = msg_without_trees(raw)
+  match stripped {
+    codec::Json::Object(o) => match collections::ordered_map_get_mapkey(o, "card") {
+      Some(codec::Json::Object(cd)) => {
+        ct_must(!collections::ordered_map_contains_mapkey(cd, "contextMd"), "card.contextMd must be stripped")
+        ct_must(collections::ordered_map_contains_mapkey(cd, "title"), "card.title must remain")
+        ct_must(collections::ordered_map_contains_mapkey(cd, "context"), "card.context must remain")
+      }
+      _ => panic("expected card object")
+    }
+    _ => panic("expected root object")
+  }
+  // Original JSON object is not mutated.
+  match raw {
+    codec::Json::Object(ro) => match collections::ordered_map_get_mapkey(ro, "card") {
+      Some(codec::Json::Object(rcd)) => ct_must(collections::ordered_map_contains_mapkey(rcd, "contextMd"), "original card.contextMd intact")
+      _ => panic("expected original card object")
+    }
+    _ => panic("expected original root object")
+  }
 }

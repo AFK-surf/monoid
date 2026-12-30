@@ -165,7 +165,8 @@ fn Plane::ws_records_route(self : Plane, viewer : Viewer, method : String, api :
   let limit = if route == "/ws-records/batch" { ws_records::WS_RECORDS_BATCH_BYTES } else { ws_records::WS_RECORDS_ORGANIZE_BYTES }
   if body.length() > limit { return (413, records_err("the body is too large")) }
   let said = if body == "" { base_codec::json_obj([]) } else {
-    match base_codec::json_parse(body) { Ok(j) => j; Err(_) => return (400, records_err("invalid JSON")) }
+    let parsed = if route == "/ws-records/batch" { base_codec::json_parse_strict(body) } else { base_codec::json_parse(body) }
+    match parsed { Ok(j) => j; Err(_) => return (400, records_err("invalid JSON")) }
   }
   if route == "/ws-records/organize-remote" {
     return (200, base_codec::json_stringify(ws_records::organize_by_rules(ws_records::organize_input(said))))
@@ -469,10 +470,11 @@ fn Plane::records_publish(self : Plane, ws : String) -> Unit {
   match st.store.digest(ws) {
     Ok(rows) => {
       for r in rows {
+        if !ws_records::record_allowed(r.kind, r.realm, r.owner) { continue }
         let key = ws_records::record_key(r.kind, r.realm, r.owner, r.id)
         if !ws_records::record_wins(r.updated_at, r.updated_by, st.hub.get(ws + "\n" + key)) { continue }
         match st.store.get_row(ws, r.kind, r.realm, r.owner, r.id) {
-          Ok(Some(row)) => {
+          Ok(Some(row)) if ws_records::record_allowed(row.kind, row.realm, row.owner) => {
             st.hub.set(ws + "\n" + key, (row.updated_at, row.updated_by))
             self.hub_state_put(ws, "records", key, ws_records::wire_json(row))
           }

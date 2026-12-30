@@ -16,7 +16,7 @@ import { isLang, langOf, requestLang, tr, type Lang } from "./i18n.ts";
 import { productOf } from "../../client/i18n/brand.ts";
 import { pushNoticeCode } from "./pushCode.ts";
 import { supersededBy } from "./pushProduct.ts";
-import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, type Shows } from "./noticeText";
+import { chatTag, kindsOk, line, noticeBodyFor, shown, showsOf, ssoRequiredPushBody, ssoRequiredPushTitle, type Shows } from "./noticeText";
 import type { ActivePresence } from "./account";
 import { cloudLogToTelemetry, noted, recordRootSpan, stationSender } from "./tracing";
 import { errorText, validAuthSecret, validPoint, webPush, type Outcome, type PushFailure, type Vapid } from "./webpush";
@@ -421,7 +421,23 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
       else if (skip === "resting") skippedResting++;
       else if (skip === "quieted") skippedQuieted++;
       // (made only for those pushed: a burst past MAX_PUSHES makes no more of them, as before)
-      else sends.push({ device, said: () => withCode(payload(device.lang, device.shows), n, device) });
+      else sends.push({
+        device,
+        said: () =>
+          device.sso_required
+            ? {
+                type: "notice",
+                kind: n.kind,
+                title: ssoRequiredPushTitle(device.lang),
+                body: ssoRequiredPushBody(device.lang),
+                tag: opensProfiles ? `${base}/${n.session || "billed"}` : chatTag(groupTag, n.kind),
+                ...(opensProfiles ? {} : { groupTag }),
+                url: `/w/${targets.workspace}`,
+                workspace: targets.workspace,
+                at: String(n.at),
+              }
+            : withCode(payload(device.lang, device.shows), n, device),
+      });
     }
   }
   // A chat read elsewhere: taken off each phone it was pushed to, silently (FCM data, APNs background); never a
@@ -658,12 +674,23 @@ export async function pushStationMissedSchedule(env: Env, station: string, dueGe
     const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
     if (seen.has(key) || !shown(device.shows, "failed", workspace) || resting(device.shows, now)) continue;
     seen.add(key);
-    sends.push({ device, said: () => ({
-      type: "notice", kind: "failed", workspace, at,
-      title: tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: targets.stationName ?? station.slice(0, 8) }),
-      body: tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
-      tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
-    }) });
+    sends.push({
+      device,
+      said: () =>
+        device.sso_required
+          ? {
+              type: "notice", kind: "failed", workspace, at,
+              title: ssoRequiredPushTitle(device.lang),
+              body: ssoRequiredPushBody(device.lang),
+              tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
+            }
+          : {
+              type: "notice", kind: "failed", workspace, at,
+              title: tr(device.lang ?? "zh", "cloud.notice.stationScheduleTitle", { station: targets.stationName ?? station.slice(0, 8) }),
+              body: tr(device.lang ?? "zh", "cloud.notice.stationScheduleMissed"),
+              tag: `${workspace}/${station}/schedule-due`, url: `/w/${workspace}`,
+            },
+    });
   }
   const delivery = await deliver(env, dir, sends);
   if (delivery.failed && !delivery.sent) throw new Error("Station schedule push delivery failed");

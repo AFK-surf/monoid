@@ -428,9 +428,9 @@ fn ClientCore::pw_hold(self : ClientCore, ws : String, p : PwPartial) -> Unit {
 
 /// What a station offers (`pw_offers`) as the list says it (`StationMachineLogins`), its times said of the moment it was
 /// first made in this minute while what it offers is the same; none where none of it is a login.
-fn ClientCore::pw_offer_said(self : ClientCore, offer : (String, String, base_codec::Json)) -> Option[base_codec::Json] {
+fn ClientCore::pw_offer_said(self : ClientCore, offer : (String, String, base_codec::Json), clock : Option[present::PresentClock] = None) -> Option[base_codec::Json] {
   let (address, name, logins) = offer
-  let made = self.made_clock_json("offeredKept", address, logins)
+  let made = self.made_clock_json("offeredKept", address, logins, clock=clock)
   let said : Array[base_codec::Json] = []
   for login in present::cj_arr_of(logins) {
     let shaped = present::as_shaped("MachineLogin", present::present_times(login, made))
@@ -441,10 +441,10 @@ fn ClientCore::pw_offer_said(self : ClientCore, offer : (String, String, base_co
 }
 
 /// The list's `machineLogins` of what the stations offer.
-fn ClientCore::pw_offers_said(self : ClientCore, offers : Array[(String, String, base_codec::Json)]) -> Array[base_codec::Json] {
+fn ClientCore::pw_offers_said(self : ClientCore, offers : Array[(String, String, base_codec::Json)], clock : Option[present::PresentClock] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for o in offers {
-    match self.pw_offer_said(o) {
+    match self.pw_offer_said(o, clock=clock) {
       Some(row) => out.push(row)
       None => ()
     }
@@ -470,6 +470,7 @@ pub struct PwWhole {
   by_key : Map[String, base_codec::Json]
   waiting : Array[String]
   offers : Array[(String, String, base_codec::Json)]
+  seq : Int64
   shaped : Map[String, (Array[String], base_codec::Json)]
 }
 
@@ -552,6 +553,17 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
     }
     None => None
   }
+  let unread = match store::pc_unread_of(self.db, ws, store::PC_PAGE_MOST + 1) {
+    sql::SqlResult::Ok(u) => u
+    sql::SqlResult::Err(_) => {
+      self.pc.whole.remove(ws)
+      return None
+    }
+  }
+  if unread.length() > store::PC_PAGE_MOST {
+    self.pc.whole.remove(ws)
+    return None
+  }
   self.profiles_making(stamp, going.is_some())
   self.pc.partial.remove(ws)
   let p = match going {
@@ -563,7 +575,7 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
     self.pw_hold(ws, p)
     return None
   }
-  let w = match self.pw_whole_made(ws, roster, p, ident, made) {
+  let w = match self.pw_whole_made(ws, roster, p, ident, made, unread) {
     Some(w) => w
     None => {
       // (one that cannot be read lets go of the list before; one that gave way may still make its accounts of it)
@@ -579,7 +591,7 @@ fn ClientCore::pw_whole(self : ClientCore, ws : String, roster : PcRoster) -> Op
 }
 
 /// `pw_whole`'s list made on from `p` to its end.
-fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, p : PwPartial, ident : String, made : Int) -> Option[PwWhole] {
+fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, p : PwPartial, ident : String, made : Int, unread : Array[String]) -> Option[PwWhole] {
   let page_reuse = match p.reuse {
     Some((old, touched, _)) => Some((old, touched))
     None => None
@@ -631,14 +643,7 @@ fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, 
     }
     None => ()
   }
-  // (the stations up whose overview is not read: kept apart as they are read, few)
-  let unread = match store::pc_unread_of(self.db, ws, store::PC_PAGE_MOST + 1) {
-    sql::SqlResult::Ok(u) => u
-    sql::SqlResult::Err(_) => return None
-  }
-  if unread.length() > store::PC_PAGE_MOST {
-    return None
-  }
+  // (the stations up whose overview is not read: checked before making in `pw_whole`, few)
   let waiting : Array[String] = []
   for address in unread {
     match roster.by_address.get(address) {
@@ -650,7 +655,8 @@ fn ClientCore::pw_whole_made(self : ClientCore, ws : String, roster : PcRoster, 
   for x in p.items {
     by_key.set(x.0, x.1)
   }
-  Some(PwWhole::{ stamp: p.stamp, ident, made, touched: Map::new(), items: p.items, by_key, waiting, offers: p.offers, shaped })
+  self.pc.whole_seq += 1L
+  Some(PwWhole::{ stamp: p.stamp, ident, made, touched: Map::new(), items: p.items, by_key, waiting, offers: p.offers, seq: self.pc.whole_seq, shaped })
 }
 
 /// The `profiles` list whole of what is kept, where it is whole now (`fresh`): none where it is not, or the workspace
@@ -677,33 +683,27 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
     None => return None
   }
   let clock = self.station_clock()
-  let items : Array[base_codec::Json] = []
-  let mut looks = 0
-  let mut fresh = 0
-  for x in whole.items {
-    // (each row shaped is held by the list: one gone on with shapes none of them again)
-    if fresh >= PROFILES_SLICE {
-      fresh = 0
-      if self.profiles_give_way_after() {
-        self.profiles_gave_way(whole.stamp, true)
-        return None
-      }
-    }
-    let before = whole.shaped.get(x.0)
-    let row = pw_shaped(x.0, x.1, clock, whole.shaped)
-    if !(before is Some(b) && physical_equal(b.1, row)) { fresh += 1 }
-    if !present::cj_none(row) {
-      if present::cj_true(row, "look") {
-        looks += 1
-      }
-      items.push(row)
-    }
-  }
   let offers = whole.offers
-  let logins = match self.profiles_logins_said("profiles", ws, whole.stamp, offers.length(), fn(i : Int) -> Option[base_codec::Json] { self.pw_offer_said(offers[i]) }) {
-    Some(xs) => xs
+  let (items, logins) = match self.profiles_said_pair(
+    "profiles:pw", "profiles", ws, whole.stamp, whole.seq, clock,
+    whole.items.length(),
+    fn(i, c) {
+      let x = whole.items[i]
+      let r = pw_shaped(x.0, x.1, c, whole.shaped)
+      if present::cj_none(r) { None } else { Some(r) }
+    },
+    Some(fn(i, c, cap) {
+      present::profile_clock_valid_before(present::cj_at(whole.items[i].1, "profile"), c, cap)
+    }),
+    offers.length(),
+    fn(i, c) { self.pw_offer_said(offers[i], clock=Some(c)) },
+    "offeredKept",
+  ) {
+    Some(pair) => pair
     None => return None
   }
+  let mut looks = 0
+  for r in items { if present::cj_true(r, "look") { looks += 1 } }
   let role = present::cj_string(self.workspace_doc_json(ws), "role")
   Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
     ("items", base_codec::json_arr(items)),
@@ -839,7 +839,7 @@ fn ClientCore::pw_profiles_window(self : ClientCore, id : Int64, topic : protoco
     []
   } else {
     match self.pw_offers_all(ws, roster) {
-      Some(o) => self.pw_offers_said(o)
+      Some(o) => self.pw_offers_said(o, clock=Some(clock))
       None => []
     }
   }

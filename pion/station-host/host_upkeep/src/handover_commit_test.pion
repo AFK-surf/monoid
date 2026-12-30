@@ -68,25 +68,27 @@ test "handover recovery rechecks the route if a chat returns during the old held
 }
 
 // Read the connection's own pragma at the writes that change ownership, and at its next write.
-test "handover recovery syncs each page taken in and both ownership commits, past the drive's cache, and restores normal on the sender" (w : World) {
+test "handover recovery syncs each page taken in and all ownership commits, past the drive's cache, and restores normal on the sender" (w : World) {
   host_shim::set_world(w)
   let (a, b) = htr_stations("commit-sync")
   let samples = "CREATE TABLE samples(step TEXT, level TEXT); "
   let level = "synchronous||'/'||fullfsync FROM pragma_synchronous, pragma_fullfsync; END"
   hsa_sql(a, samples +
     "CREATE TRIGGER sample_gone AFTER INSERT ON handed_over BEGIN INSERT INTO samples SELECT 'gone', " + level + "; " +
-    "CREATE TRIGGER sample_after AFTER UPDATE OF ws ON sessions WHEN NEW.ws LIKE 'handed:%' BEGIN INSERT INTO samples SELECT 'after', " + level)
+    "CREATE TRIGGER sample_mark AFTER UPDATE OF ws ON sessions WHEN NEW.ws LIKE 'handed:%' BEGIN INSERT INTO samples SELECT 'mark', " + level + "; " +
+    "CREATE TRIGGER sample_after AFTER UPDATE OF delivered_at ON deliveries BEGIN INSERT INTO samples SELECT 'after', " + level + "; " +
+    "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'chat:k1',NULL)")
   hsa_sql(b, samples +
     "CREATE TRIGGER sample_page AFTER INSERT ON sessions BEGIN INSERT INTO samples SELECT 'page', " + level + "; " +
     "CREATE TRIGGER sample_late AFTER INSERT ON entries BEGIN INSERT INTO samples SELECT 'page', " + level + "; " +
     "CREATE TRIGGER sample_show AFTER UPDATE OF ws ON sessions WHEN OLD.ws LIKE 'coming:%' BEGIN INSERT INTO samples SELECT 'show', " + level)
   let _ = htr_move(w, a, b, "h-sync")
   let at = fn(dir : String, step : String) -> String { hsa_one(dir, "SELECT group_concat(level,' ') AS v FROM (SELECT DISTINCT level FROM samples WHERE step='" + step + "')") }
-  let (gone, after, page, show) = (at(a, "gone"), at(a, "after"), at(b, "page"), at(b, "show"))
+  let (gone, mark, after, page, show) = (at(a, "gone"), at(a, "mark"), at(a, "after"), at(b, "page"), at(b, "show"))
   hpt_cleanup(a)
   hpt_cleanup(b)
   let synced = "\"2/1\""
-  hsa_check(gone == synced && page == synced && show == synced && after == "\"1/0\"", "synchronous gone=" + gone + " page=" + page + " show=" + show + " after=" + after)
+  hsa_check(gone == synced && mark == synced && page == synced && show == synced && after == "\"1/0\"", "synchronous gone=" + gone + " mark=" + mark + " page=" + page + " show=" + show + " after=" + after)
 }
 
 test "handover recovery keeps late pages usable if saving done fails after shown" (w : World) {

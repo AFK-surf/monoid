@@ -18,7 +18,7 @@ pub fn RemoteCtx::fs_raw_k(
   } else {
     None
   }
-  self.gen.shell_k(self.host, op, base_codec::json_obj(args), bytes, abandoned_op, None, k)
+  self.gen.shell_k(self.host, op, base_codec::json_obj(args), bytes, abandoned_op, k)
 }
 
 pub fn RemoteCtx::fs_k(
@@ -26,7 +26,7 @@ pub fn RemoteCtx::fs_k(
   op : String,
   args : Array[(String, base_codec::Json)],
   bytes : Option[Bytes],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   self.fs_raw_k(op, args, bytes, fn(ex : effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit {
     match ex {
@@ -60,7 +60,7 @@ pub fn kind_of_stat(st : base_codec::Json) -> String {
 pub fn RemoteCtx::lstat_k(
   self : RemoteCtx,
   path : String,
-  k : (effect::Exit[Option[base_codec::Json]]) -> Unit,
+  async k : (effect::Exit[Option[base_codec::Json]]) -> Unit,
 ) -> Unit {
   self.fs_k("fs.lstat", [("path", sessions_core::jstr(path))], None, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
     match ex {
@@ -75,7 +75,7 @@ pub fn RemoteCtx::lstat_k(
 pub fn RemoteCtx::there_k(
   self : RemoteCtx,
   path : String,
-  k : (effect::Exit[Bool]) -> Unit,
+  async k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
   self.lstat_k(path, fn(ex : effect::Exit[Option[base_codec::Json]]) -> Unit {
     match ex {
@@ -110,7 +110,7 @@ pub fn RemoteCtx::read_text_k(
 pub fn RemoteCtx::readdir_names_k(
   self : RemoteCtx,
   path : String,
-  k : (effect::Exit[Array[String]]) -> Unit,
+  async k : (effect::Exit[Array[String]]) -> Unit,
 ) -> Unit {
   self.fs_k("fs.readdir", [("path", sessions_core::jstr(path))], None, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
     match ex {
@@ -142,7 +142,7 @@ pub fn RemoteCtx::readdir_names_k(
 pub fn RemoteCtx::mkdirs_k(
   self : RemoteCtx,
   path : String,
-  k : (effect::Exit[Unit]) -> Unit,
+  async k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   self.fs_k("fs.mkdir", [("path", sessions_core::jstr(path))], None, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
     match ex {
@@ -157,7 +157,7 @@ pub fn RemoteCtx::remove_k(
   self : RemoteCtx,
   path : String,
   recursive : Bool,
-  k : (effect::Exit[Unit]) -> Unit,
+  async k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   self.fs_k(
     "fs.remove",
@@ -198,7 +198,7 @@ pub fn RemoteCtx::rename_k(
 pub fn RemoteCtx::random_hex_k(
   self : RemoteCtx,
   n : Int,
-  k : (effect::Exit[String]) -> Unit,
+  async k : (effect::Exit[String]) -> Unit,
 ) -> Unit {
   self.fs_k(
     "crypto.random",
@@ -218,7 +218,7 @@ pub fn RemoteCtx::random_hex_k(
 pub fn RemoteCtx::written_k(
   self : RemoteCtx,
   path : String,
-  k : (effect::Exit[Unit]) -> Unit,
+  async k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let state = self.state
   let barriers = self.host.manifest_barriers
@@ -292,7 +292,7 @@ pub fn RemoteCtx::written_k(
 pub fn RemoteCtx::read_json_k(
   self : RemoteCtx,
   path : String,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   self.written_k(path, fn(wex : effect::Exit[Unit]) -> Unit {
     bind_k(wex, k, fn(_) {
@@ -552,7 +552,7 @@ pub fn RemoteCtx::write_json_k(
   self : RemoteCtx,
   path : String,
   value : base_codec::Json,
-  k : (effect::Exit[Unit]) -> Unit,
+  async k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let json = self.js_text(value)
   bump_writes(self.state, path)
@@ -614,7 +614,7 @@ pub fn RemoteCtx::update_json_k(
   path : String,
   edit : (base_codec::Json) -> Option[base_codec::Json],
   missing : Option[base_codec::Json],
-  k : (effect::Exit[Bool]) -> Unit,
+  async k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
   self.in_turn_k(
     path,
@@ -684,7 +684,7 @@ pub fn RemoteCtx::file_path_k(
   relative : String,
   create : Bool,
   allow_leaf_link : Bool,
-  k : (effect::Exit[String]) -> Unit,
+  async k : (effect::Exit[String]) -> Unit,
 ) -> Unit {
   self.lstat_k(root, fn(lex : effect::Exit[Option[base_codec::Json]]) -> Unit {
     match lex {

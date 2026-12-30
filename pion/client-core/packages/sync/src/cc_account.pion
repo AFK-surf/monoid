@@ -156,6 +156,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.peek_db = None
   self.peek_readers.guard_.clear()
   self.peek_readers.reset_routes()
+  self.ws_inventory_clean.clear()
   self.station_searches.clear()
   // (the workspaces' records as read last, and the stations' overview parts kept parsed, are the account's)
   self.station_searches.workspace_docs.clear()
@@ -229,6 +230,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.linked_meta_asks.inflight.clear()
   self.linked_meta_asks.failed.clear()
   self.subchats_deps.clear()
+  self.history_lm_deps.clear()
   self.profile_pace_reads.clear()
   self.pace_slots.clear()
   self.link_cards.clear()
@@ -322,7 +324,7 @@ pub fn ClientCore::clear_account_scoped_runtime_state(self : ClientCore) -> Unit
   self.folder_lanes.clear()
   self.board_lanes.clear()
   self.board_drafts_held.clear()
-  self.ws_records_pending.clear()
+  self.ws_records_account_gone()
   self.ws_records_gen = self.ws_records_gen + 1
   // (the drafts' files going up are the account's: the next one's are asked anew)
   self.board_going.clear()

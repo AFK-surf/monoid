@@ -199,7 +199,7 @@ pub fn ClientCore::tally_station_event(self : ClientCore, s : StationTally, t : 
       true
     }
     CoreEvent::SessionPendingChanged(st, key) => {
-      self.transcript_session_changed(st, key)
+      self.transcript_session_changed(st, key, remove_if_unknown=false)
       true
     }
     CoreEvent::SessionChanged(st, key, _) => {
@@ -236,6 +236,12 @@ fn ClientCore::tally_overlay(self : ClientCore, s : StationTally, t : ChatTally,
     s.now.push(("archive", self.archives_moved()))
   } else if kind == "history_threads" {
     s.now.push(("chat", fn(topic : protocol::Topic) -> Bool { topic_text(topic, "station") == at }))
+  } else if kind == "linked_meta_openers" {
+    let ws = self.membership.station_workspace(at, fallback_ws=self.workspace)
+    s.now.push(("chats", fn(topic : protocol::Topic) -> Bool {
+      let sc = topic_text(topic, "scope")
+      sc == "" || sc == ws
+    }))
   } else if kind == "history_catching" || kind == "counts_running" || kind == "chats_listed" {
     // In-memory counts can change placement without an overview write.
     if kind == "counts_running" { s.running_changed.push(at) }
@@ -545,6 +551,7 @@ pub fn ClientCore::station_tally_refresh(
     out.push(ChatRefresh::Topic("pick", fn(topic : protocol::Topic) -> Bool {
       let tst = topic_text(topic, "station")
       let of_name = topic_text(topic, "of")
+      let summary = topic.param("summary") is Some(base_codec::Json::Bool(true))
       let st = self.membership.canonicalize(tst, fallback_ws=self.workspace)
       let session = pick_session_key(topic)
       for sc in scopes {
@@ -557,13 +564,22 @@ pub fn ClientCore::station_tally_refresh(
       }
       let t_ws = self.membership.station_workspace(tst, fallback_ws=self.workspace)
       let auto_ws = if t_ws.length() > 0 { t_ws } else { choose_scope_of(tst) }
+      let pick_key = choose_pick_key(tst, of_name)
       let mut watch_auto : Option[Bool] = None
       for ev in overviews {
         let ev_ws = self.membership.station_workspace(ev.0, fallback_ws=self.workspace)
         if ev_ws.length() > 0 && t_ws.length() > 0 && t_ws != ev_ws { continue }
+        if summary && ev.0 != tst {
+          if self.choose.summary_other_deps.contains(pick_key) && overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) { return true }
+          if pick_follows_auto_pool(of_name) && auto_overview_changes_pick(ev.1, ev.2) {
+            if watch_auto.is_none() { watch_auto = Some(self.choose_pick_watches_auto_pool(auto_ws, tst, of_name)) }
+            if watch_auto == Some(true) { return true }
+          }
+          continue
+        }
         if overview_changes_pick(ev.1, ev.0, tst, of_name, delta=ev.2) { return true }
         // (a panel opened lists what every station up runs, one sharing nothing too: `choose_with_elsewhere`)
-        if (of_name == "new" || session.is_some()) && self.choose.other_stations.contains(choose_pick_key(tst, of_name)) && overview_changes_model(ev.1, delta=ev.2) { return true }
+        if !summary && (of_name == "new" || session.is_some()) && self.choose.other_stations.contains(pick_key) && overview_changes_model(ev.1, delta=ev.2) { return true }
         if pick_follows_auto_pool(of_name) && auto_overview_changes_pick(ev.1, ev.2) {
           if watch_auto.is_none() { watch_auto = Some(self.choose_pick_watches_auto_pool(auto_ws, tst, of_name)) }
           if watch_auto == Some(true) { return true }

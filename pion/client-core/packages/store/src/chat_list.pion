@@ -95,7 +95,7 @@ pub fn sql_chat_by_client_key() -> String {
 }
 
 pub fn sql_chat_by_client_key_any() -> String {
-  "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND client_key IS NOT NULL AND client_key = ? LIMIT 1"
+  "SELECT station, archived, id, json, unread FROM chat WHERE rowid = COALESCE((SELECT rowid FROM chat WHERE station = ?1 AND +archived = 0 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1), (SELECT rowid FROM chat WHERE station = ?1 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1))"
 }
 
 pub fn sql_outbox_one() -> String {
@@ -405,16 +405,8 @@ pub fn get_chat_by_client_key(
   if station.length() == 0 || client_key.length() == 0 {
     return sql::SqlResult::Ok(None)
   }
-  let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(client_key)]
-  let stmts = if active_only { [sql_chat_by_client_key()] } else { [sql_chat_by_client_key(), sql_chat_by_client_key_any()] }
-  for i in 0..<stmts.length() {
-    match first_chat_record(db, stmts[i], params) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some(rec)) => return sql::SqlResult::Ok(Some(rec))
-      sql::SqlResult::Ok(None) => ()
-    }
-  }
-  sql::SqlResult::Ok(None)
+  let stmt = if active_only { sql_chat_by_client_key() } else { sql_chat_by_client_key_any() }
+  first_chat_record(db, stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(client_key)])
 }
 
 /// A listed chat named by its session (`client/core-ts/src/db/chat-reads.ts` `session`: its id and title, of

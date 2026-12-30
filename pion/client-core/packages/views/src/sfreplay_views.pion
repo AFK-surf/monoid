@@ -278,33 +278,49 @@ pub fn project_chat_row_of_record(
   let mut here_org = ""
   let mut here_keeps_in = false
   let others : Array[String] = []
-  match store::list_workspaces(db) {
-    sql::SqlResult::Ok(wrows) => {
-      for wi in 0..<wrows.length() {
-        let wr = wrows[wi]
-        let wj = parse_json_or_null(wr.json)
-        let org_id = match base_codec::json_get(wj, "org") {
-          Some(o) => j_str(o, "id")
-          None => ""
-        }
-        orgs.set(wr.id, org_id)
-        if wr.id == ws_id {
+  if places.is_some() {
+    if ws_id.length() > 0 {
+      match store::get_workspace(db, ws_id) {
+        sql::SqlResult::Ok(Some(wr)) => {
+          let wj = parse_json_or_null(wr.json)
           members = j_arr(wj, "members")
           match j_opt_str(wj, "role") {
             Some(r) => { ws_role = r }
             None => ()
           }
-          here_org = org_id
-          here_keeps_in = org_id != "" && (match base_codec::json_get(wj, "org") {
-            Some(o) => base_codec::json_get(o, "allow_external_xshare") is Some(base_codec::Json::Bool(false))
-            None => false
-          })
-        } else if places.is_none() && ws_id.length() > 0 && wr.id.length() > 0 {
-          others.push(wr.id)
         }
+        _ => ()
       }
     }
-    sql::SqlResult::Err(_) => ()
+  } else {
+    match store::list_workspaces(db) {
+      sql::SqlResult::Ok(wrows) => {
+        for wi in 0..<wrows.length() {
+          let wr = wrows[wi]
+          let wj = parse_json_or_null(wr.json)
+          let org_id = match base_codec::json_get(wj, "org") {
+            Some(o) => j_str(o, "id")
+            None => ""
+          }
+          orgs.set(wr.id, org_id)
+          if wr.id == ws_id {
+            members = j_arr(wj, "members")
+            match j_opt_str(wj, "role") {
+              Some(r) => { ws_role = r }
+              None => ()
+            }
+            here_org = org_id
+            here_keeps_in = org_id != "" && (match base_codec::json_get(wj, "org") {
+              Some(o) => base_codec::json_get(o, "allow_external_xshare") is Some(base_codec::Json::Bool(false))
+              None => false
+            })
+          } else if ws_id.length() > 0 && wr.id.length() > 0 {
+            others.push(wr.id)
+          }
+        }
+      }
+      sql::SqlResult::Err(_) => ()
+    }
   }
   match places {
     Some(ps) => {
@@ -378,7 +394,7 @@ pub fn project_chat_row_of_record(
       let (card, options) = project_card(raw_card, lang=lang)
       let message = base_codec::json_get(waiting, "message").unwrap_or(base_codec::json_null())
       let dismissed = if j_bool(waiting, "dismissed") { Some(true) } else { None }
-      let text = if dismissed.is_some() { None } else { Some(decision_line(j_str(message, "text"), lang)) }
+      let text = if dismissed.is_some() { None } else { Some(card_decision_line(raw_card, j_str(message, "text"), lang)) }
       Some(core_bus::TypedRowDecision::{
         seq: j_opt_int64(waiting, "seq").unwrap_or(0L),
         options: match options { Some(rs) => rs; None => core_bus::Rows::of([]) },
@@ -900,6 +916,20 @@ pub fn parse_link_target_syntax(url : String, cloud_origin : String) -> base_cod
       ("opens", base_codec::json_str("invite")),
       ("token", base_codec::json_str(u.fragment)),
     ])
+  }
+  if s.length() == 1 && s[0] == "account" {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("opens", base_codec::json_str("account")),
+    ]
+    match query_param(u.query, "billing") {
+      Some(b) if b.length() > 0 => fs.push(("billing", base_codec::json_str(b)))
+      _ => ()
+    }
+    match query_param(u.query, "session_id") {
+      Some(sid) if sid.length() > 0 => fs.push(("session_id", base_codec::json_str(sid)))
+      _ => ()
+    }
+    return base_codec::json_obj(fs)
   }
   if s.length() == 4 && s[0] == "w" && s[2] == "s" {
     return base_codec::json_obj([

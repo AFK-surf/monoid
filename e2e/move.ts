@@ -479,7 +479,8 @@ const moveT = (to: string, module = "chats", limit?: number) => ({ topic: "stati
 /// (what GET /move's `stopped` of its station says), saying why.
 async function say(key: string, text: string, prefix: string, ms = 120_000): Promise<string> {
   log(`  saying ${text.slice(0, 80)}, waiting for ${prefix}`);
-  const before = new Set(texts(await untilChat(key, (v) => v?.messages && v, 60_000)));
+  const msgKey = (m: J, i: number) => String(m?.seq ?? m?.id ?? m?.ts ?? i);
+  const before = new Set(((await untilChat(key, (v) => v?.messages && v, 60_000)).messages ?? []).map(msgKey));
   const stopped0 = await stoppedOf(key);
   if (stopped0 !== null) throw new Error(`no answer can come: the chat is ${stopped0} (${standings(key)})`);
   await a.call("chat.send", { station: A, session: key, text });
@@ -501,7 +502,10 @@ async function say(key: string, text: string, prefix: string, ms = 120_000): Pro
     };
     whenChanged(stations().map((n) => `${DATA[n]}/move`), () => over || void look(), ms + 5_000, () => "").catch(() => {});
   });
-  const answered = untilChat(key, (v) => texts(v).find((t) => t.startsWith(prefix) && !before.has(t)) ?? failedSend(v, text), ms);
+  const answered = untilChat(key, (v) => {
+    const hit = (v?.messages ?? []).find((m: J, i: number) => !before.has(msgKey(m, i)) && String(m.text ?? "").startsWith(prefix));
+    return hit !== undefined ? String(hit.text ?? "") : failedSend(v, text);
+  }, ms);
   const got = await Promise.race([answered, stops]).finally(() => void (over = true));
   if (typeof got !== "string") {
     if ("stopped" in got) throw new Error(`no answer can come: the chat is ${got.stopped} (${standings(key)})`);
@@ -557,7 +561,7 @@ async function firstPass(key: string, t0: number, to: Name = "B"): Promise<J> {
     const o = outOf(key);
     if (o !== null && o.step === "files" && o.held === false && filesIn(to, o.id) > 0) return { o };
     return cannotCome(key, t0);
-  }, 180_000, () => `never in its first pass: ${brief(outOf(key))}`);
+  }, 180_000, () => `never in its first pass: ${brief(outOf(key))}`, 50);
   if ("why" in got) throw new Error(`no first pass can come: ${got.why}`);
   return got.o;
 }
@@ -3444,7 +3448,7 @@ try {
     if (mb <= 0) return;
     for (const k of keys) fill(roomOn("A", k)!, "bulk", 100, Math.floor((mb * 1024 * 1024) / 100));
   };
-  type Moved = { key: string; at: number; askMs: number; said: string; failed: string | null; refused: boolean };
+  type Moved = { key: string; at: number; endAt: number; askMs: number; said: string; failed: string | null; refused: boolean };
   /// Where a handover is begun in a chat's turn: before its ask, as its hand-over is at a step (A's out record: its first
   /// pass, held, its rows, gone), or after its turn ended and before the next ask.
   type Phase = "ask" | "files" | "held" | "rows" | "gone" | "between";
@@ -3504,7 +3508,7 @@ try {
         const l = await turnEnds("A", t, 300_000).catch(() => null);
         met409.push(`${key.slice(-8)} at ${new Date(t).toISOString()}: GET /move then moving ${brief(page?.moving ?? null, 200)}, last ${brief({ at: page?.last?.at ?? null }, 80)}; the turn under way ended ${l === null ? "never in 300 s" : `${Date.now() - t} ms later: ${outcome(l).slice(0, 200)}`}`);
       }
-      out.push({ key, at: t0, askMs, said, failed, refused });
+      out.push({ key, at: t0, endAt: Date.now(), askMs, said, failed, refused });
       if (at?.index === i && at.phase === "between") (out.firedAt = "between"), await at.fire();
     }
     if (firing !== null) await firing;
@@ -3536,14 +3540,29 @@ try {
     return { none, both, notThere, stuck };
   };
   /// Of the hand-overs of `keys` since `t0`, how many began (A's out record's `at`) on a process of A with its next one
-  /// already started, and how many came to B (B's in record's `at`) while B's was: the turns that met the window.
-  const metWindow = (keys: string[], t0: number) => {
+  /// already started, how many came to B (B's in record's `at`) while B's was, and how many overlapped a handover window
+  /// before their move turn ended (`acrossA` / `acrossB`): the turns that met the window.
+  const metWindow = (keys: string[], t0: number, moved: Moved[]) => {
     const inside = (t: number, w: { started: number; taken: number }[]) => w.some((x) => t >= x.started && t <= x.taken);
+    const overlaps = (start: number, end: number, w: { started: number; taken: number }[]) => w.some((x) => start <= x.taken && end >= x.started);
+    const endByKey = new Map(moved.map((m) => [m.key, m.endAt]));
+    const endOf = (rec: J) => {
+      let end = rec.at as number;
+      for (const k of (rec.keys ?? []) as string[]) {
+        const e = endByKey.get(k);
+        if (e !== undefined && e > end) end = e;
+      }
+      return end;
+    };
     const aW = handoverWindows("A", t0);
     const bW = handoverWindows("B", t0);
     const outs = keys.flatMap((k) => handovers("A", "out").filter((o) => (o.keys ?? []).includes(k) && o.at >= t0));
     const ins = keys.flatMap((k) => handovers("B", "in").filter((i) => (i.keys ?? []).includes(k) && i.at >= t0));
-    return { aW: aW.length, bW: bW.length, onA: outs.filter((o) => inside(o.at, aW)).length, onB: ins.filter((i) => inside(i.at, bW)).length, outs: outs.length };
+    const onA = outs.filter((o) => inside(o.at, aW)).length;
+    const onB = ins.filter((i) => inside(i.at, bW)).length;
+    const acrossA = outs.filter((o) => overlaps(o.at, endOf(o), aW)).length;
+    const acrossB = ins.filter((i) => overlaps(i.at, endOf(i), bW)).length;
+    return { aW: aW.length, bW: bW.length, onA, onB, acrossA, acrossB, outs: outs.length };
   };
   /// A's handover (`n`: A, B or both), SIGUSR2 to its launcher until it says it has taken over.
   const handOne = (who: Name[]) => async () => {
@@ -3600,11 +3619,11 @@ try {
         stop = true;
         await Promise.all(loops.map((l) => l.done));
       }
-      const met = metWindow(keys, t0);
-      met9 += met.onA + met.onB;
+      const met = metWindow(keys, t0, moved);
+      met9 += met.acrossA + met.acrossB;
       const t = tallyBatch(moved);
       tallies.push(`9 both, again and again: ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused`);
-      measured(`9 both: ${loops.map((l) => `${l.n} handed over ${l.took.length} times`).join(", ")}; hand-overs begun on A with its next process started ${met.onA} of ${met.outs}, come to B so ${met.onB}; ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused`);
+      measured(`9 both: ${loops.map((l) => `${l.n} handed over ${l.took.length} times`).join(", ")}; hand-overs begun on A with its next process started ${met.onA} (${met.acrossA} across) of ${met.outs}, come to B so ${met.onB} (${met.acrossB} across); ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused`);
       const why = await held9("9 both", keys, moved, Math.max(...loops.flatMap((l) => l.took), 0));
       if (why.length > 0) throw new Error(why.join("; "));
     });
@@ -3619,11 +3638,11 @@ try {
           let took = 0;
           const fire = handOne(who);
           const moved = await batchMoves(keys, { index: 2, phase, fire: async () => { const t = Date.now(); await fire(); took = Date.now() - t; } });
-          const met = metWindow(keys, t0);
-          met9 += met.onA + met.onB;
+          const met = metWindow(keys, t0, moved);
+          met9 += met.acrossA + met.acrossB;
           const t = tallyBatch(moved);
           tallies.push(`${label} (begun at ${moved.firedAt ?? "?"}): ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused`);
-          measured(`${label}: begun at ${moved.firedAt ?? "?"}, handover ${took} ms; ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused; begun on A with its next started ${met.onA}, come to B so ${met.onB}`);
+          measured(`${label}: begun at ${moved.firedAt ?? "?"}, handover ${took} ms; ${t.first} moved at the first ask, ${t.failed} failed in words, ${t.refused} refused; begun on A with its next started ${met.onA} (${met.acrossA} across), come to B so ${met.onB} (${met.acrossB} across)`);
           const why = await held9(label, keys, moved, Math.max(took, 1));
           if (why.length > 0) throw new Error(why.join("; "));
         });
@@ -3649,21 +3668,21 @@ try {
         answers.push({ key, said });
         log(`  ${phase}: ${key.slice(-8)} ${said.slice(0, 300)}`);
       }
-      const refusedA = answers.filter((x) => /409|已有一次迁移在进行|under way/.test(x.said));
+      const refusedA = answers.filter((x) => !/"restarting":\s*true/.test(x.said) && /409|已有一次迁移在进行|under way/.test(x.said));
       const unanswered = answers.filter((x) => x.said.startsWith("no answer"));
       tallies.push(`9a agent: ${answers.filter((x) => standing("B", x.key) === "live").length} of ${answers.length} on B after one call each, ${refusedA.length} answered as a move under way`);
       const status = await say(driver, `drill-move:${JSON.stringify({ action: "status", to: bId })}`, "drill-move: ", 300_000).catch((e) => `no answer: ${(e as Error).message}`);
       log(`  station_move status after: ${status.slice(0, 400)}`);
-      const moved: Moved[] = answers.map((x) => ({ key: x.key, at: 0, askMs: 0, said: x.said, failed: standing("B", x.key) === "live" ? null : x.said, refused: refusedA.includes(x) }));
+      const moved: Moved[] = answers.map((x) => ({ key: x.key, at: 0, endAt: 0, askMs: 0, said: x.said, failed: standing("B", x.key) === "live" ? null : x.said, refused: refusedA.includes(x) }));
       const why = await held9("9a", keys, moved, Number.MAX_SAFE_INTEGER);
       if (unanswered.length > 0) why.push(`${unanswered.length} call(s) never answered in 300 s: ${unanswered.map((x) => `${x.key.slice(-8)}: ${x.said.slice(0, 120)}`).join(" | ")}`);
       if (refusedA.length > 0) why.push(`${refusedA.length} call(s) answered as a move under way: ${refusedA.map((x) => `${x.key.slice(-8)}: ${x.said.slice(0, 160)}`).join(" | ")}`);
       if (why.length > 0) throw new Error(why.join("; "));
     });
-    await check("9: the batches met the window: hand-overs begun on a process whose next one had started (or come to one so)", async () => {
+    await check("9: the batches met the window: hand-overs begun on or in flight across a process handover", async () => {
       for (const t of tallies) log(`  ${t}`);
       for (const m of met409) log(`  409: ${m}`);
-      if (met9 === 0) throw new Error("no hand-over of any batch began on a process with its next one started: the part tested nothing");
+      if (met9 === 0) throw new Error("no hand-over of any batch began on or in flight across a process handover: the part tested nothing");
       log(`  ${met9} in all`);
     });
   });

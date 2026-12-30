@@ -11,6 +11,7 @@
 // workspace's, the count told to the page (`seq`) the run's.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "sql"
@@ -129,7 +130,7 @@ fn ClientCore::gi_touch(self : ClientCore) -> Unit {
 }
 
 /// `shown`: what workspace `ws`'s settings page shows of the person's own commit identity (`GitIdentityShown`).
-pub fn ClientCore::gi_shown(self : ClientCore, ws : String) -> base_codec::Json {
+pub fn ClientCore::gi_shown(self : ClientCore, ws : String) -> core_bus::TypedGitIdentityShown {
   let held = match self.gi_who(ws) {
     Some(sub) => Some(self.gi_held(ws, sub))
     None => None
@@ -137,7 +138,7 @@ pub fn ClientCore::gi_shown(self : ClientCore, ws : String) -> base_codec::Json 
   // (what the person uses everywhere, followed where the workspace has none of its own)
   let personal = match held { Some(h) => self.gp_words(h.sub); None => None }
   let old = match (held, personal) { (Some(h), Some(_)) => self.gp_held(ws, h.sub).old; _ => [] }
-  views::gi_shown_json(held, self.gi_stations(ws), fn(id : String) -> String { self.git_identity.errors.get(ws + "/" + id).unwrap_or("") }, self.git_identity.seq, personal~, old~)
+  views::gi_shown(held, self.gi_stations(ws), fn(id : String) -> String { self.git_identity.errors.get(ws + "/" + id).unwrap_or("") }, self.git_identity.seq, personal~, old~)
 }
 
 /// What a step moved: what is kept written where it changed, the count moved as it says, the other stations of the

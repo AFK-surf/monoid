@@ -238,7 +238,8 @@ test "letters soon: thread_digest skips pending rows even for a list started aft
   guard c.history_link(DL_ST).thread_held is Some(h) else { panic("missing list") }
   let _ = batch_ok(db.run("DELETE FROM thread_digest WHERE id=2"))
   c.letters_told(DL_ST, cws_letters_payload(1, 1, 1))
-  h.gen = batch_ok(store::read_thread(db, DL_ST, 1)).gen
+  let next_gen = batch_ok(store::read_thread(db, DL_ST, 1)).gen
+  cws_must(h.guard_.expect_span(h.guard_.gen_at(0), next_gen), "advance held guard")
   cws_must(store::thread_json_is_pending(db, DL_ST, 1) && td_count(db, DL_ST) == 0, "digest invalidated")
   c.persist_thread_digests(DL_ST, h, [(1, "old"), (2, "fresh")], fn() -> Bool { true })
   cws_must(!td_has(db, DL_ST, 1) && td_has(db, DL_ST, 2), "only the unaffected row")

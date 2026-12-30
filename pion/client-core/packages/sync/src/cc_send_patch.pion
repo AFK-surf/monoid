@@ -69,12 +69,9 @@ fn sp_none_or_null(obj : base_codec::Json, key : String) -> Bool {
 }
 
 fn sp_topic_session_param(topic : protocol::Topic) -> Option[String] {
-  match topic.param("session") {
-    Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
-    _ => match topic.param("key") {
-      Some(base_codec::Json::Str(s)) if s.length() > 0 => Some(s)
-      _ => None
-    }
+  match topic.param_nonempty_str("session") {
+    Some(s) => Some(s)
+    None => topic.param_nonempty_str("key")
   }
 }
 
@@ -118,6 +115,87 @@ fn sp_card_is_system_or_login(card : core_bus::TypedMessageCard) -> Bool {
   views::is_shown_system_card(card) || card.login.is_some()
 }
 
+fn sp_opt_str_ok(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) => true
+    Some(_) => false
+  }
+}
+
+fn sp_opt_bool_ok(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => true
+    Some(_) => false
+  }
+}
+
+fn sp_decision_option_ok(o : base_codec::Json) -> Bool {
+  match o {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  match base_codec::json_get(o, "label") {
+    Some(base_codec::Json::Str(_)) => ()
+    _ => return false
+  }
+  sp_opt_str_ok(o, "detail") && sp_opt_bool_ok(o, "recommended") && sp_opt_bool_ok(o, "closes")
+}
+
+fn sp_decision_options_ok(xs : Array[base_codec::Json]) -> Bool {
+  for o in xs {
+    if !sp_decision_option_ok(o) { return false }
+  }
+  true
+}
+
+fn sp_decision_question_ok(q : base_codec::Json) -> Bool {
+  match q {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  match base_codec::json_get(q, "question") {
+    Some(base_codec::Json::Str(_)) => ()
+    _ => return false
+  }
+  if !sp_opt_bool_ok(q, "multiple") { return false }
+  match base_codec::json_get(q, "options") {
+    Some(base_codec::Json::Arr(xs)) => sp_decision_options_ok(xs)
+    _ => false
+  }
+}
+
+fn sp_raw_card_is_system_or_login(inner : base_codec::Json) -> Bool {
+  match base_codec::json_get(inner, "type") {
+    Some(base_codec::Json::Str(t)) => if t == "login" { return true }
+    _ => return true
+  }
+  for k in ["vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk", "login"] {
+    match base_codec::json_get(inner, k) {
+      None | Some(base_codec::Json::Null) => ()
+      Some(_) => return true
+    }
+  }
+  for k in ["assignee", "assigneeText", "placeholder", "station"] {
+    if !sp_opt_str_ok(inner, k) { return true }
+  }
+  if !sp_opt_bool_ok(inner, "multiple") { return true }
+  match base_codec::json_get(inner, "options") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => if !sp_decision_options_ok(xs) { return true }
+    Some(_) => return true
+  }
+  match base_codec::json_get(inner, "questions") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for q in xs {
+        if !sp_decision_question_ok(q) { return true }
+      }
+    }
+    Some(_) => return true
+  }
+  false
+}
+
 fn sp_msg_is_standalone_approval(m : core_bus::TypedChatMessage) -> Bool {
   match m.card {
     Some(c) => c.vault_ask.is_some() || c.phone_ask.is_some() || c.signin_ask.is_some() ||
@@ -145,11 +223,7 @@ fn ClientCore::set_chat_answer_flags(
   let card = match views::card_of_row(r) { Some(c) => c; None => return }
   let rc_seq = match base_codec::json_get(card, "seq") { Some(base_codec::Json::Num(n, _)) if n > 0.0 => n.to_int(); _ => 0 }
   let inner = base_codec::json_get(card, "card").unwrap_or(base_codec::Json::Null)
-  let tc_dec : Option[core_bus::TypedMessageCard] = present::typed_from_json(inner)
-  let sys_or_login = match tc_dec {
-    Some(tc) => sp_card_is_system_or_login(tc)
-    None => true
-  }
+  let sys_or_login = sp_raw_card_is_system_or_login(inner)
   if rc_seq > 0 { page.row_card_info = Some((rc_seq, sys_or_login)) }
   if views::answerable_seq(r).is_none() || sys_or_login { return }
   let answered_row = views::row_answered(r)
@@ -212,7 +286,7 @@ pub fn ClientCore::make_chat_render_stamp(
   write_gen : Int64,
   resolved : Option[(String, Option[Int])],
 ) -> Option[ChatRenderStamp] {
-  if topic.param("compact") is Some(base_codec::Json::Bool(true)) { return None }
+  if topic.param_bool("compact") == Some(true) { return None }
   if sp_topic_session_param(topic) is Some(s) && s.starts_with("new:") { return None }
   let (station, thread) = match resolved {
     Some((st, Some(th))) if st.length() > 0 && th > 0 => (st, th)
@@ -356,11 +430,8 @@ pub fn ClientCore::try_patch_chat_send(
   allow_decision_answer : Bool = false,
 ) -> Option[(core_bus::TypedChatView, Int64)] {
   if !self.chat_online(host, st) || !self.can_read_station(st) || (check_moving && self.any_moving(st)) { return None }
-  if topic.param("compact") is Some(base_codec::Json::Bool(true)) { return None }
-  let sess_opt = match topic.param("thread") {
-    Some(base_codec::Json::Num(_, _)) => None
-    _ => sp_topic_session_param(topic)
-  }
+  if topic.param_bool("compact") == Some(true) { return None }
+  let sess_opt = if topic.param_num("thread").is_some() { None } else { sp_topic_session_param(topic) }
   if sess_opt is Some(s) && s.starts_with("new:") { return None }
   if allow_decision_answer && stamp.block_asker_row_fallback { return None }
   if stamp.write_gen != pre_write_gen ||

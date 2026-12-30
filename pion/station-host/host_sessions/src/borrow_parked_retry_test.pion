@@ -19,6 +19,7 @@ let BPR_PROFILE : String = "bp"
 // A store as a station's start leaves it, its read indexes made (a look at the inbox reads some of them), and in it
 // `sessions`, each with its thread and its failed turn: made once for all the scenes of a test, each on a copy of it.
 let BPR_STORES : Mutex[Map[String, String]] = Mutex::new(Map::new())
+let BPR_MEM_TPLS : Mutex[Map[String, sql_db::BackupTemplate]] = Mutex::new(Map::new())
 
 fn bpr_store(path : String, sessions : Array[String]) -> Unit {
   let of = sessions.join(",")
@@ -84,9 +85,49 @@ struct BprPool {
   mut uses : Int
 }
 
-fn bpr_pool_new(w : World, name : String, sessions : Array[String]) -> BprPool {
+fn bpr_build_mem_tpl(sessions : Array[String]) -> sql_db::BackupTemplate {
+  let src = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(station_store::init_schema(src, wait_ms=1).is_ok(), "bpr mem init_schema")
+  debug_assert(read_indexes(src).is_ok(), "read indexes")
+  bpr_sessions(src, sessions)
+  match src.into_backup_template() {
+    Some(tpl) => tpl
+    None => { src.close(); panic("bpr mem backup template") }
+  }
+}
+
+fn bpr_mem_open(sessions : Array[String], uri : String) -> sql_db::Db {
+  let of = sessions.join(",")
+  let need = BPR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool { !m.contains(of) })
+  if need {
+    let built = bpr_build_mem_tpl(sessions)
+    BPR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Unit {
+      if !m.contains(of) { m.set(of, built) } else { built.close() }
+    })
+  }
+  let db = match sql_db::Db::create_isolated(uri) { Ok(d) => d; Err(e) => panic(e.message) }
+  let ok = BPR_MEM_TPLS.with_lock(fn(m : Map[String, sql_db::BackupTemplate]) -> Bool {
+    match m.get(of) { Some(tpl) => db.backup_from_template(tpl).is_ok(); None => false }
+  })
+  debug_assert(ok, "copy bpr mem template")
+  let _ = db.set_writer_pragmas()
+  db.enable_global_timing(true)
+  db
+}
+
+fn bpr_pool_new(w : World, name : String, sessions : Array[String], shared~ : Bool = false) -> BprPool {
   station_sys::set_world(w)
-  let (dir, engine, db) = bpr_station("pool-" + name, sessions)
+  let dir = scratch("borrow-parked-pool-" + name)
+  let cfg = bpr_cfg(dir)
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes(), sync=false), "config.json")
+  debug_assert(station_sys::mkdir_p(dir + "/mesh") && station_sys::write_file_atomic(dir + "/mesh/cloud.json", bpr_cloud().to_bytes(), 384, sync=false), "cloud.json")
+  let uri = if shared { test_mem_uri("bpr") } else { ":memory:" }
+  let db = bpr_mem_open(sessions, uri)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(8)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = match test_mem_attach(dir, admin, db) { Ok(e) => e; Err(e) => panic(e) }
+  for key in sessions { debug_assert(station_sys::mkdir_p(dir + "/sessions/" + key), "its workspace") }
+  debug_assert(db.run("UPDATE sessions SET workspace=?1||key", [base_codec::json_str(dir + "/sessions/")]).is_ok(), "where that is")
   cr_assert_table_cols(db, "sessions", 36)
   cr_assert_table_cols(db, "threads", 24)
   cr_assert_table_cols(db, "thread_sessions", 5)

@@ -1594,3 +1594,155 @@ test "Finder cache_dirs: flat dir cache snapshot boundary does not observe files
     "live uncached finder sees newly created file",
   )
 }
+
+test "Finder rollouts_walk and Claude walk stop mid-flight without setting done or caching misses" {
+  // 1. resume_rollouts_fs stops without setting r.done = true or pushing r.failed / popping r.stack.
+  let mut stop_r = false
+  let mut readdirs = 0
+  let r_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_r }, stops_sync=true)
+  let r_finder = Finder::new(r_client, "/", cache_dirs=true)
+  let r_fs = test_sync_fs(r_finder, fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") { Some(base_codec::Json::Str(p)) => p; _ => "" }
+    if op == "fs.realpath" { return Ok(base_codec::json_str(path)) }
+    if op == "fs.readdir" {
+      readdirs += 1
+      if path == "/codex" {
+        return Ok(mock_typed_arr([("a", "dir"), ("b", "dir")]))
+      }
+      // Flip stop as soon as subdir is read so the next readdir returns Err / None.
+      stop_r = true
+      return Err(builders_core::shell_error("station stopping"))
+    }
+    Err(builders_core::shell_error("ENOENT"))
+  })
+  let r = r_finder.init_rollouts("/codex", r_fs)
+  expect_loc(r_finder.resume_rollouts_fs(r, Some("target"), r_fs).is_none(), "stopped resume returns None")
+  expect_loc(!r.done, "stopped resume must not set r.done = true")
+  expect_loc(r.failed.length() == 0, "stopped resume must not mark dir as failed")
+  expect_loc(r.stack.length() > 0, "stopped resume must preserve stack")
+  expect_loc(readdirs <= 2, "stopped resume stopped promptly: " + readdirs.to_string())
+
+  // 2. walk_rollouts_rec_fs sets state.stopped and stops visiting sibling dirs.
+  let mut stop_w = false
+  let mut w_visits = 0
+  let w_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_w }, stops_sync=true)
+  let w_finder = Finder::new(w_client, "/", cache_dirs=false)
+  let w_fs = test_sync_fs(w_finder, fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") { Some(base_codec::Json::Str(p)) => p; _ => "" }
+    if op == "fs.realpath" { return Ok(base_codec::json_str(path)) }
+    if op == "fs.readdir" {
+      w_visits += 1
+      if path == "/codex" {
+        return Ok(mock_typed_arr([("d1", "dir"), ("d2", "dir")]))
+      }
+      stop_w = true
+      return Ok(mock_typed_arr([("rollout-x.jsonl", "file")]))
+    }
+    Err(builders_core::shell_error("ENOENT"))
+  })
+  let seen : Map[String, Bool] = Map::new()
+  let st = LocateRolloutState::{ left: 100, stopped: false, seen_real: seen }
+  w_finder.walk_rollouts_rec_fs("/codex", 1, st, fn(_n : String, _p : String) -> Bool { false }, fn(_d : String) -> Unit { () }, w_fs)
+  expect_loc(st.stopped, "walk_rollouts_rec_fs must set state.stopped")
+  expect_loc(w_visits == 2, "walk_rollouts_rec_fs must not visit second subdir: " + w_visits.to_string())
+
+  // 3. claude_index_fs & claude_indexed_fs stop mid-walk without caching claude_cache or elsewhere miss.
+  let mut stop_ci = false
+  let ci_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_ci }, stops_sync=true)
+  let ci_finder = Finder::new(ci_client, "/", cache_dirs=true)
+  let ci_fs = test_sync_fs(ci_finder, fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") { Some(base_codec::Json::Str(p)) => p; _ => "" }
+    if op == "fs.readdir" {
+      if path == "/claude" { return Ok(mock_typed_arr([("p1", "dir"), ("p2", "dir")])) }
+      stop_ci = true
+      return Ok(mock_typed_arr([("s1.jsonl", "file")]))
+    }
+    Err(builders_core::shell_error("ENOENT"))
+  })
+  expect_loc(ci_finder.claude_index_fs("/claude", ci_fs).is_none(), "claude_index_fs returns None when stopped")
+  expect_loc(ci_finder.claude_cache.get("/claude").is_none(), "claude_index_fs must not cache partial index")
+
+  let mut stop_cx = false
+  let mut cx_stats = 0
+  let mut cx_saw_p2 = false
+  let cx_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_cx }, stops_sync=true)
+  let cx_finder = Finder::new(cx_client, "/", cache_dirs=true)
+  let cx_fs = test_sync_fs(cx_finder, fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") { Some(base_codec::Json::Str(p)) => p; _ => "" }
+    if op == "fs.readdir" {
+      if path == "/claude" { return Ok(mock_typed_arr([("p1", "dir"), ("p2", "dir")])) }
+      return Ok(mock_typed_arr([("s1.jsonl", "file")]))
+    }
+    if op == "fs.stat" {
+      cx_stats += 1
+      if path.contains("/p2/") { cx_saw_p2 = true }
+      stop_cx = true
+      return Err(builders_core::shell_error("ENOENT"))
+    }
+    Err(builders_core::shell_error("ENOENT"))
+  })
+  let at = "/claude\u{0000}s1"
+  expect_loc(cx_finder.claude_indexed_fs("/claude", "s1", at, true, cx_fs).is_none(), "claude_indexed_fs returns None when stopped")
+  expect_loc(cx_finder.elsewhere.get(at).is_none(), "claude_indexed_fs must not cache elsewhere miss on stop")
+  expect_loc(!cx_saw_p2 && cx_stats == 2, "claude_indexed_fs stopped after first project's kept_fs (.jsonl + .zst): " + cx_stats.to_string())
+
+  // 4. uncached transcript_in_fs stops mid-loop without recording miss.
+  let mut stop_ti = false
+  let mut ti_stats = 0
+  let mut ti_saw_other = false
+  let ti_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_ti }, stops_sync=true)
+  let ti_finder = Finder::new(ti_client, "/", cache_dirs=false)
+  let ti_fs = test_sync_fs(ti_finder, fn(op : String, args : base_codec::Json) -> Result[base_codec::Json, builders_core::ShellError] {
+    let path = match base_codec::json_get(args, "path") { Some(base_codec::Json::Str(p)) => p; _ => "" }
+    if op == "fs.readdir" && path == "/claude" {
+      return Ok(mock_typed_arr([("p1", "dir"), ("p2", "dir"), ("p3", "dir")]))
+    }
+    if op == "fs.stat" {
+      ti_stats += 1
+      if path.contains("/p2/") || path.contains("/p3/") { ti_saw_other = true }
+      stop_ti = true
+      return Err(builders_core::shell_error("ENOENT"))
+    }
+    Err(builders_core::shell_error("ENOENT"))
+  })
+  expect_loc(ti_finder.transcript_in_fs("claude", "/claude", "s1", true, true, ti_fs).is_none(), "transcript_in_fs returns None on stop")
+  expect_loc(ti_finder.elsewhere.get(at).is_none(), "transcript_in_fs must not record miss on stop")
+  expect_loc(!ti_saw_other && ti_stats == 2, "transcript_in_fs stopped after first project's kept_fs (.jsonl + .zst): " + ti_stats.to_string())
+
+  // 5. resume_rollouts_fs does not advance next_idx or left when stopped during stat or realpath.
+  let mut stop_rs = false
+  let rs_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_rs }, stops_sync=true)
+  let rs_finder = Finder::new(rs_client, "/", cache_dirs=true)
+  let rs_fs_stat = LocateFs::{
+    stat: fn(_p : String) -> Option[String] { stop_rs = true; Some("dir") },
+    stat_checked: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    entries: fn(_p : String) -> Option[Array[String]] { None },
+    typed_entries: fn(_p : String) -> Option[Array[(String, String)]] { None },
+    typed_entries_quiet: fn(_p : String) -> Result[Option[Array[(String, String)]], String] { Ok(None) },
+    real: fn(p : String) -> Option[String] { Some(p) },
+  }
+  let rs = rs_finder.init_rollouts("/codex", rs_fs_stat)
+  rs.stack[0].entries = Some([("d1", "unknown"), ("d2", "dir")])
+  let rs_left0 = rs.left
+  expect_loc(rs_finder.resume_rollouts_fs(rs, None, rs_fs_stat).is_none(), "resume_rollouts_fs stat stop")
+  expect_loc(!rs.done && rs.stack[0].next_idx == 0 && rs.left == rs_left0, "stat stop must not advance cursor")
+
+  let mut stop_rr = false
+  let rr_client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop_rr }, stops_sync=true)
+  let rr_finder = Finder::new(rr_client, "/", cache_dirs=true)
+  let rr_fs_real = LocateFs::{
+    stat: fn(_p : String) -> Option[String] { Some("dir") },
+    stat_checked: fn(_p : String) -> Result[Option[String], String] { Ok(None) },
+    entries: fn(_p : String) -> Option[Array[String]] { None },
+    typed_entries: fn(_p : String) -> Option[Array[(String, String)]] { None },
+    typed_entries_quiet: fn(_p : String) -> Result[Option[Array[(String, String)]], String] { Ok(None) },
+    real: fn(p : String) -> Option[String] { stop_rr = true; Some(p) },
+  }
+  let rr = rr_finder.init_rollouts("/codex", rr_fs_real)
+  // init_rollouts called real once for the root; reset stop_rr so only the child entry triggers stop.
+  stop_rr = false
+  rr.stack[0].entries = Some([("d1", "dir"), ("d2", "dir")])
+  let rr_left0 = rr.left
+  expect_loc(rr_finder.resume_rollouts_fs(rr, None, rr_fs_real).is_none(), "resume_rollouts_fs real stop")
+  expect_loc(!rr.done && rr.stack[0].next_idx == 0 && rr.left == rr_left0 && rr.stack.length() == 1, "real stop must not advance cursor")
+}

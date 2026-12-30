@@ -1208,7 +1208,7 @@ fn ClientCore::tofu_wal_migrate_k(self : ClientCore, sub : String, ok : () -> Bo
 /// among them, nor waiting on its permissions confirmed again): nothing could ever resume it there.
 fn ClientCore::tofu_wal_orphan(self : ClientCore, w : base_codec::Json) -> Bool {
   let ws = vj_text(w, "ws")
-  ws.length() > 0 && self.membership.cloud_commit_seq() > 0L && !self.membership.known_workspaces().contains(ws) &&
+  ws.length() > 0 && self.membership.cloud_commit_seq() > 0L && !self.membership.is_known_workspace(ws) &&
   !self.workspace_cloud_confirm_pending(ws)
 }
 

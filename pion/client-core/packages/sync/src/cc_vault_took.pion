@@ -64,7 +64,12 @@ fn vault_took_state(took : Array[(String, base_codec::Json)], id : String, epoch
 }
 
 /// The state kept as having taken that very version of `v` (`keptFor`), where it takes it.
+/// Checks independent `vaultTookBySig` first, then falls back to `vaultTook`.
 fn ClientCore::vault_kept_for(self : ClientCore, ws : String, v : base_codec::Json) -> Option[vault::LockView] {
+  match self.vault_kept_sig_for(ws, v) {
+    Some(l) => return Some(l)
+    None => ()
+  }
   match vault_took_state(self.vault_took_held(ws), vj_text(v, "id"), vj_num(v, "epoch")) {
     Some(s) => {
       let fs = codec_to_form(s)
@@ -238,7 +243,7 @@ fn ClientCore::vault_waiting_as(self : ClientCore, ws : String, lock : vault::Lo
 /// What of the state in force took each vault version held, kept (`keepTook`): as the vaults held change and as the
 /// lock comes; a version the state takes no more keeps what was kept of it, and one of an earlier epoch is kept while
 /// its last version is (`before`).
-fn ClientCore::vault_keep_took(self : ClientCore, ws : String) -> Unit {
+fn ClientCore::vault_keep_took(self : ClientCore, ws : String, extra_keep_priors : Array[base_codec::Json] = []) -> Unit {
   let h = match self.vault_held(ws) {
     Ok(x) => VaultHeldEdit::of(x)
     Err(_) => return
@@ -291,6 +296,7 @@ fn ClientCore::vault_keep_took(self : ClientCore, ws : String) -> Unit {
     let text = base_codec::json_stringify(base_codec::json_obj([("took", base_codec::json_obj(next))]))
     let _ = store::put_workspace_pref(self.db, ws, "vaultTook", text)
   }
+  self.vault_keep_took_by_sig(ws, h, lock, extra_keep_priors=extra_keep_priors)
   // (an ask of one approver that fell back to all is let go of once its vault is deleted or keyed here, #9990)
   match lock {
     Some(l) => if self.vault.ask_fallback.length() > 0 {

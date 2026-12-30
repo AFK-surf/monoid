@@ -92,9 +92,9 @@ A file's Node source is its head comment's to say.
   (`connect_account`), never in the pick, which also serves sessions already here. Where it gives none the chat is not
   begun there, and its placer asks the policy again by one loop: another station answered `connect.event refused`, and
   this station for a chat of its own connect, once. Monoid Hub hears no refusal of what it gave a station's mailbox: one
-  refused there is told in its thread through the Hub's connector, on a pool. Nothing is taken out of a placement
-  beforehand: one full of sessions stays in as full, one not answering as offline with the labels it last said, so a
-  rule's spillover on capacity or offline reads it; only one unfit for another reason is left out.
+  refused there is told in its thread through the Hub's connector, on a pool, and acknowledged only then. Nothing is
+  taken out of a placement beforehand: a full one stays in as full, one not answering as offline with its last labels,
+  so a rule's spillover on either reads it; only one unfit for another reason is left out.
 - An account's sessions are one count (`account_loads`): the turns on every profile of it here (whichever workspace
   each serves, one turned off since too) and those other stations run on it, once. The summary says it, the pick holds
   it against the cap while a policy is in force, the station's own world reads it; with none in force the pick counts
@@ -156,8 +156,8 @@ A file's Node source is its head comment's to say.
   itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none, so the link fails). They say `int64_t`, never `long`
   (32 bits there). The platform is `os_name() == "win32"`; paths may be drive-letter absolute. Read the environment and PATH with the wide API: under code page 1252
   the C runtime's `getenv` turns Chinese directory names into `?` (`host_upkeep/native/command_win_test.c`).
-- A serverless station sleeps as hub-sleep.ts says (not while updating): a managed one asks only with `--launcher-sleep`; after `sleep.ok`
-  it shuts down through its launcher, or exits 42 after a standalone shutdown.
+- Serverless sleep (not updating; `--launcher-sleep` if managed; launcher or exit 42): Hub uses `sleep.req`;
+  no Hub uses `standalone_sleep.pion`; `managed.sleep_mode=always_on` disables both.
 - The station's listeners and its launcher's channel are kept from every child process
   (`host_runtime::keep_from_children`).
 

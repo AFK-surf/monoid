@@ -67,7 +67,7 @@ enum StandingClock {
   Retries(Double)
   GoesOn(Double)
   Refills(Double)
-  GoesOnOrRefills(Double, Double)
+  RetriesAndRefills(Double, Double)
 }
 
 ///|
@@ -157,11 +157,18 @@ fn standing_clock_words(clock : StandingClock, now : Double) -> String {
       if at <= now { return "" }
       standing_left_words(at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.backMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.backHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.backDays", args=[("d", n(d)), ("h", n(h))]) })
     }
-    .GoesOnOrRefills(retry_at, reset_at) => {
-      if retry_at > now {
-        standing_left_words(retry_at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.resumeMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.resumeHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.resumeDays", args=[("d", n(d)), ("h", n(h))]) })
+    .RetriesAndRefills(retry_at, reset_at) => {
+      if retry_at > now && reset_at > now {
+        let same_min = retry_at - now >= 60000.0 && ((retry_at - now) / 60000.0).ceil().to_int() == ((reset_at - now) / 60000.0).ceil().to_int()
+        if retry_at == reset_at || same_min {
+          standing_clock_words(.Refills(reset_at), now)
+        } else {
+          standing_clock_words(.Retries(retry_at), now) + " · " + standing_clock_words(.Refills(reset_at), now)
+        }
       } else if reset_at > now {
-        standing_left_words(reset_at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.backMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.backHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.backDays", args=[("d", n(d)), ("h", n(h))]) })
+        standing_clock_words(.Refills(reset_at), now)
+      } else if retry_at > now {
+        standing_clock_words(.Retries(retry_at), now)
       } else {
         ""
       }
@@ -189,6 +196,16 @@ fn standing_title_look(ring : StandingRing) -> ui::TextStyle {
     .NoRing => standing_title_was
     _ => standing_title
   }
+}
+
+///|
+/// Fill each line, moving a word down only to avoid a short last line. An inline wait has its own break rules.
+fn standing_prose(v : view::View, words : () -> String, look : () -> ui::TextStyle) -> Unit {
+  let loc = "src/sfpages/standing_row_node.pion@stillfail"
+  v.words(.By(words), loc=loc)
+  .words_look(.By(fn() { view::WordsLook::{ ..ui::style_words(look()), pretty: true } }), loc=loc)
+  .ink(.By(fn() { ui::style_ink(look()) }), loc=loc)
+  |> ignore
 }
 
 ///|
@@ -311,10 +328,13 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       .Retries(at) => Some((at - standing_retry_clock_from, Some(standing_retry_clock_from + standing_due_for)))
       .GoesOn(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
       .Refills(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
-      .GoesOnOrRefills(retry_at, reset_at) => {
+      .RetriesAndRefills(retry_at, reset_at) => {
         let first_at = if retry_at < reset_at { retry_at } else { reset_at }
         let last_at = if reset_at > retry_at { reset_at } else { retry_at }
-        Some((first_at - refill_clock_from, Some(last_at - first_at + refill_clock_from)))
+        let retry_start = retry_at - standing_retry_clock_from
+        let refill_start = first_at - refill_clock_from
+        let start = if retry_start < refill_start { retry_start } else { refill_start }
+        Some((start, Some(last_at - start + standing_due_for)))
       }
       .NoClock => Option::None
     }
@@ -338,7 +358,8 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     }
   }
   // (when it was, as the time of any message; how it goes on is said as what else there is to know)
-  let after_ink = fn() -> ui::Color { if clock.get() != "" || s().goes != "" { .Muted } else { .Subtle } }
+  let goes_on = fn() { clock.get() != "" || s().goes != "" }
+  let after_ink = fn() -> ui::Color { if goes_on() { .Muted } else { .Subtle } }
   // (smaller words beside what happened stand in its middle, as Chinese, Japanese and Korean letters of two sizes do:
   // on its baseline they are as much lower; Latin ones keep to that)
   let up = v.memo(fn() {
@@ -346,9 +367,6 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     if standing_breaks_within(words) { standing_ink_middle(v, words, standing_title_look(s().ring)) - standing_ink_middle(v, words, standing_after) } else { 0.0 }
   })
   let raised = fn() { (0.0, -up()) }
-  // (kept whole, whatever room is left on its line: words that break only at their spaces run on after what happened, no
-  // space of theirs breaking; those that break anywhere stand as a part of their own, taking the next line together)
-  let runs_on = fn() { after() != "" && !standing_breaks_within(after()) }
   let quiet = fn(line : view::View, others : Array[StandingAct], detailed : Bool, reported : Bool) {
     sf::style_node(line, fn() { standing_acts() }, in_row=true, loc=loc)
     line.wraps(.Is(Some(2.0)), loc=loc).min_height(.Is(Some(20.0)), loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
@@ -383,7 +401,7 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         sf::style_node(k, fn() { standing_name() }, loc=loc)
         message_name_node(k, src, here, fn() { who().1 }, fn() { message_agent_of(here, who().0) }, fn() { "" }, whole=true)
       }, loc=loc)
-      col.box(fn(head) {
+      col.by_room(fn(head, room) {
         sf::style_node(head, fn() { standing_head() }, loc=loc)
         head.wraps(.Is(Some(4.0)), loc=loc).lines_up_baseline(.Is(true), loc=loc) |> ignore
         head.box(fn(said) {
@@ -394,27 +412,39 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
           .shrink(.Is(1.0), loc=loc)
           .min_width(.Is(Some(0.0)), loc=loc)
           |> ignore
+          let look = fn() { standing_title_look(s().ring) }
+          let title_w = said.memo(fn() {
+            let l = ui::style_words(look())
+            sf::node_words_w(s().title, ui::sp_at(said.words_scale(), l.size), weight=l.weight).ceil()
+          })
+          let runs = fn() {
+            let th = ui::tree_theme()
+            [
+              text::span(s().title),
+              text::span("  " + after().split(" ").join("\u{A0}"), weight=400, color=th.color(after_ink()), scale=th.text_size(.Meta).0 / th.text_size(.Ui).0, tabular=Some(true)),
+            ]
+          }
+          // Nonbreaking spaces keep a Latin wait together. A CJK wait beside a single line needs its own offset
+          // to align the ink. On a wrapped title, include it only if the whole wait fits on the last line.
+          let runs_on = said.memo(fn() {
+            let next = after()
+            if next == "" { return false }
+            if !standing_breaks_within(next) { return true }
+            if !goes_on() || title_w() <= room.width() { return false }
+            let height = fn(parts : Array[text::Run]) {
+              ui::host_runs_measure(parts, ui::style_words(look()), view::runs_plain, room.width(), said.words_scale()).1
+            }
+            let parts = runs()
+            height(parts) <= height([parts[0]])
+          })
           said.pick(runs_on, along_row=true, fn(w, on) {
             w.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
-            let look = fn() { standing_title_look(s().ring) }
             if on {
-              sf::runs_node(w, fn() {
-                let th = ui::tree_theme()
-                [
-                  text::span(s().title),
-                  text::span("  " + after().split(" ").join("\u{A0}"), weight=400, color=th.color(after_ink()), scale=th.text_size(.Meta).0 / th.text_size(.Ui).0, tabular=Some(true)),
-                ]
-              }, look, loc=loc)
-              |> ignore
+              sf::runs_node(w, runs, look, loc=loc) |> ignore
             } else {
-              // (as wide as it is on one line, whatever its lines come to once evened out: what follows it stands beside
-              // it where it is one line, else under it, never beside the first of two)
-              w.basis(.By(fn() {
-                let l = ui::style_words(look())
-                Some(sf::node_words_w(s().title, ui::sp_at(w.words_scale(), l.size), weight=l.weight).ceil())
-              }), loc=loc)
-              |> ignore
-              sf::words_node(w, fn() { s().title }, look, loc=loc) |> ignore
+              // (a timestamp or a wait that needs a line of its own never stands beside the first of two)
+              w.basis(.By(fn() { Some(title_w()) }), loc=loc) |> ignore
+              standing_prose(w, fn() { s().title }, look)
             }
           }, loc=loc)
           said.show(fn() { after() != "" && !runs_on() }, along_row=true, fn(k) {
@@ -434,7 +464,7 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         }, loc=loc)
       }, loc=loc)
       |> ignore
-      col.show(fn() { s().note != "" }, fn(k) { sf::words_node(k, fn() { s().note }, fn() { standing_note }, loc=loc) |> ignore }, loc=loc)
+      col.show(fn() { s().note != "" }, fn(k) { standing_prose(k, fn() { s().note }, fn() { standing_note }) }, loc=loc)
       col.show(fn() { n().notice_said != "" }, fn(k) { standing_said_node(k, here, n) }, loc=loc)
       col.show(fn() { !in_line() && (s().main is Some(_) || has_beside(beside())) }, fn(foot) {
         foot.pick(fn() { (s().main, beside()) }, fn(line, now) {

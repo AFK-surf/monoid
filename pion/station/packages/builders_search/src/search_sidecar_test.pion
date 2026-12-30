@@ -240,8 +240,62 @@ test "search_sidecar: attachment name extraction and representative gram samplin
   expect_bs(pw_total == ug2.length(), "per_word total equals unique_all count")
 }
 
+test "search_sidecar: choose_intersect_grams prioritizes missing/rare word beyond index 8 and dedups shared best" {
+  // 10 words: first 8 have large sizes, 9th (index 8) is missing (size 0L), 10th is medium.
+  let pw10 : Array[Array[Int]] = []
+  let sz10 : Map[Int, Int64] = Map::new()
+  for i in 0..<10 {
+    let g = 0x616100 + i
+    pw10.push([g])
+    if i == 8 {
+      sz10.set(g, 0L)
+    } else if i == 9 {
+      sz10.set(g, 50L)
+    } else {
+      sz10.set(g, (1000 + i * 100).to_int64())
+    }
+  }
+  let chosen10 = choose_intersect_grams(pw10, sz10)
+  expect_bs(chosen10.length() == SIDECAR_QUERY_INTERSECT_LIMIT, "10-word query picks exactly 8 grams")
+  expect_bs(chosen10[0] == 0x616108, "9th word (size 0L) must be selected as g0")
+  expect_bs(chosen10[1] == 0x616109, "10th word (size 50L) must be selected as g1")
+
+  // Multiple words sharing the same rarest gram deduplicate and still backfill to 8.
+  let shared = 0x626200
+  let sz_dup : Map[Int, Int64] = Map::new()
+  sz_dup.set(shared, 10L)
+  let pw_dup : Array[Array[Int]] = [
+    [shared, 0x626211, 0x626212],
+    [shared, 0x626213, 0x626214],
+    [shared, 0x626215, 0x626216],
+    [0x626217],
+    [0x626218],
+  ]
+  for k in 1..<9 {
+    sz_dup.set(0x626210 + k, (100 + k * 10).to_int64())
+  }
+  let chosen_dup = choose_intersect_grams(pw_dup, sz_dup)
+  expect_bs(chosen_dup.length() == SIDECAR_QUERY_INTERSECT_LIMIT, "deduped shared best still backfills to 8")
+  expect_bs(chosen_dup[0] == shared, "shared rarest gram is g0")
+  let seen : Map[Int, Bool] = Map::new()
+  for g in chosen_dup {
+    expect_bs(!seen.contains(g), "no duplicate gram in chosen")
+    seen.set(g, true)
+  }
+  for i in 1..<chosen_dup.length() {
+    let prev = match sz_dup.get(chosen_dup[i - 1]) { Some(v) => v; None => 0L }
+    let cur = match sz_dup.get(chosen_dup[i]) { Some(v) => v; None => 0L }
+    expect_bs(prev < cur || (prev == cur && chosen_dup[i - 1] < chosen_dup[i]), "chosen sorted by (size ASC, gram ASC)")
+  }
+}
+
 test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch overflow rollback, epoch v2 constants, and reason codes" {
-  expect_bs(SIDECAR_FORMAT_VERSION == "2", "format version bumped to 2")
+  expect_bs(SIDECAR_FORMAT_VERSION == "3", "format version bumped to 3")
+  expect_bs(SIDECAR_MAX_GRAMS_PER_BLOCK == 32768, "v3 max grams per block bumped to 32768")
+  expect_bs(sidecar_format_max_grams("3") == Some(32768), "fv=3 cap")
+  expect_bs(sidecar_format_max_grams("2") == Some(16384), "fv=2 read compat cap")
+  expect_bs(sidecar_format_max_grams("1").is_none(), "fv=1 rejected")
+  expect_bs(sidecar_format_max_grams("99").is_none(), "fv=99 rejected")
   expect_bs(SIDECAR_DELTA_WAKE_ROWS == 128, "delta wake threshold")
   expect_bs(SIDECAR_COLD_STAGE_MAX_EST_BYTES == 128 * 1024 * 1024, "cold stage max est bytes")
   expect_bs(SIDECAR_COLD_STAGE_MAX_GRAMS == 1500000, "cold stage max grams")
@@ -308,6 +362,20 @@ test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch o
   meta_map.set("main_schema_sig", "")
   expect_bs(parse_sidecar_meta(meta_map) is Err("corrupt_meta"), "empty main_schema_sig rejected")
   meta_map.set("main_schema_sig", "v1:10:20")
+  let v2_meta = SidecarMeta::{ ..empty_meta, format_version: "2" }
+  meta_map.set("format_version", "2")
+  meta_map.set("meta_crc", compute_meta_crc(empty_meta).to_string())
+  expect_bs(parse_sidecar_meta(meta_map) is Err("corrupt_meta"), "tampered format_version fails crc")
+  meta_map.set("meta_crc", compute_meta_crc(v2_meta).to_string())
+  expect_bs(parse_sidecar_meta(meta_map).is_ok(), "valid fv=2 meta parses for read compat")
+  meta_map.set("format_version", "99")
+  meta_map.set("meta_crc", compute_meta_crc(SidecarMeta::{ ..empty_meta, format_version: "99" }).to_string())
+  expect_bs(parse_sidecar_meta(meta_map) is Err("format_version_changed"), "fv=99 rejected")
+  meta_map.set("format_version", "1")
+  meta_map.set("meta_crc", compute_meta_crc(SidecarMeta::{ ..empty_meta, format_version: "1" }).to_string())
+  expect_bs(parse_sidecar_meta(meta_map) is Err("format_version_changed"), "fv=1 rejected")
+  meta_map.set("format_version", SIDECAR_FORMAT_VERSION)
+  meta_map.set("meta_crc", compute_meta_crc(empty_meta).to_string())
   expect_bs(parse_sidecar_meta(meta_map).is_ok(), "valid meta with main_schema_sig parses")
   let st = SidecarColdStage::new(1L, empty_meta)
   expect_bs(st.skip_block_reads && st.skip_unidx_reads, "empty sidecar skips staging reads")
@@ -343,19 +411,19 @@ test "search_sidecar: P1d cold stage limits, forward block dedupe, cross-batch o
   let alnum = "abcdefghijklmnopqrstuvwxyz0123456789"
   let sb1 = StringBuilder::new()
   let sb2 = StringBuilder::new()
-  for i in 0..<10000 {
+  for i in 0..<18000 {
     sb1.write_byte(alnum[i % 36] as Byte)
     sb1.write_byte(alnum[(i / 36) % 36] as Byte)
     sb1.write_byte(alnum[(i / 1296) % 36] as Byte)
     sb1.write_byte(32 as Byte)
-    let j = i + 10000
+    let j = i + 18000
     sb2.write_byte(alnum[j % 36] as Byte)
     sb2.write_byte(alnum[(j / 36) % 36] as Byte)
     sb2.write_byte(alnum[(j / 1296) % 36] as Byte)
     sb2.write_byte(32 as Byte)
   }
   stage_entry_into_block(st, a1, Some(sb1.to_string()), None)
-  expect_bs(!a1.meta.unindexed && a1.gram_keys.length() > 10000 && a1.gram_keys.length() < SIDECAR_MAX_GRAMS_PER_BLOCK, "batch 1 stays under cap")
+  expect_bs(!a1.meta.unindexed && a1.gram_keys.length() > 16384 && a1.gram_keys.length() < SIDECAR_MAX_GRAMS_PER_BLOCK, "batch 1 stays under v3 cap while exceeding v2 cap")
   expect_bs(st.staged_unique_grams == a1.gram_keys.length() + g_a2, "staged_unique_grams tracks cumulative unique grams")
   stage_entry_into_block(st, a1, Some(sb2.to_string()), None)
   expect_bs(a1.meta.unindexed && a1.gram_keys.length() == 0 && a1.seen_grams.length() == 0, "batch 2 overflows and clears a1")

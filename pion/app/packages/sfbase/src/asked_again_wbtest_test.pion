@@ -236,6 +236,11 @@ test "station_mark_held and chat_station_held resolve cross-workspace addresses,
   // Same-workspace move inside non-active ws2 synthesizes destination absent from ws2's list.
   let stop = signals::effect(fn() { held_chat.get() |> ignore })
   let moved_row = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("s-c1")),
+    ("session", codec::Json::String("s-c1")),
+    ("title", codec::Json::String("Moved")),
+    ("agents", codec::Json::Array([])),
+    ("unread", codec::Json::False),
     ("station", codec::Json::String("ws2/st10")),
     ("stationName", codec::Json::String("Pine")),
     ("stationEmoji", codec::Json::String("")),
@@ -252,6 +257,11 @@ test "station_mark_held and chat_station_held resolve cross-workspace addresses,
   // Cross-workspace jump in chatRow must NOT synthesize a station mark.
   let ws1_ref = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "Jump", station_name: "Willow" }
   let jump_row = codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String("s-c1")),
+    ("session", codec::Json::String("s-c1")),
+    ("title", codec::Json::String("Jump")),
+    ("agents", codec::Json::Array([])),
+    ("unread", codec::Json::False),
     ("station", codec::Json::String("ws2/missing")),
     ("stationName", codec::Json::String("Ghost")),
   ]))

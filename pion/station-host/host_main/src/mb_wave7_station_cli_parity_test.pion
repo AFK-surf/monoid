@@ -76,11 +76,28 @@ test "w7-station-e2e: join_workspace signs Ed25519 token proof and persist mesh/
   let asked_tokens : Array[String] = []
 
   let plane = fn(url : String, body : String) -> Result[(Int, String), String] {
-    debug_assert(body.contains("\"caps\":[\"org-oneway\"]"), "station enrollment declares organization support")
     let parsed = match base_codec::json_parse(body) {
       Ok(j) => j
       Err(_) => return Err("bad json")
     }
+    let got_caps : Array[String] = match base_codec::json_get(parsed, "caps") {
+      Some(Arr(items)) => {
+        let out : Array[String] = []
+        for item in items {
+          match item { Str(s) => out.push(s); _ => () }
+        }
+        out
+      }
+      _ => []
+    }
+    let want_caps = station_cloud::station_current_caps()
+    debug_assert(got_caps.length() == want_caps.length(), "station enrollment caps length matches station_current_caps")
+    for c in want_caps {
+      debug_assert(got_caps.contains(c), "station enrollment declares capability " + c)
+    }
+    debug_assert(got_caps.contains(station_cloud::STATION_CAP_ORG_ONEWAY), "station enrollment declares org-oneway")
+    debug_assert(got_caps.contains(station_cloud::STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS), "station enrollment declares org-no-claude-artifacts")
+    debug_assert(got_caps.contains(station_cloud::STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS_V2), "station enrollment declares org-no-claude-artifacts-v2")
     let tok = match base_codec::json_get(parsed, "token") { Some(Str(s)) => s; _ => "" }
     let sig = match base_codec::json_get(parsed, "signature") { Some(Str(s)) => s; _ => "" }
     asked_paths.push(url)

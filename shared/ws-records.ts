@@ -13,7 +13,30 @@
 //
 // Pure, and run by Hermes too (no `Intl`, no `toSorted`).
 
-export const WS_RECORDS_KINDS = ["remote_folder", "remote_item", "station_folder", "station_item"] as const;
+import { hasLoneSurrogate, parseJsonStrict, validateChatViewBody } from "./chat-view.ts";
+export {
+  CHAT_VIEW_AXES,
+  CHAT_VIEW_COMPLETED,
+  CHAT_VIEW_LAYOUTS,
+  CHAT_VIEW_STATUSES,
+  CHAT_VIEW_WHENS,
+  hasLoneSurrogate,
+  parseJsonStrict,
+  validateChatViewBody,
+  validateChatViewCond,
+  type ChatViewAxis,
+  type ChatViewCompleted,
+  type ChatViewCond,
+  type ChatViewDef,
+  type ChatViewDisplay,
+  type ChatViewLayout,
+  type ChatViewPerson,
+  type ChatViewStatus,
+  type ChatViewWhen,
+} from "./chat-view.ts";
+
+export const WS_RECORDS_DEFAULT_KINDS = ["remote_folder", "remote_item", "station_folder", "station_item"] as const;
+export const WS_RECORDS_KINDS = [...WS_RECORDS_DEFAULT_KINDS, "chat_view"] as const;
 export type WsRecordScope = "team" | "personal";
 
 /// What a request may write at most: ops a batch, bytes a body, items an organizing.
@@ -113,6 +136,7 @@ const untilGone = (v: Record<string, any>) => v.until_gone === true || v.untilGo
 
 /// A body as it is kept: only the fields its kind has, in their order, each checked; refused whole when one is wrong.
 export function recordBody(kind: string, scope: WsRecordScope, raw: unknown): Record<string, unknown> {
+  if (kind === "chat_view") return validateChatViewBody(raw, scope, refuse) as unknown as Record<string, unknown>;
   if (!isObj(raw)) return refuse("body: an object", "badBody");
   if (untilGone(raw) || (isObj(raw.target) && untilGone(raw.target))) refuse("a sign-in waiting to end is not kept as a bookmark", "untilGone");
   if (kind === "station_folder") {
@@ -168,7 +192,7 @@ export function recordBody(kind: string, scope: WsRecordScope, raw: unknown): Re
 
 /// A row's identity as a member asks to write it, checked; `owner` is the asker's for a personal row, "" for a team's.
 export function recordTarget(op: { kind?: unknown; scope?: unknown; id?: unknown }, owner: string): { kind: string; scope: WsRecordScope; owner: string; id: string } {
-  const kind = typeof op.kind === "string" && (WS_RECORDS_KINDS as readonly string[]).includes(op.kind) ? op.kind : refuse("kind: remote_folder, remote_item, station_folder or station_item", "badKind");
+  const kind = typeof op.kind === "string" && (WS_RECORDS_KINDS as readonly string[]).includes(op.kind) ? op.kind : refuse("kind: remote_folder, remote_item, station_folder, station_item or chat_view", "badKind");
   const scope = op.scope === "team" || op.scope === "personal" ? op.scope : refuse("scope: team or personal", "badScope");
   const id = typeof op.id === "string" && ID.test(op.id) ? op.id : refuse("id: 1 to 128 of A-Z a-z 0-9 _ . : -", "badId");
   return { kind, scope, owner: scope === "team" ? "" : owner, id };
@@ -187,8 +211,13 @@ export function recordOps(raw: unknown, owner: string): { target: { kind: string
   const out: { target: { kind: string; scope: WsRecordScope; owner: string; id: string }; rank: string; bodyJson: string | null }[] = [];
   for (const op of ops) {
     if (!isObj(op) || (op.op !== "upsert" && op.op !== "delete")) refuse("op: upsert or delete", "badOps");
-    if (isObj(op) && op.owner !== undefined && op.owner !== null && op.owner !== "" && op.owner !== owner) refuse("a row of another person is not written", "notYours");
     const target = recordTarget(op as any, owner);
+    if (target.kind === "chat_view") {
+      if (target.scope !== "team") refuse("chat_view in wsRecords must be team scope", "badScope");
+      if (op.owner !== undefined && op.owner !== null && op.owner !== "") refuse("chat_view owner must be empty", "badScope");
+    } else if (op.owner !== undefined && op.owner !== null && op.owner !== "" && op.owner !== owner) {
+      refuse("a row of another person is not written", "notYours");
+    }
     if (target.scope === "personal" && owner === "") refuse("a personal row needs a person", "badScope");
     if ((op as any).op === "delete") {
       out.push({ target, rank: "", bodyJson: null });
@@ -210,6 +239,7 @@ export function recordFromWire(raw: unknown): WsRecordWire | null {
   if (typeof kind !== "string" || !KIND.test(kind)) return null;
   if (scope !== "team" && scope !== "personal") return null;
   if (typeof owner !== "string" || (scope === "team" ? owner !== "" : owner === "" || owner.length > 320)) return null;
+  if (kind === "chat_view" && (scope !== "team" || owner !== "")) return null;
   if (typeof id !== "string" || !ID.test(id)) return null;
   if (typeof rank !== "string" || !RANK.test(rank)) return null;
   if (typeof bodyJson !== "string" || utf8Bytes(bodyJson) > WS_RECORDS_BODY_BYTES) return null;
@@ -220,7 +250,7 @@ export function recordFromWire(raw: unknown): WsRecordWire | null {
   if (!dead) {
     let body: unknown;
     try {
-      body = JSON.parse(bodyJson);
+      body = kind === "chat_view" ? parseJsonStrict(bodyJson) : JSON.parse(bodyJson);
     } catch {
       return null;
     }
@@ -239,9 +269,9 @@ export function recordFromWire(raw: unknown): WsRecordWire | null {
 /// Whether a person sees a row: a team's, or one of their own.
 export const recordSeen = (row: { scope: string; owner: string }, viewer: string) => row.scope === "team" || (row.scope === "personal" && row.owner === viewer);
 
-/// The kinds a read asks for (`kinds=a,b`), those known; all of them when none is said.
+/// The kinds a read asks for (`kinds=a,b`), those known; the default four kinds when none is said (`chat_view` must be explicit).
 export function recordKinds(raw: string | null | undefined): string[] {
-  if (raw === null || raw === undefined || raw === "") return [...WS_RECORDS_KINDS];
+  if (raw === null || raw === undefined || raw === "") return [...WS_RECORDS_DEFAULT_KINDS];
   const out: string[] = [];
   for (const k of raw.split(",")) if (KIND.test(k) && !out.includes(k)) out.push(k);
   return out;

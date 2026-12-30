@@ -263,6 +263,52 @@ test "whole, outflow_of, outflow_state, outflow_card, valid_history_range, big_g
     None => assert(false)
   }
 
+  let qcard = outflow_card(
+    Some(
+      base_codec::json_obj([
+        ("type", base_codec::json_str("questions")),
+        ("assignee", base_codec::json_str("lin@example.com")),
+        (
+          "questions",
+          base_codec::json_arr([
+            base_codec::json_obj([
+              ("question", base_codec::json_str("  Deploy target?  ")),
+              (
+                "options",
+                base_codec::json_arr([
+                  base_codec::json_obj([("label", base_codec::json_str("  Staging "))]),
+                  base_codec::json_obj([("label", base_codec::json_str("Prod")), ("recommended", base_codec::json_bool(true))]),
+                ]),
+              ),
+            ]),
+            base_codec::json_obj([
+              ("question", base_codec::json_str("Checks?")),
+              ("multiple", base_codec::json_bool(true)),
+              (
+                "options",
+                base_codec::json_arr([
+                  base_codec::json_obj([("label", base_codec::json_str("Unit"))]),
+                  base_codec::json_obj([("label", base_codec::json_str("E2E"))]),
+                ]),
+              ),
+            ]),
+          ]),
+        ),
+      ]),
+    ),
+  )
+  match qcard {
+    Some(c) => {
+      assert(readops_chats::mb_json_eq(readops_core::json_val_or_null(c, "type"), base_codec::json_str("questions")))
+      assert(readops_core::json_val(c, "assignee") is None)
+      match readops_core::json_val(c, "questions") {
+        Some(base_codec::Json::Arr(qs)) => assert(qs.length() == 2)
+        _ => assert(false)
+      }
+    }
+    None => assert(false)
+  }
+
   let day = 86400000.to_int64()
   assert(valid_history_range(Some((0.to_int64(), day)), 0.to_int64()))
   assert(!valid_history_range(Some((day, 0.to_int64())), 0.to_int64()))

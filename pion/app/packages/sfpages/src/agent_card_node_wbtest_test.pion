@@ -1069,7 +1069,11 @@ fn agent_move_card_source(
         let o = m.copy()
         o.set("mayMove", if may_move { codec::Json::True } else { codec::Json::False })
         if moving {
-          o.set("moving", codec::Json::Object(collections::ordered_map_from_array([("to", codec::Json::String("st3")), ("toName", codec::Json::String("Cedar"))])))
+          o.set("moving", codec::Json::Object(collections::ordered_map_from_array([
+            ("to", codec::Json::String("st3")),
+            ("text", codec::Json::String("Moving to Cedar")),
+            ("held", codec::Json::False),
+          ])))
         }
         sfbase::Topic::{ ..got, version: row_version, value: Some(codec::Json::Object(o)) }
       }

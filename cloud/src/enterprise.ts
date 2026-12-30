@@ -1,13 +1,98 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { EmailProof } from "./auth";
+import type { EmailProof, Identity } from "./auth";
 import type { DirectoryDb } from "./directory/db";
 import type { Delivery, OrgCaps, OutboxKind, Row } from "./directory/types";
 import type { RigView, Role, WorkspaceOrgRef } from "./types";
 import type { Env } from "./env";
 import type { AdminRouteScope } from "./admin";
+import type { OrgOidcAuthMethod } from "./org-oidc";
 
 type Enrollment = { into: "workspace"; by: string; org: string; workspace: string; name: string; actor: string };
 type Teams<T> = { paths: T; byId: Map<string, string> };
+
+export type SsoRequirement = { org: string; label: string };
+
+export type OrgSsoLoginConfig = {
+  org: string;
+  orgName: string;
+  label: string;
+  issuer: string;
+  clientId: string;
+  clientSecret: string;
+  authMethod: OrgOidcAuthMethod;
+  scopes?: string;
+  gen: number;
+  domains: string[];
+};
+
+export type OrgSsoLoginResolution =
+  | {
+      status: "linked";
+      org: string;
+      orgName: string;
+      label: string;
+      identity: Identity;
+    }
+  | {
+      status: "not_linked";
+      org: string;
+      orgName: string;
+      label: string;
+      domains: string[];
+      /** Prefilled only when IdP returned a valid email whose normalized domain is in `domains`. */
+      hintEmail?: string;
+    }
+  | {
+      status: "refused";
+      code:
+        | "org_sso_unavailable"
+        | "domain_not_allowed"
+        | "not_org_member"
+        | "member_suspended"
+        | "account_blocked"
+        | "sso_identity_mismatch";
+    };
+
+export type OrgSsoLinkCandidate =
+  | {
+      ok: true;
+      existing: true;
+      targetSub: string;
+      targetEmail: string;
+      targetName: string;
+      targetPicture: string;
+    }
+  | {
+      ok: true;
+      existing: false;
+      targetEmail: string;
+    }
+  | {
+      ok: false;
+      code:
+        | "org_sso_unavailable"
+        | "domain_not_allowed"
+        | "not_org_member"
+        | "member_suspended"
+        | "account_blocked"
+        | "sso_identity_taken"
+        | "sso_identity_mismatch";
+    };
+
+export type OrgSsoFinalizeInput = {
+  org: string;
+  gen: number;
+  issuer: string;
+  oidcSub: string;
+  oidcEmail?: string;
+  sub: string;
+  sid: string;
+  linkFirstTime: boolean;
+};
+
+export type OrgSsoFinalizeResult =
+  | { ok: true }
+  | { ok: false; code: string };
 
 export type CredentialDeviceContext = {
   device: string;
@@ -32,14 +117,30 @@ export interface DirectoryEnterprise {
   checkWorkspaceWritable(workspace: string): void;
   checkWorkspaceNotOrgManaged(workspace: string): void;
   checkWorkspaceNoLock(workspace: string): void;
-  checkCredentialAllowed(sub: string, workspace: string, ctx?: CredentialDeviceContext): { role: Role; expiresAt?: number; noDownload?: boolean } | undefined;
+  checkCredentialAllowed(sub: string, workspace: string, ctx?: CredentialDeviceContext, sid?: string): { role: Role; expiresAt?: number; noDownload?: boolean } | undefined;
+  checkWorkspaceSso?(sub: string, sid: string | undefined, workspace: string): SsoRequirement | null;
+  workspaceSsoBlocks?(sub: string, sid: string | undefined, workspaces: readonly string[]): Map<string, SsoRequirement>;
+  verifiedSidsForWorkspace?(sub: string, workspace: string): string[] | null;
+  /**
+   * Called inside `Directory.revokeSessions`'s SQLite transaction to clear SSO proofs for revoked sessions.
+   * Contracts:
+   * - Missing/empty `sid` on callers of `checkWorkspaceSso` / `workspaceSsoBlocks` / `verifiedSidsForWorkspace` is treated as unverified.
+   * - `onSessionsRevokedTx` must never throw.
+   * - Must not schedule Durable Object alarms inside the SQLite transaction.
+   */
+  onSessionsRevokedTx?(sub: string, sids: string[] | null): void;
+  hasOrgSsoLogin?(): boolean;
+  lookupOrgSsoForLogin?(query: { org: string } | { email: string }): OrgSsoLoginConfig | null | Promise<OrgSsoLoginConfig | null>;
+  resolveOrgSsoLogin?(input: { org: string; gen: number; issuer: string; oidcSub: string; oidcEmail?: string }): OrgSsoLoginResolution;
+  checkOrgSsoLinkCandidate?(input: { org: string; gen: number; issuer: string; oidcSub: string; email: string }): OrgSsoLinkCandidate;
+  finalizeOrgSsoLogin?(input: OrgSsoFinalizeInput): OrgSsoFinalizeResult | Promise<OrgSsoFinalizeResult>;
   checkAdmits(workspace: string, emails: string[], subs: string[], role?: Role): void;
   checkMemberRoleChange(workspace: string, sub: string, role: Role): void;
   checkMemberRemoval(workspace: string, sub: string): { orgId: string | null };
   skipKeepAnOwner(workspace: string): boolean;
   memberTeams(workspace: string, org: string): Teams<Map<string, string[]>>;
   readerTeams(sub: string, orgs: string[]): Teams<string[]>;
-  onUserSignIn(sub: string, email: string, proof?: EmailProof): void;
+  onUserSignIn(sub: string, email: string, proof?: EmailProof, onlyOrg?: string): void;
   onUserGoneTx(workspace: string, sub: string): boolean;
   onAccountDeleting(sub: string): void;
   onAccountDeletedTx(sub: string, email: string | null): { orgs: string[]; unnamed: string[] };
@@ -80,7 +181,7 @@ export interface DirectoryEnterprise {
   };
 
   isWorkspaceHubActive(workspace: string): boolean;
-  hubUserWorkspaceFilter(sub: string, rows: Row[], iat: number, requested: boolean): { enabled: Row[]; expiresAt?: number };
+  hubUserWorkspaceFilter(sub: string, rows: Row[], iat: number, requested: boolean, sid?: string): { enabled: Row[]; expiresAt?: number };
   hubStationWorkspaceFilter(rows: Row[]): Row[];
   adminTargetName(kind: string, id: string): string | null;
   adminWorkspacesEnrich(ids: readonly string[]): Map<string, Row>;
@@ -143,6 +244,8 @@ export const NO_ENTERPRISE: DirectoryEnterprise = {
 
 type Route = (request: Request, env: Env, url: URL) => Promise<Response | null>;
 export interface CloudEnterprise {
+  /** Enables the non-hot `/v1/workspaces/:ws/**` preflight `checkWorkspaceSso` RPC (keep false when no SSO overlay is active). */
+  readonly ssoEnabled?: boolean;
   extraErrorStatus?: Readonly<Record<string, number>>;
   isOrgProvisionKey?(key: string): boolean;
   handleOrgProvisionKey?(request: Request, env: Env, url: URL, hash: string): Promise<Response>;
@@ -156,7 +259,7 @@ export interface CloudEnterprise {
   allowsOrgOrigin?(env: Env, url: URL, method: string, consoleCall: boolean): boolean | undefined;
 }
 
-export const NO_CLOUD_ENTERPRISE: CloudEnterprise = {};
+export const NO_CLOUD_ENTERPRISE: CloudEnterprise = { ssoEnabled: false };
 
 // Keep nested RPC error handling, route authorization and tracing on the same Worker configuration.
 export const cloudContext = new AsyncLocalStorage<CloudEnterprise>();

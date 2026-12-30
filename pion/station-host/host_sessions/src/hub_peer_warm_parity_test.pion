@@ -107,6 +107,9 @@ test "parity(hub): trim_warm_runners_at enforces LRU cap oldest-first and warm_g
       idle_at: idle_at, holding_background: false,
       no_local_tools: false,
       lease: None,
+      claude_artifacts: true,
+      recycle_on_end: false,
+      is_takeover: false,
     }
   }
   let r_old = mk("r-old", 1000L)

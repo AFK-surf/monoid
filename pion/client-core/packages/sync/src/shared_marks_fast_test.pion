@@ -493,8 +493,8 @@ test "shared marks bench: 1,500 marks, before and after (SHARED_MARKS_FAST_BENCH
   let new_304 = fn() -> Unit {
     let _ = ev.has_marks_baseline_in_db(SMF_ME)
     match ev.marks_replay(SMF_ME, tag) {
-      Some((j, gen)) => {
-        let _ = ev.apply_marks_to_db(j, true, marks_tag=Some(tag), kept_gen=gen)
+      Some((j, mg)) => {
+        let _ = ev.apply_marks_to_db(j, true, marks_tag=Some(tag), kept_guard=mg)
       }
       None => panic("no marks")
     }

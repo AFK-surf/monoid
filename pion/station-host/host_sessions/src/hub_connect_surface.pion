@@ -149,7 +149,13 @@ fn decode_remote_links(v : base_codec::Json) -> (String, String) {
   (field(links, "openThreadId").trim(), station_connects::feishu_position_value(prop(links, "messagePosition")))
 }
 
-fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, title : String = "", session~ : String = "", idempotency_key~ : String = "") -> Result[RemotePostOut, String] {
+fn hub_connect_thread_json(channel : String, thread_ts : String, reply_to : String) -> base_codec::Json {
+  let thread_fields : Array[(String, base_codec::Json)] = [("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))]
+  if reply_to != "" { thread_fields.push(("replyTo", base_codec::json_str(reply_to))) }
+  base_codec::json_obj(thread_fields)
+}
+
+fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneInbox, data : String, ws : String, local : String, channel : String, thread_ts : String, text : String, card : base_codec::Json, root_dir : String, files : Array[(String, String)], kind : String, title : String = "", session~ : String = "", idempotency_key~ : String = "", reply_to~ : String = "") -> Result[RemotePostOut, String] {
   let connect = remote_hub_wire_id(data, local)
   let refs : Array[base_codec::Json] = []
   for item in files {
@@ -170,7 +176,7 @@ fn hub_connect_post(stop : host_runtime::CancelToken, plane : host_mesh::PlaneIn
   }
   let ask = fn(kind : String, req : base_codec::Json) -> Result[base_codec::Json, String] { plane.connector_ask(stop, ws, kind, req) }
   if thread_ts != "" {
-    let thread = base_codec::json_obj([("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))])
+    let thread = hub_connect_thread_json(channel, thread_ts, reply_to)
     let args = base_codec::json_arr([thread, base_codec::json_str(text), base_codec::json_arr(refs), card])
     let idem = if idempotency_key != "" { idempotency_key } else { hub_idempotency_key("post", session) }
     let ans = hub_connect_call_idempotent_with(ask, stop, connect, "post", args, idem, session_key=session)?

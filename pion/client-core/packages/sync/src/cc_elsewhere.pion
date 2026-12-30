@@ -246,13 +246,13 @@ fn chat_connect_bots(agents : Array[views::ShownChatAgent], overview : base_code
 
 /// What a chat topic is known by among those shown (`station`, `thread`, `session` / `key`).
 pub fn chat_ident(topic : protocol::Topic) -> String {
-  let th = match topic.param("thread") {
-    Some(base_codec::Json::Num(n, _)) => n.to_int().to_string()
-    _ => ""
+  let th = match topic.param_num("thread") {
+    Some(n) => n.to_int().to_string()
+    None => ""
   }
-  let sess = match topic.param("session") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => match topic.param("key") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let sess = match topic.param_str("session") {
+    Some(s) => s
+    None => topic.param_str("key").unwrap_or("")
   }
   topic_text(topic, "station") + "\u{1}" + th + "\u{1}" + sess
 }
@@ -694,17 +694,28 @@ pub fn ClientCore::chat_reads_touched(
     if slack.contains(pair) || names_changed.contains(pair.0) { return true }
   }
   // (one opened by its session with no thread yet, an archived one's: its detail come names it)
-  let has_thread = match topic.param("thread") {
-    Some(base_codec::Json::Num(_, _)) => true
-    _ => false
-  }
-  if !has_thread {
+  let has_thread = topic.param_num("thread").is_some()
+  if !has_thread && sessions.length() > 0 {
     let tst = topic_text(topic, "station")
+    let norm_tst = self.page_station(tst)
     let sess = topic_text(topic, "session")
     let tsess = if sess.length() > 0 { sess } else { topic_text(topic, "key") }
     if tsess.length() > 0 {
       for pair in sessions {
-        if pair.0 == tst && pair.1 == tsess { return true }
+        if pair.1 == tsess && (pair.0 == tst || pair.0 == norm_tst || self.page_station(pair.0) == norm_tst) { return true }
+      }
+      // Fail-open for `new:...` before `answer_chat_view` populates `chat_agents` via `sent_elsewhere_of`.
+      if agents.length() == 0 && tsess.starts_with("new:") {
+        match self.resolve_pending_station(norm_tst, tsess) {
+          Some(eff_st) =>
+          if self.resolve_made_pending_session(eff_st, tsess) is Some((made_key, _)) {
+            let norm_eff = self.page_station(eff_st)
+            for pair in sessions {
+              if pair.1 == made_key && (pair.0 == eff_st || pair.0 == norm_eff || self.page_station(pair.0) == norm_eff) { return true }
+            }
+          }
+          None => ()
+        }
       }
     }
   }
@@ -868,36 +879,36 @@ pub fn with_elsewhere(r : views::ChatReads, f : (Array[views::ShownChatAgent], A
 }
 
 struct ListedOwners {
-  db : Int
-  generation : Int64
-  losses : Int64
+  db : sql::Sql
+  guard_ : store::DbGuard
   owners : Array[base_codec::Json]
 }
 
 /// Called only when resolving a path outside the known agents.
 fn ClientCore::listed_owners(self : ClientCore, st : String) -> Array[base_codec::Json] {
   let db = self.db
-  let generation = db.table_generation("session")
-  let losses = db.soon_rollback_count()
+  let g = store::DbGuard::new(["session"], require_trusted=false)
+  let guard_ok = g.settle(db) is store::DbSettle::Reset
   let cache = self.transcripts.listed_sessions_cache
-  let trusted = !db.is_read_only() && !db.is_closed()
-  if cache.get(st) is Some(e) {
-    if trusted && e.db == db.id && e.losses == losses && (e.generation == generation || store::session_listed_owners_valid(db, st, e.generation)) { return e.owners }
-  }
-  if trusted {
-    if store::session_listed_owners_cached(db, generation, st) is Some((rev_tag, owners)) {
-      if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
-      cache.set(st, ListedOwners::{ db: db.id, generation: rev_tag, losses, owners })
+  if guard_ok {
+    if cache.get(st) is Some(e) {
+      if physical_equal(db, e.db) &&
+      (e.guard_.is_current(db) || (e.guard_.same_db(db) && e.guard_.losses == db.soon_rollback_count() && store::session_listed_owners_valid(db, st, e.guard_.gens[0]))) {
+        return e.owners
+      }
+    }
+    if store::session_listed_owners_cached(db, g.gens[0], st) is Some((rev_tag, owners)) {
+      g.gens[0] = rev_tag
+      map_fifo_put(cache, self.transcripts.listed_sessions_order, 128, st, ListedOwners::{ db, guard_: g, owners })
       return owners
     }
   }
   match store::sessions_listed_owners_entries(db, st) {
     sql::SqlResult::Err(_) => store::sessions_listed(db, st)
     sql::SqlResult::Ok((entries, owners)) => {
-      if trusted && !db.is_read_only() && !db.is_closed() && generation == db.table_generation("session") && losses == db.soon_rollback_count() {
-        if cache.length() >= 64 && !cache.contains(st) { cache.clear() }
-        cache.set(st, ListedOwners::{ db: db.id, generation, losses, owners })
-        store::session_listed_owners_store(db, generation, st, entries)
+      if guard_ok && physical_equal(db, self.db) && g.is_current(db) {
+        map_fifo_put(cache, self.transcripts.listed_sessions_order, 128, st, ListedOwners::{ db, guard_: g, owners })
+        store::session_listed_owners_store(db, g.gens[0], st, entries)
       }
       owners
     }

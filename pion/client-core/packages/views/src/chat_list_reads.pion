@@ -167,7 +167,7 @@ fn ListReads::growing_window(self : ListReads, db : sql::Sql, gen : Int64, stati
   self.told_overflow || self.has_changing || self.has_pending ||
   self.had_outbox || self.has_moved_apart || !reuse_trusted(db) { return None }
   match (self.query, self.made, self.window) {
-    (Some(q), Some(m), Some(rows)) if physical_equal(m.db, db) && m.losses == db.soon_rollback_count() && moved_gen_matches(m, db) && rows.length() == self.shape_limit &&
+    (Some(q), Some(m), Some(rows)) if physical_equal(m.db, db) && moved_gen_matches(m, db) && rows.length() == self.shape_limit &&
     q.limit == self.shape_limit && q.mine == mine && !q.watching && q.hidden == 0 &&
     arc_apart_holds(arc, stations, q) && !self.filter.unread &&
     self.filter.project_mode == 0 && self.filter.tag.is_none() && same_list_args(stations, q.stations) => Some(rows)
@@ -345,6 +345,7 @@ fn RowsMemo::list_for(self : RowsMemo, key : String) -> ListReads {
   match self.lists.get(key) { Some(list) => return list; None => () }
   let list = ListReads::new()
   if self.list_keys.length() == 8 {
+    if self.lists.get(self.list_keys[self.next_list]) is Some(old) && old.opener_keys.length() > 0 { self.evicted_opener = true }
     self.lists.remove(self.list_keys[self.next_list])
     self.list_keys[self.next_list] = key
     self.next_list = (self.next_list + 1) % 8
@@ -1348,8 +1349,8 @@ fn advance_list_span(list : ListReads, db : sql::Sql, gen_before : Int64, gen_af
   if list.group_window is Some(gw) && gw.gen == gen_before {
     list.group_window = Some(GroupWindow::{ ..gw, gen: gen_after })
   }
-  if advance_made && list.made is Some(m) && physical_equal(m.db, db) && m.gens.length() > 0 && m.gens[0] == gen_before {
-    m.gens[0] = gen_after
+  if advance_made && list.made is Some(m) && physical_equal(m.db, db) {
+    let _ = m.guard_.carry(db, 0, gen_before, gen_after)
   }
 }
 

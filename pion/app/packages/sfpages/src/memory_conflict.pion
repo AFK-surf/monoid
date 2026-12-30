@@ -155,7 +155,7 @@ fn memory_conflicts_node(v : view::View, core : settings::Core, address : String
           // (and, where the viewer may settle it, merging it by hand: into the editor with it)
           col.box(fn(r) {
             sf::style_node(r, fn() { mc_quiet() }, loc="src/sfpages/memory_conflict.pion@stillfail")
-            sf::quiet_action_node(r, fn() { if state.open.get() { sf::t("web-main.memory.conflict.hideText") } else { sf::t("web-main.memory.conflict.showText") } }, fn() { state.open.set(!state.open.untracked()) }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
+            sf::quiet_action_node(r, fn() { if state.open.get() { sf::t("web-main.memory.conflict.hideText") } else { sf::t("web-main.memory.conflict.showText") } }, fn() { state.open.set(!state.open.untracked()) }, in_turn=fn() { [sf::t("web-main.memory.conflict.showText"), sf::t("web-main.memory.conflict.hideText")] }, loc="src/sfpages/memory_conflict.pion@stillfail") |> ignore
             if can {
               sf::quiet_action_node(r, fn() { sf::t("web-main.memory.conflict.merge") }, fn() {
                 match signals::untracked(shown) {

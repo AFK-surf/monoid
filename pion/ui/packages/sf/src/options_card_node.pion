@@ -54,7 +54,7 @@ pub fn options_card_node(
         card.gap(.Is(comma_tokens::space_xs), loc="src/controls/options_card_node.pion@ui") |> ignore
       }
       card.each(fn() { collections::arr_mapi(options(), fn(i, o) { (i, o) }) }, fn(p) { p.0 }, fn(r, item) {
-        option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, true, true, picked, on_pick, on_toggle, comma)
+        option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, true, true, picked, on_pick, on_toggle, comma, Option::None)
       }, loc="src/controls/options_card_node.pion@ui")
     }, loc="src/controls/options_card_node.pion@ui")
   }
@@ -83,10 +83,45 @@ pub fn options_card_node(
       }
       card.each(fn() { collections::arr_mapi(options(), fn(i, o) { (i, o) }) }, fn(p) { p.0 }, fn(r, item) {
         // (its place and what it says read through its item, never kept: View::each's rows are their keys' readings)
-        option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, is_multi, false, picked, on_pick, on_toggle, comma)
+        option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, is_multi, false, picked, on_pick, on_toggle, comma, Option::None)
       }, loc="src/controls/options_card_node.pion@ui")
     }, loc="src/controls/options_card_node.pion@ui")
     |> ignore
+  }, loc="src/controls/options_card_node.pion@ui")
+}
+
+///|
+/// Bare option list rows for one question inside a multi-question card (or its read-only history panel):
+/// renders zero outer card surface, border, or padding so multiple question groups share one outer
+/// `ask_glass_card_node` with concentric corners and zero nested borders.
+pub fn question_options_rows_node(
+  parent : view::View,
+  options : () -> Array[(String, String, Bool)],
+  enabled : () -> Bool,
+  multiple : Bool,
+  busy? : () -> Option[Int],
+  picked? : () -> Array[Int],
+  chosen? : () -> Array[Int],
+  history? : Bool,
+  pad_start? : () -> Double,
+  on_pick? : (Int) -> Unit,
+  on_toggle? : (Int) -> Unit,
+  loc~ : String = "",
+) -> view::View {
+  let busy = match busy { Some(x) => x, None => fn() { Option::None } }
+  let chosen = match chosen { Some(x) => x, None => fn() { [] } }
+  let history = match history { Some(x) => x, None => false }
+  let multi_interactive = multiple && picked is Some(_) && on_toggle is Some(_) && !history
+  let free = fn() { enabled() && (multi_interactive || busy() is Option::None) && !history }
+  let comma = !history && comma_look_set.untracked()
+  parent.box(made_for=loc, fn(col) {
+    col.width_share(.Is(1.0), loc="src/controls/options_card_node.pion@ui") |> ignore
+    if comma {
+      col.gap(.Is(comma_tokens::space_xs), loc="src/controls/options_card_node.pion@ui") |> ignore
+    }
+    col.each(fn() { collections::arr_mapi(options(), fn(i, o) { (i, o) }) }, fn(p) { p.0 }, fn(r, item) {
+      option_row_node(loc=loc, r, fn() { item.get().0 }, fn() { item.get().1 }, enabled, busy, chosen, free, history, multiple, multi_interactive, picked, on_pick, on_toggle, comma, pad_start)
+    }, loc="src/controls/options_card_node.pion@ui")
   }, loc="src/controls/options_card_node.pion@ui")
 }
 
@@ -111,6 +146,7 @@ fn option_row_node(
   on_pick : Option[(Int) -> Unit],
   on_toggle : Option[(Int) -> Unit],
   comma : Bool,
+  pad_start : Option[() -> Double],
   loc~ : String = "",
 ) -> Unit {
   let is_picked = fn() {
@@ -127,7 +163,10 @@ fn option_row_node(
         ui::style(row=true, w=.Full, p=room(comma_tokens::space_lg), gap=room(option_row_gap), align=.AStart)
       } else {
         let ot = option_type()
-        let pl = if is_multi { option_row_corner } else { ot.pad_in }
+        let pl = match pad_start {
+          Some(p) => p()
+          Option::None => if is_multi { option_row_corner } else { ot.pad_in }
+        }
         ui::style(row=true, w=.Full, pl=room(pl), pr=room(option_row_end), pt=room(ot.pad_in), pb=room(ot.pad_in), gap=room(option_row_gap), align=.AStart)
       }
     }, loc="src/controls/options_card_node.pion@ui")
@@ -156,6 +195,7 @@ fn option_row_node(
           let d = option_type().disc
           ui::style(w=.Fixed(d), h=.Fixed(d), align=.ACenter, justify=.JCenter)
         }, loc="src/controls/options_card_node.pion@ui")
+        let is_comma_look = comma_look_set.untracked()
         if is_multi {
           disc
           .radius(.By(fn() {
@@ -171,19 +211,28 @@ fn option_row_node(
           }), loc="src/controls/options_card_node.pion@ui")
           .edge(.By(fn() {
             let t = theme()
-            let w = if o().2 { 1.5 } else { 1.0 }
-            let base = if o().2 { t.p.accent } else { alpha(t.p.text, 0.18) }
-            let p = if history { 0.0 } else { ticked.shown(disc) }
-            let c = if p <= 0.0 { base } else if p >= 1.0 { t.p.accent } else { mix(t.p.accent, p, base) }
-            (w, c)
+            if history {
+              let is_chosen = chosen().contains(i())
+              let w = if is_chosen { 1.5 } else { 1.0 }
+              let c = if is_chosen { t.p.accent } else { alpha(t.p.text, 0.18) }
+              (w, c)
+            } else {
+              let w = if o().2 { 1.5 } else { 1.0 }
+              let base = if o().2 { t.p.accent } else { alpha(t.p.text, 0.18) }
+              let p = ticked.shown(disc)
+              let c = if p <= 0.0 { base } else if p >= 1.0 { t.p.accent } else { mix(t.p.accent, p, base) }
+              (w, c)
+            }
           }), loc="src/controls/options_card_node.pion@ui")
           |> ignore
         } else {
           disc
-          .radius(.By(fn() { if comma { comma_menu_row_corner } else { option_type().disc / 2.0 } }), loc="src/controls/options_card_node.pion@ui")
+          .radius(.By(fn() { if is_comma_look { comma_menu_row_corner } else { option_type().disc / 2.0 } }), loc="src/controls/options_card_node.pion@ui")
           .ground(.By(fn() {
             let t = theme()
-            if o().2 {
+            if history {
+              if chosen().contains(i()) { t.p.accent } else { alpha(t.p.text, 0.09) }
+            } else if o().2 {
               t.p.accent
             } else {
               mix_seen(t.p.accent, ticked.shown(disc), alpha(t.p.text, 0.09))
@@ -193,7 +242,15 @@ fn option_row_node(
         }
         let color = fn() {
           if is_multi {
-            if o().2 { theme().p.accent } else { theme().p.muted }
+            if history {
+              if chosen().contains(i()) { theme().p.accent } else { theme().p.muted }
+            } else if o().2 {
+              theme().p.accent
+            } else {
+              theme().p.muted
+            }
+          } else if history {
+            if chosen().contains(i()) { 0xFFFFFFFFL } else { theme().p.muted }
           } else if o().2 {
             0xFFFFFFFFL
           } else {

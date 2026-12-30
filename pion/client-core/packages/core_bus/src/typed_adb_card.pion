@@ -1,0 +1,12 @@
+// A link to a station's ADB sharing status as a message shows it (`adbCard`), as the core makes it and the app reads
+// it, whole (`view_pipe.pion`). Names match `shared/shapes/devices.ts` (`AdbCard`) 1:1.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedAdbCardView {
+  pub title : String
+  pub line : String
+  pub sharing : Bool
+  pub lendable : Bool
+}

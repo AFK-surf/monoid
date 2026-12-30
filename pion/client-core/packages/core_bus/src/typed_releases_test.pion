@@ -1,0 +1,65 @@
+test "releases round-trips non-negative I54 counts, accepts exact integer floats, and rejects invalid shapes" {
+  let zero_raw = "{\"told\":0}"
+  guard view_read("releases", zero_raw) is Some(TypedView::Releases(z)) && z.told == 0L else {
+    panic("zero releases not read")
+  }
+  let (zname, ztext) = view_text(TypedView::Releases(z))
+  if zname != "releases" || ztext != zero_raw { panic("zero releases round-trip mismatch: " + ztext) }
+  if !is_view_topic("releases") { panic("releases must be a view topic") }
+  if view_is_sensitive(TypedView::Releases(z)) { panic("releases must not be sensitive") }
+
+  guard view_read("releases", "{\"told\":-0.0}") is Some(TypedView::Releases(nz)) && nz.told == 0L else {
+    panic("-0.0 releases must decode as 0")
+  }
+  if view_text(TypedView::Releases(nz)).1 != zero_raw { panic("-0.0 releases must write integer 0") }
+
+  guard view_read("releases", "{\"told\":3.0}") is Some(TypedView::Releases(f)) && f.told == 3L else {
+    panic("exact integer float releases 3.0 must decode as 3")
+  }
+  let (fname, ftext) = view_text(TypedView::Releases(f))
+  if fname != "releases" || ftext != "{\"told\":3}" {
+    panic("decoded releases 3.0 must write integer 3: " + ftext)
+  }
+
+  let max_raw = "{\"told\":9007199254740991}"
+  guard view_read("releases", max_raw) is Some(TypedView::Releases(m)) && m.told == 9007199254740991L else {
+    panic("max I54 releases not read")
+  }
+  if view_text(TypedView::Releases(m)).1 != max_raw {
+    panic("max I54 releases round-trip mismatch")
+  }
+
+  guard view_read("releases", "{\"told\":7,\"extra\":\"ignored\"}") is Some(TypedView::Releases(ex)) && ex.told == 7L else {
+    panic("releases must ignore unknown extra keys")
+  }
+
+  let bad = [
+    "{}",
+    "{\"other\":1}",
+    "{\"told\":-1}",
+    "{\"told\":1.5}",
+    "{\"told\":9007199254740992}",
+    "{\"told\":1e309}",
+    "{\"told\":null}",
+    "{\"told\":\"3\"}",
+    "{\"told\":true}",
+    "{\"told\":false}",
+    "{\"told\":[]}",
+    "{\"told\":{}}",
+    "null",
+    "[]",
+  ]
+  for raw in bad {
+    if view_read("releases", raw) is Some(_) { panic("invalid releases accepted: " + raw) }
+  }
+
+  if !same_view(Some(TypedView::Releases(z)), Some(TypedView::Releases(TypedReleasesView::{ told: 0L }))) {
+    panic("same_view failed on equal releases")
+  }
+  if same_view(Some(TypedView::Releases(z)), Some(TypedView::Releases(f))) {
+    panic("same_view ignored told change")
+  }
+  if same_view(Some(TypedView::Releases(z)), None) {
+    panic("same_view equated Some and None")
+  }
+}

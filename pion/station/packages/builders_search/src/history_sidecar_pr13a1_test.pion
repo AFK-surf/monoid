@@ -1,0 +1,55 @@
+// Pure-Pion unit tests for `history_sidecar.pion` preheat bounds, ordered `WITHOUT ROWID`
+// scan key monotonicity + row-count cycle breakers, and seal checkpoint interrupt classification.
+
+fn pr13a1_unit_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+test "history_sidecar_pr13a1: preheat bounds, key monotonicity, cycle breakers, and interrupt classification" {
+  pr13a1_unit_assert(
+    HISTORY_PREHEAT_CHUNK_BYTES > 0 && HISTORY_PREHEAT_CHUNK_BYTES <= 1048576,
+    "preheat chunk stays bounded (<= 1 MiB) for single reusable local buffer",
+  )
+  pr13a1_unit_assert(
+    HISTORY_PREHEAT_MAX_BYTES == 4294967296L,
+    "preheat max bytes caps sequential preheat at 4 GiB",
+  )
+
+  // `classify_history_seal_checkpoint`: SQLITE_INTERRUPT (9) maps cleanly to Err("cancelled").
+  pr13a1_unit_assert(
+    classify_history_seal_checkpoint(9, -1, -1, false) == Err("cancelled"),
+    "seal checkpoint SQLITE_INTERRUPT maps to Err(cancelled)",
+  )
+  pr13a1_unit_assert(
+    classify_history_seal_checkpoint(9, -1, -1, true) == Err("cancelled"),
+    "post-seal checkpoint SQLITE_INTERRUPT maps to Err(cancelled)",
+  )
+
+  // `classify_history_within_out`: stop preemption maps to "cancelled", all other budget outs map to "deadline_exceeded".
+  pr13a1_unit_assert(classify_history_within_out("stop") == "cancelled", "Within::Out stop maps to cancelled")
+  pr13a1_unit_assert(classify_history_within_out("ms") == "deadline_exceeded", "Within::Out ms maps to deadline_exceeded")
+  pr13a1_unit_assert(classify_history_within_out("steps") == "deadline_exceeded", "Within::Out steps maps to deadline_exceeded")
+  pr13a1_unit_assert(classify_history_within_out("yield") == "deadline_exceeded", "Within::Out yield maps to deadline_exceeded")
+
+  // `postings` strict ascending `(gram, chunk)` monotonicity + row-count cycle breaker.
+  pr13a1_unit_assert(history_posting_key_step_ok(false, 0, 0L, 10, 0L, 0L, 1L), "first posting row accepted")
+  pr13a1_unit_assert(history_posting_key_step_ok(true, 10, 0L, 10, 1L, 1L, 3L), "same gram higher chunk accepted")
+  pr13a1_unit_assert(history_posting_key_step_ok(true, 10, 5L, 11, 0L, 2L, 3L), "higher gram lower chunk accepted")
+  pr13a1_unit_assert(!history_posting_key_step_ok(true, 10, 1L, 10, 1L, 1L, 3L), "duplicate (gram, chunk) rejected")
+  pr13a1_unit_assert(!history_posting_key_step_ok(true, 10, 2L, 10, 1L, 1L, 3L), "decreasing chunk rejected")
+  pr13a1_unit_assert(!history_posting_key_step_ok(true, 11, 0L, 10, 99L, 1L, 3L), "decreasing gram rejected")
+  pr13a1_unit_assert(!history_posting_key_step_ok(true, 10, 0L, 11, 0L, 3L, 3L), "postings cnt >= expected_cnt trips cycle guard")
+  pr13a1_unit_assert(!history_posting_key_step_ok(false, 0, 0L, 10, 0L, 0L, 0L), "expected_cnt=0 rejects any row")
+
+  // `active_postings` strict ascending `(gram, bid)` monotonicity + row-count cycle breaker.
+  pr13a1_unit_assert(history_active_posting_key_step_ok(false, 0, 0L, 10, 1L, 0L, 1L), "first active posting row accepted")
+  pr13a1_unit_assert(history_active_posting_key_step_ok(true, 10, 1L, 10, 2L, 1L, 3L), "same gram higher bid accepted")
+  pr13a1_unit_assert(history_active_posting_key_step_ok(true, 10, 9L, 11, 1L, 2L, 3L), "higher gram lower bid accepted")
+  pr13a1_unit_assert(!history_active_posting_key_step_ok(true, 10, 2L, 10, 2L, 1L, 3L), "duplicate (gram, bid) rejected")
+  pr13a1_unit_assert(!history_active_posting_key_step_ok(true, 10, 2L, 10, 1L, 1L, 3L), "decreasing bid rejected")
+  pr13a1_unit_assert(!history_active_posting_key_step_ok(true, 11, 1L, 10, 9L, 1L, 3L), "decreasing gram rejected")
+  pr13a1_unit_assert(!history_active_posting_key_step_ok(true, 10, 1L, 11, 1L, 3L, 3L), "active_postings cnt >= expected_cnt trips cycle guard")
+  pr13a1_unit_assert(!history_active_posting_key_step_ok(false, 0, 0L, 10, 1L, 0L, 0L), "active_postings expected_cnt=0 rejects any row")
+}

@@ -301,8 +301,34 @@ const SAID = [
     'resets_fn=Some(fn(_ws : String) -> Array[form::Json] { pre_resets })',
   ]],
   ["pion/station-main/packages/station_vault/src/routes.pion", read("pion/station-main/packages/station_vault/src/routes.pion"), [
-    '("serves", form::Json::Arr([form::Json::Str("vault-reset")])),',
+    '("serves", form::Json::Arr([form::Json::Str("vault-reset"), form::Json::Str("vault-priors")])),',
+    '("serves", form::Json::Arr([form::Json::Str("vault-reset"), form::Json::Str("vault-priors")]))',
     'resp_fields.push(("resets", form::Json::Arr(rs)))',
+    'fs.push(("priors", form::Json::Arr(priors)))',
+    'query_param(query, "priorOf")',
+    'query_param(query, "needPrior")',
+    'query_param(query, "prevSig")',
+    '("priorSaved", form::Json::Bool(true))',
+    '("priorSaved", form::Json::Bool(false)), ("priorFull", form::Json::Bool(true))',
+    'route_refuse(409, "vault_prior_missing",',
+    '"vault-prior"',
+  ]],
+  ["pion/client-core/packages/sync/src/cc_vault_io.pion", read("pion/client-core/packages/sync/src/cc_vault_io.pion"), [
+    'let priors = vj_arr(base_codec::json_get(vs, "priors"))',
+  ]],
+  ["pion/client-core/packages/sync/src/cc_vault_write.pion", read("pion/client-core/packages/sync/src/cc_vault_write.pion"), [
+    'prevSig=',
+  ]],
+  ["pion/client-core/packages/sync/src/cc_vault_priors_ops.pion", read("pion/client-core/packages/sync/src/cc_vault_priors_ops.pion"), [
+    '"/vault/vaults?copy=1&priorOf=" + encode_uri_component(cur_sig)',
+    '"/vault/items?copy=1&needPrior=" + joined',
+    'vj_true(said, "priorSaved")',
+    'vj_true(said, "priorFull")',
+    'self.station_refusal(st, said).code == "vault_prior_missing"',
+  ]],
+  ["pion/client-core/packages/sync/src/cc_vault_merge.pion", read("pion/client-core/packages/sync/src/cc_vault_merge.pion"), [
+    '"vault-prior" =>',
+    'name == "vault-prior"',
   ]],
 
   ["cloud/src/login.ts", loginTs, ['url.searchParams.get("state")', 'url.searchParams.get("code_challenge")', 'url.searchParams.get("redirect_uri")', 'url.searchParams.get("code_challenge_method") !== "S256"', '(url.searchParams.get("name") ?? cloudProduct().name).slice(0, 80)', "(await digest(verifier)) !== attempt.challenge", "redirectUri !== attempt.redirect", 'finish.searchParams.set("code", `${id}.${secret}`)']],
@@ -337,7 +363,7 @@ const SAID = [
     'sub: `pw-${(await digest(email)).slice(0, 32)}`, email, name: account.name ?? "", picture: ""',
     "((body.name as string | undefined) ?? cloudProduct().name).trim() || cloudProduct().name",
   ]],
-  ["cloud/src/api.ts", apiTs, ['if (path === "/v1/push/key" && method === "GET") return pushKey(env);', 'if (path === "/v1/me" && method === "DELETE") {', "await env.ACCOUNTS.getByName(sub).erase();", "return { deleted: true };"]],
+  ["cloud/src/api.ts", apiTs, ['if (path === "/v1/push/key" && method === "GET") return pushKey(env);', 'if (path === "/v1/me" && method === "DELETE") {', "await env.ACCOUNTS.getByName(sub).erase(accountInstanceId);", "return { deleted: true };"]],
   ["cloud/src/push.ts", read("cloud/src/push.ts"), ['return keys ? reply({ vapid: keys.publicKey }) : reply({ error: "push_not_configured" }, 404);']],
   ["cloud/src/api.ts", apiTs, ['if (path === "/v1/presence" && method === "POST") {', 'if (status === 204) return new Response(null, { status });']],
   ["cloud/src/account.ts", accountTs, ['if (typeof input.focused !== "boolean" || typeof input.app !== "string" || !PRESENCE_APPS.has(input.app)) return 400;']],
@@ -1012,6 +1038,66 @@ class Loopback {
       if (typeof files !== "boolean") return this.#json(res, 400, { error: "invalid_request" });
       return this.#json(res, 200, { garden: { origin: "https://garden.example.com", tenant_slug: "acme", handle: "agent", updated_at: 1700000000, files } });
     }
+    // `cloud/src/l4es.ts`: platform cloud station create, wake, and sleep_mode patch
+    if (method === "POST" && p === `/v1/workspaces/${WS}/serverless-stations`) {
+      const body = raw ? this.#readJson(req, raw) : {};
+      if (body.size !== "standard" || body.system !== "linux" || body.pool !== "platform" || body.sleep_mode !== "auto") {
+        return this.#json(res, 400, { error: "invalid_request" });
+      }
+      return this.#json(res, 200, {
+        managed: {
+          id: "m-contract",
+          provider: "l4es",
+          name: "Cloud Station",
+          size: body.size,
+          pool: "platform",
+          sleep_mode: body.sleep_mode,
+          created_at: 1700000000,
+        },
+      });
+    }
+    if (method === "POST" && p === `/v1/workspaces/${WS}/serverless-stations/m-contract/wake`) {
+      return this.#json(res, 200, { status: "running" });
+    }
+    if (method === "PATCH" && p === `/v1/workspaces/${WS}/serverless-stations/m-contract`) {
+      const body = raw ? this.#readJson(req, raw) : {};
+      if (body.sleep_mode !== "auto" && body.sleep_mode !== "always_on") return this.#json(res, 400, { error: "invalid_request" });
+      return this.#json(res, 200, {
+        managed: {
+          id: "m-contract",
+          provider: "l4es",
+          name: "Cloud Station",
+          size: "standard",
+          pool: "platform",
+          sleep_mode: body.sleep_mode,
+          created_at: 1700000000,
+        },
+      });
+    }
+    // `cloud/src/api.ts`: encrypted replica broker status, token issue, and revoke
+    if (method === "GET" && p === `/v1/workspaces/${WS}/replica`) {
+      return this.#json(res, 200, {
+        configured: true,
+        storage_gib: 50,
+        used_bytes: 0,
+        monthly_puts: 0,
+        monthly_puts_limit: 30000,
+        has_token: false,
+        domain: WS,
+      });
+    }
+    if (method === "POST" && p === `/v1/workspaces/${WS}/replica/token`) {
+      return this.#json(res, 200, {
+        endpoint: this.origin,
+        domain: WS,
+        token: "sfrk_" + "0".repeat(64),
+        storage_gib: 50,
+        monthly_puts_limit: 30000,
+      });
+    }
+    if (method === "DELETE" && p === `/v1/workspaces/${WS}/replica/token`) {
+      return this.#json(res, 200, { revoked: true });
+    }
     const paired = p.includes("/pairings") && this.pairings?.(method, p, raw ? this.#readJson(req, raw) : null);
     if (paired) return this.#json(res, ...paired);
     return this.#json(res, 404, { error: "not_found" });
@@ -1488,6 +1574,27 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.ok(gardenFiles.ok !== undefined, JSON.stringify(gardenFiles));
     const gardenAsk = await cloud.heard((e) => e.path === `/v1/workspaces/${WS}/garden/files`);
     assert.deepEqual([gardenAsk.method, JSON.parse(gardenAsk.raw)], ["PUT", { files: false }]);
+    state.step = "cloud station and replica operations";
+    const fromCloudOps = cloud.seen.length;
+    const addSrv = await core.call(65, "workspace.addServerless", { account: "u-live", workspace: WS, size: "standard", system: "linux", pool: "platform", sleep_mode: "auto" });
+    assert.deepEqual(addSrv.ok?.managed, { id: "m-contract", provider: "l4es", name: "Cloud Station", size: "standard", pool: "platform", sleep_mode: "auto", created_at: 1700000000 }, JSON.stringify(addSrv));
+    const wakeSrv = await core.call(66, "workspace.wakeServerless", { account: "u-live", workspace: WS, id: "m-contract" });
+    assert.deepEqual(wakeSrv.ok, { status: "running" }, JSON.stringify(wakeSrv));
+    const sleepSrv = await core.call(67, "workspace.setServerlessSleepMode", { account: "u-live", workspace: WS, id: "m-contract", sleep_mode: "always_on" });
+    assert.deepEqual(sleepSrv.ok?.managed?.sleep_mode, "always_on", JSON.stringify(sleepSrv));
+    const repStatus = await core.call(68, "workspace.replicaStatus", { account: "u-live", workspace: WS });
+    assert.deepEqual(repStatus.ok, { configured: true, storage_gib: 50, used_bytes: 0, monthly_puts: 0, monthly_puts_limit: 30000, has_token: false, domain: WS }, JSON.stringify(repStatus));
+    const repIssue = await core.call(69, "workspace.issueReplicaToken", { account: "u-live", workspace: WS });
+    assert.deepEqual(repIssue.ok, { endpoint: cloud.origin, domain: WS, token: "sfrk_" + "0".repeat(64), storage_gib: 50, monthly_puts_limit: 30000 }, JSON.stringify(repIssue));
+    const repRevoke = await core.call(70, "workspace.revokeReplicaToken", { account: "u-live", workspace: WS });
+    assert.deepEqual(repRevoke.ok, { revoked: true }, JSON.stringify(repRevoke));
+    const seenCloudOps = cloud.seen.slice(fromCloudOps);
+    assert.equal(seenCloudOps.filter((e) => e.method === "POST" && e.path === `/v1/workspaces/${WS}/serverless-stations`).length, 1, "addServerless called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "POST" && e.path === `/v1/workspaces/${WS}/serverless-stations/m-contract/wake`).length, 1, "wakeServerless called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "PATCH" && e.path === `/v1/workspaces/${WS}/serverless-stations/m-contract`).length, 1, "setServerlessSleepMode called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "GET" && e.path === `/v1/workspaces/${WS}/replica`).length, 1, "replicaStatus called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "POST" && e.path === `/v1/workspaces/${WS}/replica/token`).length, 1, "issueReplicaToken called once");
+    assert.equal(seenCloudOps.filter((e) => e.method === "DELETE" && e.path === `/v1/workspaces/${WS}/replica/token`).length, 1, "revokeReplicaToken called once");
     state.step = "push key";
     // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
     const key = await core.call(17, "push.key", {});
@@ -1850,10 +1957,21 @@ test("live contract: a station's stream, chats, lock and a message sent, each sa
   station.cloudDown = true;
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-station-"));
   signedIn(dataDir, station);
-  const core = new Core(dataDir, station.origin);
-  const state = { step: "station" };
-  onAbort(t, core, station, state);
+  let core = new Core(dataDir, "");
+  const state = { step: "keep the roster" };
   try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    core.proc.stdin.end();
+    await core.exited;
+    const db = new DatabaseSync(path.join(dataDir, "databases", "account-u-live.db"));
+    try {
+      db.prepare("INSERT INTO workspace(id,json) VALUES (?,?)").run(WS, JSON.stringify({ id: WS, role: "owner", stations: [{ id: STATION_ID, name: "Contract Station", online: true }] }));
+    } finally {
+      db.close();
+    }
+    core = new Core(dataDir, station.origin);
+    state.step = "station";
+    onAbort(t, core, station, state);
     await core.waitFor((m) => m.id === 0 && m.auth);
     // the host says the app's build (`client.device`), which every station request says on
     const device = await core.call(9, "client.device", { app: "desktop", build: BUILD });

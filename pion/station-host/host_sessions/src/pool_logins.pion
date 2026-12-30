@@ -42,6 +42,8 @@ struct PoolLoginEntry {
   egress_lang : Option[String]
   egress_expected_ip : Option[String]
   browser_engine : Option[String]
+  launch_socket : Option[String]
+  launch_key : Option[String]
   mut actual_browser_engine : Option[String]
   mut actual_browser_version : Option[String]
 }
@@ -226,7 +228,7 @@ fn ProfileLogins::pool_end(self : ProfileLogins, e : PoolLoginEntry, s : base_co
     }
   }
   let pid = if field(s, "profile_id") != "" { field(s, "profile_id") } else { e.profile }
-  if e.egress_proxy_url.is_some() && pid != "" {
+  if (e.egress_proxy_url.is_some() || (e.launch_socket.is_some() && e.launch_key.is_some())) && pid != "" {
     if field(s, "state") == "done" {
       host_upkeep::pool_login_egress_override_mark_done(self.data, pid, now_ms=now)
     } else {
@@ -603,19 +605,29 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     if (ask.launch_socket.is_some() || ask.launch_key.is_some()) && !pool_login_runtime_supports_launch_socket(runtime) {
       return Err(pool_refused(400, "launch_socket is not supported for " + runtime + " login", None))
     }
-    match ask.egress_proxy_url { Some(u) => host_upkeep::pool_login_egress_override_set(self.data, ask.profile_id, u, timezone=ask.egress_timezone); None => () }
+    let has_override = ask.egress_proxy_url.is_some() || (ask.launch_socket.is_some() && ask.launch_key.is_some())
+    if has_override {
+      host_upkeep::pool_login_egress_override_set(
+        self.data,
+        ask.profile_id,
+        ask.egress_proxy_url.unwrap_or(""),
+        timezone=ask.egress_timezone,
+        launch_socket=ask.launch_socket,
+        launch_key=ask.launch_key,
+      )
+    }
     let r = self.login_profile(ask.profile_id, words, egress_proxy_url=ask.egress_proxy_url, egress_timezone=ask.egress_timezone, egress_lang=ask.egress_lang, launch_socket=ask.launch_socket, launch_key=ask.launch_key)
     // (a sign-in of the profile writing what it signed in with keeps its place: busy, never replaced)
     if r.status == 409 && pool_error_of(r) == LOGIN_COMMITTING {
-      if ask.egress_proxy_url.is_some() { host_upkeep::pool_login_egress_override_clear(self.data, ask.profile_id) }
+      if has_override { host_upkeep::pool_login_egress_override_clear(self.data, ask.profile_id) }
       return Err(pool_refused(409, host_upkeep::POOL_LOGIN_BUSY, None))
     }
     if r.status != 200 {
-      if ask.egress_proxy_url.is_some() { host_upkeep::pool_login_egress_override_clear(self.data, ask.profile_id) }
+      if has_override { host_upkeep::pool_login_egress_override_clear(self.data, ask.profile_id) }
       return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None))
     }
     let (run, started, expires) = match logins.pending.get(ask.profile_id) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }
-    let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: ask.profile_id, run: run, profile: ask.profile_id, fresh: false, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url, egress_timezone: ask.egress_timezone, egress_lang: ask.egress_lang, egress_expected_ip: ask.egress_expected_ip, browser_engine: ask.browser_engine, actual_browser_engine: None, actual_browser_version: None }
+    let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: ask.profile_id, run: run, profile: ask.profile_id, fresh: false, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url, egress_timezone: ask.egress_timezone, egress_lang: ask.egress_lang, egress_expected_ip: ask.egress_expected_ip, browser_engine: ask.browser_engine, launch_socket: ask.launch_socket, launch_key: ask.launch_key, actual_browser_engine: None, actual_browser_version: None }
     logins.pool_logins.set(ask.id, entry)
     logins.sync_update_hold()
     let _ = logins.pool_snapshot(entry)
@@ -628,7 +640,7 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     if r.status != 200 { return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None)) }
     let key = match base_codec::json_parse(r.body) { Ok(j) => field(j, "id"); Err(_) => "" }
     let (run, started, expires) = match logins.pending.get(key) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }
-    let entry = PoolLoginEntry::{ id: ask.id, runtime: ask.runtime, key: key, run: run, profile: "", fresh: true, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url, egress_timezone: ask.egress_timezone, egress_lang: ask.egress_lang, egress_expected_ip: ask.egress_expected_ip, browser_engine: ask.browser_engine, actual_browser_engine: None, actual_browser_version: None }
+    let entry = PoolLoginEntry::{ id: ask.id, runtime: ask.runtime, key: key, run: run, profile: "", fresh: true, started_at: started, expires_at: expires, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: true, egress_source_ip: ask.egress_source_ip, egress_dns: ask.egress_dns, egress_proxy_url: ask.egress_proxy_url, egress_timezone: ask.egress_timezone, egress_lang: ask.egress_lang, egress_expected_ip: ask.egress_expected_ip, browser_engine: ask.browser_engine, launch_socket: ask.launch_socket, launch_key: ask.launch_key, actual_browser_engine: None, actual_browser_version: None }
     logins.pool_logins.set(ask.id, entry)
     logins.sync_update_hold()
     let _ = logins.pool_snapshot(entry)
@@ -707,7 +719,7 @@ fn ProfileDoor::pool_refused_login(self : ProfileDoor, ask : host_upkeep::PoolLo
   // (a profile of no runtime lent here said as Claude's: the field is never empty, the failure says why)
   let had = match config_profile_local(self.data, ask.profile_id) { Some(p) if ask.profile_id != "" => field(p, "runtime"); _ => "" }
   let runtime = if ask.runtime != "" { ask.runtime } else if host_upkeep::pool_login_runtime(had) { had } else { "claude" }
-  let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: "", run: now, profile: ask.profile_id, fresh: false, started_at: now, expires_at: now, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: false, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, browser_engine: None, actual_browser_engine: None, actual_browser_version: None }
+  let entry = PoolLoginEntry::{ id: ask.id, runtime: runtime, key: "", run: now, profile: ask.profile_id, fresh: false, started_at: now, expires_at: now, applied: 0L, code_error: None, ended: None, ended_at: -1L, kept: false, egress_source_ip: None, egress_dns: None, egress_proxy_url: None, egress_timezone: None, egress_lang: None, egress_expected_ip: None, browser_engine: None, launch_socket: None, launch_key: None, actual_browser_engine: None, actual_browser_version: None }
   logins.pool_logins.set(ask.id, entry)
   let word = host_upkeep::pool_login_word(Some(why), fallback=host_upkeep::POOL_WORD_NOT_STARTED)
   // (said, never kept with the sign-ins that ended: a refusal takes no room of theirs)

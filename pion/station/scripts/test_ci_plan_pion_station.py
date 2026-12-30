@@ -152,7 +152,7 @@ class TestCiPlanPionStation(unittest.TestCase):
             "pion/station/AGENTS.md",
             "pion/station/CLAUDE.md",
             "pion/station/README.md",
-            "pion/station/docs/sessions-host-contract.md",
+            "pion/station/docs/rescue-direct-dial-security.md",
             "pion/station/packages/smoke/README.md",
         ):
             res = planner.plan([doc], self.gate_tests)

@@ -216,11 +216,17 @@ test "profiles_yield a queued wake preserves both item passes and finishes" {
   pf_send(py_sub("profiles"))
   pf_must(f.sess.deferred_subs.length() == 1 && batches.is_empty(), "initial queued subscribe paused")
   let mut previous = 0
-  // (every slot saved first, a batch a wake; then the stations' parts, the accounts merged and shaped, a slice a wake)
+  let mut first = true
+  // (the deferred pc_dirty batch's timer fiber may take turn 0 to enter sleep; every item batch runs after it,
+  // a batch a wake, then the stations' parts, the accounts merged and shaped, a slice a wake)
   for turn in 0..<60 {
     let _ = unsafe { pion_core_runtime_on_wake() }
     let saved = pf_int(f.sess, "SELECT count(*) FROM profile_item")
-    if turn == 0 { pf_must(saved == 30, "first call saved before second call yielded") }
+    if turn == 0 && saved == 0 && f.sess.db.has_soon_open() && !f.h.rt.idle() { continue }
+    if first {
+      pf_must(saved == 30, "first call saved before second call yielded")
+      first = false
+    }
     pf_must((previous == 300 && saved == 300) || (saved > previous && saved - previous <= 32), "queued wake made bounded progress")
     previous = saved
     if pf_frames(71) > 0 { break }

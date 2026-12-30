@@ -165,7 +165,7 @@ test "topic_policy_gen matches lasting, home_lasting, views_kept, chat, and q/qu
 ///|
 test "drivePlace kept state (version -2/-3) displays retained place and keep_place saves progress without extra topic read" {
   let place_ver : signals::Ref[Int] = signals::ref_new(-2)
-  let place_val : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None))]))))
+  let place_val : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(codec::Json::Object(collections::ordered_map_from_array([("at", codec::Json::Number(Double::from_bits(0x4045000000000000UL.reinterpret_as_int64()), Option::None)), ("of", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("changed", codec::Json::Number(1.0, Option::None))]))))
   let topic_reads : signals::Ref[Int] = signals::ref_new(0)
   let calls : Array[(String, codec::Json)] = []
   let base = made_source(call=fn(name, params, done) {
@@ -238,7 +238,7 @@ test "topic_kept and topic_shown_kept_params follow topic_policy_enabled while s
 ///|
 test "a new terminal is waited for only while its station's word may still come: none said yet, or the role alone and what it said last where that lets one be made; never once it answered, refused, is too old or could not be asked" {
   let said = fn(known : Bool, confirmed : Bool, open : Bool, more : String) {
-    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("terminals", codec::Json::Array([]))])
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("outdated", codec::Json::False)])
     for x in [("known", known), ("confirmed", confirmed), ("open", open), (more, true)] {
       if x.0 != "" { m.set(x.0, if x.1 { codec::Json::True } else { codec::Json::False }) }
     }
@@ -262,13 +262,13 @@ test "a new terminal is waited for only while its station's word may still come:
 
 ///|
 test "TopicState::is_retained, is_confirmed, and is_confirmed_known distinguish retained, empty, unknown, outdated, and confirmed" {
-  let retained_show : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))), error: Option::None, version: -2, waiting: false }
-  let retained_last : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))), error: Option::None, version: -3, waiting: false }
+  let retained_show : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("outdated", codec::Json::False), ("open", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))), error: Option::None, version: -2, waiting: false }
+  let retained_last : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("outdated", codec::Json::False), ("open", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))), error: Option::None, version: -3, waiting: false }
   let empty_unconfirmed : TopicState = TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: false }
-  let unknown_open : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("known", codec::Json::False), ("confirmed", codec::Json::False), ("open", codec::Json::True)]))), error: Option::None, version: 0, waiting: false }
-  let unconfirmed_known : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("known", codec::Json::True), ("confirmed", codec::Json::False), ("open", codec::Json::True)]))), error: Option::None, version: 1, waiting: false }
+  let unknown_open : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("outdated", codec::Json::False), ("known", codec::Json::False), ("confirmed", codec::Json::False), ("open", codec::Json::True)]))), error: Option::None, version: 0, waiting: false }
+  let unconfirmed_known : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("outdated", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::False), ("open", codec::Json::True)]))), error: Option::None, version: 1, waiting: false }
   let outdated_known : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::True), ("open", codec::Json::True)]))), error: Option::None, version: 1, waiting: false }
-  let fresh : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False)]))), error: Option::None, version: 0, waiting: false }
+  let fresh : TopicState = TopicState::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::False)]))), error: Option::None, version: 0, waiting: false }
   if !(opens_answered(retained_show) && retained_show.is_retained()) { panic("assertion failed at topic_policy_wbtest.mbt:281: expected true") }
   if !(opens_answered(retained_last) && retained_last.is_retained()) { panic("assertion failed at topic_policy_wbtest.mbt:282: expected true") }
   if (opens_answered(retained_show) && !retained_show.is_retained()) { panic("assertion failed at topic_policy_wbtest.mbt:283: expected false") }
@@ -300,7 +300,7 @@ test "chat_remote_open press_wait waits while terminals is retained (-2) and ope
   let t = ui::Tester::new(fn(_) { }, tree=fn(_) { }, loc="src/sfbase/topic_policy_wbtest.mbt:305:11-305:55@stillfail")
   let tree = collections::opt_unwrap(ui::view_tree())
   let terms_ver : signals::Signal[Int] = signals::signal(-2)
-  let terms_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("t-1")), ("cwd", codec::Json::String("/work/proj")), ("ended", codec::Json::False), ("chat", codec::Json::String("c-1"))]))]))]))
+  let terms_val : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("known", codec::Json::True), ("confirmed", codec::Json::True), ("outdated", codec::Json::False), ("open", codec::Json::True), ("terminals", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("t-1")), ("by", codec::Json::String("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", codec::Json::String("/work/proj")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False), ("chat", codec::Json::String("c-1"))]))]))]))
   let base = made_source()
   let src : Source = Source::{ ..base, asks_terminals: fn() { true }, topic_read: fn(name, _params) {
     if name == "terminals" {
@@ -387,7 +387,8 @@ test "chat_remote_open timeout menu keeps live terminals guard and recovers when
   tree.event(t.time() + 10.0, fn() { terms_ver.set(1) })
   t.draw()
   let live_st = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String("w1/s1"))]; collections::ordered_map_from_array(pairs) })).get()
-  let result = { if !(live_st.is_confirmed_known() && settings::flag(live_st.value, "open")) { panic("assertion failed at topic_policy_wbtest.mbt:394: expected true") } }
+  let live_open = match terminals_view(live_st.value) { Some(tv) => tv.open, None => false }
+  let result = { if !(live_st.is_confirmed_known() && live_open) { panic("assertion failed at topic_policy_wbtest.mbt:394: expected true") } }
   deferred()
   cleanup()
   result

@@ -320,7 +320,8 @@ fn ClientCore::vault_item_kept(self : ClientCore, ws : String, vid : String, it 
 /// each as it can be. `strict` (`allowLocalFallback: false`): only a receipt that holds it (`vault_item_receipt_ok`)
 /// counts, never the version sent taken as held, and with stations to take it none held here alone. `copy`: written as
 /// a copy (`?copy=1`), a later version than the one the station holds. `at`: written on that station alone, taken
-/// only by its own receipt (strict, never held here alone).
+/// only by its own receipt (strict, never held here alone). `prefer`: try that station first, falling back to the
+/// remaining `writeHosts` when `at` is `None`.
 fn ClientCore::vault_put_item_k(
   self : ClientCore,
   ws : String,
@@ -332,16 +333,37 @@ fn ClientCore::vault_put_item_k(
   copy : Bool = false,
   fence~ : () -> Option[protocol::CoreError] = fn() -> Option[protocol::CoreError] { None },
   at~ : Option[String] = None,
+  prefer~ : Option[String] = None,
   on_receipt~ : (base_codec::Json) -> Unit = fn(_ : base_codec::Json) -> Unit { () },
+  prev_sig~ : Option[String] = None,
+  on_conflict_unread~ : () -> Unit = fn() -> Unit { () },
 ) -> Unit {
   let vid = vj_text(v, "id")
-  let path = if copy { "/vault/items?copy=1" } else { "/vault/items" }
+  let base_path = if copy { "/vault/items?copy=1" } else { "/vault/items" }
+  let path = match prev_sig {
+    Some(ps) if ps.length() > 0 =>
+    base_path + (if copy { "&prevSig=" } else { "?prevSig=" }) + encode_uri_component(ps)
+    _ => base_path
+  }
   if cap.workspace != ws || cap.vault_id != vid || !cap.is_valid(self.auth, current_sub=Some(self.membership.effective_sub())) {
     k(Err(self.vault_stale()))
     return
   }
-  let targets = match at { Some(s) => [s]; None => self.vault_write_hosts(ws, vid) }
-  let put = VaultItemPut::{ ws, vid, iid: vj_text(next, "id"), next, v, path, targets, cap, strict: strict || at.is_some(), fence, k, on_receipt, last: None }
+  let targets = match at {
+    Some(s) => [s]
+    None =>
+    match prefer {
+      Some(ps) if ps.length() > 0 => {
+        let out : Array[String] = [ps]
+        for hst in self.vault_write_hosts(ws, vid) {
+          if hst != ps { out.push(hst) }
+        }
+        out
+      }
+      _ => self.vault_write_hosts(ws, vid)
+    }
+  }
+  let put = VaultItemPut::{ ws, vid, iid: vj_text(next, "id"), next, v, path, targets, cap, strict: strict || at.is_some(), fence, k, on_receipt, prev_sig, on_conflict_unread, last: None }
   self.vault_item_put_step(put, 0)
 }
 
@@ -359,6 +381,8 @@ struct VaultItemPut {
   fence : () -> Option[protocol::CoreError]
   k : (Result[base_codec::Json, protocol::CoreError]) -> Unit
   on_receipt : (base_codec::Json) -> Unit
+  prev_sig : Option[String]
+  on_conflict_unread : () -> Unit
   /// The last station's refusal, said where none takes it.
   mut last : Option[protocol::CoreError]
 }
@@ -506,8 +530,49 @@ fn ClientCore::vault_item_put_answered(self : ClientCore, p : VaultItemPut, n : 
     return
   }
   if e.code == "vault_conflict" {
-    self.vault_read_items(p.ws + "/" + s, p.vid)
-    (p.k)(Err(e))
+    let is_diff_item = fn(r : base_codec::Json) -> Bool {
+      if vj_field(r, "ws") != Some(p.ws) || vj_field(r, "vault") != Some(p.vid) || vj_field(r, "id") != Some(p.iid) || !vault_core::item_record_shape_ok(p.ws, p.vid, r) {
+        return false
+      }
+      let rs = vj_sig(r)
+      rs.length() > 0 && (match p.prev_sig {
+        Some(ps) if ps.length() > 0 => rs != ps && vj_num(r, "version") + 1L >= vj_num(p.next, "version")
+        _ => !protocol::json_equal(r, p.next)
+      })
+    }
+    let saw_diff = [match base_codec::json_get(said, "item") {
+      Some(r) => {
+        if vj_field(r, "ws") == Some(p.ws) && vj_field(r, "vault") == Some(p.vid) && vj_field(r, "id") == Some(p.iid) && vault_core::item_record_shape_ok(p.ws, p.vid, r) {
+          let _ = self.vault_take_items(p.ws, p.vid, [r])
+        }
+        is_diff_item(r)
+      }
+      None => false
+    }]
+    self.vault_read_items_r_k(p.ws + "/" + s, p.vid, fn(read_r : Result[Unit, protocol::CoreError]) -> Unit {
+      let adopted_new = match self.vault_items(p.ws, p.vid) {
+        Ok(all) =>
+        match base_codec::json_obj_get(all, p.iid) {
+          Some(cur) => {
+            let cur_sig = vj_sig(cur)
+            cur_sig.length() > 0 && (match p.prev_sig {
+              Some(ps) if ps.length() > 0 => cur_sig != ps
+              _ => !protocol::json_equal(cur, p.next)
+            })
+          }
+          None => false
+        }
+        Err(_) => false
+      }
+      if !adopted_new && (read_r is Err(_) || saw_diff[0]) {
+        (p.on_conflict_unread)()
+      }
+      (p.k)(Err(e))
+    }, on_raw=Some(fn(raws : Array[base_codec::Json]) -> Unit {
+      for it in raws {
+        if is_diff_item(it) { saw_diff[0] = true }
+      }
+    }))
     return
   }
   p.last = Some(e)

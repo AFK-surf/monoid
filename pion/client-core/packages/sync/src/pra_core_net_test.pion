@@ -488,6 +488,7 @@ test "P2-3 (Pion R2): station upload writer flows through with_station_contact, 
     headers : Array[(String, String)],
     body : Bytes,
     wrote : (Int) -> Unit,
+    _may : () -> Bool,
     k : (effect::Exit[HttpReply]) -> Unit,
   ) -> Unit {
     for h in headers {
@@ -515,7 +516,7 @@ test "P2-3 (Pion R2): station upload writer flows through with_station_contact, 
     None => panic("station_upload_writer_of must canonicalize bare station alias")
   }
   let got : Array[Int] = []
-  writer("POST", "/uploads/parts", [], "hello-part".to_bytes(), fn(n : Int) -> Unit { wrote_calls.push(n) }, fn(ex : effect::Exit[HttpReply]) -> Unit {
+  writer("POST", "/uploads/parts", [], "hello-part".to_bytes(), fn(n : Int) -> Unit { wrote_calls.push(n) }, fn() -> Bool { true }, fn(ex : effect::Exit[HttpReply]) -> Unit {
     match ex {
       effect::Exit::Succeeded(r) => got.push(r.status)
       _ => ()

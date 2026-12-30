@@ -754,7 +754,7 @@ test "drag defer: the first queued delta takes a later base inside its batch" {
   dd_deliver(dd_whole(a.id)) |> ignore
   if !client.drag_deferred_of(b.id) || !client.drag_deferred_of(a.id) { panic("missing dependency") }
   // Force the first-value path in Client::take after admission to the queue.
-  b.value = Option::None
+  client.sub_set_value(b, Option::None)
   now.v = 1351.0
   dd_run(timers)
   if dd_value(b) != "{\"n\":7,\"items\":[{\"k\":2,\"t\":\"b\"},{\"k\":3,\"t\":\"c\"}]}" || a.version != 2 || drag_flushing.v || has_drag_deferred() { panic("wrong base or unfinished batch") }

@@ -79,12 +79,19 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_UI_RPC_REPLY, "views.sidebar_applet", ["reply", "nowMs"], []),
     wire(OP_UI_DATA, "views.chat_list", ["rev", "chats", "state", "nowMs"], [], optional=["layout", "policy", "stations", "people", "tags", "folders", "selectedChat", "page"]),
     wire(OP_TOOL_CALL, "tools", ["tool", "args", "nowMs", "config", "hostApi", "capabilities"], [], optional=["wsConns"]),
-    wire(OP_CONNECT_START, "connect", start, []),
-    wire(OP_CONNECT_STOP, "connect", connect([]), []),
-    wire(OP_CONNECT_POST, "connect", connect(["message"]), []),
-    wire(OP_CONNECT_CARD, "connect", connect(["card"]), []),
-    wire(OP_CONNECT_WS_FRAME, "connect", connect(["conn", "frame"]), []),
-    wire(OP_CONNECT_TIMER, "connect", connect(["timer"]), []),
+    wire(OP_CONNECT_START, "connect", start, [], optional=["instanceId", "locale", "mode", "requireMention"]),
+    wire(OP_CONNECT_STOP, "connect", connect([]), [], optional=["instanceId", "reason"]),
+    wire(OP_CONNECT_POST, "connect", connect(["message"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_CARD, "connect", connect(["card"]), [], optional=["instanceId"]),
+    // (`binary` defaults to `false`; when `true`, `frame` is standard Base64 bytes; `v1alpha1` sends unchanged)
+    wire(OP_CONNECT_WS_FRAME, "connect", connect(["conn", "frame"]), [], optional=["binary", "instanceId"]),
+    wire(OP_CONNECT_TIMER, "connect", connect(["timer"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_WS_CLOSED, "connect", connect(["conn", "code", "reason"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_EDIT, "connect", connect(["message"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_DELETE, "connect", connect(["message"]), [], optional=["instanceId"]),
+    wire(OP_CONNECT_TYPING, "connect", connect(["channel", "threadId", "status"]), [], optional=["instanceId", "messageId"]),
+    wire(OP_CONNECT_VERIFY, "connect", ["config", "locale", "nowMs", "hostApi", "capabilities"], []),
+    wire(OP_CONNECT_MEDIA_DOWNLOAD, "connect", connect(["file", "maxBytes"]), [], optional=["instanceId"]),
     wire(OP_HOOK_EVENT, "hooks", ["event", "body", "nowMs", "config", "hostApi", "capabilities"], []),
     wire(OP_CRED_REQUEST, "provider.credentials", ["key", "host", "workspace", "plugin", "nowMs", "config", "hostApi", "capabilities"], ["value"]),
     wire(
@@ -231,6 +238,27 @@ pub fn surface_capabilities_for_slot(m : Manifest, cls : OpClass, slot : String)
   }
   if may(Effect::EmitConnectMessage(1L, "", "", "")) && m.contributes.connect.is_some() {
     out.push("connect.message")
+  }
+  if may(Effect::EmitConnectEvent(1L, Json::Null)) && connect_v2(m) {
+    out.push("connect.event")
+  }
+  let empty_connect_http = ConnectHttpReq::{
+    method: "GET",
+    url: "",
+    headers: [],
+    body: "",
+    secret_ref: "",
+    body_encoding: BODY_UTF8,
+    timeout_ms: 0L,
+    body_file: None,
+    response_mode: "",
+  }
+  let can_connect_http = may(Effect::ConnectHttp(1L, empty_connect_http)) && connect_v2(m) && caps.http.outbound.length() > 0
+  if can_connect_http {
+    out.push("connect.http")
+    if connect_has_capability(m, "attachments_in") || connect_has_capability(m, "attachments_out") {
+      out.push("connect.media")
+    }
   }
   if may(Effect::EmitSchedSignal(1L, "", "", "", 0L)) && caps.sched_signal_prefix.is_some() {
     out.push("sched.signal")

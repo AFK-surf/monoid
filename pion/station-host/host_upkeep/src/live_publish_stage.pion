@@ -4,6 +4,7 @@
 // unlocked; Phase 2 verifies contended deps and legacy reuse bindings with zero S3 I/O.
 import "crypto"
 import "host_runtime"
+import "host_shim"
 import "station_replica"
 
 // Half of `Catalog::sweep`'s 24h grace window: newer objects with no local sweep stay live.
@@ -91,7 +92,7 @@ fn LiveStagedPass::new(view : LiveView, data : String = "", stop : Option[host_r
 
 fn LiveStagedPass::allocate(self : LiveStagedPass, kind : String) -> String {
   self.seq += 1
-  self.base + "/objects/" + kind + "/" + crypto::sha256_hex((self.seed + ":" + self.seq.to_string()).to_bytes()) + ".enc"
+  self.base + "/objects/" + kind + "/" + host_shim::sha256_hex((self.seed + ":" + self.seq.to_string()).to_bytes()) + ".enc"
 }
 
 fn LiveStagedPass::ctx(self : LiveStagedPass, path : String) -> station_replica::Sfb1Context {
@@ -465,6 +466,13 @@ enum LiveCommitOutcome {
   RetryKeepPacks
 }
 
+fn live_note_stepped_commit(committed : Bool, step_stats : Option[S3StepStats]) -> Unit {
+  if committed {
+    if let Some(ss) = step_stats { ss.commit_count += 1 }
+    cloud_archive_note_live_commit()
+  }
+}
+
 fn live_commit_pass(
   level : S3Level, head : station_replica::Head, originals : Bool, light : Map[String, Int64],
   tf : Map[String, Int64], retire : Bool, seen : (String) -> Unit,
@@ -481,6 +489,7 @@ fn live_commit_pass(
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
   rollback_paths : Option[Array[String]] = None,
   post_commit_out : Option[Array[() -> Unit]] = None,
+  cached_heads : Option[Map[String, LiveHead]] = None,
 ) -> Result[LiveCommitOutcome, String] {
   let t_enter = clock_monotonic_us() / 1000L
   let mut t_seg = t_enter; let mut seg_kind = 1
@@ -650,7 +659,7 @@ fn live_commit_pass(
           cat.unpublished = None; did_pub = true
         }
         let sweep_skip = obj_swept || cat.replayed
-        live_run_or_defer(post_commit_out, fn() { live_post_head_finish(did_pub, verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, sweep_skip, plan, inv, cat, contended, obj_swept, true, tf, stager, proven, on_landed, on_released, true, carry, 1, now_mono_ms) })
+        live_run_or_defer(post_commit_out, fn() { if did_pub { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) } }; live_post_head_finish(did_pub, verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, sweep_skip, plan, inv, cat, contended, obj_swept, true, tf, stager, proven, on_landed, on_released, true, carry, 1, now_mono_ms) })
         return Ok(Stepped(did_pub))
       }
       _ => ()
@@ -768,7 +777,7 @@ fn live_commit_pass(
     if let Err(e) = pub_res { return live_settle_pub_err(cat, prewrite, e) }
     cat.unpublished = None
     let sweep_skip = obj_swept || cat.replayed; let keep_step = stager.files_left || plan.partial || stager.stepped
-    live_run_or_defer(post_commit_out, fn() { live_post_head_finish(true, verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, sweep_skip, plan, inv, cat, contended, obj_swept, keep_step, tf, stager, proven, on_landed, on_released, keep_step || wire_partial, carry, if stager.files_left { 2 } else { 0 }, now_mono_ms) })
+    live_run_or_defer(post_commit_out, fn() { if let Some(ch) = cached_heads { live_replace_cached_heads(ch, heads) }; live_post_head_finish(true, verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, sweep_skip, plan, inv, cat, contended, obj_swept, keep_step, tf, stager, proven, on_landed, on_released, keep_step || wire_partial, carry, if stager.files_left { 2 } else { 0 }, now_mono_ms) })
     if stager.files_left { return Ok(Stepped(true)) }
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))
   }()

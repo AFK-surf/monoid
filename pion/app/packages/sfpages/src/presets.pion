@@ -1563,7 +1563,7 @@ fn preset_fields(v : view::View, src : sfbase::Source, scope_ : String, address 
           ""
         }
       }, fn(slot) {
-        let selected_name = fn(p : String) { settings::text(sfbase::folder_record(src, scope_, p), "name") }
+        let selected_name = fn(p : String) { match sfbase::folder_record(src, scope_, p) { Some(f) => f.name.unwrap_or(""); None => "" } }
         let has_proj = fn() {
           match e.folder.get() {
             Some(p) if p != "" => selected_name(p) != ""

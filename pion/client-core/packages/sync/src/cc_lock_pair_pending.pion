@@ -8,6 +8,7 @@
 // the background. At most PAIR_PENDING_MOST, each PAIR_PENDING_MS; one let in meanwhile elsewhere is not offered.
 
 import "base_codec"
+import "core_bus"
 import "form"
 import "i18n"
 import "lock"
@@ -687,8 +688,8 @@ fn ClientCore::pair_pending_settle(self : ClientCore, id : Option[String], faile
 }
 
 /// This account's approvals kept and still offered (`pendingShown`), none a live code shows here now, oldest first.
-fn ClientCore::own_pending_approvals(self : ClientCore) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn ClientCore::own_pending_approvals(self : ClientCore) -> Array[core_bus::TypedLockPendingApproval] {
+  let out : Array[core_bus::TypedLockPendingApproval] = []
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return out
   }
@@ -735,24 +736,21 @@ fn ClientCore::own_pending_approvals(self : ClientCore) -> Array[base_codec::Jso
         listed.push(p.ws)
       }
     }
-    let wss : Array[base_codec::Json] = []
+    let wss : Array[core_bus::TypedLockPromptWorkspace] = []
     for ws in listed {
       let v = self.lock_workspace_view(ws)
-      let opt = fn(k : String) -> base_codec::Json {
+      let opt = fn(k : String) -> Option[String] {
         match v {
-          Some(vv) => match pair_jstr(vv, k) {
-            Some(s) => base_codec::json_str(s)
-            None => base_codec::json_null()
-          }
-          None => base_codec::json_null()
+          Some(vv) => pair_jstr(vv, k)
+          None => None
         }
       }
-      wss.push(base_codec::json_obj([
-        ("id", base_codec::json_str(ws)),
-        ("name", base_codec::json_str(self.pair_ws_name(ws))),
-        ("emoji", opt("emoji")),
-        ("icon", opt("icon")),
-      ]))
+      wss.push(core_bus::TypedLockPromptWorkspace::{
+        id: ws,
+        name: self.pair_ws_name(ws),
+        emoji: opt("emoji"),
+        icon: opt("icon"),
+      })
     }
     let mut dev_text = self.lock_device_text(a.kind, a.label, false)
     if joins.length() > 0 {
@@ -770,22 +768,8 @@ fn ClientCore::own_pending_approvals(self : ClientCore) -> Array[base_codec::Jso
       Some(parts.join(i18n::tr(self.lang, "core-misc.lock.listSep")))
     }
     let will_sign = a.kind == "app" && a.sign_key.is_some()
-    let fs : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(match pair_jstr(x, "id") { Some(i) => i; None => "" })),
-      ("device", base_codec::json_str(a.device)),
-      ("name", base_codec::json_str(a.name)),
-      ("email", base_codec::json_str(a.email)),
-      ("kind", base_codec::json_str(a.kind)),
-      ("label", base_codec::json_str(a.label)),
-      ("deviceText", base_codec::json_str(dev_text)),
-    ]
     let code = pair_device_code(a.device)
-    if code.length() > 0 {
-      fs.push(("deviceCode", base_codec::json_str(code)))
-    }
-    fs.push(("ownRequest", base_codec::json_bool(pair_own_request(a))))
-    fs.push(("willSign", base_codec::json_bool(will_sign)))
-    if will_sign && a.box_certs.is_some() {
+    let handover_vaults : Option[core_bus::Rows[core_bus::TypedLockPromptVault]] = if will_sign && a.box_certs.is_some() {
       let pws : Array[String] = []
       for p in a.places {
         if !p.moved && p.sub == a.account && !pws.contains(p.ws) {
@@ -793,33 +777,39 @@ fn ClientCore::own_pending_approvals(self : ClientCore) -> Array[base_codec::Jso
         }
       }
       let vaults = self.vault_preview_handover(a.device, match a.personal { Some(p) => p.subs; None => [] }, pws, a.box_certs)
-      if vaults.length() > 0 {
-        fs.push(("handoverVaults", base_codec::json_arr(vaults)))
-      }
+      if vaults.length() > 0 { Some(core_bus::Rows::of(vaults)) } else { None }
+    } else {
+      None
     }
-    match role_text {
-      Some(rt) => fs.push(("roleText", base_codec::json_str(rt)))
-      None => ()
-    }
-    fs.push(("workspaces", base_codec::json_arr(wss)))
-    fs.push(("created_at", base_codec::json_int64(a.at)))
-    fs.push(("expiresAt", base_codec::json_int64(a.until)))
-    fs.push(("untilText", base_codec::json_str(self.pair_pending_until_text(a.until))))
-    out.push(base_codec::json_obj(fs))
+    out.push(core_bus::TypedLockPendingApproval::{
+      id: match pair_jstr(x, "id") { Some(i) => i; None => "" },
+      device: a.device,
+      name: a.name,
+      email: a.email,
+      kind: a.kind,
+      label: a.label,
+      device_text: dev_text,
+      device_code: if code.length() > 0 { Some(code) } else { None },
+      own_request: Some(pair_own_request(a)),
+      will_sign: Some(will_sign),
+      handover_vaults,
+      role_text,
+      workspaces: core_bus::Rows::of(wss),
+      created_at: a.at,
+      expires_at: a.until,
+      until_text: self.pair_pending_until_text(a.until),
+    })
   }
   pair_pending_by_age(out)
   out
 }
 
 /// Oldest first (`created_at`), as `pendingShown` sorts them; ties keep their order.
-fn pair_pending_by_age(xs : Array[base_codec::Json]) -> Unit {
-  let at = fn(j : base_codec::Json) -> Int64 {
-    match pair_jsafe_int(j, "created_at") { Some(t) => t; None => 0L }
-  }
+fn pair_pending_by_age(xs : Array[core_bus::TypedLockPendingApproval]) -> Unit {
   for i in 1..<xs.length() {
     let cur = xs[i]
     let mut j = i - 1
-    while j >= 0 && at(xs[j]) > at(cur) {
+    while j >= 0 && xs[j].created_at > cur.created_at {
       xs[j + 1] = xs[j]
       j -= 1
     }
@@ -1045,12 +1035,12 @@ fn pair_approved_frame(a : PairAsking, ws_json : Array[base_codec::Json], failed
 }
 
 /// Every account's approvals kept and still offered (`pendingShown` over `inner.accounts`), oldest first.
-fn ClientCore::pending_approvals_of_all(self : ClientCore) -> Array[base_codec::Json] {
+fn ClientCore::pending_approvals_of_all(self : ClientCore) -> Array[core_bus::TypedLockPendingApproval] {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return self.own_pending_approvals()
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedLockPendingApproval] = []
   for c in cores {
     for x in c.own_pending_approvals() {
       out.push(x)

@@ -279,7 +279,7 @@ fn Sharing::tell_skills(self : Sharing, w : Option[World], shares : Array[SkillS
 
 // A station's answer to a skill told: it has it at that version, shown there or not (one of its own has the name), or
 // why it refused it (index.ts `miss`).
-fn Sharing::skill_told(self : Sharing, w : Option[World], id : String, peer : String, version : base_codec::Json, result : Result[host_mesh::PeerAnswer,String], unreached : Bool) -> Unit {
+fn Sharing::skill_told(self : Sharing, w : Option[World], id : String, peer : String, version : base_codec::Json, result : Result[host_mesh::PeerAnswer,String], unreached : Bool, tell_stale~ : Bool = false, refused~ : Bool = false) -> Unit {
   let hosted = match self.state.hosted.get(id) { Some(h) => h; None => return }
   match result {
     Ok(a) => {
@@ -287,7 +287,7 @@ fn Sharing::skill_told(self : Sharing, w : Option[World], id : String, peer : St
       let _ = set_missing(hosted,peer,if jtrue(a.json(),"hidden") { "same-name" } else { "" })
     }
     Err(e) => {
-      self.note_tell_failed(peer, sh_now(w))
+      self.note_tell_failed_or_stale(peer, sh_now(w), tell_stale, refused=refused)
       sh_log(w,"share: a station could not be told of a skill: " + id + " " + peer + ": " + e)
       if !unreached { let _ = set_missing(hosted,peer,if e.contains("bad skill name") { "name" } else { "refused" }) }
     }

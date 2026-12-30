@@ -23,6 +23,8 @@ export interface Env {
   /** The stations' releases (scripts/release.sh). */
   RELEASES?: R2Bucket;
   CI_NATIVE_R2_ACCOUNT_ID?: string;
+  /** Optional JSON config for R2-backed encrypted replica broker (`endpoint`, `bucket`, `access_key_id`, `secret_access_key`, optional `region`). Unset: replica broker disabled (503). */
+  REPLICA_R2_JSON?: string;
   /** The temporary S3 credential and its expiry. It can only put objects into the CI handoff prefix. */
   CI_NATIVE_R2_SIGNER?: string;
   /** Where the station's releases are read when the bucket has none of a file (releases.ts upstream): still.fail's
@@ -41,6 +43,8 @@ export interface Env {
   TELEMETRY_LIMITS: DurableObjectNamespace<TelemetryLimiter>;
   /** The web app's and the API's origin; every link the cloud makes is on it. */
   PUBLIC_ORIGIN: string;
+  /** Unrewritten canonical Cloud origin preserved across `asOrigin` guest requests (used for IdP-registered callback URIs). */
+  CANONICAL_ORIGIN?: string;
   /** Older origins of the same (comma-separated): answered like PUBLIC_ORIGIN, never linked to (compat.ts). */
   PUBLIC_ORIGIN_ALIASES?: string;
   /** The other product's origins this cloud answers as that product (guests.ts): a JSON list of {origin, org?, beta?,
@@ -77,6 +81,8 @@ export interface Env {
   /** Monoid's OAuth client there, a confidential one (l4es.ts): its id and secret, secrets a deploy gives (deploy.py `l4es`). */
   L4ES_CLIENT_ID?: string;
   L4ES_CLIENT_SECRET?: string;
+  /** Platform-managed L4ES pool JSON (`{url, org_id, token}`) for paid plan cloud stations (dark launch when unset). */
+  L4ES_PLATFORM_JSON?: string;
   /** How long a serverless station's delete waits, in ms, for L4ES to finish ending its sandbox before it deletes the
    * volume (l4es.ts `removeAtL4es`): set only by a local cloud for tests; unset, 20000. */
   L4ES_VOLUME_WAIT_MS?: string;
@@ -107,6 +113,8 @@ export interface Env {
   AFK_OIDC_CLIENT_ID?: string;
   AFK_OIDC_CLIENT_SECRET?: string;
   AFK_OIDC_NAME?: string;
+  /** Set to "1" (or "true") with AFK_OIDC_* configured to redirect straight to AFK instead of showing the chooser. */
+  AFK_OIDC_PRIMARY?: string;
   /** Sign in with Apple (apple.ts): the Services ID (web OAuth client_id), Apple Developer Team ID, Key ID and .p8 PEM private key. Unset: no Apple sign-in. */
   APPLE_CLIENT_ID?: string;
   APPLE_TEAM_ID?: string;
@@ -129,6 +137,10 @@ export interface Env {
    * monitor's. Unset: nobody.
    */
   FEEDBACK_TOKEN?: string;
+  /** Optional JSON config for direct Stripe billing (`default_env`, `envs.{live,test}`). Unset: billing disabled. */
+  STRIPE_CONFIG?: string;
+  /** Optional shared bearer token for AFK ID account deletion pre-check (`POST /v1/internal/afk/can-delete`). Unset: fail-closed. */
+  AFK_CAN_DELETE_TOKEN?: string;
   /** The console admin's Google email (wrangler.jsonc; the tests and the dev cloud set their own). Unset: no admin. */
   ADMIN_EMAIL?: string;
   /** Cloudflare Access in front of the console's host (admin.ts accessAdmin): its team's domain
@@ -159,6 +171,8 @@ export interface Env {
   REVIEW_ACCOUNTS?: string;
   /** Cloudflare Email Service's send_email binding (wrangler.jsonc), which sends the sign-in codes (mail.ts). */
   EMAIL?: Mailer;
+  /** Test-only escape hatch allowing `http://127.0.0.1` / `http://localhost` for org SSO OIDC endpoints. Never set in production. */
+  ORG_SSO_ALLOW_LOOPBACK?: string;
   /** The address the codes come from (its domain onboarded for sending). Unset, or without EMAIL: nobody signs in with
    * an email, and a sign-in goes straight to Google, as before there was another way. */
   EMAIL_FROM?: string;

@@ -3,6 +3,7 @@
 // sampling only `PILL_BUSY_MS` / `PILL_BACK_MS` transitions via `rt.after`.
 
 import "base_codec"
+import "core_bus"
 import "protocol"
 import "views"
 
@@ -35,7 +36,7 @@ fn PillStore::drop_stations(self : PillStore, stations : Array[String], ws : Str
   }
 }
 
-fn ClientCore::pill_link_shown_of(self : ClientCore, st : String) -> Option[base_codec::Json] {
+fn ClientCore::pill_link_shown_of(self : ClientCore, st : String) -> Option[core_bus::TypedLinkShown] {
   let link_j = match self.station_link_json(st) {
     Some(j) => j
     None => match self.station_links.get(st) {
@@ -115,7 +116,7 @@ fn ClientCore::evaluate_connection_topic(self : ClientCore, id : Int64, topic : 
       Some(ms) => self.pill_arm_wake(key, now + (if ms > 0L { ms } else { 0L }), now)
       None => self.pills.timers.remove(key)
     }
-    return Some(protocol::CoreEvent::Value(id, views::pill_shaped(pill_val), None))
+    return Some(protocol::CoreEvent::View(id, core_bus::TypedView::Connection(pill_val)))
   }
   let now = self.rt.now()
   let link = self.pill_link_shown_of(st)
@@ -127,7 +128,7 @@ fn ClientCore::evaluate_connection_topic(self : ClientCore, id : Int64, topic : 
     Some(ms) => self.pill_arm_wake(key, now + (if ms > 0L { ms } else { 0L }), now)
     None => self.pills.timers.remove(key)
   }
-  Some(protocol::CoreEvent::Value(id, views::pill_shaped(pill_val), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Connection(pill_val)))
 }
 
 fn ClientCore::pill_topic_hidden(self : ClientCore, topic : protocol::Topic) -> Unit {

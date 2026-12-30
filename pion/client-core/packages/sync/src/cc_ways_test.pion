@@ -6,7 +6,9 @@
 // not the account's, and what this run did of its stations let go of with the account and the workspace.
 
 import "base_codec"
+import "core_bus"
 import "effect"
+import "json"
 import "sql"
 import "store"
 import "views"
@@ -37,7 +39,14 @@ test "ways view: still.fail's relays once each by their names, the workspace's o
     [("https://own.example.net", "Ash")],
     "en",
   )
-  let got = base_codec::json_stringify(base_codec::json_arr(rows))
+  let got_sb = StringBuilder::new()
+  got_sb.write_char('[')
+  for i in 0..<rows.length() {
+    if i > 0 { got_sb.write_char(',') }
+    got_sb.write_string(json::to_string(rows[i]))
+  }
+  got_sb.write_char(']')
+  let got = got_sb.to_string()
   wy_must(
     got ==
     "[{\"id\":\"https://a.example.com/\",\"kind\":\"relay\",\"name\":\"Tokyo\",\"own\":false,\"on\":true}," +
@@ -52,7 +61,7 @@ test "ways view: still.fail's relays once each by their names, the workspace's o
   // `ours` turns every relay of still.fail's off, never the workspace's own
   let (r2, n2, l2) = views::ways_view(["https://a.example.com"], [], ["https://own.example.net"], ["ours"], [], "zh")
   wy_must(n2 == 1 && l2 == "已关闭 1 项", "ours: " + l2)
-  wy_must(base_codec::json_stringify(r2[1]).contains("\"on\":true"), "the workspace's own stays on")
+  wy_must(json::to_string(r2[1]).contains("\"on\":true"), "the workspace's own stays on")
   let (_, n3, l3) = views::ways_view(["https://a.example.com"], [], [], [], [], "zh")
   wy_must(n3 == 0 && l3 == "全部开启", "all on: " + l3)
   // a URL that is no URL is said as it is

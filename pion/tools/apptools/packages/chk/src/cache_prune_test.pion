@@ -1338,6 +1338,43 @@ test "pion-ui-pack-seed 2h UTC bucket keys keep two generations and retire older
   )
 }
 
+test "pion-full-pack-seed 2h UTC bucket keys keep two generations and retire older schema versions" {
+  let mb = 1000000L
+  let h = 3600.0
+  let now = 1800000000.0
+  let main = "refs/heads/main"
+  let heads : Map[String, Bool] = Map::new()
+  heads[main] = true
+  let never_missing = fn(_ : String) -> Option[Bool] { Some(false) }
+  let k1 = "pion-full-pack-seed-v1-20261223-16"
+  let k2 = "pion-full-pack-seed-v1-20261223-18"
+  let k3 = "pion-full-pack-seed-v1-20261223-20"
+  let kind = kind_of(k3)
+  cache_prune_must(kind_str(kind) == "Some(pion-full-pack-seed-v1)", "kind_of")
+  cache_prune_must(kept_of("pion-full-pack-seed-v1") == 2, "kept_of")
+  cache_prune_must(
+    match family_of(k3) {
+      Some((fam, true)) => fam == "pion-full-pack-seed"
+      _ => false
+    },
+    "family_of",
+  )
+  let base = Cache::{ id: "0", key: "", ref_: main, size: 96L * mb, created: now, accessed: now }
+  let c1 = Cache::{ ..base, id: "f1", key: k1, created: now - 4.0 * h, accessed: now - 4.0 * h }
+  let c2 = Cache::{ ..base, id: "f2", key: k2, created: now - 2.0 * h, accessed: now - 2.0 * h }
+  let c3 = Cache::{ ..base, id: "f3", key: k3, created: now - 60.0, accessed: now - 60.0 }
+  cache_prune_must(
+    ids_opt(select_prune_targets([c1, c2, c3], main, heads, now, never_missing)) == "Some([f1])",
+    "keep newest two 2h buckets",
+  )
+  let v2 = Cache::{ ..base, id: "fv2", key: "pion-full-pack-seed-v2-20261223-20", created: now - 30.0, accessed: now - 30.0 }
+  let c3_old = Cache::{ ..c3, accessed: now - 12.0 * h }
+  cache_prune_must(
+    ids_opt(select_prune_targets([c3_old, v2], main, heads, now, never_missing)) == "Some([f3])",
+    "retire superseded schema version",
+  )
+}
+
 test "over the cap a PR keeps only its newest partial CAS for four hours after creation or use" {
   let now = 100000.0
   let cut = now - 4.0 * 3600.0
@@ -1492,4 +1529,35 @@ test "warm passing PR CAS stays when main exceeds 7.5 GB and reclaims oldest-rea
   let over_hard = Cache::{ ..main_floor, size: 8600000000L }
   let all_gone = over_cap_caches_at([over_hard, pr_old_cut, pr_new_warm], main, repo_cache_cap_bytes, now)
   cache_prune_must(ids_of(all_gone) == "[cut-old, warm-new]", "main > 8.5 GB reclaims all PR CAS: " + ids_of(all_gone))
+}
+
+test "20-minute preview-ios CAS bucket shares kind with 4-hour bucket and supersedes it" {
+  let now = 100000.0
+  let main = "refs/heads/main"
+  let heads = heads_of([main])
+  let pin = "5bb3d4d694ecf9fe916d56c6038f6d979cdd0c50"
+  let lock = "a1b2c3d4e5f60718"
+  let slot = "pion-ui-cas-preview-ios-darwin-arm64-v2-" + pin
+  let bucket_4h = Cache::{
+    id: "ios-4h",
+    key: slot + "-" + lock + "-20261230-3",
+    ref_: main,
+    size: 73000000L,
+    created: now - 3600.0,
+    accessed: now - 3600.0,
+  }
+  let bucket_20m = Cache::{
+    id: "ios-20m",
+    key: slot + "-" + lock + "-20261230-71",
+    ref_: main,
+    size: 73000000L,
+    created: now - 60.0,
+    accessed: now - 60.0,
+  }
+  cache_prune_must(kind_of(bucket_4h.key) == Some(slot), "4h bucket kind")
+  cache_prune_must(kind_of(bucket_20m.key) == Some(slot), "20m bucket kind")
+  cache_prune_must(!is_warm_pr_cas_key(bucket_4h.key), "4h bucket is not warm PR key")
+  cache_prune_must(!is_warm_pr_cas_key(bucket_20m.key), "20m bucket is not warm PR key")
+  let pruned = select_prune_targets([bucket_4h, bucket_20m], main, heads, now, never_missing)
+  cache_prune_must(ids_opt(pruned) == "Some([ios-4h])", "20m bucket supersedes 4h bucket: " + ids_opt(pruned))
 }

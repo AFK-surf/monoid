@@ -164,7 +164,8 @@ struct DrawnLink {
   href : String
   key : String
   chat : store::ChatNamed
-  agents : Array[base_codec::Json]
+  agents : Array[core_bus::TypedLinkedAgent]
+  status : Option[String]
 }
 
 struct DrawnMsgCache {
@@ -184,6 +185,9 @@ pub struct DrawReads {
   mut opened_summary_stations : Map[String, Bool]
   mut opened_summary : Map[String, Bool]
   mut opened : NamedFacts
+  mut opened_missing : Map[String, Bool]
+  mut opened_missing_id : Int64
+  mut opened_missing_gen : Int64
   mut opened_cache_id : Int64
   mut opened_chat_gen : Int64
   mut lineage : NamedFacts
@@ -192,21 +196,21 @@ pub struct DrawReads {
   mut linked_chat_gen : Int64
   // (whether `linked` holds the records of the listed ones it names, as the opened list does: `with_records`)
   mut linked_records : Bool
-  // (what a linked chat's mention says of its agents, by its key in `linked`: the record and language it was made of,
-  // and it; let go of with its key)
-  mut linked_agents : Map[String, (String, String, Array[base_codec::Json])]
-  // (what `chat_linked_meta` keeps of the links no `chat` row names, by their key in `linked`, as it stood at
-  // `linked_meta_gen` of database `linked_meta_db`: none where it keeps nothing of one)
+  // (what a linked chat's mention says of its agents and live status, by its key in `linked`: the record and language
+  // it was made of, and them; let go of with its key)
+  mut linked_agents : Map[String, (String, String, Array[core_bus::TypedLinkedAgent], Option[String])]
+  // (what `chat_linked_meta` keeps of the links no `chat` row names, by their key in `linked`, guarded by
+  // `linked_meta_db` and `linked_meta_guard`: none where it keeps nothing of one)
   linked_meta : Map[String, Option[store::ChatLinkedMeta]]
-  mut linked_meta_gen : Int64
-  mut linked_meta_db : Int
+  mut linked_meta_db : Option[sql::Sql]
+  linked_meta_guard : store::DbGuard
   mut stations : Map[String, String]
   mut held : Map[String, Bool]
   mut originals : Map[String, String]
 }
 
 fn DrawReads::new() -> DrawReads {
-  DrawReads::{ msg_hrefs: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened_summary: Map::new(), opened_summary_stations: Map::new(), opened: NamedFacts::new(), opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_gen: -1L, linked_meta_db: -1, held: Map::new(), originals: Map::new() }
+  DrawReads::{ msg_hrefs: Map::new(), msg_drawn: Map::new(), msg_cards: Map::new(), msg_placed: Map::new(), stations: Map::new(), opened_summary: Map::new(), opened_summary_stations: Map::new(), opened: NamedFacts::new(), opened_missing: Map::new(), opened_missing_id: -1L, opened_missing_gen: -1L, opened_cache_id: 0L, opened_chat_gen: -1L, lineage: NamedFacts::new(), linked: NamedFacts::new(), linked_chat_gen: -1L, linked_records: false, linked_agents: Map::new(), linked_meta: Map::new(), linked_meta_db: None, linked_meta_guard: store::DbGuard::new([store::CHAT_LINKED_META]), held: Map::new(), originals: Map::new() }
 }
 
 /// The chats `targets` name, as `chat.draw`'s links (`links`: their columns alone) or `chat.with_opened`'s opened list
@@ -295,17 +299,22 @@ fn DrawReads::named(
   out
 }
 
-/// What the mention of linked chat `k` (its key in `linked`) says of its agents, of its record `json` in `lang`
-/// (present::linked_chat_agents): made again only as its record or the language moved, none for one with no record.
-fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> Array[base_codec::Json] {
-  let raw = match json { Some(j) => j; None => return [] }
+/// What the mention of linked chat `k` (its key in `linked`) says of its agents and live status, of its record
+/// `json` in `lang` (present::linked_chat_meta_parts): made again only as its record or the language moved, none for one
+/// with no record.
+fn DrawReads::meta_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> (Array[core_bus::TypedLinkedAgent], Option[String]) {
+  let raw = match json { Some(j) => j; None => return ([], None) }
   match self.linked_agents.get(k) {
-    Some((was, in_lang, agents)) if was == raw && in_lang == lang => return agents
+    Some((was, in_lang, agents, status)) if was == raw && in_lang == lang => return (agents, status)
     _ => ()
   }
-  let agents = match shared { Some(cache) => cache.read(raw, lang); None => present::linked_chat_agents(Some(raw), lang) }
-  self.linked_agents.set(k, (raw, lang, agents))
-  agents
+  let (agents, status) = match shared { Some(cache) => cache.read_meta(raw, lang); None => present::linked_chat_meta_parts(Some(raw), lang) }
+  self.linked_agents.set(k, (raw, lang, agents, status))
+  (agents, status)
+}
+
+fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> Array[core_bus::TypedLinkedAgent] {
+  self.meta_of(k, json, lang, shared).0
 }
 
 /// What the other list of a page's reads holds of `k` that the one asked (`links`) would read the same: for the
@@ -437,11 +446,13 @@ fn ClientCore::take_pending_drawn_pages(self : ClientCore, st : String) -> Map[S
   out
 }
 
-/// The sessions of a station's chats of the IDs given (`?1`, a JSON array), listed or archived: one step down the
-/// table's key for each, named by `INDEXED BY` (every database has the key's index): asked only its `session`, the
-/// planner would take `chat_session`, a covering index led by `station` alone, and read every chat of the station for
-/// each ID.
-let CHAT_SESSIONS_OF_IDS : String = "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c INDEXED BY sqlite_autoindex_chat_1 WHERE c.station=?2 AND c.archived IN (0,1) AND c.id=k.value"
+/// The sessions of a station's chats of the IDs given (`?1`, a JSON array), listed or archived: active rows are
+/// answered from the covering `chat_listed_id` index without touching the `chat` table; archived rows seek the
+/// primary key (`sqlite_autoindex_chat_1`).
+let CHAT_SESSIONS_OF_IDS : String = "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c INDEXED BY chat_listed_id WHERE c.station=?2 AND c.archived=0 AND c.id=k.value UNION ALL SELECT c.session FROM json_each(?1) k CROSS JOIN chat c INDEXED BY sqlite_autoindex_chat_1 WHERE c.station=?2 AND c.archived=1 AND c.id=k.value"
+
+/// Primary-key fallback for `CHAT_SESSIONS_OF_IDS` while `chat_listed_id` waits in `indexes_later`.
+let CHAT_SESSIONS_OF_IDS_PK : String = "SELECT c.session FROM json_each(?1) k CROSS JOIN chat c INDEXED BY sqlite_autoindex_chat_1 WHERE c.station=?2 AND c.archived IN (0,1) AND c.id=k.value"
 
 /// What a station's rows told since its last commit said of the chats it wrote (`wire_station_hooks`): their ids,
 /// their sessions before and after, and whether anything else of `chat` was written meanwhile (`unsure`: an archived
@@ -483,12 +494,13 @@ fn ToldSessions::take(self : ToldSessions, ids : Array[String]) -> Option[Map[St
   out
 }
 
-/// The sessions of station `st`'s chats `ids` as kept, listed or archived (`CHAT_SESSIONS_OF_IDS`): none where they
-/// could not be read.
+/// The sessions of station `st`'s chats `ids` as kept, listed or archived (`CHAT_SESSIONS_OF_IDS`, falling back to
+/// `CHAT_SESSIONS_OF_IDS_PK` while `chat_listed_id` waits in `indexes_later`): none where they could not be read.
 fn ClientCore::chat_sessions_of_ids(self : ClientCore, st : String, ids : Array[String]) -> Option[Map[String, Bool]] {
   let params : Array[base_codec::Json] = []
   for id in ids { params.push(kj_str(id)) }
-  match self.db.all(CHAT_SESSIONS_OF_IDS, params=[kj_str(base_codec::json_stringify(base_codec::json_arr(params))), kj_str(st)]) {
+  let stmt = if !self.db.indexes_later.contains("chat_listed_id") { CHAT_SESSIONS_OF_IDS } else { CHAT_SESSIONS_OF_IDS_PK }
+  match self.db.all(stmt, params=[kj_str(base_codec::json_stringify(base_codec::json_arr(params))), kj_str(st)]) {
     sql::SqlResult::Ok(rows) => {
       let names : Map[String, Bool] = Map::new()
       for row in rows { match sql::col_opt_text(row, 0) { Some(v) => names.set(v, true); None => () } }
@@ -742,7 +754,7 @@ fn DrawnMsgCache::same_inputs(self : DrawnMsgCache, files : Array[DrawnFile], li
   for i in 0..<links.length() {
     let a = self.links[i]
     let b = links[i]
-    if a.href != b.href || a.key != b.key || a.chat.title != b.chat.title || a.chat.thread != b.chat.thread || a.chat.archived != b.chat.archived || a.chat.marked != b.chat.marked { return false }
+    if a.href != b.href || a.key != b.key || a.chat.title != b.chat.title || a.chat.thread != b.chat.thread || a.chat.archived != b.chat.archived || a.chat.marked != b.chat.marked || a.status != b.status { return false }
     if !physical_equal(a.agents, b.agents) && (a.agents.length() != 0 || b.agents.length() != 0) { return false }
   }
   true
@@ -771,19 +783,19 @@ fn draw_message_fields(m : core_bus::TypedChatMessage, lang : String, patches : 
       let c = link.chat
       let agents : Option[core_bus::Rows[core_bus::TypedLinkedAgent]] = if link.agents.length() > 0 {
         let la : Array[core_bus::TypedLinkedAgent] = []
-        for a in link.agents {
-          let ta : Option[core_bus::TypedLinkedAgent] = present::typed_from_json(a)
-          if let Some(ta) = ta { la.push(ta) }
-        }
-        if la.length() > 0 { Some(core_bus::Rows::of(la)) } else { None }
+        for a in link.agents { la.push(a) }
+        Some(core_bus::Rows::of(la))
       } else { None }
+      let resolved = views::chat_title_candidate(c.title)
       arr.push(core_bus::TypedLinkedChat::{
         href: link.href,
-        title: views::chat_title_or_new(c.title, lang),
+        title: match resolved { Some(t) => t; None => views::chat_untitled(lang) },
+        untitled: if resolved.is_some() { None } else { Some(true) },
         archived: if c.archived { Some(true) } else { None },
         note: if c.archived { Some(i18n::tr(lang, "core-views.search.archived")) } else { None },
         thread: match c.thread { Some(t) => Some(t.to_int64()); None => None },
         agents,
+        status: if c.archived { None } else { link.status },
       })
     }
     Some(core_bus::Rows::of(arr))
@@ -797,9 +809,7 @@ fn draw_message_fields(m : core_bus::TypedChatMessage, lang : String, patches : 
 let FILE_KEPT_HELD : Int = 1024
 
 fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedChatView, station : String, memo : DrawReads, lang : String) -> core_bus::TypedChatView {
-  let owner_agents : Array[base_codec::Json] = []
-  for a in view.agents.items { owner_agents.push(present::typed_to_json(a)) }
-  let owner_of = present::attachment_owner(owner_agents)
+  let owner_of = present::attachment_owner_typed(view.agents.items)
   let parts : Array[(String, String)] = []
   let seen_parts : Map[String, Bool] = Map::new()
   let linked : Map[String, String] = Map::new()
@@ -930,8 +940,8 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedCha
       let k = match linked.get(href) { Some(s) => s; None => continue }
       let c = match found.get(k) { Some(c) => c; None => continue }
       if c.archived && !c.marked { continue }
-      let agents = memo.agents_of(k, c.json, lang, Some(self.linked_agents_cache))
-      links.push(DrawnLink::{ href, key: k, chat: c, agents })
+      let (agents, status) = memo.meta_of(k, c.json, lang, Some(self.linked_agents_cache))
+      links.push(DrawnLink::{ href, key: k, chat: c, agents, status: if c.archived { None } else { status } })
     }
     if patches.length() == 0 && links.length() == 0 { continue }
     let n = m.seq.to_int()
@@ -990,10 +1000,10 @@ fn ClientCore::station_now_cached(self : ClientCore, origin : String) -> sql::Sq
   self.station_now_cache.get_or_try(self.db, origin, fn() { views::read_station_now(self.db, origin) })
 }
 
-// A record and the language determine the agent list. Pages keep their own references
+// A record and the language determine the agent list and live status. Pages keep their own references
 // when the next insertion replaces the oldest entry in this ring.
 struct LinkedAgentsCache {
-  entries : Map[String, Array[base_codec::Json]]
+  entries : Map[String, (Array[core_bus::TypedLinkedAgent], Option[String])]
   mut keys : Array[String]
   mut next : Int
 }
@@ -1008,13 +1018,13 @@ fn LinkedAgentsCache::clear(self : LinkedAgentsCache) -> Unit {
   self.next = 0
 }
 
-fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String) -> Array[base_codec::Json] {
+fn LinkedAgentsCache::read_meta(self : LinkedAgentsCache, raw : String, lang : String) -> (Array[core_bus::TypedLinkedAgent], Option[String]) {
   let key = raw + "\u{1}" + lang
   match self.entries.get(key) {
-    Some(agents) => return agents
+    Some(meta) => return meta
     None => ()
   }
-  let agents = present::linked_chat_agents(Some(raw), lang)
+  let meta = present::linked_chat_meta_parts(Some(raw), lang)
   if self.keys.length() < 512 {
     self.keys.push(key)
   } else {
@@ -1022,6 +1032,10 @@ fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String
     self.keys[self.next] = key
     self.next = (self.next + 1) % 512
   }
-  self.entries.set(key, agents)
-  agents
+  self.entries.set(key, meta)
+  meta
+}
+
+fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String) -> Array[core_bus::TypedLinkedAgent] {
+  self.read_meta(raw, lang).0
 }

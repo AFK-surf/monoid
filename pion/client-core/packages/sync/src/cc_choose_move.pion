@@ -314,6 +314,18 @@ fn choose_cannot_run(uninstalled : present::UninstalledRuntimes, union : Bool, o
   (!union || cj_string(opt, "availability") == Some("borrowable")) && present::option_unrunnable_in(uninstalled, opt)
 }
 
+/// Whether `opt` cannot run here (shared by the full panel and closed-control summary).
+fn choose_option_unrunnable(opt : base_codec::Json, agg : Option[AutoOptions], uninstalled : present::UninstalledRuntimes, lang : String) -> Bool {
+  match agg {
+    Some(a) if cj_string(opt, "availability") != Some("borrowable") => {
+      let n = present::cj_arr(opt, "runtimes").length()
+      n > 0 && a.missing(opt, lang).length() == n
+    }
+    // (had by going there, it runs there)
+    _ => present::elsewhere_route(opt) == "" && present::option_unrunnable_in(uninstalled, opt)
+  }
+}
+
 /// Whether the model picked (drafted, or the one set while the others' are listed) does not run here. The list and the
 /// press both read it, so what is shown is what is done.
 fn choose_gone_from(here : Array[base_codec::Json], model : Option[String], asked : String, lang : String, runtime : Option[String], unrunnable : (base_codec::Json) -> Bool) -> Bool {

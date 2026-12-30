@@ -1280,6 +1280,9 @@ test "F-33: warm_start skips missing-transcript prewarm, blocks unnoted handover
     holding_background: false,
     no_local_tools: false,
     lease: None,
+    claude_artifacts: true,
+    recycle_on_end: false,
+    is_takeover: false,
   })
   let rw_base = warm_input("sess-missing")
   let rw_in = RunnerInput::{ ..rw_base, compact: false, data: data, mid_turn_waits: None, key: "s-f33", turn: "", profile_home: missing_home }
@@ -2354,6 +2357,8 @@ test "F-37 Wave2: P0 whole-device cut, P1-1 cancel & kind-change, P1-2 rig tunne
     tcp_close(w, cfd)
     let cfd2 = tcp_connect(w, "127.0.0.1", whole_port)
     if cfd2 >= 0 {
+      // (said first: a connection made as its listener closes may never hear that it is over, but for what it says)
+      let _ = tcp_write(w, cfd2, "PING")
       let probe_after_cut = tcp_read(w, cfd2, 64)
       debug_assert(probe_after_cut.length() == 0, "P0: new TCP connection to cut port must see immediate EOF")
       tcp_close(w, cfd2)

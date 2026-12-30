@@ -864,13 +864,661 @@ test "keyed chat_page_body_node folds more than three facts in a row into the ne
   }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:580@stillfail")
   t.run_for(ui::move_most_ms)
   if !(t.find("另有 3 条") is Some(_) && t.find("Claude Code · Opus 5.6 → Antigravity CLI · Gemini 4 Hydrogen") is Some(_)) { panic("keyed chat_page_body_node must show the newest and how many more") }
-  if !(t.find("已创建对话：子任务：排查 CI") is Some(_)) { panic("keyed chat_page_body_node must keep openedChat standalone") }
+  if !(t.find("子任务：排查 CI") is Some(_) && t.find("已创建对话") is Some(_)) { panic("keyed chat_page_body_node must keep openedChat standalone") }
   if !(t.find("额度用完了") is Option::None) { panic("collapsed items must stay hidden before click") }
   if !(t.audit() == []) { panic("keyed collapsed audit failed: " + t.audit().join("; ")) }
   t.tap_text("另有 3 条")
   t.run_for(ui::move_most_ms)
   if !(t.find("额度用完了") is Some(_)) { panic("keyed chat_page_body_node must show expanded items after click") }
   if !(t.audit() == []) { panic("keyed expanded audit failed: " + t.audit().join("; ")) }
+}
+
+///|
+test "keyed chat groups consecutive openedChat notices separately from facts, splits on unread line, and auto-expands on jump" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let msgs : Array[codec::Json] = [
+    scale_message(1, "并行排查这几个问题"),
+    keyed_notice_msg(2, "已创建对话：子任务一", opened_chat=true),
+    keyed_notice_msg(3, "已创建对话：子任务二", opened_chat=true),
+    keyed_notice_msg(4, "已创建对话：子任务三", opened_chat=true),
+    keyed_notice_msg(5, "已创建对话：子任务四", opened_chat=true),
+    keyed_notice_msg(6, "已创建对话：子任务五", opened_chat=true),
+    keyed_notice_msg(7, "已压缩上下文"),
+    keyed_notice_msg(8, "已切到备用账号"),
+  ]
+  let chat_json = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))]))
+  let chat = signals::signal(chat_json)
+  let list = keyed_of(chat_json)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail") |> ignore
+      chat_page_body_node(f, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:915@stillfail")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("已创建 5 个对话") is Some(_) && t.find("展开其余 2 个") is Some(_)) { panic("expected collapsed openedChat group of 5") }
+  if !(t.find("子任务一") is Option::None && t.find("子任务三") is Some(_) && t.find("子任务五") is Some(_)) { panic("must show only latest 3 openedChat rows when collapsed") }
+  if !(t.find("已压缩上下文") is Some(_) && t.find("已切到备用账号") is Some(_)) { panic("facts following openedChat group must stay separate") }
+  if !(t.audit() == []) { panic("keyed openedChat audit failed: " + t.audit().join("; ")) }
+  // Jump to seq 2 inside collapsed openedChat group -> auto-expands and reveals target
+  sfbase::go_to(scale_ref, 2.0)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("子任务一") is Some(_)) { panic("jumping into collapsed openedChat group must auto-expand") }
+  // Unread line at seq 4 splits openedChat group into two separate groups
+  let split_json = keyed_with(chat_json, collections::ordered_map_from_array([("unreadLine", codec::Json::Number(4.0, Option::None))]))
+  let head = sfbase::chat_view_made(split_json)
+  let kept = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let era = signals::computed(fn(_) { 0 }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  let rows = chat_body_keyed(kept, era, fn() { head }, sfbase::chat_messages_of(list), sending=fn() { [] })
+  let watch = signals::watch(fn() { })
+  watch.read(fn() {
+    let ks = (rows.keys)()
+    if !(ks == ["m:t1", "m:t2", "line", "m:t4", "m:t7"]) { panic("unread line must split openedChat group: " + ks.join(", ")) }
+  })
+  watch.stop()
+  era.dispose()
+}
+
+///|
+test "collapsed openedChat group same-height append advances endSeq/whole at bottom, never when scrolled offscreen" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let focus_end_seqs : Array[Double] = []
+  let focus_seen_seqs : Array[Double] = []
+  let msgs : Array[codec::Json] = [
+    scale_message(1, "开头说明，用来撑高视口顶部内容。"),
+    keyed_notice_msg(2, "已创建对话：子任务一", opened_chat=true),
+    keyed_notice_msg(3, "已创建对话：子任务二", opened_chat=true),
+    keyed_notice_msg(4, "已创建对话：子任务三", opened_chat=true),
+    keyed_notice_msg(5, "已创建对话：子任务四", opened_chat=true),
+    keyed_notice_msg(6, "已创建对话：子任务五", opened_chat=true),
+  ]
+  let chat_json = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))]))
+  let chat = signals::signal(chat_json)
+  let list = keyed_of(chat_json)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "client.focus" {
+      if settings::field(Some(params), "chat") is Some(c) {
+        if settings::field(Some(c), "endSeq") is Some(codec::Json::Number(e, _)) { focus_end_seqs.push(e) }
+        if settings::field(Some(c), "seen") is Some(codec::Json::Number(s, _)) { focus_seen_seqs.push(s) }
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" {
+      sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 }
+    } else {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:960@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:960@stillfail") |> ignore
+      chat_page_body_node(f, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:959@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:963@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:955@stillfail")
+  t.run_for(ui::move_most_ms)
+  // Same-height append at bottom: group stays collapsed with 3 tail rows, endSeq and whole MUST advance to 7.0
+  let n7 = keyed_notice_msg(7, "已创建对话：子任务六", opened_chat=true)
+  list.put(keyed_key(n7), n7)
+  t.run_for(ui::move_most_ms)
+  let last_end = if focus_end_seqs.length() > 0 { focus_end_seqs[focus_end_seqs.length() - 1] } else { -1.0 }
+  let last_seen = if focus_seen_seqs.length() > 0 { focus_seen_seqs[focus_seen_seqs.length() - 1] } else { -1.0 }
+  if last_end != 7.0 || last_seen != 7.0 {
+    panic("same-height append to visible collapsed openedChat group must advance endSeq/seen to 7.0, got end=" + last_end.to_string() + " seen=" + last_seen.to_string())
+  }
+  // Offscreen guard: prepend tall prose above, scroll up so the openedChat group leaves viewport, append seq 8 -> must NOT mark 8 read
+  let mut tall_text = "开头说明。\n\n"
+  for _ in 0..<25 {
+    tall_text = tall_text + "很长的正文内容用来把折叠的已创建对话卡片完全挤出底部视口。"
+  }
+  let tall_msgs : Array[codec::Json] = [
+    scale_message(1, tall_text),
+    keyed_notice_msg(2, "已创建对话：子任务一", opened_chat=true),
+    keyed_notice_msg(3, "已创建对话：子任务二", opened_chat=true),
+    keyed_notice_msg(4, "已创建对话：子任务三", opened_chat=true),
+    keyed_notice_msg(5, "已创建对话：子任务四", opened_chat=true),
+    keyed_notice_msg(6, "已创建对话：子任务五", opened_chat=true),
+  ]
+  let end2 : Array[Double] = []
+  let seen2 : Array[Double] = []
+  let chat2 = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(tall_msgs))])))
+  let list2 = keyed_of(chat2.untracked())
+  let ref2 = sfbase::ChatRef::{ station: scale_ref.station, session: "s-offscreen", title: "Offscreen", station_name: "Willow" }
+  let src2 : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "client.focus" {
+      if settings::field(Some(params), "chat") is Some(c) {
+        if settings::field(Some(c), "endSeq") is Some(codec::Json::Number(e, _)) { end2.push(e) }
+        if settings::field(Some(c), "seen") is Some(codec::Json::Number(s, _)) { seen2.push(s) }
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat2.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list2) } else { Option::None } } }
+  let t2 = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1005@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1005@stillfail") |> ignore
+      chat_page_body_node(f, src2, ref2, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1004@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1008@stillfail")
+  }, w=390.0, h=420.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1000@stillfail")
+  t2.run_for(ui::move_most_ms)
+  // First verify the group really reported 6.0 while visible (prevents false-green -1 == -1!)
+  let end_vis = if end2.length() > 0 { end2[end2.length() - 1] } else { -1.0 }
+  let seen_vis = if seen2.length() > 0 { seen2[seen2.length() - 1] } else { -1.0 }
+  if end_vis != 6.0 || seen_vis != 6.0 {
+    panic("expected offscreen fixture to report (6.0, 6.0) while visible, got (" + end_vis.to_string() + "," + seen_vis.to_string() + ")")
+  }
+  t2.wheel(195.0, 200.0, -1200.0)
+  t2.run_for(ui::move_most_ms)
+  if t2.find("子任务五") is Some(_) {
+    panic("expected collapsed openedChat group to be scrolled offscreen before append")
+  }
+  let end_before = if end2.length() > 0 { end2[end2.length() - 1] } else { -1.0 }
+  let seen_before = if seen2.length() > 0 { seen2[seen2.length() - 1] } else { -1.0 }
+  let n7b = keyed_notice_msg(7, "已创建对话：子任务六", opened_chat=true)
+  list2.put(keyed_key(n7b), n7b)
+  t2.run_for(ui::move_most_ms)
+  let end_after = if end2.length() > 0 { end2[end2.length() - 1] } else { -1.0 }
+  let seen_after = if seen2.length() > 0 { seen2[seen2.length() - 1] } else { -1.0 }
+  if end_after == 7.0 || seen_after == 7.0 || end_after != end_before || seen_after != seen_before {
+    panic("offscreen append must NOT advance read cursor, before=(" + end_before.to_string() + "," + seen_before.to_string() + ") after=(" + end_after.to_string() + "," + seen_after.to_string() + ")")
+  }
+}
+
+///|
+test "collapsed openedChat group with visible Working row below advances endSeq/whole on same-height append and never marks half-clipped growth as whole" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let end_w : Array[Double] = []
+  let seen_w : Array[Double] = []
+  let working_agent = settings::obj([
+    ("session", settings::obj([
+      ("key", settings::str("s-work")),
+      ("runtime", settings::str("claude")),
+      ("maker", settings::obj([("id", settings::str("anthropic"))])),
+      ("agentText", settings::str("Claude")),
+      ("statusText", settings::str("工作中")),
+      ("tone", settings::str("busy")),
+    ])),
+    ("status", settings::str("running")),
+  ])
+  let msgs : Array[codec::Json] = [
+    scale_message(1, "开头说明"),
+    keyed_notice_msg(2, "已创建对话：子任务一", opened_chat=true),
+    keyed_notice_msg(3, "已创建对话：子任务二", opened_chat=true),
+    keyed_notice_msg(4, "已创建对话：子任务三", opened_chat=true),
+    keyed_notice_msg(5, "已创建对话：子任务四", opened_chat=true),
+    keyed_notice_msg(6, "已创建对话：子任务五", opened_chat=true),
+  ]
+  let chat_w = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array(msgs)),
+    ("agents", codec::Json::Array([working_agent])),
+  ])))
+  let list_w = keyed_of(chat_w.untracked())
+  let ref_w = sfbase::ChatRef::{ station: scale_ref.station, session: "s-working-read", title: "Working", station_name: "Willow" }
+  let src_w : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "client.focus" {
+      if settings::field(Some(params), "chat") is Some(c) {
+        if settings::field(Some(c), "endSeq") is Some(codec::Json::Number(e, _)) { end_w.push(e) }
+        if settings::field(Some(c), "seen") is Some(codec::Json::Number(s, _)) { seen_w.push(s) }
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat_w.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list_w) } else { Option::None } } }
+  let tw = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1045@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1045@stillfail") |> ignore
+      chat_page_body_node(f, src_w, ref_w, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1044@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1048@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1040@stillfail")
+  tw.run_for(ui::move_most_ms)
+  let n7w = keyed_notice_msg(7, "已创建对话：子任务六", opened_chat=true)
+  list_w.put(keyed_key(n7w), n7w)
+  tw.run_for(ui::move_most_ms)
+  let ew = if end_w.length() > 0 { end_w[end_w.length() - 1] } else { -1.0 }
+  let sw = if seen_w.length() > 0 { seen_w[seen_w.length() - 1] } else { -1.0 }
+  if ew != 7.0 || sw != 7.0 {
+    panic("same-height append with .Working below must advance endSeq/seen to 7.0, got end=" + ew.to_string() + " seen=" + sw.to_string())
+  }
+  // The third compact row grows a fully visible card past the viewport. A longer title only elides.
+  let end_g : Array[Double] = []
+  let seen_g : Array[Double] = []
+  let msgs_g : Array[codec::Json] = [
+    scale_message(1, "序"),
+    keyed_notice_msg(2, "已创建对话：短一", opened_chat=true),
+    keyed_notice_msg(3, "已创建对话：短二", opened_chat=true),
+  ]
+  let chat_g = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs_g))])))
+  let list_g = keyed_of(chat_g.untracked())
+  let ref_g = sfbase::ChatRef::{ station: scale_ref.station, session: "s-grow-clip", title: "Grow", station_name: "Willow" }
+  let src_g : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "client.focus" {
+      if settings::field(Some(params), "chat") is Some(c) {
+        if settings::field(Some(c), "endSeq") is Some(codec::Json::Number(e, _)) { end_g.push(e) }
+        if settings::field(Some(c), "seen") is Some(codec::Json::Number(s, _)) { seen_g.push(s) }
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat_g.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list_g) } else { Option::None } } }
+  let tg = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1095@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1095@stillfail") |> ignore
+      chat_page_body_node(f, src_g, ref_g, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1094@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1098@stillfail")
+  }, w=320.0, h=260.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1090@stillfail")
+  tg.run_for(ui::move_most_ms)
+  let seen_g0 = if seen_g.length() > 0 { seen_g[seen_g.length() - 1] } else { -1.0 }
+  if seen_g0 != 3.0 { panic("expected initial tight viewport to report seen=3.0, got " + seen_g0.to_string()) }
+  let n4g = keyed_notice_msg(4, "已创建对话：短三", opened_chat=true)
+  list_g.put(keyed_key(n4g), n4g)
+  tg.run_for(ui::move_most_ms)
+  if seen_g.contains(4.0) {
+    panic("half-clipped grown openedChat group must NOT advance seen/whole to 4.0")
+  }
+}
+
+///|
+test "openedChat find across 2-item groups A -> B -> Esc clears all marks and accent_bg, normal jump flashes and expires, back jump does not tint" {
+  sfbase::reset()
+  reset()
+  find_reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let msgs : Array[codec::Json] = [
+    scale_message(1, "开头消息"),
+    keyed_notice_msg(2, "已创建对话：搜索目标甲", opened_chat=true),
+    keyed_notice_msg(3, "已创建对话：普通跳转子行", opened_chat=true),
+    scale_message(4, "中间普通分隔消息"),
+    keyed_notice_msg(5, "已创建对话：搜索目标乙", opened_chat=true),
+    keyed_notice_msg(6, "已创建对话：另一子行", opened_chat=true),
+  ]
+  let chat_json = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))]))
+  let chat = signals::signal(chat_json)
+  let list = keyed_of(chat_json)
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-find-tint", title: "FindTint", station_name: "Willow" }
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1145@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1145@stillfail") |> ignore
+      chat_page_body_node(f, src, ref_f, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1144@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1148@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1140@stillfail")
+  t.run_for(ui::move_most_ms)
+  let chat_k = ref_f.station + "\u{1}" + ref_f.session
+  let th = sf::theme()
+  let count_bg = fn(color : Int64) -> Int {
+    collections::arr_filter(t.drawn_rects(), fn(r) { r.4 == color }).length()
+  }
+  let count_accent_like = fn() -> Int {
+    let rgb = th.p.accent_bg & 0xFFFFFF00L
+    collections::arr_filter(t.drawn_rects(), fn(r) { (r.4 & 0xFFFFFF00L) == rgb && (r.4 & 0xFFL) > 0L }).length()
+  }
+  let accent_hits_text = fn(label : String, color : Int64) -> Int {
+    match t.rect_of(label) {
+      Some((lx, ly, lw, lh)) => {
+        let mid_y = ly + lh / 2.0
+        collections::arr_filter(t.drawn_rects(), fn(r) {
+          r.4 == color && r.1 <= mid_y && mid_y <= r.1 + r.3 && r.0 <= lx + lw && r.0 + r.2 >= lx
+        }).length()
+      }
+      Option::None => -1
+    }
+  }
+  let accent_like_hits_text = fn(label : String) -> Int {
+    let rgb = th.p.accent_bg & 0xFFFFFF00L
+    match t.rect_of(label) {
+      Some((lx, ly, lw, lh)) => {
+        let mid_y = ly + lh / 2.0
+        collections::arr_filter(t.drawn_rects(), fn(r) {
+          (r.4 & 0xFFFFFF00L) == rgb && (r.4 & 0xFFL) > 0L && r.1 <= mid_y && mid_y <= r.1 + r.3 && r.0 <= lx + lw && r.0 + r.2 >= lx
+        }).length()
+      }
+      Option::None => -1
+    }
+  }
+  // Find hit on group A (seq 2) via real jump entry
+  let finding = findings.untracked()
+  finding.chat.set(chat_k)
+  finding.found.set(Some(Found::{ words: ["搜索目标"], hits: [(2.0, 0), (5.0, 0)], held: 2, of: 2, whole: true }))
+  finding.at.set(0)
+  finding.k.set(0)
+  sfbase::go_tos.set(chat_k, sfbase::ChatDestination::Find(2.0, ""))
+  sfbase::go_tos_said.set(sfbase::go_tos_said.get() + 1)
+  t.run_for(ui::move_most_ms)
+  if accent_hits_text("搜索目标甲", th.p.accent_bg) != 1 || accent_hits_text("搜索目标乙", th.p.accent_bg) != 0 || count_bg(th.find_active_bg()) != 1 || count_bg(th.find_bg()) != 1 {
+    panic("find hit on A mismatch: A=" + accent_hits_text("搜索目标甲", th.p.accent_bg).to_string() + " B=" + accent_hits_text("搜索目标乙", th.p.accent_bg).to_string() + " active=" + count_bg(th.find_active_bg()).to_string() + " passive=" + count_bg(th.find_bg()).to_string())
+  }
+  // Switch find hit to group B (seq 5): A must clear immediately, highlight MUST sit on B's row coordinates
+  finding.at.set(1)
+  sfbase::go_tos.set(chat_k, sfbase::ChatDestination::Find(5.0, ""))
+  sfbase::go_tos_said.set(sfbase::go_tos_said.get() + 1)
+  t.run_for(ui::move_most_ms)
+  if accent_hits_text("搜索目标甲", th.p.accent_bg) != 0 || accent_hits_text("搜索目标乙", th.p.accent_bg) != 1 || count_bg(th.find_active_bg()) != 1 || count_bg(th.find_bg()) != 1 {
+    panic("find hit on B mismatch: A=" + accent_hits_text("搜索目标甲", th.p.accent_bg).to_string() + " B=" + accent_hits_text("搜索目标乙", th.p.accent_bg).to_string() + " active=" + count_bg(th.find_active_bg()).to_string() + " passive=" + count_bg(th.find_bg()).to_string())
+  }
+  // Close find (Esc): all marks and accent_bg MUST drop to 0
+  find_close()
+  t.run_for(ui::move_most_ms)
+  if count_bg(th.p.accent_bg) != 0 || count_bg(th.find_active_bg()) != 0 || count_bg(th.find_bg()) != 0 {
+    panic("closing find must clear all openedChat tints and marks")
+  }
+  // Normal jump flashes sub-row transiently and fades back to 0
+  sfbase::go_to(ref_f, 3.0)
+  t.run_for(sfbase::flash_in_ms + 20.0)
+  if accent_like_hits_text("普通跳转子行") != 1 || count_accent_like() != 1 {
+    panic("normal jump into openedChat group must flash row 3 alone, got " + count_accent_like().to_string())
+  }
+  // Switching jump target within 180ms while row 3 is still lit immediately clears row 3 and lights only row 6
+  sfbase::go_to(ref_f, 6.0)
+  t.run_for(ui::frame_period_default * 2.0)
+  if accent_like_hits_text("普通跳转子行") != 0 || accent_like_hits_text("另一子行") != 1 || count_accent_like() != 1 {
+    panic("switching jump target mid-flash must immediately clear old row, row3=" + accent_like_hits_text("普通跳转子行").to_string() + " row6=" + accent_like_hits_text("另一子行").to_string())
+  }
+  // Back jump within 180ms while row 6 is still lit immediately clears row 6
+  sfbase::go_back_offsets.set(chat_k, 0.0)
+  sfbase::go_to(ref_f, 3.0)
+  t.run_for(ui::frame_period_default * 2.0)
+  if count_accent_like() != 0 {
+    panic("back jump mid-flash must immediately clear active tint, got " + count_accent_like().to_string())
+  }
+  find_reset()
+}
+
+///|
+test "single openedChat growing 1 -> 2 -> 6 advances endSeq/seen at every step without stalling" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let end_s : Array[Double] = []
+  let seen_s : Array[Double] = []
+  let msgs : Array[codec::Json] = [
+    scale_message(1, "开头消息"),
+    keyed_notice_msg(2, "已创建对话：单条起始任务", opened_chat=true),
+  ]
+  let chat_s = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))])))
+  let list_s = keyed_of(chat_s.untracked())
+  let ref_s = sfbase::ChatRef::{ station: scale_ref.station, session: "s-single-to-group", title: "SingleToGroup", station_name: "Willow" }
+  let src_s : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "client.focus" {
+      if settings::field(Some(params), "chat") is Some(c) {
+        if settings::field(Some(c), "endSeq") is Some(codec::Json::Number(e, _)) { end_s.push(e) }
+        if settings::field(Some(c), "seen") is Some(codec::Json::Number(s, _)) { seen_s.push(s) }
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat_s.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list_s) } else { Option::None } } }
+  let ts = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1295@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1295@stillfail") |> ignore
+      chat_page_body_node(f, src_s, ref_s, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1294@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1298@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1290@stillfail")
+  ts.run_for(ui::move_most_ms)
+  let check_step = fn(want : Double) {
+    let e = if end_s.length() > 0 { end_s[end_s.length() - 1] } else { -1.0 }
+    let s = if seen_s.length() > 0 { seen_s[seen_s.length() - 1] } else { -1.0 }
+    if e != want || s != want {
+      panic("single->group step expected (" + want.to_string() + "," + want.to_string() + "), got (" + e.to_string() + "," + s.to_string() + ")")
+    }
+  }
+  check_step(2.0)
+  for seq in 3..=7 {
+    let next = keyed_notice_msg(seq, "已创建对话：追加任务 " + seq.to_string(), opened_chat=true)
+    list_s.put(keyed_key(next), next)
+    ts.run_for(ui::move_most_ms)
+    check_step(seq.to_double())
+  }
+}
+
+///|
+test "jumping into a 3-item openedChat group sets sought without locking open when a 4th item arrives" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let msgs : Array[codec::Json] = [
+    scale_message(1, "开头"),
+    keyed_notice_msg(2, "已创建对话：小任务一", opened_chat=true),
+    keyed_notice_msg(3, "已创建对话：小任务二", opened_chat=true),
+    keyed_notice_msg(4, "已创建对话：小任务三", opened_chat=true),
+  ]
+  let chat_json = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))]))
+  let chat = signals::signal(chat_json)
+  let list = keyed_of(chat_json)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1045@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1045@stillfail") |> ignore
+      chat_page_body_node(f, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1044@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1048@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1040@stillfail")
+  t.run_for(ui::move_most_ms)
+  let chat_k = scale_ref.station + "\u{1}" + scale_ref.session
+  let gk = notice_group_state_key(chat_k, "t2", true)
+  sfbase::go_to(scale_ref, 2.0)
+  t.run_for(ui::move_most_ms)
+  if notice_group_sought.get(gk) != Some("t2") { panic("jump into 3-item group must mark sought") }
+  if notices_open.get(gk) == Some(true) { panic("jump into 3-item group must NOT persist notices_open=true") }
+  if notice_group_windows.get(gk) is Some(_) { panic("jump into 3-item group must NOT persist window bounds") }
+  // Appending 4th item folds cleanly to latest 3 instead of locking open
+  let n5 = keyed_notice_msg(5, "已创建对话：小任务四", opened_chat=true)
+  list.put(keyed_key(n5), n5)
+  t.run_for(ui::move_most_ms)
+  if !(t.find("已创建 4 个对话") is Some(_) && t.find("展开其余 1 个") is Some(_)) { panic("4th arrival must start collapsed") }
+  if t.find("小任务一") is Some(_) { panic("4th arrival must hide oldest item rather than locking open") }
+}
+
+///|
+test "jumping to head and tail of a 120-item openedChat keyed group decodes <=20 per jump and lands target in viewport" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let pad3 = fn(n : Int) -> String {
+    let s = n.to_string()
+    if n < 10 { "00" + s } else if n < 100 { "0" + s } else { s }
+  }
+  let msgs : Array[codec::Json] = [scale_message(1, "开头消息")]
+  for i in 2..=121 {
+    msgs.push(keyed_notice_msg(i, "已创建对话：长组对话 #" + pad3(i), opened_chat=true))
+  }
+  msgs.push(scale_message(122, "尾部消息"))
+  let chat_json = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))]))
+  let chat = signals::signal(chat_json)
+  let list = keyed_of(chat_json)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1085@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1085@stillfail") |> ignore
+      chat_page_body_node(f, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1084@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1088@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1080@stillfail")
+  t.run_for(ui::move_most_ms)
+  let r0 = sfbase::chat_messages_read.v
+  sfbase::go_to(scale_ref, 2.0)
+  t.run_for(ui::move_most_ms)
+  let reads_head = sfbase::chat_messages_read.v - r0
+  // Cold jump decodes the bounded <=20 head window plus at most the 3 uncached tail rows on first expand
+  if reads_head > 23 { panic("cold head jump in 120 openedChat group must decode <=23, got " + reads_head.to_string()) }
+  match t.find("长组对话 #002") {
+    Some((_, y)) if y >= 0.0 && y <= 844.0 => ()
+    Some((_, y)) => panic("head target #002 outside viewport y=" + y.to_string())
+    None => panic("head target #002 missing after jump")
+  }
+  let r1 = sfbase::chat_messages_read.v
+  sfbase::go_to(scale_ref, 121.0)
+  t.run_for(ui::move_most_ms)
+  let reads_tail = sfbase::chat_messages_read.v - r1
+  // Hot jump (tail already cached) must decode <=20
+  if reads_tail > 20 { panic("hot tail jump in 120 openedChat group must decode <=20, got " + reads_tail.to_string()) }
+  match t.find("长组对话 #121") {
+    Some((_, y)) if y >= 0.0 && y <= 844.0 => ()
+    Some((_, y)) => panic("tail target #121 outside viewport y=" + y.to_string())
+    None => panic("tail target #121 missing after jump")
+  }
+}
+
+///|
+test "splitting a 120-item openedChat group with stale window [40, 60) clamps cleanly instead of rendering empty area" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  sfbase::absolute_times.set(false)
+  let msgs : Array[codec::Json] = [scale_message(1, "开头")]
+  for i in 2..=121 {
+    msgs.push(keyed_notice_msg(i, "已创建对话：缩容对话 #" + i.to_string(), opened_chat=true))
+  }
+  let chat_json = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs))]))
+  let chat = signals::signal(chat_json)
+  let list = keyed_of(chat_json)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(_, _, done) { done(Ok(codec::Json::Null)) }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1275@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1275@stillfail") |> ignore
+      chat_page_body_node(f, src, scale_ref, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1274@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1278@stillfail")
+  }, w=390.0, h=1400.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1270@stillfail")
+  t.run_for(ui::move_most_ms)
+  // Jump to #42 (index 40) -> sets persisted window [40, 60)
+  sfbase::go_to(scale_ref, 42.0)
+  t.run_for(ui::move_most_ms)
+  // Shrink same first_ts group to 42 items (seq 2..43, cap=39 -> stale [40, 60) becomes [39, 39) without clamp)
+  let short_msgs : Array[codec::Json] = [scale_message(1, "开头")]
+  for i in 2..=43 {
+    short_msgs.push(keyed_notice_msg(i, "已创建对话：缩容对话 #" + i.to_string(), opened_chat=true))
+  }
+  let keys : Array[String] = []
+  let vals : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  for m in short_msgs {
+    let k = keyed_key(m)
+    keys.push(k)
+    vals.set(k, m)
+  }
+  list.reset(keys, vals)
+  t.run_for(ui::move_most_ms)
+  if t.find("缩容对话 #21") is Option::None || t.find("缩容对话 #40") is Option::None {
+    panic("stale window after shrinking 120 -> 42 must clamp to [19, 39) and render #21..#40")
+  }
+  // Clicking "显示更早的 19 条" must page from clamped c_lo (19 -> 0) and show every #2..#43 exactly once
+  t.click(.Button, label="显示更早的 19 条")
+  t.run_for(ui::move_most_ms)
+  for i in 2..=43 {
+    let exact = "缩容对话 #" + i.to_string()
+    let hits = collections::arr_filter(t.words(), fn(w) { w.0 == exact }).length()
+    if hits != 1 {
+      panic("after older click expected exactly 1 row " + exact + ", got " + hits.to_string())
+    }
+  }
 }
 
 ///|
@@ -1154,6 +1802,7 @@ test "find batches hits per NoticeGroup and jump greatest covers group last_noti
     count: 3,
     failed: false,
     last_said: false,
+    opened_chats: false,
     items: [],
   }
   let rows = collections::ordered_map_from_array([
@@ -1338,20 +1987,20 @@ test "row insertion commits seen keys only after the complete old order matches"
   let owners : collections::OrderedMap[String, String] = collections::ordered_map_new()
   let prev = ["older", "a", "b", "out"]
   let seen = collections::ordered_map_from_array([("older", true), ("a", true), ("b", true), ("out", true)])
-  let reject = fn(rows : Array[(Array[String], Bool)]) {
+  let reject = fn(rows : Array[(Array[String], Int)]) {
     if chat_insert_rows([rows], ["older"], ["out"], owners, prev, seen) is Some(_) {
       panic("accepted invalid insertion")
     }
     if seen.keys() != prev { panic("partial insertion changed the seen keys") }
   }
-  reject([(["x"], false), (["b"], false), (["a"], false)])
-  reject([(["x"], false), (["y"], false), (["a"], false)])
-  reject([(["x"], false), (["x"], false), (["a"], false), (["b"], false)])
-  reject([(["a"], false), (["b"], false), (["a"], false)])
-  reject([(["x"], true), (["a"], false), (["b"], false)])
-  reject([(["line", "x"], false), (["a"], false), (["b"], false)])
-  reject([(["s:x"], false), (["a"], false), (["b"], false)])
-  let blocks = [[(["x"], false), (["a"], false)], [(["b"], false), (["y"], false)]]
+  reject([(["x"], 0), (["b"], 0), (["a"], 0)])
+  reject([(["x"], 0), (["y"], 0), (["a"], 0)])
+  reject([(["x"], 0), (["x"], 0), (["a"], 0), (["b"], 0)])
+  reject([(["a"], 0), (["b"], 0), (["a"], 0)])
+  reject([(["x"], 1), (["a"], 0), (["b"], 0)])
+  reject([(["line", "x"], 0), (["a"], 0), (["b"], 0)])
+  reject([(["s:x"], 0), (["a"], 0), (["b"], 0)])
+  let blocks = [[(["x"], 0), (["a"], 0)], [(["b"], 0), (["y"], 0)]]
   let next = chat_insert_rows(blocks, ["older"], ["out"], owners, prev, seen)
   if next != Some(["older", "x", "a", "b", "y", "out"]) || seen.length() != 6 {
     panic("lost an end or an inserted key")
@@ -1364,7 +2013,7 @@ test "chat_body metadata agrees with every entry and handles ending turns" {
   let empty = codec::Json::Object(collections::ordered_map_new())
   let agent = sfbase::Agent::{ ..sfbase::agent_blank(), key: "agent", started: true, last_turn: "turn" }
   let m = sfbase::Message::{ ..chat_body_none, by: core_bus::TypedMessageBy::{ ..chat_body_none.by, agent: Some(agent.key) }, author_kind: "agent", ending: "done", system: false, mine: false, said: true }
-  let group = sfbase::NoticeGroupInfo::{ first_ts: "a", first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: true, items: [] }
+  let group = sfbase::NoticeGroupInfo::{ first_ts: "a", first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: true, opened_chats: false, items: [] }
   let turns = ChatTurnsOut::{ answered: sf::LiveMap::new(), lingers: sf::LiveMap::new() }
   let head = sfbase::ChatView::{ ..sfbase::chat_view_made(scale_chat(1)), agents: [agent] }
   let here = MessageNodeHere::{ station: "st", session: "s", view: fn() { head }, width: fn() { 390.0 }, tips: sf::TipLayer::new(fn() { None }), stint: fn() { 0 }, jump: None, picture: None }
@@ -1626,5 +2275,363 @@ test "the way to another station is offered once: by the notice its agent stands
       if offered(keyed_stands(2, "s-c2", "refill"), since) != (true, true) { panic("another agent's notice takes it, " + at) }
       if !offered(keyed_said(2, [("authorKind", settings::str("agent")), ("text", settings::str("好"))]), since).1 { panic("offered nowhere, " + at) }
     }
+  }
+}
+
+///|
+test "in-place folding of a failed notice with note advances sight endSeq and seen" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let make_failed = fn(last_seq : Option[Int]) -> codec::Json {
+    let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("failed", codec::Json::True),
+      ("words", codec::Json::String("模型请求失败")),
+      ("note", codec::Json::String("请检查密钥设置")),
+    ])
+    match last_seq {
+      Some(ls) => {
+        notice.set("count", codec::Json::Number((ls - 2 + 1).to_double(), Option::None))
+        notice.set("lastSeq", codec::Json::Number(ls.to_double(), Option::None))
+      }
+      None => ()
+    }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(2.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("t2")),
+      ("authorKind", codec::Json::String("ember")),
+      ("author", codec::Json::String("ember")),
+      ("text", codec::Json::String("模型请求失败")),
+      ("system", codec::Json::True),
+      ("mine", codec::Json::False),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))),
+      ("notice", codec::Json::Object(notice)),
+    ]))
+  }
+  let n2_initial = make_failed(Option::None)
+  if sfbase::notice_fold_kind(sfbase::message_of(n2_initial)) != 0 {
+    panic("precondition: failed notice with note has notice_fold_kind == 0")
+  }
+  let end_seqs : Array[Double] = []
+  let seen_seqs : Array[Double] = []
+  let chat_j = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
+  ])))
+  let list = keyed_of(chat_j.untracked())
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-failed-note", title: "Failed", station_name: "Willow" }
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "client.focus" {
+      if settings::field(Some(params), "chat") is Some(c) {
+        if settings::field(Some(c), "endSeq") is Some(codec::Json::Number(e, _)) { end_seqs.push(e) }
+        if settings::field(Some(c), "seen") is Some(codec::Json::Number(s, _)) { seen_seqs.push(s) }
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat_j.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail") |> ignore
+      chat_page_body_node(f, src, ref_f, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  let e0 = if end_seqs.length() > 0 { end_seqs[end_seqs.length() - 1] } else { -1.0 }
+  let s0 = if seen_seqs.length() > 0 { seen_seqs[seen_seqs.length() - 1] } else { -1.0 }
+  if e0 != 2.0 || s0 != 2.0 {
+    panic("expected initial endSeq/seen == 2.0, got end=" + e0.to_string() + " seen=" + s0.to_string())
+  }
+  // Fold in-place with higher lastSeq=5 while keeping the same row key.
+  list.put(keyed_key(n2_initial), make_failed(Some(5)))
+  // Must NOT advance before the next drawn frame (`after_drawn_frame`).
+  if end_seqs.contains(5.0) || seen_seqs.contains(5.0) {
+    panic("in-place folded failed notice must not report lastSeq=5.0 before after_drawn_frame")
+  }
+  t.run_for(ui::move_most_ms)
+  let e1 = if end_seqs.length() > 0 { end_seqs[end_seqs.length() - 1] } else { -1.0 }
+  let s1 = if seen_seqs.length() > 0 { seen_seqs[seen_seqs.length() - 1] } else { -1.0 }
+  if e1 != 5.0 || s1 != 5.0 {
+    panic("in-place folded failed notice with note must advance endSeq/seen to 5.0, got end=" + e1.to_string() + " seen=" + s1.to_string())
+  }
+  // Verify the real typed message path (`core_bus::TypedChatMessage` -> `chat_messages_typed_of`) as well.
+  let typed_chat_0 = keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
+  ]))
+  let typed_msgs_0 = typed_messages_of(typed_chat_0)
+  let n2_typed_k = keyed_key(n2_initial)
+  guard typed_msgs_0.said(n2_typed_k) is Some(said_0) else { panic("typed said missing for initial failed notice") }
+  if said_0.notice_fold_kind != 0 || !said_0.notice_failed || said_0.notice_last_seq != 2.0 {
+    panic("typed initial failed notice precondition mismatch")
+  }
+  let typed_chat_1 = keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), make_failed(Some(5))])),
+  ]))
+  let typed_msgs_1 = typed_messages_of(typed_chat_1)
+  guard typed_msgs_1.said(n2_typed_k) is Some(said_1) else { panic("typed said missing for folded failed notice") }
+  if said_1.notice_fold_kind != 0 || !said_1.notice_failed || said_1.notice_last_seq != 5.0 {
+    panic("typed folded failed notice must carry notice_failed=true and notice_last_seq=5.0")
+  }
+  let kept_1 = ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }
+  let head_1 = sfbase::ChatView::{ ..sfbase::chat_view_made(typed_chat_1), messages: [] }
+  let body_1 = chat_body_keyed(kept_1, signals::computed(fn(_) { 0 }), fn() { head_1 }, typed_msgs_1, sending=fn() { [] })
+  let rs_1 = body_1.read()
+  let row_k = "m:t2"
+  match rs_1.index_of(row_k) {
+    Some(idx) => {
+      let (seq_1, gk_1) = chat_read_max_seq_and_group_through(rs_1, idx)
+      if seq_1 != 5.0 || gk_1 != row_k {
+        panic("typed folded failed notice must track group_key=" + row_k + " and seq=5.0, got seq=" + seq_1.to_string() + " key=" + gk_1)
+      }
+    }
+    Option::None => panic("typed row " + row_k + " missing from ChatBodyNow: " + rs_1.keys.join(","))
+  }
+  (body_1.rest_unwatched)()
+}
+
+///|
+test "quiet side chat waits for after_drawn_frame on focus after in-place folding of a failed notice with note" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let make_failed = fn(last_seq : Option[Int]) -> codec::Json {
+    let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("failed", codec::Json::True),
+      ("words", codec::Json::String("模型请求失败")),
+      ("note", codec::Json::String("请检查密钥设置")),
+    ])
+    match last_seq {
+      Some(ls) => {
+        notice.set("count", codec::Json::Number((ls - 2 + 1).to_double(), Option::None))
+        notice.set("lastSeq", codec::Json::Number(ls.to_double(), Option::None))
+      }
+      None => ()
+    }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(2.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("t2")),
+      ("authorKind", codec::Json::String("ember")),
+      ("author", codec::Json::String("ember")),
+      ("text", codec::Json::String("模型请求失败")),
+      ("system", codec::Json::True),
+      ("mine", codec::Json::False),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))),
+      ("notice", codec::Json::Object(notice)),
+    ]))
+  }
+  let n2_initial = make_failed(Option::None)
+  let read_seqs : Array[Double] = []
+  let count_5 = fn() -> Int {
+    let mut n = 0
+    for s in read_seqs { if s == 5.0 { n += 1 } }
+    n
+  }
+  let watch_focus = signals::ref_new(false)
+  let drawn_after_focus = signals::ref_new(false)
+  let read_5_before_draw = signals::ref_new(false)
+  let sync_read_5_on_focus = signals::ref_new(false)
+  let after_frame_read_5_on_focus = signals::ref_new(false)
+  let sync_whole_on_focus = signals::ref_new(-1.0)
+  let chat_j = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
+  ])))
+  let list = keyed_of(chat_j.untracked())
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-quiet-fold-note", title: "QuietFailed", station_name: "Willow" }
+  let read_key = chat_read_key(ref_f, true)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "chat.read" {
+      if settings::field(Some(params), "seq") is Some(codec::Json::Number(s, _)) {
+        if s == 5.0 && watch_focus.v && !drawn_after_focus.v {
+          read_5_before_draw.v = true
+        }
+        read_seqs.push(s)
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat_j.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail") |> ignore
+      side_quiet(f)
+      chat_page_body_node(f, src, ref_f, tips=tips, stint=fn() { 0 }, shows=fn() { true })
+      // Observe focus synchronously right after chat_read_node's reacts (BEFORE Tester::set_window_state draws the frame).
+      f.reacts(fn() { ui::window_visible_of(0) && ui::window_focused_of(0) }, fn(on) {
+        if on && watch_focus.v {
+          drawn_after_focus.v = false
+          if count_5() > 0 { sync_read_5_on_focus.v = true }
+          if collections::ordered_map_get_mapkey(chat_reads, read_key) is Some(cr) {
+            sync_whole_on_focus.v = cr.whole
+          }
+          ui::after_frame(fn() {
+            if count_5() > 0 { after_frame_read_5_on_focus.v = true }
+          })
+          ui::after_drawn_frame(fn() {
+            drawn_after_focus.v = true
+          })
+        }
+      }, at_start=false)
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  }, w=960.0, h=800.0, windows_beside=true, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  // Lose focus, then fold m:t2 in-place to lastSeq=5 while unfocused.
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  list.put(keyed_key(n2_initial), make_failed(Some(5)))
+  // Arm pre-draw observers, then regain focus (`set_window_state` fires reacts first, then draws).
+  watch_focus.v = true
+  t.set_window_state(0, true, true)
+  if sync_read_5_on_focus.v {
+    panic("quiet side chat must not send chat.read(5) synchronously in window-ready reacts before draw")
+  }
+  if read_5_before_draw.v {
+    panic("quiet side chat must not send chat.read(5) via on_sight/after_frame before after_drawn_frame")
+  }
+  if sync_whole_on_focus.v >= 5.0 {
+    panic("quiet side chat must not advance a.whole synchronously before after_drawn_frame, got " + sync_whole_on_focus.v.to_string())
+  }
+  if after_frame_read_5_on_focus.v {
+    panic("quiet side chat must not send chat.read(5) in event-end after_frame before after_drawn_frame")
+  }
+  // Once the drawn frame completes, exactly one chat.read(5) is emitted.
+  t.run_for(ui::move_most_ms)
+  if count_5() != 1 {
+    panic("quiet side chat expected 1 chat.read(5) after drawn frame, got " + count_5().to_string())
+  }
+  // Unfocus then refocus without new messages: deduplicated (still 1).
+  watch_focus.v = false
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if count_5() != 1 {
+    panic("quiet side chat duplicated chat.read(5) on refocus, got " + count_5().to_string())
+  }
+}
+
+///|
+test "quiet side chat parked (on_rest) before after_drawn_frame does not read folded notice via refresh or covered" {
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let make_failed = fn(last_seq : Option[Int]) -> codec::Json {
+    let notice : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+      ("failed", codec::Json::True),
+      ("words", codec::Json::String("模型请求失败")),
+      ("note", codec::Json::String("请检查密钥设置")),
+    ])
+    match last_seq {
+      Some(ls) => {
+        notice.set("count", codec::Json::Number((ls - 2 + 1).to_double(), Option::None))
+        notice.set("lastSeq", codec::Json::Number(ls.to_double(), Option::None))
+      }
+      None => ()
+    }
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("seq", codec::Json::Number(2.0, Option::None)),
+      ("thread", codec::Json::Number(7.0, Option::None)),
+      ("ts", codec::Json::String("t2")),
+      ("authorKind", codec::Json::String("ember")),
+      ("author", codec::Json::String("ember")),
+      ("text", codec::Json::String("模型请求失败")),
+      ("system", codec::Json::True),
+      ("mine", codec::Json::False),
+      ("by", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("still.fail"))]))),
+      ("notice", codec::Json::Object(notice)),
+    ]))
+  }
+  let n2_initial = make_failed(Option::None)
+  let read_seqs : Array[Double] = []
+  let count_5 = fn() -> Int {
+    let mut n = 0
+    for s in read_seqs { if s == 5.0 { n += 1 } }
+    n
+  }
+  let chat_j = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([
+    ("messages", codec::Json::Array([scale_message(1, "序"), n2_initial])),
+  ])))
+  let list = keyed_of(chat_j.untracked())
+  let ref_f = sfbase::ChatRef::{ station: scale_ref.station, session: "s-quiet-rest-before-draw", title: "QuietRest", station_name: "Willow" }
+  let read_key = chat_read_key(ref_f, true)
+  let src : sfbase::Source = sfbase::Source::{ ..sfbase::made_source(call=fn(name, params, done) {
+    if name == "chat.read" {
+      if settings::field(Some(params), "seq") is Some(codec::Json::Number(s, _)) {
+        read_seqs.push(s)
+      }
+    }
+    done(Ok(codec::Json::Null))
+  }), topic_read: fn(name, _) {
+    if name == "chat" { sfbase::Topic::{ value: Some(chat_j.get()), error: Option::None, version: 1 } } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  }, topic_keyed: fn(name, _, _, _) { if name == "chat" { Some(list) } else { Option::None } } }
+  let shown_sig = signals::signal(true)
+  let park_on_focus = signals::ref_new(false)
+  let outer_active = signals::signal(true)
+  let park_state = sfbase::CoveredPark::{
+    left_gen: signals::ref_new(0),
+    on_active_stack: fn() { outer_active.untracked() },
+    stack_active: outer_active,
+    on_stack_active: fn(_cb) { fn() { } },
+  }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    sf::set_comma_look(true)
+    c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    let tips = sf::TipLayer::new(fn() { Some(root) })
+    root.box(fn(f) {
+      f.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail") |> ignore
+      f.lends(sfbase::covered_park_lent, park_state) |> ignore
+      side_quiet(f)
+      f.each(fn() { if shown_sig.get() { [1] } else { [] } }, fn(k) { k }, fn(p, _) {
+        p.grow(.Is(1.0), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail") |> ignore
+        chat_page_body_node(p, src, ref_f, tips=tips, stint=fn() { 0 }, shows=fn() { shown_sig.get() })
+        // Immediately park the page when focus flips true (BEFORE after_drawn_frame completes).
+        p.reacts(fn() { ui::window_visible_of(0) && ui::window_focused_of(0) }, fn(on) {
+          if on && park_on_focus.v {
+            park_on_focus.v = false
+            park_state.left_gen.v += 1
+            shown_sig.set(false)
+          }
+        }, at_start=false)
+      }, at_once=true, keeps=fn() { [1] }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+    }, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  }, w=960.0, h=800.0, windows_beside=true, loc="src/sfpages/chat_body_keyed_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  // Lose focus, fold m:t2 in-place to 5 while unfocused, perform a real wheel scroll movement, then regain focus
+  // and immediately park (triggering on_rest -> refresh + covered while quiet_awaiting_draw.v is still true).
+  t.set_window_state(0, true, false)
+  t.run_for(ui::move_most_ms)
+  list.put(keyed_key(n2_initial), make_failed(Some(5)))
+  t.wheel(480.0, 400.0, 80.0)
+  park_on_focus.v = true
+  t.set_window_state(0, true, true)
+  t.run_for(ui::move_most_ms)
+  if count_5() != 0 {
+    panic("quiet side chat parked (on_rest) before draw must not emit chat.read(5), got " + count_5().to_string())
+  }
+  if collections::ordered_map_get_mapkey(chat_reads, read_key) is Some(cr) && cr.whole >= 5.0 {
+    panic("quiet side chat parked (on_rest) before draw must not advance a.whole to 5.0, got " + cr.whole.to_string())
   }
 }

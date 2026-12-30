@@ -617,7 +617,7 @@ pub fn folders_bar_node(line : view::View, src : sfbase::Source, ws : String, at
     add_at.v = Some(add)
     let at = signals::ref_new(bar)
     let waiting = fn() { organize_shown(ws) && og().stage.get() is .Asking }
-    at.v = sf::chip_node(bar, fn() { if waiting() { sf::t("web-main.folders.cancel") } else { sf::t("web-main.folders.organize") } }, fn() { organize_press(src, ws, at.v) }, icon="sparks", disabled=fn() { organize_shown(ws) && !waiting() && (og().panel.v != 0 || og().stage.get() is .Applying) }, loc="src/sfpages/folder_organize_node.pion@stillfail")
+    at.v = sf::chip_node(bar, fn() { if waiting() { sf::t("web-main.folders.cancel") } else { sf::t("web-main.folders.organize") } }, fn() { organize_press(src, ws, at.v) }, icon="sparks", disabled=fn() { organize_shown(ws) && !waiting() && (og().panel.v != 0 || og().stage.get() is .Applying) }, in_turn=fn() { [sf::t("web-main.folders.organize"), sf::t("web-main.folders.cancel")] }, loc="src/sfpages/folder_organize_node.pion@stillfail")
   }, loc="src/sfpages/folder_organize_node.pion@stillfail")
   |> ignore
 }

@@ -1,8 +1,10 @@
 import "base_codec"
+import "host_native"
 import "host_runtime"
 import "host_mesh"
 import "js_json"
 import "station_drivers"
+import "station_sys"
 
 // An Antigravity CLI subscription's sign-in lent (share/index.ts `lendAgyHere`, agents/agy.ts `agyRenew`,
 // `agyLentFile`): its host lends the access token it has while it lasts AGY_MIN_MS, one with less than AGY_LEND_MS
@@ -136,38 +138,89 @@ pub fn agy_renew(
   data~ : String = "",
   profile_id~ : String = "",
   share_id~ : String = "",
+  os_name~ : String = "",
+  check_socket~ : Option[(String) -> Result[Unit, String]] = None,
+  self_exe~ : Option[String] = None,
+  agy_bin~ : Option[String] = None,
 ) -> Result[Unit,String] {
   let file = agy_token_file(home)
   let had = read_json(w,file)?
   if jstr(jget(had,"token"),"refresh_token") == "" { return Err("no refresh token") }
-  // (an account whose way out is its cgroup goes through no proxy, whatever the station's variables name)
+  // (an account whose way out is its cgroup or launch-socket cage goes through no proxy, whatever the station's variables name)
+  let effective_os = if os_name != "" { os_name } else { station_sys::os_name() }
   let mut in_cgroup = false
+  let mut launch_wrap : Option[(String, String, String, String)] = None
   let egress_proxy : Option[String] = if data != "" && (profile_id != "" || share_id != "") {
-    match pool_egress_for(Some(w), data, profile_id, share_id=share_id) {
-      PoolEgressRoute::EgressDefault => None
+    let (route, ls_res) = pool_egress_resolve_for(Some(w), data, profile_id, share_id=share_id, os_name=effective_os)
+    match route {
       PoolEgressRoute::EgressRefused(why) => return Err(why)
-      PoolEgressRoute::EgressProxy(upstream_url, hosts) => Some(pool_egress_ensure_upstream_proxy(upstream_url, hosts)?)
-      PoolEgressRoute::EgressBind(source_ip, _, hosts) => Some(pool_egress_ensure_bind_proxy(source_ip, hosts)?)
-      PoolEgressRoute::EgressCgroup(_) => { in_cgroup = true; None }
+      _ => ()
     }
+    let mut proxy_out : Option[String] = None
+    if effective_os == "linux" {
+      match ls_res? {
+        Some((lkey, sock)) => {
+          if lkey == "" || !pool_is_launch_socket(sock) {
+            return Err("launch_socket refused: invalid socket path or key")
+          }
+          match check_socket {
+            Some(f) => f(sock)?
+            None => {
+              if !host_native::launch_socket_is_socket(sock) {
+                return Err("launch_socket unavailable (" + sock + "): not a Unix domain socket")
+              }
+            }
+          }
+          let exe = match self_exe {
+            Some(p) if p != "" => p
+            _ => match station_sys::realpath("/proc/self/exe") {
+              Some(p) if p != "" => p
+              _ => return Err("launch_socket unavailable: cannot resolve station executable")
+            }
+          }
+          let agy_abs = match agy_bin {
+            Some(p) if p.starts_with("/") => p
+            Some(_) => return Err("launch_socket unavailable: agy binary path must be absolute")
+            None => match resolve_program_on_path_for_os(account_child_path_for(data, effective_os), "agy", effective_os) {
+              Some(p) if p.starts_with("/") => p
+              _ => return Err("launch_socket unavailable: cannot resolve absolute path for agy")
+            }
+          }
+          in_cgroup = true
+          launch_wrap = Some((exe, sock, lkey, agy_abs))
+        }
+        None => ()
+      }
+    }
+    if launch_wrap.is_none() {
+      proxy_out = match route {
+        PoolEgressRoute::EgressDefault => None
+        PoolEgressRoute::EgressRefused(why) => return Err(why)
+        PoolEgressRoute::EgressProxy(upstream_url, hosts) => Some(pool_egress_ensure_upstream_proxy(upstream_url, hosts)?)
+        PoolEgressRoute::EgressBind(source_ip, _, hosts) => Some(pool_egress_ensure_bind_proxy(source_ip, hosts)?)
+        PoolEgressRoute::EgressCgroup(_) => { in_cgroup = true; None }
+        PoolEgressRoute::EgressCage(_, _) => return Err("egress requires Linux launch_socket cage")
+      }
+    }
+    proxy_out
   } else { None }
-  let own_proxy = profile_proxy_at(data, profile_id)
+  let own_proxy = if launch_wrap.is_some() { [] } else { profile_proxy_at(data, profile_id) }
   let dir = home + "/agy/renewing"
   let gemini = dir + "/.gemini"
   let marked = gemini + "/antigravity-cli/antigravity-oauth-token"
   let _ = remove_tree_under_root(home,dir)
-  let done = agy_renew_in(w,t,had,file,dir,gemini,marked,egress_proxy,data=data,own_proxy=own_proxy,no_proxy=in_cgroup)
+  let done = agy_renew_in(w,t,had,file,dir,gemini,marked,egress_proxy,data=data,own_proxy=own_proxy,no_proxy=in_cgroup,launch_wrap=launch_wrap)
   let _ = remove_tree_under_root(home,dir)
   done
 }
 
-fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json, file : String, dir : String, gemini : String, marked : String, egress_proxy : Option[String], data~ : String = "", own_proxy~ : Array[(String, String)] = [], no_proxy~ : Bool = false) -> Result[Unit,String] {
+fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json, file : String, dir : String, gemini : String, marked : String, egress_proxy : Option[String], data~ : String = "", own_proxy~ : Array[(String, String)] = [], no_proxy~ : Bool = false, launch_wrap~ : Option[(String, String, String, String)] = None) -> Result[Unit,String] {
   if !fs_mkdir_p(w,gemini + "/antigravity-cli") { return Err("cannot make " + gemini) }
   write_private(marked,base_codec::json_stringify(agy_marked(had)))?
   let args : Array[String] = ["env"]
   for name in AGY_SCRUBBED { args.push("-u"); args.push(name) }
   if no_proxy {
-    for name in ["HTTPS_PROXY","https_proxy","HTTP_PROXY","http_proxy","ALL_PROXY","all_proxy"] { args.push("-u"); args.push(name) }
+    for name in ["HTTPS_PROXY","https_proxy","HTTP_PROXY","http_proxy","ALL_PROXY","all_proxy","NO_PROXY","no_proxy","STILLFAIL_LAUNCH_SOCKET","STILLFAIL_LAUNCH_KEY","STILLFAIL_POOL_CGROUP_PATH"] { args.push("-u"); args.push(name) }
   }
   match egress_proxy {
     Some(proxy_url) => {
@@ -182,7 +235,16 @@ fn agy_renew_in(w : World, t : host_runtime::CancelToken, had : base_codec::Json
     }
     None => ()
   }
-  for a in ["HOME=" + dir,"USERPROFILE=" + dir,"ANTIGRAVITY_GEMINI_DIR=" + gemini,station_drivers::AGY_NO_UPDATES_VAR + "=" + station_drivers::AGY_NO_UPDATES_VALUE,"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1","SSH_CLIENT=127.0.0.1 0 0","agy","models"] { args.push(a) }
+  for a in ["HOME=" + dir,"USERPROFILE=" + dir,"ANTIGRAVITY_GEMINI_DIR=" + gemini,station_drivers::AGY_NO_UPDATES_VAR + "=" + station_drivers::AGY_NO_UPDATES_VALUE,"AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1","SSH_CLIENT=127.0.0.1 0 0"] { args.push(a) }
+  match launch_wrap {
+    Some((exe, sock, lkey, agy_abs)) => {
+      for a in [exe, "launch-socket", sock, lkey, agy_abs, "models"] { args.push(a) }
+    }
+    None => {
+      args.push("agy")
+      args.push("models")
+    }
+  }
   let ran = account_command(w,t,data,args,AGY_RENEW_MS,own_proxy=own_proxy)
   let fresh = match ran { Ok(_) => read_json(w,marked)?; Err(_) => base_codec::json_null() }
   if ran.is_err() || agy_expiry(fresh) <= clock_now_ms(w) {

@@ -134,7 +134,10 @@ let init_topic_bytes_known_test : Unit = {
     // 12.3 KB): in places the 2 more that came again whole. Of each `usageWorkload` 3.0 KB is `null`s, which the JSON
     // before left out. Whole values and deltas together did not grow: places 61,833 -> 61,814 B, settings-device-pages
     // 69,337 -> 63,571 B.)
-    ("places", 59, 10, 0), ("quote", 28, 1, 0), ("reader", 43, 1, 0), ("send-card-paced", 28, 9, 0),
+    // (places recorded again 2026-12-30 with typed agentRates envelope: agentRates itself unchanged at 2 values / 1 again;
+    // main's core repeats lockPrompts empty 3->11 again (+368 B), archive reading/done 0->1 again (+363 B), and
+    // workspaces loaded false->true 0->1 again (+255 B), plus stations +525 B / profiles -730 B.)
+    ("places", 61, 20, 0), ("quote", 28, 1, 0), ("reader", 43, 1, 0), ("send-card-paced", 28, 9, 0),
     // (send-flying and sheets-sinking recorded again as still.fail's notices were drawn anew. What came whole grew with
     // main's core since the recordings before: prefs +3,314 B, chats grouped by arc +1,623 B. The whole values that came
     // again are main's core's too: chats once (1,515 B), the rest small (composer 228 B, live 212 B, chatJobs 172 B,
@@ -151,7 +154,10 @@ let init_topic_bytes_known_test : Unit = {
     // +264 B; notify-off's stations and profiles come once and small (18,104 B twice, now 1,706 B). The whole values that
     // came again are small ones main's core says again: lockPrompts empty (46 B, 8 times), vaults (279 B), agentRates
     // (228 B).
-    ("settings-add-station", 29, 13, 0), ("settings-appearance", 30, 28, 0), ("settings-connect", 56, 4, 1), ("settings-device-pages", 63, 16, 0),
+    // (settings-device-pages recorded again 2026-12-30 with typed agentRates envelope: agentRates itself unchanged at
+    // 2 values / 1 again; main's core repeats lockPrompts empty 4->9 again (+230 B), vaults 7->12 again (+1,470 B),
+    // usage reading/done 0->1 again (+2,184 B), and workspaces loaded false->true 0->1 again (+255 B).)
+    ("settings-add-station", 29, 13, 0), ("settings-appearance", 30, 28, 0), ("settings-connect", 56, 4, 1), ("settings-device-pages", 67, 28, 0),
     // Since the previous recording, changes on main added 3239 B to provider groups and 3051 B to prefs.
     ("settings-profile", 53, 1, 0),
     // The picker sends one whole value (1,133 B) and two deltas. Before the first tap, the typed
@@ -291,7 +297,7 @@ let topic_whole_known : collections::OrderedMap[String, Int] = {
 let switches_known : collections::OrderedMap[String, Int] = collections::ordered_map_from_array([("STILLFAIL_PLACES_BAR", 32), ("STILLFAIL_DEVICES", 32), ("STILLFAIL_STATION_ROWS", 32), ("STILLFAIL_HAVE_SAME", 32), ("STILLFAIL_OUTLINE", 32), ("STILLFAIL_CONNECT_ROWS", 32), ("STILLFAIL_KEEP_CHAT", 32), ("STILLFAIL_CHAT_ROW", 33), ("STILLFAIL_CHATS_WINDOW", 33), ("STILLFAIL_MARKS_ONE", 33), ("STILLFAIL_PROFILE_ROWS", 34), ("STILLFAIL_HOME_SAME", 34), ("STILLFAIL_SWITCH_AHEAD", 34), ("STILLFAIL_STATION_UPDATES", 34), ("STILLFAIL_STATION_MOVE", 34), ("STILLFAIL_STATION_WORKSPACES", 60), ("STILLFAIL_TERMINALS", 34), ("STILLFAIL_AGENT_RATES", 36), ("STILLFAIL_USAGE_WORKLOAD", 62), ("STILLFAIL_PASSWORDS_PLUGIN", 62), ("STILLFAIL_SWR_VIEWS", 34), ("STILLFAIL_OPEN_WHOLE", 34), ("STILLFAIL_PAGE_PICTURES", 34), ("STILLFAIL_START_PAGE", 34), ("STILLFAIL_TOPIC_POLICY", 61), ("STILLFAIL_HUB", 62), ("STILLFAIL_LOCK_LIVE", 62), ("STILLFAIL_PLACES_SEED", 62), ("STILLFAIL_COVERED_PARK", 62), ("STILLFAIL_HOME_DELTA", 62)])
 
 // origin: wide_places_test.mbt:35:1:40:40
-let wide_places_drop : Array[String] = ["{\"id\":17,\"unsubscribe\":true,\"keep\":true}", "{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\"", "{\"id\":30,\"unsubscribe\":true,\"keep\":true}", "{\"id\":50,\"subscribe\":{\"topic\":\"stationUpdates\""]
+let wide_places_drop : Array[String] = ["{\"id\":17,\"unsubscribe\":true,\"keep\":true}", "{\"id\":30,\"subscribe\":{\"topic\":\"stationUpdates\"", "{\"id\":30,\"unsubscribe\":true,\"keep\":true}", "{\"id\":51,\"subscribe\":{\"topic\":\"stationUpdates\""]
 
 // origin: words_over_known_test.mbt:6:1:9:53
 let init_words_over_known_test : Unit = {

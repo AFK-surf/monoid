@@ -284,26 +284,61 @@ int host_macos_pgrp_list_is_empty(int count, int err) {
     return (count == 0 && err == 0) ? 1 : 0;
 }
 
-// Returns 1 ONLY on macOS when process group `pgid` has no remaining members:
+#ifdef __APPLE__
+// Whether all processes of group `pgid` have ended (1), or one has not, or that
+// is not certain (0). `list` puts at most `most` of them into `members` and
+// answers how many, or -1 where it cannot tell them all; `leaves` answers 1 for
+// one on its way out.
+int host_pgrp_ended(int pgid, int (*list)(int pgid, int *members, int most), int (*leaves)(int pid)) {
+    int members[256], leaving[256], left = 0;
+    int most = (int)(sizeof(members) / sizeof(members[0]));
+    int count = list(pgid, members, most);
+    for (int i = 0; i < count; i++) {
+        if (leaves(members[i])) leaving[left++] = members[i];
+    }
+    // (listed again: one may have started another and left before it was looked
+    // at, but one on its way out starts none)
+    count = list(pgid, members, most);
+    for (int i = 0; i < count; i++) {
+        int j = 0;
+        while (j < left && leaving[j] != members[i]) j++;
+        if (j == left) return 0;
+    }
+    return count >= 0;
+}
+
+static int macos_pgrp_members(int pgid, int *members, int most) {
+    errno = 0;
+    int count = proc_listpgrppids((pid_t)pgid, members, most * (int)sizeof(members[0]));
+    if (count <= 0) return host_macos_pgrp_list_is_empty(count, errno) ? 0 : -1;
+    // (a full list may have been cut)
+    return count < most ? count : -1;
+}
+
+static int macos_process_leaves(int pid) {
+    struct proc_bsdshortinfo info;
+    // (1: a zombie is told of too, and has the flag as well)
+    if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 1, &info, (int)sizeof(info)) != (int)sizeof(info)) return 0;
+    return (info.pbsi_flags & PROC_FLAG_INEXIT) != 0;
+}
+#endif
+
+// Returns 1 ONLY on macOS when no member of process group `pgid` runs any more:
 // either `kill(-pgid, 0)` already reports `ESRCH`, or it reports `EPERM` while
-// `proc_listpgrppids` confirms zero live members with `errno == 0` (XNU can
-// keep an emptied pgrp hashed briefly after `waitpid` reaps the leader and
-// still answer `EPERM`). Returns 0 on non-macOS platforms, for live foreign
-// pgrps (including when a sandbox denies process enumeration), or whenever any
-// member remains or the probe fails.
+// each process that `proc_listpgrppids` still lists is on its way out. A killed
+// process takes no signal from the moment it begins to exit, but it stays
+// listed, and not yet as a zombie, until it is reaped: by launchd where its own
+// parent was reaped before it, which can take tens of milliseconds on a busy
+// Mac. XNU can also keep an emptied pgrp hashed briefly after `waitpid` reaps
+// the leader and still answer `EPERM`. Returns 0 on non-macOS platforms, for
+// live foreign pgrps (including when a sandbox denies process enumeration), or
+// whenever any member still runs or a probe fails.
 int host_macos_pgrp_is_empty(int pgid) {
 #ifdef __APPLE__
     if (pgid <= 1) return 0;
-    if (kill(-pgid, 0) != 0) {
-        if (errno == ESRCH) return 1;
-        if (errno == EPERM) {
-            pid_t member = 0;
-            errno = 0;
-            int count = proc_listpgrppids((pid_t)pgid, &member, (int)sizeof(member));
-            return host_macos_pgrp_list_is_empty(count, errno);
-        }
-    }
-    return 0;
+    if (kill(-pgid, 0) == 0) return 0;
+    if (errno != EPERM) return errno == ESRCH ? 1 : 0;
+    return host_pgrp_ended(pgid, macos_pgrp_members, macos_process_leaves);
 #else
     (void)pgid;
     return 0;

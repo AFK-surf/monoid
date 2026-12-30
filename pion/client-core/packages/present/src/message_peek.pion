@@ -2,6 +2,7 @@
 // `client/core-ts/src/entries.ts` `authorNameOf`.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
@@ -44,7 +45,7 @@ pub fn author_name_of(kind : base_codec::Json, author : base_codec::Json, named 
 
 /// `present.ts` `messagePeek`: the first message of a station's `GET /threads/:id/entries` answer, who said it, its
 /// words in brief (a file's name where it said none) and when; none where it holds no message.
-pub fn message_peek(answer : base_codec::Json, c : PresentClock) -> Option[base_codec::Json] {
+fn message_peek_parts(answer : base_codec::Json, c : PresentClock) -> Option[(String, String, Option[Double])] {
   let entries = match base_codec::json_get(answer, "entries") {
     Some(base_codec::Json::Arr(xs)) => xs
     _ => return None
@@ -73,13 +74,39 @@ pub fn message_peek(answer : base_codec::Json, c : PresentClock) -> Option[base_
     base_codec::Json::Str(a) => a
     _ => ""
   }
+  let at = match field("at") {
+    base_codec::Json::Num(n, _) => Some(n)
+    _ => None
+  }
+  Some((author, if text == "" { i18n::tr(c.lang, "core-views.file") } else { text }, at))
+}
+
+pub fn message_peek(answer : base_codec::Json, c : PresentClock) -> Option[base_codec::Json] {
+  let (author, text, at) = match message_peek_parts(answer, c) {
+    Some(p) => p
+    None => return None
+  }
   let out : Array[(String, base_codec::Json)] = [
     ("author", base_codec::json_str(author)),
-    ("text", base_codec::json_str(if text == "" { i18n::tr(c.lang, "core-views.file") } else { text })),
+    ("text", base_codec::json_str(text)),
   ]
-  match field("at") {
-    base_codec::Json::Num(at, _) => if at > 0.0 { out.push(("time", base_codec::json_obj([("at", present_stamp(at, c))]))) }
+  match at {
+    Some(n) if n > 0.0 => out.push(("time", base_codec::json_obj([("at", present_stamp(n, c))])))
     _ => ()
   }
   Some(base_codec::json_obj(out))
+}
+
+/// `present.ts` `messagePeek` constructed directly as `core_bus::TypedMessagePeekView`, with no intermediate JSON object.
+pub fn message_peek_typed(answer : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedMessagePeekView] {
+  let (author, text, at) = match message_peek_parts(answer, c) {
+    Some(p) => p
+    None => return None
+  }
+  let time = match at {
+    Some(n) if n > 0.0 && n.is_finite() =>
+    Some(core_bus::Fields::of([core_bus::TypedStampEntry::{ key: "at", stamp: present_stamp_typed(n, c) }]))
+    _ => None
+  }
+  Some(core_bus::TypedMessagePeekView::{ author, text, time })
 }

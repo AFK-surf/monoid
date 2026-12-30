@@ -2154,6 +2154,9 @@ mkdir -p "$HOME/.local/bin" || rollback_restart "failed to create bin directory"
 ln -sf "$app/bin/stillfail" "$HOME/.local/bin/$product" || rollback_restart "failed to link command"
 # Installed again after stillfail uninstall (or the app's 卸载本机 Station): no longer said so.
 rm -f "$data/uninstalled"
+if [ -z "$run_id" ] && [ -z "\${STILLFAIL_SELF_HEAL:-}" ] && [ -z "\${STILLFAIL_BACKGROUND_UPDATE:-}" ] && [ -z "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ -z "\${STILLFAIL_INSTALLER_HANDED:-}" ] && [ ! -L "$data/stopped" ] && [ -f "$data/stopped" ]; then
+  rm -f "$data/stopped" 2>/dev/null || true
+fi
 
 # Wait for the new launcher+station to publish a fresh \`startedAt\` receipt (written only after Node/station takes over)
 # with a live PID. Returns 0 on verified takeover, 1 on premature crash/timeout.

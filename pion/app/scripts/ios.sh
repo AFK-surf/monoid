@@ -261,6 +261,24 @@ if [ "$UI_LIB_EXTERNAL" = 0 ]; then
   spawn_job ui_lib "$LOGDIR/ui_lib.log" 1 env STILLFAIL_CORE=pion STILLFAIL_STATICLIB=1 sh "$D/build-stillfail.sh" "$PLAT" "$UI_LIB"
   PREREQ_IDXS+=("$((${#BG_PIDS[@]} - 1))")
 fi
+case "$PLAT" in
+  ios) GVT_TARGET=ios-arm64 ;;
+  ios-sim) GVT_TARGET=ios-sim-arm64 ;;
+esac
+GVT_DIR="${STILLFAIL_GHOSTTY_VT_DIR:-}"
+if [ -z "$GVT_DIR" ]; then
+  fetch_gvt_dir() {
+    (cd "$SF_SRC" && node scripts/native.ts path ghostty-vt "$GVT_TARGET") > "$LOGDIR/gvt.path"
+  }
+  spawn_job ghostty_vt "$LOGDIR/gvt.log" 1 fetch_gvt_dir
+  PREREQ_IDXS+=("$((${#BG_PIDS[@]} - 1))")
+fi
+LINK_RT_LIB="${PION_RT_LIB:-}"
+if [ -z "$LINK_RT_LIB" ]; then
+  LINK_RT_LIB="$LOGDIR/pion_rt.o"
+  spawn_job pion_rt "$LOGDIR/pion_rt_job.log" 1 env STILLFAIL_UI_WORK="$LOGDIR/rt-work" sh "$D/link-stillfail.sh" --compile-rt "$PLAT" "$LINK_RT_LIB"
+  PREREQ_IDXS+=("$((${#BG_PIDS[@]} - 1))")
+fi
 spawn_job actool "$OUT/actool.log" 0 xcrun actool --compile "$APPDIR" --platform "$IOS_SDK" --minimum-deployment-target 17.0 \
   --target-device iphone --target-device ipad --app-icon AppIcon --output-partial-info-plist "$OUT/assets-info.plist" \
   --errors --warnings "$ASSETS"
@@ -279,9 +297,15 @@ for idx in "${PREREQ_IDXS[@]}"; do
   wait_job_idx "$idx" || exit "$?"
 done
 
+if [ -z "$GVT_DIR" ]; then
+  GVT_DIR=$(tr -d '\r\n' < "$LOGDIR/gvt.path")
+  [ -n "$GVT_DIR" ] || { echo "ios.sh: no libghostty-vt path for $GVT_TARGET" >&2; exit 1; }
+fi
 shell_libs=$(bash "$D/core.sh" shell-libs "$CORE_TARGET")
 # shellcheck disable=SC2086 # the shell's link line, a word each; SECT the entitlements', none or one
-STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$UI_WORK" STILLFAIL_UI_LIB="$UI_LIB" sh "$D/link-stillfail.sh" "$PLAT" "$APPDIR/mbui" \
+STILLFAIL_CORE=pion STILLFAIL_UI_WORK="$UI_WORK" STILLFAIL_UI_LIB="$UI_LIB" \
+  STILLFAIL_GHOSTTY_VT_DIR="$GVT_DIR" PION_RT_LIB="$LINK_RT_LIB" \
+  sh "$D/link-stillfail.sh" "$PLAT" "$APPDIR/mbui" \
   "out/core/$CORE_TARGET/libstillfail_shell.a" $shell_libs "${SYSTEM[@]}" $SECT
 
 i=0

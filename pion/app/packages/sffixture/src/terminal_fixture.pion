@@ -44,7 +44,12 @@ fn fixture_terminals(station : String, mode : String) -> codec::Json {
         let own : Array[codec::Json] = if cwd != "" {
           let t = item("term-" + cwd, if mine { "我" } else { "林" }, cwd, "", [])
           match t {
-            codec::Json::Object(o) => o.set("mine", if mine { codec::Json::True } else { codec::Json::False })
+            codec::Json::Object(o) => {
+              o.set("mine", if mine { codec::Json::True } else { codec::Json::False })
+              if mine {
+                o.set("byEmail", codec::Json::String("lin@example.com"))
+              }
+            }
             _ => ()
           }
           [t]
@@ -58,13 +63,14 @@ fn fixture_terminals(station : String, mode : String) -> codec::Json {
   }
   // (place-remote-ws-refused: the person let in none of Willow's, Maple too old to say)
   if mode == "place-remote-ws-refused" {
-    return codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), (if some { "denied" } else { "outdated" }, codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    return codec::Json::Object(collections::ordered_map_from_array([("terminals", codec::Json::Array([])), ("outdated", if some { codec::Json::False } else { codec::Json::True }), ("open", codec::Json::False), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("denied", if some { codec::Json::True } else { codec::Json::Null })]))
   }
   let terminals : Array[codec::Json] = if mode == "place-remote-ws-one" {
     // (the person's own, left going in their home as their machine opened it)
     match item("term-1", "林", "/Users/lin", "", []) {
       codec::Json::Object(o) => {
         o.set("mine", codec::Json::True)
+        o.set("byEmail", codec::Json::String("lin@example.com"))
         [codec::Json::Object(o)]
       }
       _ => []

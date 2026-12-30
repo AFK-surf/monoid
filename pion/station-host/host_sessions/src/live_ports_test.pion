@@ -70,8 +70,7 @@ test "parity(live-host-production): live_ports_for serves array state, cross-run
   )
   let tr = station_sessions_host::WorkerTransport::{
     post_actor: fn(_j : base_codec::Json) -> Bool { true },
-    post_agent: fn(_j : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -239,8 +238,7 @@ test "live_ports_for: state inherits db anew after wiped marks, LiveHost preserv
   )
   let tr = station_sessions_host::WorkerTransport::{
     post_actor: fn(_j : base_codec::Json) -> Bool { true },
-    post_agent: fn(_j : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(_cb : (station_sessions_host::SaidFrame) -> Unit) -> Unit { () },
+    set_on_frame: fn(_cb : (base_codec::Json) -> Unit) -> Unit { () },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },

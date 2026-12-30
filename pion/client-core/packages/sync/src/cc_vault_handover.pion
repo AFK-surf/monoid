@@ -8,6 +8,7 @@
 // as the rules take it and reads its stations.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "protocol"
 import "vault"
@@ -205,8 +206,8 @@ fn ClientCore::vault_needs_box_for_handover(self : ClientCore, device : String, 
 }
 
 /// The vaults approving `device` would hand over (`previewHandoverVaults`), read here alone: nobody asked, nothing sent.
-fn ClientCore::vault_preview_handover(self : ClientCore, device : String, subs : Array[String], workspaces : Array[String], certs : Option[base_codec::Json]) -> Array[base_codec::Json] {
-  let rows : Array[(String, String, String, base_codec::Json)] = []
+fn ClientCore::vault_preview_handover(self : ClientCore, device : String, subs : Array[String], workspaces : Array[String], certs : Option[base_codec::Json]) -> Array[core_bus::TypedLockPromptVault] {
+  let rows : Array[(String, String, String, core_bus::TypedLockPromptVault)] = []
   for p in self.vault_handover_places(device, subs, workspaces, certs) {
     let ws_name = self.personal_workspace_name(p.0)
     for v in self.vault_handed_of(p.0, p.1, p.2, p.3) {
@@ -216,14 +217,16 @@ fn ClientCore::vault_preview_handover(self : ClientCore, device : String, subs :
           n += 1
         }
       }
-      rows.push((p.0, vj_text(v, "name"), vj_text(v, "id"), base_codec::json_obj([
-        ("id", base_codec::json_str(vj_text(v, "id"))),
-        ("name", base_codec::json_str(vj_text(v, "name"))),
-        ("scope", base_codec::json_str(if vault_is_ws(v) { "workspace" } else { "personal" })),
-        ("items", base_codec::json_int(n)),
-        ("workspace", base_codec::json_str(p.0)),
-        ("workspaceName", base_codec::json_str(ws_name)),
-      ])))
+      let vid = vj_text(v, "id")
+      let vname = vj_text(v, "name")
+      rows.push((p.0, vname, vid, core_bus::TypedLockPromptVault::{
+        id: vid,
+        name: vname,
+        vault_scope: if vault_is_ws(v) { "workspace" } else { "personal" },
+        items: n.to_int64(),
+        workspace: p.0,
+        workspace_name: ws_name,
+      }))
     }
   }
   for i in 1..<rows.length() {
@@ -235,7 +238,7 @@ fn ClientCore::vault_preview_handover(self : ClientCore, device : String, subs :
     }
     rows[j + 1] = cur
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedLockPromptVault] = []
   for r in rows {
     out.push(r.3)
   }

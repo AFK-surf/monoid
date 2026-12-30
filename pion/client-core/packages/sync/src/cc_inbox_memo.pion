@@ -23,8 +23,43 @@ import "base_codec"
 import "sql"
 import "store"
 
+struct ScopedGenGuard {
+  mut db_id : Int
+  mut gen : Int64
+  mut losses : Int64
+  mut valid : Bool
+}
+
+fn ScopedGenGuard::new() -> ScopedGenGuard {
+  ScopedGenGuard::{ db_id: -1, gen: -1L, losses: -1L, valid: false }
+}
+
+fn ScopedGenGuard::is_valid(self : ScopedGenGuard) -> Bool {
+  self.valid
+}
+
+fn ScopedGenGuard::same_db(self : ScopedGenGuard, db : sql::Sql) -> Bool {
+  self.valid && !db.is_read_only() && !db.is_closed() && self.db_id == db.id
+}
+
+fn ScopedGenGuard::is_current(self : ScopedGenGuard, db : sql::Sql, cur_gen : Int64) -> Bool {
+  self.same_db(db) && self.losses == db.soon_rollback_count() && self.gen == cur_gen
+}
+
+fn ScopedGenGuard::settle(self : ScopedGenGuard, db : sql::Sql, cur_gen : Int64) -> Bool {
+  if db.is_read_only() || db.is_closed() {
+    self.valid = false
+    return false
+  }
+  self.db_id = db.id
+  self.gen = cur_gen
+  self.losses = db.soon_rollback_count()
+  self.valid = true
+  true
+}
+
 struct InboxShownHeld {
-  guard_ : store::DbGuard
+  guard_ : ScopedGenGuard
   sub : Option[String]
   /// The record's state it was made of.
   mut base : Option[InboxState]
@@ -193,7 +228,7 @@ fn inbox_jsons_eq(a : Array[base_codec::Json], b : Array[base_codec::Json]) -> B
 fn inbox_prefs_same(h : InboxShownHeld, db : sql::Sql, over : Option[base_codec::Json]) -> Bool {
   match (h.over, over) {
     (Some(a), Some(b)) => h.guard_.same_db(db) && physical_equal(a, b)
-    (None, None) => h.guard_.is_current(db)
+    (None, None) => h.guard_.is_current(db, store::prefs_doc_gen(db))
     _ => false
   }
 }
@@ -230,8 +265,8 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
     h.base = base
     if inbox_prefs_same(h, db, over) { return h.state }
   }
-  let guard_ = store::DbGuard::new(["account_doc"], require_trusted=false)
-  if keep { let _ = guard_.settle(db) }
+  let guard_ = ScopedGenGuard::new()
+  if keep { let _ = guard_.settle(db, store::prefs_doc_gen(db)) }
   let gone : Option[base_codec::Json] = match self.current_prefs_doc() {
     sql::SqlResult::Ok(p) => match base_codec::json_get(p, "failsGone") {
       Some(fg) => base_codec::json_get(fg, ws)
@@ -242,14 +277,14 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
       None
     }
   }
-  if keep && held is Some(h) && inbox_opt_json_eq(h.gone, gone) && (over.is_some() || guard_.is_current(db)) {
-    let _ = h.guard_.settle(db)
+  if keep && held is Some(h) && inbox_opt_json_eq(h.gone, gone) && (over.is_some() || guard_.is_current(db, store::prefs_doc_gen(db))) {
+    let _ = h.guard_.settle(db, store::prefs_doc_gen(db))
     h.over = over
     return h.state
   }
   // (what `failsGone` adds goes in a state of its own, never in the record's)
   let state = inbox_state_made(Some(inbox_state_copy(base)), gone)
-  if keep && (over.is_some() || guard_.is_current(db)) {
+  if keep && (over.is_some() || guard_.is_current(db, store::prefs_doc_gen(db))) {
     self.inbox_memo.shown.set(ws, InboxShownHeld::{ guard_, sub: who, base, over, gone, state, failures: None })
   } else {
     // (what could not be read is shown as none, as ever, and held by nothing: read again the next time)

@@ -107,7 +107,7 @@ fn is_pion_reader_direct_args(args : Array[String]) -> Bool {
   let mut has_reader_flag = false
   while i < args.length() {
     let a = args[i]
-    if a == "--data" || a == "--sep" || a == "--sessions" || a == "--serve" {
+    if a == "--data" || a == "--sep" || a == "--serve" {
       if a != "--sep" { has_reader_flag = true }
       i = i + 2
       continue
@@ -154,7 +154,7 @@ fn run_main(w : World) -> Int {
   let shim_args = host_shim::args()
   let reader_args = if shim_args.length() > 0 { shim_args } else { args }
   // Multi-call entry: invoked via the `stillfail-pion` symlink (Unix), `--pion-reader`, or
-  // reader-only flags (`--smoke-*`, `--data/--sessions/--serve` with no station subcommand),
+  // reader-only flags (`--smoke-*`, `--data/--serve` with no station subcommand),
   // run the embedded Pion reader/builder CLI (using `host_shim::args()` for UTF-8 argv on Windows).
   if reader_args.length() >= 1 && is_pion_reader_argv0(reader_args[0]) {
     if is_mesh_builder_args(reader_args) { host_sessions::protect_self_oom_score(w) }
@@ -194,6 +194,10 @@ fn run_main(w : World) -> Int {
     let tail : Array[String] = []
     for i in 5..<args.length() { tail.push(args[i]) }
     return host_native::launch_socket_run(args[2], args[3], args[4], tail)
+  }
+  if args.length() == 2 && args[1] == "--internal-http" {
+    let _ = unsafe { host_local_mode() }
+    return run_internal_http(w)
   }
   if args.length() >= 2 {
     match classify_hooks_tui_command(args[1]) {

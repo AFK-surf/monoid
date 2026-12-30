@@ -88,19 +88,35 @@ pub fn RemoteCtx::resume_k(self : RemoteCtx, k : (effect::Exit[Unit]) -> Unit) -
                           match parts[0] {
                             base_codec::Json::Str(station) => {
                               let ws = parts[1]
+                              // Held as `check` holds them: that station may tell of one while this round is out.
+                              let mine : Array[String] = []
+                              for path in paths {
+                                if !self.state.checking.contains(path) {
+                                  self.state.checking.set(path, false)
+                                  mine.push(path)
+                                }
+                              }
                               self.spawn_work(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                                self.round_k(station, ws, paths, true, fn(oex : effect::Exit[Array[(String, base_codec::Json, base_codec::Json)]]) -> Unit {
-                                  match oex {
-                                    effect::Exit::Interrupted => fk(effect::Exit::Interrupted)
-                                    effect::Exit::Failed(_) => fk(effect::Exit::Succeeded(()))
-                                    effect::Exit::Succeeded(outcomes) => {
-                                      for j in 0..<outcomes.length() {
-                                        let (op, oo, og) = outcomes[j]
-                                        self.after_outcome(op, oo, og)
-                                      }
-                                      fk(effect::Exit::Succeeded(()))
+                                self.round_k(station, ws, mine, true, fn(oex : effect::Exit[Array[(String, base_codec::Json, base_codec::Json)]]) -> Unit {
+                                  // (one the round says nothing of was told before, or the round broke off: looked at again then)
+                                  let (outcomes, unsaid) = match oex {
+                                    effect::Exit::Interrupted => {
+                                      fk(effect::Exit::Interrupted)
+                                      return
                                     }
+                                    effect::Exit::Failed(_) => ([], "again")
+                                    effect::Exit::Succeeded(outcomes) => (outcomes, "over")
                                   }
+                                  let ended : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
+                                  for each in outcomes {
+                                    let (path, outcome, got) = each
+                                    ended.set(path, (outcome, got))
+                                  }
+                                  for path in mine {
+                                    let (outcome, got) = ended.get(path).unwrap_or((sessions_core::jstr(unsaid), base_codec::json_null()))
+                                    self.look_ended(path, outcome, got)
+                                  }
+                                  fk(effect::Exit::Succeeded(()))
                                 })
                               })
                             }
@@ -444,21 +460,27 @@ fn RemoteCtx::check_once_k(
 }
 
 fn RemoteCtx::check_ended(self : RemoteCtx, path : String) -> Unit {
+  let (last_outcome, last_got) = (self.state.check_last.get(path)).unwrap_or((sessions_core::jstr("over"), base_codec::json_null()))
+  let _ = self.state.check_last.remove(path)
+  let final_outcome = match last_outcome {
+    base_codec::Json::Str("again") => sessions_core::jstr("wait")
+    other => other
+  }
+  self.look_ended(path, final_outcome, last_got)
+}
+
+/// Lets go of the task of `path`, held in `checking` while it was asked about: asked about again when its station told of
+/// it meanwhile, else as `outcome` says.
+fn RemoteCtx::look_ended(self : RemoteCtx, path : String, outcome : base_codec::Json, got : base_codec::Json) -> Unit {
   let more = match self.state.checking.get(path) {
     Some(true) => true
     _ => false
   }
   let _ = self.state.checking.remove(path)
-  let (last_outcome, last_got) = (self.state.check_last.get(path)).unwrap_or((sessions_core::jstr("over"), base_codec::json_null()))
-  let _ = self.state.check_last.remove(path)
   if more {
     self.check(path)
   } else {
-    let final_outcome = match last_outcome {
-      base_codec::Json::Str("again") => sessions_core::jstr("wait")
-      other => other
-    }
-    self.after_outcome(path, final_outcome, last_got)
+    self.after_outcome(path, outcome, got)
   }
 }
 
@@ -2360,6 +2382,44 @@ fn RemoteCtx::closing_round(self : RemoteCtx, path : String) -> Unit {
   })
 }
 
+/// Of `named` (what a chat's tools were given as a station), those the workspace has. The agent may have given a wrong
+/// name or an id it made up, recorded before the ask of it failed: no one of that id ever answers, nor had a room made.
+/// All of `named` while the roster is not known to be current.
+fn RemoteCtx::in_workspace_k(
+  self : RemoteCtx,
+  workspace : String,
+  named : Array[String],
+  k : (effect::Exit[Array[String]]) -> Unit,
+) -> Unit {
+  let req = base_codec::json_obj([("method", sessions_core::jstr("peers")), ("workspace", sessions_core::jstr(workspace))])
+  self.ask_k("", req, fn(pex : effect::Exit[base_codec::Json]) -> Unit {
+    let roster = match pex {
+      effect::Exit::Interrupted => { k(effect::Exit::Interrupted); return }
+      effect::Exit::Failed(_) => base_codec::json_null()
+      effect::Exit::Succeeded(v) => v
+    }
+    let current = sessions_core::field_of(roster, "current") is base_codec::Json::Bool(true)
+    if !current || sessions_core::text_of(roster, "workspace") == "" {
+      k(effect::Exit::Succeeded(named))
+      return
+    }
+    let ids : Array[String] = []
+    for key in ["stations", "rigs", "rigsWaiting"] {
+      match sessions_core::field_of(roster, key) {
+        base_codec::Json::Arr(rows) => { for row in rows { ids.push(sessions_core::text_of(row, "id")) } }
+        _ => ()
+      }
+    }
+    let there : Array[String] = []
+    for name in named {
+      let host = match parse_remote_sandbox_id(name) { Some((host_id, _)) => host_id; None => name }
+      // (`sandbox:<name>`: this station's own)
+      if host.starts_with("sandbox:") || ids.contains(host) { there.push(name) }
+    }
+    k(effect::Exit::Succeeded(there))
+  })
+}
+
 pub fn RemoteCtx::close_round_k(self : RemoteCtx, path : String, k : (effect::Exit[Bool]) -> Unit) -> Unit {
   self.read_json_k(path, fn(jex : effect::Exit[base_codec::Json]) -> Unit {
     match jex {
@@ -2377,14 +2437,14 @@ pub fn RemoteCtx::close_round_k(self : RemoteCtx, path : String, k : (effect::Ex
           base_codec::Json::Arr(c) => c
           _ => []
         }
-        let pending : Array[String] = []
+        let left : Array[String] = []
         match sessions_core::field_of(v, "stations") {
           base_codec::Json::Arr(s) => {
             for i in 0..<s.length() {
               match s[i] {
                 base_codec::Json::Str(st) => {
                   if !json_arr_contains_str(closed, st) {
-                    pending.push(st)
+                    left.push(st)
                   }
                 }
                 _ => ()
@@ -2393,101 +2453,105 @@ pub fn RemoteCtx::close_round_k(self : RemoteCtx, path : String, k : (effect::Ex
           }
           _ => ()
         }
-        self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
-          bind_k(nex, k, fn(now) {
-            let since = (as_i64(sessions_core::field_of(v, "since"))).unwrap_or(0.0)
-            if pending.length() == 0 || now - since > CLOSE_FOR_MS {
-              self.used_update_k(
-                path,
-                fn(cur : base_codec::Json) -> Option[base_codec::Json] {
-                  match sessions_core::field_of(cur, "closing") {
-                    base_codec::Json::Bool(true) => Some(base_codec::json_null())
-                    _ => None
-                  }
-                },
-                fn(uex : effect::Exit[Unit]) -> Unit {
-                  match uex {
-                    effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                    _ => k(effect::Exit::Succeeded(true))
-                  }
-                },
-              )
-              return
-            }
-            for_each_k(
-              pending,
-              fn(_i : Int, st : String, sk : (effect::Exit[Unit]) -> Unit) -> Unit {
-                let req = base_codec::json_obj([
-                  ("method", sessions_core::jstr("session.close")),
-                  ("workspace", sessions_core::field_of(v, "workspace")),
-                  ("session", sessions_core::field_of(v, "session")),
-                ])
-                self.ask_k(st, req, fn(aex : effect::Exit[base_codec::Json]) -> Unit {
-                  match aex {
-                    effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                    effect::Exit::Succeeded(_) => {
-                      self.used_update_k(
-                        path,
-                        fn(cur : base_codec::Json) -> Option[base_codec::Json] {
-                          match (sessions_core::field_of(cur, "closing"), sessions_core::field_of(cur, "closed")) {
-                            (base_codec::Json::Bool(true), base_codec::Json::Arr(c)) => {
-                              let next_c : Array[base_codec::Json] = []
-                              for ci in 0..<c.length() {
-                                next_c.push(c[ci])
-                              }
-                              next_c.push(sessions_core::jstr(st))
-                              Some(with_field(cur, "closed", base_codec::json_arr(next_c)))
-                            }
-                            _ => None
-                          }
-                        },
-                        fn(uex : effect::Exit[Unit]) -> Unit {
-                          match uex {
-                            effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                            _ => sk(effect::Exit::Succeeded(()))
-                          }
-                        },
-                      )
-                    }
-                    effect::Exit::Failed(e) => {
-                      if refused(e) {
-                        self.used_update_k(
-                          path,
-                          fn(cur : base_codec::Json) -> Option[base_codec::Json] {
-                            match (sessions_core::field_of(cur, "closing"), sessions_core::field_of(cur, "closed")) {
-                              (base_codec::Json::Bool(true), base_codec::Json::Arr(c)) => {
-                                let next_c : Array[base_codec::Json] = []
-                                for ci in 0..<c.length() {
-                                  next_c.push(c[ci])
-                                }
-                                next_c.push(sessions_core::jstr(st))
-                                Some(with_field(cur, "closed", base_codec::json_arr(next_c)))
-                              }
-                              _ => None
-                            }
-                          },
-                          fn(uex : effect::Exit[Unit]) -> Unit {
-                            match uex {
-                              effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
-                              _ => sk(effect::Exit::Succeeded(()))
-                            }
-                          },
-                        )
-                      } else {
-                        sk(effect::Exit::Succeeded(()))
+        self.in_workspace_k(sessions_core::text_of(v, "workspace"), left, fn(hex : effect::Exit[Array[String]]) -> Unit {
+          bind_k(hex, k, fn(pending) {
+            self.remote_now_k(fn(nex : effect::Exit[Double]) -> Unit {
+              bind_k(nex, k, fn(now) {
+                let since = (as_i64(sessions_core::field_of(v, "since"))).unwrap_or(0.0)
+                if pending.length() == 0 || now - since > CLOSE_FOR_MS {
+                  self.used_update_k(
+                    path,
+                    fn(cur : base_codec::Json) -> Option[base_codec::Json] {
+                      match sessions_core::field_of(cur, "closing") {
+                        base_codec::Json::Bool(true) => Some(base_codec::json_null())
+                        _ => None
                       }
-                    }
-                  }
-                })
-              },
-              fn(fex : effect::Exit[Unit]) -> Unit {
-                match fex {
-                  effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-                  effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(false))
+                    },
+                    fn(uex : effect::Exit[Unit]) -> Unit {
+                      match uex {
+                        effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                        _ => k(effect::Exit::Succeeded(true))
+                      }
+                    },
+                  )
+                  return
                 }
-              },
-            )
+                for_each_k(
+                  pending,
+                  fn(_i : Int, st : String, sk : (effect::Exit[Unit]) -> Unit) -> Unit {
+                    let req = base_codec::json_obj([
+                      ("method", sessions_core::jstr("session.close")),
+                      ("workspace", sessions_core::field_of(v, "workspace")),
+                      ("session", sessions_core::field_of(v, "session")),
+                    ])
+                    self.ask_k(st, req, fn(aex : effect::Exit[base_codec::Json]) -> Unit {
+                      match aex {
+                        effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                        effect::Exit::Succeeded(_) => {
+                          self.used_update_k(
+                            path,
+                            fn(cur : base_codec::Json) -> Option[base_codec::Json] {
+                              match (sessions_core::field_of(cur, "closing"), sessions_core::field_of(cur, "closed")) {
+                                (base_codec::Json::Bool(true), base_codec::Json::Arr(c)) => {
+                                  let next_c : Array[base_codec::Json] = []
+                                  for ci in 0..<c.length() {
+                                    next_c.push(c[ci])
+                                  }
+                                  next_c.push(sessions_core::jstr(st))
+                                  Some(with_field(cur, "closed", base_codec::json_arr(next_c)))
+                                }
+                                _ => None
+                              }
+                            },
+                            fn(uex : effect::Exit[Unit]) -> Unit {
+                              match uex {
+                                effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                                _ => sk(effect::Exit::Succeeded(()))
+                              }
+                            },
+                          )
+                        }
+                        effect::Exit::Failed(e) => {
+                          if refused(e) {
+                            self.used_update_k(
+                              path,
+                              fn(cur : base_codec::Json) -> Option[base_codec::Json] {
+                                match (sessions_core::field_of(cur, "closing"), sessions_core::field_of(cur, "closed")) {
+                                  (base_codec::Json::Bool(true), base_codec::Json::Arr(c)) => {
+                                    let next_c : Array[base_codec::Json] = []
+                                    for ci in 0..<c.length() {
+                                      next_c.push(c[ci])
+                                    }
+                                    next_c.push(sessions_core::jstr(st))
+                                    Some(with_field(cur, "closed", base_codec::json_arr(next_c)))
+                                  }
+                                  _ => None
+                                }
+                              },
+                              fn(uex : effect::Exit[Unit]) -> Unit {
+                                match uex {
+                                  effect::Exit::Interrupted => sk(effect::Exit::Interrupted)
+                                  _ => sk(effect::Exit::Succeeded(()))
+                                }
+                              },
+                            )
+                          } else {
+                            sk(effect::Exit::Succeeded(()))
+                          }
+                        }
+                      }
+                    })
+                  },
+                  fn(fex : effect::Exit[Unit]) -> Unit {
+                    match fex {
+                      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+                      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
+                      effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(false))
+                    }
+                  },
+                )
+              })
+            })
           })
         })
       }

@@ -153,31 +153,38 @@ fn handoff_session_has_active_jobs(db : sql_db::Db, key : String) -> Bool {
   }
 }
 
-/// Returns `Some(reason)` when starting a new background job/schedule for `sess` must be rejected
-/// because the session is currently handing off (`handoff_in_flight`) or already handed over
-/// (`handed_over` / `ws LIKE 'handed:%'`). Fails closed on SQL query errors.
-fn session_handoff_blocks_job_start(db : sql_db::Db, owner : Option[TurnOwner], sess : String) -> Option[String] {
-  if sess == "" { return None }
+/// Checked version of `session_handoff_blocks_job_start` that propagates SQL errors instead of
+/// flattening them into a business-refusal string, so transactional callers can classify DB
+/// failures as transient/retryable.
+fn session_handoff_blocks_job_start_checked(db : sql_db::Db, owner : Option[TurnOwner], sess : String) -> Result[Option[String], sql_db::SqlError] {
+  if sess == "" { return Ok(None) }
   match owner {
     Some(o) if o.failover.handoff_in_flight.contains(sess) && o.failover.handoff_probing.get(sess) != o.failover.handoff_in_flight.get(sess) => {
-      return Some("session is currently handing off to another station")
+      return Ok(Some("session is currently handing off to another station"))
     }
     _ => ()
   }
   let k = base_codec::json_str(sess)
-  match db.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [k]) {
-    Ok(Some(_)) => return Some("session has been handed over to another station")
-    Ok(None) => ()
-    Err(e) => return Some("cannot verify session handoff state: " + e.message)
+  if db.first("SELECT 1 FROM handed_over WHERE session=?1 LIMIT 1", [k])? is Some(_) {
+    return Ok(Some("session has been handed over to another station"))
   }
-  match db.first("SELECT ws FROM sessions WHERE key=?1", [k]) {
-    Ok(Some(r)) if handoff_ws_is_inactive(text_column(r, "ws")) => {
-      return Some("session has been handed over to another station")
+  match db.first("SELECT ws FROM sessions WHERE key=?1", [k])? {
+    Some(r) if handoff_ws_is_inactive(text_column(r, "ws")) => {
+      return Ok(Some("session has been handed over to another station"))
     }
-    Ok(_) => ()
-    Err(e) => return Some("cannot verify session handoff state: " + e.message)
+    _ => ()
   }
-  None
+  Ok(None)
+}
+
+/// Returns `Some(reason)` when starting a new background job/schedule for `sess` must be rejected
+/// because the session is currently handing off (`handoff_in_flight`) or already handed over
+/// (`handed_over` / `ws LIKE 'handed:%'`). Fails closed on SQL query errors.
+fn session_handoff_blocks_job_start(db : sql_db::Db, owner : Option[TurnOwner], sess : String) -> Option[String] {
+  match session_handoff_blocks_job_start_checked(db, owner, sess) {
+    Ok(v) => v
+    Err(e) => Some("cannot verify session handoff state: " + e.message)
+  }
 }
 
 // An empty list leaves placement open. A single different station is still a destination.
@@ -463,7 +470,8 @@ fn auth_paid_fallback(
     ts
   }
   if tried.length() > station_sessions::MODEL_UNSUPPORTED_TRIED_MOST { return false }
-  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, tried, true, now_ms, only_paid=false, speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
+  let select_tried = select_tried_with_restricted_siblings(w_opt, db, owner, tried, failed_profile=run.profile)
+  let next = match select_profile_at(w_opt, db, owner, rt, model, ws, listed, select_tried, true, now_ms, only_paid=false, speed=kept_speed(row), refused=refused_for(owner, key, now_ms)) {
     Ok(p) => p
     Err(_) => return false
   }

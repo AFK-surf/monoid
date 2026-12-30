@@ -303,3 +303,13 @@ test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test
   assert.deepEqual(res.off, [{ file, now: 2, allowed: undefined }]);
   assert.deepEqual(res.raised, [{ file, now: 2, was: 0 }]);
 });
+
+test("non-TS call prefilter keeps line splices, comments, raw idents, and avoids non-calls", () => {
+  assert.equal(waits("sleep\\\n(10);", "pion/app/native/a_test.c"), 1);
+  assert.equal(waits("sleep /* wait */ (10);", "pion/app/native/a_test.c"), 1);
+  assert.equal(waits("sleep // wait\n(10);", "pion/app/native/a_test.pion"), 1);
+  assert.equal(waits("r#sleep(d);", "client/shell/src/tests.rs"), 1);
+  assert.equal(waits("SleepEx (10, 0);", "pion/app/native/a_test.c"), 1);
+  assert.equal(waits("foo_sleep(10); let until_ok = true; // until", "pion/app/native/a_test.pion"), 0);
+  assert.equal(waits("fn a() { let until = 1; assert(until == 1); }", "pion/app/native/a_test.pion"), 0);
+});

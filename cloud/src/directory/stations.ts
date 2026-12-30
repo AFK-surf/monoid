@@ -8,7 +8,9 @@ import { showsOf, type Shows } from "../noticeText";
 import { appProduct, type MovedApp } from "../pushProduct.ts";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import { sendIfOpen } from "../ws-send";
+import { isCloudStationsExpired } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
+import { PLATFORM_CLEANUP_GRACE_SEC, needsPlatformCleanup } from "./l4es";
 import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushOrder, type PushAppTarget, type PushDevice, type PushRegistration, type Row } from "./types";
 
 /** Uppercase Crockford Base32 ULID, used to advance past persisted future push IDs after clock rollbacks or restarts. */
@@ -141,8 +143,8 @@ export class DirectoryStations {
     return this.enrollment(sub, workspace, name, true);
   }
 
-  async enrollment(sub: string, workspace: string, name: unknown, rig = false, alone = false): Promise<{ token: string; expires_at: number }> {
-    return (await this.#mintEnrollment(sub, workspace, name, rig, alone))!;
+  async enrollment(sub: string, workspace: string, name: unknown, rig = false, alone = false, skipStationCap = false): Promise<{ token: string; expires_at: number }> {
+    return (await this.#mintEnrollment(sub, workspace, name, rig, alone, undefined, undefined, skipStationCap))!;
   }
 
   async #mintEnrollment(
@@ -153,9 +155,10 @@ export class DirectoryStations {
     alone: boolean,
     recheck?: () => boolean,
     onCommit?: (now: number) => void,
+    skipStationCap = false,
   ): Promise<{ token: string; expires_at: number } | null> {
     const clean = cleanName(name) ?? fail(400, "invalid_name");
-    if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+    if (!skipStationCap && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     // (pasted after a command: never beginning with `-`, auth.ts pastedSecret)
     const token = pastedSecret();
     const hash = await digest(token);
@@ -163,8 +166,8 @@ export class DirectoryStations {
     if (recheck && !recheck()) return null;
     if (rig) this.#db.role(sub, workspace);
     if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
-    this.#db.enterprise.checkByod(workspace);
-    if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+    if (!skipStationCap) this.#db.enterprise.checkByod(workspace);
+    if (!skipStationCap && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     const now = nowSeconds();
     const expires = now + ENROLLMENT_TTL_SEC;
     this.#db.ctx.storage.transactionSync(() => {
@@ -330,9 +333,15 @@ export class DirectoryStations {
     return made ? { workspace, ...made } : null;
   }
 
-  /** Whether a workspace has no room for one more whole station (`station`, counted already in its org's pool, aside). */
+  /** Whether a workspace has no room for one more whole station (`station`, counted already in its org's pool, aside).
+   * Platform-managed cloud stations do not consume the BYO `stationCap`. */
   #stationsFull(workspace: string, station: string | null = null): boolean {
-    const stations = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", workspace)!.n as number;
+    const stations = this.#db.one(
+      `SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL
+       AND station NOT IN (SELECT station FROM managed_stations WHERE workspace = ? AND pool = 'platform' AND station IS NOT NULL)`,
+      workspace,
+      workspace,
+    )!.n as number;
     return stations >= this.#host.stationCap(workspace) || this.#db.enterprise.poolFull(workspace, "stations", station);
   }
 
@@ -373,8 +382,28 @@ export class DirectoryStations {
       return fail(404, "enrollment_not_found");
     }
     const byOrg = redeemed?.org ?? null;
+    const platformRow = !rig && !redeemed
+      ? this.#db.one("SELECT id, pool, station, external_id, failed, failed_code FROM managed_stations WHERE enrollment = ? AND pool = 'platform'", hash)
+      : undefined;
+    const isPlatformManaged = Boolean(platformRow);
+    if (isPlatformManaged) {
+      const now = nowSeconds();
+      const wsExp = this.#db.one("SELECT cloud_stations_expires_at FROM workspaces WHERE id = ?", workspace);
+      const queued = this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ? LIMIT 1", platformRow!.id as string);
+      if ((wsExp && isCloudStationsExpired(wsExp, now)) || queued) {
+        this.#db.ctx.storage.transactionSync(() => {
+          this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
+          this.#db.run("UPDATE managed_stations SET enrollment = NULL WHERE id = ?", platformRow!.id);
+          if (!queued) {
+            const cleanupAt = needsPlatformCleanup(platformRow!) ? now + PLATFORM_CLEANUP_GRACE_SEC : now;
+            this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at, reason) VALUES (?, ?, 'expired')", platformRow!.id, cleanupAt);
+          }
+        });
+        return fail(404, "enrollment_not_found");
+      }
+    }
     this.#db.enterprise.checkStationEnrollBoundary(station, workspace, byOrg);
-    if (!redeemed) this.#db.enterprise.checkByod(workspace);
+    if (!redeemed && !isPlatformManaged) this.#db.enterprise.checkByod(workspace);
     // A token kept by a Directory from before #rigsGone took unused tokens must not bring a departed person's rig back.
     if (rig && !this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, row!.created_by)) fail(404, "enrollment_not_found");
     const was = this.#db.memberships(station);
@@ -390,7 +419,7 @@ export class DirectoryStations {
     // Several tokens may be out at once: the last free place goes to the first redeemed.
     // Re-enrolling in the same workspace under the other mode counts toward that mode's cap.
     const sameKind = member && (existing?.rig === 1) === rig;
-    if (!sameKind && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace, station))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+    if (!sameKind && !isPlatformManaged && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace, station))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     if (row!.alone === 1 && !this.#alone(workspace, row!.created_by as string, station)) fail(409, "not_alone");
     const left = join ? [] : was.filter((w) => w !== workspace);
     // A whole station whose identity this cloud never enrolled before, enrolled by one who claimed a referral: the
@@ -513,7 +542,12 @@ export class DirectoryStations {
         // Theirs already, or (an owner's or admin's doing) theirs now: the rig's owner is who made it one.
         this.#db.run("UPDATE station_members SET rig = 1, enrolled_by = ? WHERE station = ? AND workspace = ?", sub, station, workspace);
       } else {
-        if (this.#stationsFull(workspace)) fail(429, "too_many_stations");
+        const isPlatform = Boolean(this.#db.one(
+          "SELECT 1 AS x FROM managed_stations WHERE workspace = ? AND station = ? AND pool = 'platform' LIMIT 1",
+          workspace,
+          station,
+        ));
+        if (!isPlatform && this.#stationsFull(workspace)) fail(429, "too_many_stations");
         this.#db.run("UPDATE station_members SET rig = NULL WHERE station = ? AND workspace = ?", station, workspace);
       }
       // Deliver urgent state to the station BEFORE queueing workspace / peer notifications so a peer client's
@@ -711,18 +745,21 @@ export class DirectoryStations {
       const { sid } = ws.deserializeAttachment() as { sid?: string };
       if (ws.readyState === WebSocket.OPEN && (sids === null || sid === undefined || sids.includes(sid))) ws.close(1008, "session ended");
     }
-    if (sids === null) {
-      this.#db.run("DELETE FROM push WHERE sub = ?", sub);
-      this.#db.run("DELETE FROM activity_push WHERE sub = ?", sub);
-    } else for (const sid of sids) {
-      this.#db.run("DELETE FROM push WHERE sub = ? AND sid = ?", sub, sid);
-      this.#db.run("DELETE FROM activity_push WHERE sub = ? AND sid = ?", sub, sid);
-    }
-    for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) {
-      const workspace = row.workspace as string;
-      if (sids === null) this.revoke(workspace, "sub", sub);
-      else for (const sid of sids) this.revoke(workspace, "sid", sid);
-    }
+    this.#db.ctx.storage.transactionSync(() => {
+      this.#db.enterprise.onSessionsRevokedTx?.(sub, sids);
+      if (sids === null) {
+        this.#db.run("DELETE FROM push WHERE sub = ?", sub);
+        this.#db.run("DELETE FROM activity_push WHERE sub = ?", sub);
+      } else for (const sid of sids) {
+        this.#db.run("DELETE FROM push WHERE sub = ? AND sid = ?", sub, sid);
+        this.#db.run("DELETE FROM activity_push WHERE sub = ? AND sid = ?", sub, sid);
+      }
+      for (const row of this.#db.rows("SELECT workspace FROM members WHERE sub = ?", sub)) {
+        const workspace = row.workspace as string;
+        if (sids === null) this.revoke(workspace, "sub", sub);
+        else for (const sid of sids) this.revoke(workspace, "sid", sid);
+      }
+    });
     await this.#host.delivered();
   }
 
@@ -962,6 +999,23 @@ export class DirectoryStations {
       ...Object.values(normalDevices),
       ...(normalManagers ? [normalManagers] : []),
     ]);
+    const verifiedBySub = new Map<string, string[] | null>();
+    const markSso = (list: PushRegistration[] | undefined) => {
+      if (!list) return;
+      for (const d of list) {
+        if (!d.sub) continue;
+        let verified = verifiedBySub.get(d.sub);
+        if (verified === undefined) {
+          verified = this.#db.enterprise.verifiedSidsForWorkspace?.(d.sub, workspace) ?? null;
+          verifiedBySub.set(d.sub, verified);
+        }
+        if (verified !== null && (!d.sid || !verified.includes(d.sid))) d.sso_required = true;
+      }
+    };
+    for (const list of Object.values(devices)) markSso(list);
+    markSso(managers);
+    for (const list of Object.values(normalDevices)) markSso(list);
+    markSso(normalManagers);
     const stationName = includeManagers
       ? this.#db.one("SELECT name FROM station_members WHERE workspace = ? AND station = ?", workspace, station)?.name
       : undefined;

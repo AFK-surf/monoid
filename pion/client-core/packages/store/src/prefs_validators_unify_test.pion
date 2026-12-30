@@ -1,0 +1,271 @@
+// Comprehensive matrix, priority order, and validated fast-path tests for unified prefs validators.
+
+import "base_codec"
+
+fn pvu_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("prefs_validators_unify_test: " + msg)
+  }
+}
+
+fn pvu_parse(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(_) => panic("prefs_validators_unify_test: bad json: " + raw)
+  }
+}
+
+fn pvu_patch(field : String, value : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([(field, value)])
+}
+
+fn pvu_expect_ok(
+  cur : base_codec::Json,
+  patch : base_codec::Json,
+  fill : Bool,
+  validated : Bool,
+  label : String,
+) -> base_codec::Json {
+  match apply_prefs_patch_checked(cur, patch, fill, 1000L, validated) {
+    Ok(j) => j
+    Err(e) => panic("prefs_validators_unify_test: expected ok for " + label + ", got Err(" + e + ")")
+  }
+}
+
+fn pvu_expect_err(
+  cur : base_codec::Json,
+  patch : base_codec::Json,
+  fill : Bool,
+  validated : Bool,
+  want : String,
+  label : String,
+) -> Unit {
+  match apply_prefs_patch_checked(cur, patch, fill, 1000L, validated) {
+    Ok(_) => panic("prefs_validators_unify_test: expected Err(" + want + ") for " + label + ", got Ok")
+    Err(e) => pvu_must(e == want, label + ": want Err(" + want + "), got Err(" + e + ")")
+  }
+}
+
+fn pvu_same_result(
+  a : Result[base_codec::Json, String],
+  b : Result[base_codec::Json, String],
+  label : String,
+) -> Unit {
+  match (a, b) {
+    (Ok(ja), Ok(jb)) => {
+      let sa = base_codec::json_stringify(ja)
+      let sb = base_codec::json_stringify(jb)
+      pvu_must(sa == sb, label + ": ok mismatch\n  a=" + sa + "\n  b=" + sb)
+    }
+    (Err(ea), Err(eb)) => pvu_must(ea == eb, label + ": err mismatch: " + ea + " vs " + eb)
+    (Ok(_), Err(eb)) => panic("prefs_validators_unify_test: " + label + ": Ok vs Err(" + eb + ")")
+    (Err(ea), Ok(_)) => panic("prefs_validators_unify_test: " + label + ": Err(" + ea + ") vs Ok")
+  }
+}
+
+fn pvu_s(s : String) -> base_codec::Json {
+  base_codec::json_str(s)
+}
+
+fn pvu_n(n : Double) -> base_codec::Json {
+  base_codec::json_num(n)
+}
+
+fn pvu_b(b : Bool) -> base_codec::Json {
+  base_codec::json_bool(b)
+}
+
+fn pvu_check_field(
+  field : String,
+  valids : Array[base_codec::Json],
+  invalids : Array[base_codec::Json],
+) -> Unit {
+  let empty = base_codec::json_obj([])
+  let want = "invalid:" + field
+  for i in 0..<valids.length() {
+    let v = valids[i]
+    let p = pvu_patch(field, v)
+    let _ = pvu_expect_ok(empty, p, false, false, field + " valid[" + i.to_string() + "]")
+    let _ = pvu_expect_ok(empty, p, false, true, field + " valid(validated)[" + i.to_string() + "]")
+  }
+  for i in 0..<invalids.length() {
+    let v = invalids[i]
+    let p = pvu_patch(field, v)
+    pvu_expect_err(empty, p, false, false, want, field + " invalid[" + i.to_string() + "]")
+    pvu_expect_err(empty, p, false, true, want, field + " invalid(validated)[" + i.to_string() + "]")
+    pvu_expect_err(p, empty, false, false, want, field + " invalid(existing)[" + i.to_string() + "]")
+  }
+}
+
+test "all 54 scalar/enum/array/numeric/predicate fields accept valid boundaries and reject wrong types and values" {
+  let cases : Array[(String, Array[base_codec::Json], Array[base_codec::Json])] = [
+    // Segment 1 (12 fields)
+    ("badge", [pvu_s("decisions"), pvu_s("attention"), pvu_s("all")], [pvu_s("bogus"), pvu_n(1.0)]),
+    ("motion", [pvu_s("reduce"), pvu_s("full")], [pvu_s("auto"), pvu_b(true)]),
+    ("glass", [pvu_s("frosted"), pvu_s("solid")], [pvu_s("clear"), pvu_n(0.0)]),
+    (
+      "commaTheme",
+      [pvu_s("default"), pvu_s("light"), pvu_s("signal-light"), pvu_s("dark"), pvu_s("signal-dark"), pvu_s("custom")],
+      [pvu_s("midnight"), pvu_b(false)],
+    ),
+    ("commaCustomScheme", [pvu_s("system"), pvu_s("light"), pvu_s("dark")], [pvu_s("auto"), pvu_n(2.0)]),
+    (
+      "commaCustomHue",
+      [pvu_s("0"), pvu_s("360"), pvu_s("360.00"), pvu_s("180.5")],
+      [pvu_s("360.01"), pvu_s("360.001"), pvu_s("-1"), pvu_n(180.0)],
+    ),
+    (
+      "commaCustomChroma",
+      [pvu_s("0"), pvu_s("0.16"), pvu_s("0.08")],
+      [pvu_s("0.17"), pvu_s("0.161"), pvu_s("1"), pvu_n(0.1)],
+    ),
+    (
+      "commaCustomLightness",
+      [pvu_s("0.36"), pvu_s("0.64"), pvu_s("0.5")],
+      [pvu_s("0.35"), pvu_s("0.65"), pvu_s("0.641"), pvu_n(0.5)],
+    ),
+    (
+      "accent",
+      [pvu_s("blue"), pvu_s("teal"), pvu_s("purple"), pvu_s("pink"), pvu_s("rainbow"), pvu_s("custom:0"), pvu_s("custom:359")],
+      [pvu_s("green"), pvu_s("custom:360"), pvu_s("custom:"), pvu_n(1.0)],
+    ),
+    ("groundTint", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("noticeWindow", [pvu_s("on"), pvu_s("off")], [pvu_s("auto"), pvu_b(true)]),
+    ("listDisplay", [pvu_s("compact")], [pvu_s("dense"), pvu_b(true)]),
+    // Segment 2 (38 fields)
+    ("noticeWindowOnTop", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("snoozeFor", [pvu_s("1h"), pvu_s("3h"), pvu_s("tomorrow")], [pvu_s("2h"), pvu_n(3600.0)]),
+    ("haptics", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("swipeArchive", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("dht", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("meshDscp", [pvu_s("1"), pvu_s("46"), pvu_s("63")], [pvu_s("0"), pvu_s("01"), pvu_s("64"), pvu_n(46.0)]),
+    ("otherWorkspaces", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("appUpdate", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    (
+      "windowZoom",
+      [pvu_s("50"), pvu_s("67"), pvu_s("75"), pvu_s("80"), pvu_s("90"), pvu_s("110"), pvu_s("125"), pvu_s("150"), pvu_s("175"), pvu_s("200")],
+      [pvu_s("100"), pvu_s("250"), pvu_n(125.0)],
+    ),
+    ("terminalZoom", [pvu_s("60"), pvu_s("100"), pvu_s("200")], [pvu_s("59"), pvu_s("201"), pvu_s("1a0"), pvu_n(100.0)]),
+    ("sendKey", [pvu_s("mod")], [pvu_s("enter"), pvu_b(true)]),
+    ("speechMode", [pvu_s("system"), pvu_s("device"), pvu_s("station")], [pvu_s("cloud"), pvu_n(0.0)]),
+    ("speechPlugin", [pvu_s("whisper")], [pvu_s(""), pvu_n(1.0)]),
+    ("speechStation", [pvu_s("st-1")], [pvu_s(""), pvu_b(true)]),
+    ("speechPorts", [pvu_s("1"), pvu_s("1,65535"), pvu_s("8080,8081")], [pvu_s("0"), pvu_s("65536"), pvu_s("01"), pvu_s("1,2,3,4,5,6,7,8,9"), pvu_n(8080.0)]),
+    ("speechConfig", [pvu_parse("{\"p.k\":\"v\"}"), pvu_parse("{}")], [pvu_parse("{\"bad key\":\"v\"}"), pvu_parse("{\"a.b\":1}"), pvu_s("x")]),
+    ("reports", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("dropAs", [pvu_s("file"), pvu_s("path")], [pvu_s("link"), pvu_b(true)]),
+    ("profileProviderGroups", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("workspaceOrder", [pvu_parse("[]"), pvu_parse("[\"a\",\"b\"]")], [pvu_parse("[1]"), pvu_parse("[\"a\",2]"), pvu_s("a")]),
+    ("workspacePinned", [pvu_parse("[]"), pvu_parse("[\"a\"]")], [pvu_parse("[true]"), pvu_parse("[\"a\",null]"), pvu_n(1.0)]),
+    ("workspaceWindows", [pvu_parse("[]"), pvu_parse("[\"w1\"]")], [pvu_parse("[{}]"), pvu_parse("[\"w1\",false]"), pvu_b(true)]),
+    ("cpuDial", [pvu_s("busy")], [pvu_s("idle"), pvu_n(1.0)]),
+    ("shareLook", [pvu_s("a"), pvu_s("a0-z")], [pvu_s(""), pvu_s("0a"), pvu_s("A"), pvu_n(1.0)]),
+    ("archiveHint", [pvu_s("off"), pvu_s("done"), pvu_s("reviewed")], [pvu_s("archived"), pvu_b(true)]),
+    ("screenTouch", [pvu_s("direct"), pvu_s("pad")], [pvu_s("track"), pvu_n(0.0)]),
+    ("screenQuality", [pvu_s("smooth"), pvu_s("hd"), pvu_s("qhd"), pvu_s("uhd"), pvu_s("original")], [pvu_s("4k"), pvu_n(1080.0)]),
+    ("screenBitrate", [pvu_n(5.0), pvu_n(10.0), pvu_n(20.0), pvu_n(35.0), pvu_n(50.0), pvu_n(80.0), pvu_n(100.0)], [pvu_n(15.0), pvu_n(0.0), pvu_s("10")]),
+    ("screenChroma444", [pvu_s("on"), pvu_s("off")], [pvu_s("auto"), pvu_b(true)]),
+    ("screenGamepadMouse", [pvu_s("on")], [pvu_s("off"), pvu_b(true)]),
+    ("screenHoldMenu", [pvu_s("on")], [pvu_s("off"), pvu_b(true)]),
+    ("screenAutoFit", [pvu_s("on")], [pvu_s("off"), pvu_b(true)]),
+    ("screenBrowserDesktop", [pvu_s("on")], [pvu_s("off"), pvu_b(true)]),
+    ("screenFps", [pvu_n(15.0), pvu_n(30.0), pvu_n(60.0), pvu_n(90.0), pvu_n(120.0)], [pvu_n(24.0), pvu_n(0.0), pvu_s("60")]),
+    ("screenCodec", [pvu_s("h264")], [pvu_s("hevc"), pvu_n(264.0)]),
+    ("screenMouse", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("screenKeyMap", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    ("screenKeepCtrl", [pvu_s("off")], [pvu_s("on"), pvu_b(false)]),
+    // Segment 3 (4 fields)
+    ("fillOff", [pvu_b(true), pvu_b(false)], [pvu_s("true"), pvu_n(1.0)]),
+    ("fillMax", [pvu_n(0.0), pvu_n(42.0), pvu_n(9007199254740992.0)], [pvu_n(-1.0), pvu_n(1.5), pvu_n(0.0 / 0.0), pvu_s("0")]),
+    ("snowballBest", [pvu_n(0.0), pvu_n(9007199254740991.0)], [pvu_n(-1.0), pvu_n(1.5), pvu_n(9007199254740992.0), pvu_n(0.0 / 0.0), pvu_s("10")]),
+    ("language", [pvu_s("zh"), pvu_s("zh-TW"), pvu_s("en"), pvu_s("ja"), pvu_s("ko")], [pvu_s("fr"), pvu_s("zh-CN"), pvu_n(1.0)]),
+  ]
+  pvu_must(cases.length() == 54, "expected 54 fields, got " + cases.length().to_string())
+  for c in cases {
+    pvu_check_field(c.0, c.1, c.2)
+  }
+}
+
+test "multi-error priority order matches original segment order" {
+  let order : Array[(String, base_codec::Json)] = [
+    ("badge", pvu_s("bogus")),
+    ("listDisplay", pvu_s("dense")),
+    ("folderSort", pvu_s("bogus")),
+    ("noticeWindowOnTop", pvu_s("on")),
+    ("workspaceOrder", pvu_parse("[1]")),
+    ("screenKeepCtrl", pvu_s("on")),
+    ("saveTo", pvu_parse("{\"a\":1}")),
+    ("fillOff", pvu_s("yes")),
+    ("language", pvu_s("fr")),
+  ]
+  let empty = base_codec::json_obj([])
+  // Unvalidated existing object with all errors remaining from index i onward.
+  for i in 0..<order.length() {
+    let fs : Array[(String, base_codec::Json)] = []
+    for j in i..<order.length() {
+      fs.push(order[j])
+    }
+    let obj = base_codec::json_obj(fs)
+    let want = "invalid:" + order[i].0
+    pvu_expect_err(obj, empty, false, false, want, "existing order[" + i.to_string() + "]")
+    pvu_expect_err(empty, obj, false, false, want, "patch order[" + i.to_string() + "]")
+    pvu_expect_err(empty, obj, false, true, want, "patch(validated) order[" + i.to_string() + "]")
+  }
+}
+
+test "validated fast path matches unvalidated on valid base and skips untouched invalid scalars" {
+  let base = pvu_expect_ok(
+    base_codec::json_obj([]),
+    pvu_parse("{\"badge\":\"all\",\"motion\":\"reduce\",\"folderSort\":\"status\",\"folderStatusOrder\":\"wait,alert\",\"fillOff\":false,\"fillMax\":5,\"snowballBest\":10,\"language\":\"en\",\"onlyMine\":true}"),
+    false,
+    false,
+    "build base",
+  )
+  let equivalence_cases : Array[(String, String, Bool)] = [
+    ("single valid", "{\"motion\":\"full\"}", false),
+    ("single invalid", "{\"motion\":\"bad\"}", false),
+    ("multi valid", "{\"badge\":\"decisions\",\"glass\":\"solid\",\"fillMax\":0,\"snowballBest\":9007199254740991}", false),
+    ("multi invalid", "{\"motion\":\"full\",\"language\":\"xx\"}", false),
+    ("fill keeps existing", "{\"badge\":\"decisions\",\"archiveHint\":\"reviewed\"}", true),
+    ("null deletes", "{\"badge\":null,\"folderSort\":null}", false),
+    ("onlyWatching clears onlyMine", "{\"onlyWatching\":true}", false),
+    ("folderSort only valid", "{\"folderSort\":\"created:asc\"}", false),
+    ("folderSort only invalid", "{\"folderSort\":\"invalid\"}", false),
+    ("folderStatusOrder only valid", "{\"folderStatusOrder\":\"busy,done\"}", false),
+    ("folderStatusOrder only invalid", "{\"folderStatusOrder\":\"wait,wait\"}", false),
+  ]
+  for c in equivalence_cases {
+    let p = pvu_parse(c.1)
+    let r_full = apply_prefs_patch(base, p, c.2, 2000L)
+    let r_fast = apply_prefs_patch_checked(base, p, c.2, 2000L, true)
+    pvu_same_result(r_full, r_fast, c.0)
+  }
+
+  // Deliberately corrupt untouched `badge` in `current`.
+  let bad_badge = pvu_parse("{\"badge\":\"bogus\",\"motion\":\"reduce\"}")
+  pvu_expect_err(bad_badge, pvu_parse("{\"motion\":\"full\"}"), false, false, "invalid:badge", "unvalidated catches untouched badge")
+  let skipped = pvu_expect_ok(bad_badge, pvu_parse("{\"motion\":\"full\"}"), false, true, "validated skips untouched badge")
+  pvu_must(
+    match base_codec::json_get(skipped, "motion") { Some(base_codec::Json::Str("full")) => true; _ => false },
+    "motion updated when badge skipped",
+  )
+  pvu_expect_err(bad_badge, pvu_parse("{\"badge\":\"all\"}"), true, true, "invalid:badge", "validated fill=true still checks touched badge")
+  pvu_expect_err(bad_badge, pvu_parse("{\"badge\":\"bogus\"}"), false, true, "invalid:badge", "validated checks bad patched badge")
+  let fixed = pvu_expect_ok(bad_badge, pvu_parse("{\"badge\":\"all\"}"), false, true, "validated accepts valid patched badge")
+  pvu_must(
+    match base_codec::json_get(fixed, "badge") { Some(base_codec::Json::Str("all")) => true; _ => false },
+    "badge fixed",
+  )
+  let cleared = pvu_expect_ok(bad_badge, pvu_parse("{\"badge\":null}"), false, true, "validated allows null deleting bad badge")
+  pvu_must(base_codec::json_get(cleared, "badge").is_none(), "badge deleted")
+
+  // Joint gate: patching only one of folderSort / folderStatusOrder still calls folder_sort_refused.
+  let bad_order = pvu_parse("{\"folderSort\":\"created:asc\",\"folderStatusOrder\":\"bogus\"}")
+  let _ = pvu_expect_ok(bad_order, pvu_parse("{\"motion\":\"full\"}"), false, true, "validated skips untouched folderStatusOrder")
+  pvu_expect_err(bad_order, pvu_parse("{\"folderSort\":\"updated:desc\"}"), false, true, "invalid:folderStatusOrder", "patching folderSort checks folderStatusOrder")
+
+  let bad_sort = pvu_parse("{\"folderSort\":\"bogus\",\"folderStatusOrder\":\"wait,alert\"}")
+  let _ = pvu_expect_ok(bad_sort, pvu_parse("{\"motion\":\"full\"}"), false, true, "validated skips untouched folderSort")
+  pvu_expect_err(bad_sort, pvu_parse("{\"folderStatusOrder\":\"busy,done\"}"), false, true, "invalid:folderSort", "patching folderStatusOrder checks folderSort")
+}

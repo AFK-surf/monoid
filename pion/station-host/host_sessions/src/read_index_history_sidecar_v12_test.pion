@@ -1,0 +1,698 @@
+// Regression tests for Wave P5-PR6:
+// 0. `builders_search` real-SQLite `stop_word` interrupt contract:
+//    - pre-set `stop_word` causes `HistorySidecarWriter::open(..., stop_word=Some(sw))` to return
+//      `Err("cancelled")` without marking suspect;
+//    - setting `stop_word` on an open writer interrupts `prune_abandoned_staged()` and
+//      `verify_integrity()` via SQLite `BY_STOP` with `Err("cancelled")` (never `Corrupt` / suspect);
+//    - `stop_off()` + `set_busy_timeout_ms(50)` restores sealing via `write_seal()`.
+// 1. Interrupting `startup_unsealed` leaves gen 1 unrotated, zero backoff,
+//    `startup_seal_checked == false`, zero error/verified logs, and a fresh builder verifies it.
+// 2. Periodic checkpoint + seal during a long scan on a published gen (fake clock >= 30s and
+//    WAL-size trigger), resuming seamlessly from `scan_sess_idx` with zero omissions, skipped for
+//    `active_is_new` and `has_in_session_staged()`, and graceful on `SEAL_BUSY`.
+// 3. Bounded `flush_and_close(reason="stop")`:
+//    - small WAL (<= 16 MiB) with `ReadIndexBuilder::stop()` called unbinds `stop_word`, sets 50ms
+//      busy timeout, and writes a valid `.seal` so next restart hits `open_fast`;
+//    - large WAL (simulated via `stop_seal_max_wal_bytes=1L`) skips `write_seal()` and closes cleanly;
+//    - concurrent reader lock with small WAL exits cleanly on 50ms busy timeout without error logs.
+
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn rhsv12_seed_sessions(w : World, dir : String, db : sql_db::Db, count : Int) -> Array[String] {
+  let prof = dir + "/prof"
+  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  debug_assert(
+    station_sys::write_file_atomic(
+      dir + "/config.json",
+      ("{\"profiles\":[{\"id\":\"cc\",\"home\":\"" + prof + "\"}]}").to_bytes(),
+    ),
+    "write config.json",
+  )
+  let paths : Array[String] = []
+  for i in 1..<(count + 1) {
+    let sid = "s" + i.to_string()
+    let fpath = prof + "/projects/-w-s/" + sid + ".jsonl"
+    rhs_write(fpath, rhs_make_line("2026-10-18T08:00:00Z", "v12 base token V12_BASE_" + i.to_string()))
+    paths.push(fpath)
+    debug_assert(
+      db.exec(
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
+        "VALUES('" + sid + "','ember','t','claude','cc','/w/s','tok" + i.to_string() + "',1," + (100 - i).to_string() + ",'" + sid + "','W');",
+      ).is_ok(),
+      "insert session " + sid,
+    )
+  }
+  let _ = w
+  paths
+}
+
+fn rhsv12_has_log(logs : Array[String], needle : String) -> Bool {
+  for m in logs {
+    if m.contains(needle) { return true }
+  }
+  false
+}
+
+fn rhsv12_hold_reader_tx(hp : String) -> sql_db::Db {
+  let rd = match sql_db::Db::attach_isolated(hp, wait_ms=50) {
+    Ok(d) => d
+    Err(e) => panic("attach reader: " + e.message)
+  }
+  debug_assert(rd.set_query_only(true).is_ok(), "reader query_only")
+  debug_assert(rd.exec("BEGIN").is_ok(), "reader BEGIN")
+  let mut saw = false
+  match rd.each_row_args("SELECT count(*) FROM meta", [], fn(cur : sql_db::RowCursor) -> Unit {
+    saw = cur.i64(0, -1L) >= 0L
+  }) {
+    Ok(_) => ()
+    Err(e) => panic("reader SELECT: " + e.message)
+  }
+  debug_assert(saw, "reader snapshot holds lock")
+  rd
+}
+
+test "history_sidecar_v12: writer stop_word interrupts open/prune/verify without suspect and stop_off restores seal" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhsv12-sw")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = rhsv12_seed_sessions(w, dir, db, 1)
+  let wall = host_shim::wall_ms() + 10000L
+
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
+
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let fid1 = sql_db::file_id_of(g1).unwrap_or("")
+  debug_assert(fid1 != "", "gen 1 fid")
+
+  // 1) Pre-said stop_word immediately returns Err("cancelled") without marking suspect.
+  let sw_pre = sql_db::stop_word()
+  let sw_pre_id = unsafe { sql_db::stop_word_id(sw_pre) }
+  unsafe { sql_db::stop_word_say(sw_pre) }
+  match builders_search::HistorySidecarWriter::open(g1, db_path, stop_word=Some(sw_pre_id)) {
+    Err("cancelled") => ()
+    Err(e) => panic("expected cancelled on pre-said stop_word, got: " + e)
+    Ok(wr) => { wr.close(); panic("open must fail when stop_word already said") }
+  }
+  debug_assert(!builders_search::is_history_sidecar_suspect(g1, fid1), "pre-said cancel must not mark suspect")
+
+  // 2) Open with fresh stop_word, then say stop_word: prune_abandoned_staged and verify_integrity return Err("cancelled").
+  let sw = sql_db::stop_word()
+  let sw_id = unsafe { sql_db::stop_word_id(sw) }
+  let wr = match builders_search::HistorySidecarWriter::open(g1, db_path, stop_word=Some(sw_id)) {
+    Ok(x) => x
+    Err(e) => panic("open with fresh stop_word: " + e)
+  }
+  unsafe { sql_db::stop_word_say(sw) }
+  match wr.prune_abandoned_staged() {
+    Err("cancelled") => ()
+    Err(e) => panic("expected cancelled from prune_abandoned_staged, got: " + e)
+    Ok(_) => panic("prune_abandoned_staged must not succeed after stop_word_say")
+  }
+  match wr.verify_integrity() {
+    Err("cancelled") => ()
+    Err(e) => panic("expected cancelled from verify_integrity, got: " + e)
+    Ok(ok) => panic("verify_integrity must not return Ok(" + ok.to_string() + ") after stop_word_say")
+  }
+  debug_assert(!builders_search::is_history_sidecar_suspect(g1, fid1), "BY_STOP cancel must not mark suspect")
+
+  // 2b) True SQLITE_INTERRUPT mid-statement: index a rich file (>1000 active_postings) and fire stop_word_say
+  // inside the active row-stepping callback while returning false.
+  let rich_mid = dir + "/rich_mid.jsonl"
+  let _ = rhsv8_write_rich(rich_mid, 5242880L, "R3_MID_A", "R3_MID_B", "R3_MID_C")
+  let wr_seed = match builders_search::HistorySidecarWriter::open(g1, db_path) {
+    Ok(x) => x
+    Err(e) => panic("open wr_seed: " + e)
+  }
+  debug_assert(wr_seed.index_file(rich_mid, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall).is_ok(), "index rich_mid")
+  let snap_mid = match wr_seed.meta_snapshot() {
+    Ok(s) => s
+    Err(e) => panic("meta_snapshot rich_mid: " + e)
+  }
+  debug_assert(snap_mid.blocks_count > 50L, "expected >50 blocks, got " + snap_mid.blocks_count.to_string())
+  debug_assert(snap_mid.active_postings_count > 1000L, "expected >1000 active_postings, got " + snap_mid.active_postings_count.to_string())
+  wr_seed.close()
+
+  let sw_mid = sql_db::stop_word()
+  let sw_mid_id = unsafe { sql_db::stop_word_id(sw_mid) }
+  let wr_mid = match builders_search::HistorySidecarWriter::open(g1, db_path, stop_word=Some(sw_mid_id)) {
+    Ok(x) => x
+    Err(e) => panic("open wr_mid: " + e)
+  }
+  let mid_calls : Array[Int] = [0]
+  match wr_mid.verify_integrity(is_cancelled=Some(fn() -> Bool {
+    mid_calls[0] = mid_calls[0] + 1
+    if mid_calls[0] == 50 {
+      unsafe { sql_db::stop_word_say(sw_mid) }
+    }
+    false
+  })) {
+    Err("cancelled") => ()
+    Err(e) => panic("expected cancelled from mid-statement BY_STOP, got: " + e)
+    Ok(ok) => panic("mid-statement BY_STOP must not return Ok(" + ok.to_string() + ")")
+  }
+  debug_assert(mid_calls[0] >= 50 && mid_calls[0] < snap_mid.blocks_count.to_int(), "interrupted strictly inside blocks row scan, calls=" + mid_calls[0].to_string() + " blocks=" + snap_mid.blocks_count.to_string())
+  debug_assert(!builders_search::is_history_sidecar_suspect(g1, fid1), "mid-statement BY_STOP must not mark suspect")
+  wr_mid.close_no_ckpt()
+
+  // 3) stop_off() + set_busy_timeout_ms(50) restores write_seal() on the same connection.
+  debug_assert(wr.stop_off(), "stop_off succeeds")
+  debug_assert(wr.set_busy_timeout_ms(50), "set_busy_timeout_ms succeeds")
+  match wr.index_file(paths[0], "claude", world=Some(w), wall_ms=wall, force_rebuild=true) {
+    Ok(_) => ()
+    Err(e) => panic("index_file after stop_off: " + e)
+  }
+  match wr.write_seal(wall_ms=wall) {
+    Ok(()) => ()
+    Err(e) => panic("write_seal after stop_off: " + e)
+  }
+  wr.close()
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall), "seal valid after stop_off")
+
+  // 4) Reopening with a fresh connection (no stop_word) passes verify_integrity().
+  let wr2 = match builders_search::HistorySidecarWriter::open(g1, db_path) {
+    Ok(x) => x
+    Err(e) => panic("reopen without stop_word: " + e)
+  }
+  debug_assert(match wr2.verify_integrity() { Ok(true) => true; _ => false }, "reopened db passes verify_integrity")
+  wr2.close()
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v12: interrupted startup_unsealed keeps gen 1, no backoff, and fresh builder verifies" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhsv12-startup-int")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let _ = rhsv12_seed_sessions(w, dir, db, 2)
+  let wall = host_shim::wall_ms() + 10000L
+
+  let stop0 = host_runtime::CancelToken::new()
+  let b0 = ReadIndexBuilder::new(db_path, stop0, handover_open=true)
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b0, db, st0, w, wall, logs0)
+
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let seal1 = builders_search::history_sidecar_seal_path(dir, 1L)
+  debug_assert(sql_db::file_stat_of(seal1).is_some(), "gen 1 sealed initially")
+  debug_assert(sql_db::unlink_file(seal1), "unlink seal1")
+  rhss_replace_with_fresh_inode(w, g1)
+  let fid_fresh = sql_db::file_id_of(g1).unwrap_or("")
+  debug_assert(fid_fresh != "", "fresh inode fid")
+
+  // Interrupt startup_unsealed via stop_word inside prepare_history_writer (no self.stop yet).
+  let stop1 = host_runtime::CancelToken::new()
+  let b1 = ReadIndexBuilder::new(db_path, stop1, handover_open=true)
+  unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(b1.stop_word)) }
+  let st1 = HistorySidecarWorkerState::new()
+  let logs1 : Array[String] = []
+  let log1 = Some(fn(m : String) -> Unit { logs1.push(m) })
+  let wall_fn = Some(fn() -> Int64 { wall })
+  match b1.step_history_sidecar(Some(db), st1, wall_override=wall_fn, w_opt=Some(w), log_fn=log1) {
+    Ok(false) => ()
+    Ok(true) => panic("interrupted startup_unsealed must return Ok(false)")
+    Err(_) => panic("interrupted startup_unsealed must not return Err")
+  }
+  debug_assert(builders_search::read_history_sidecar_current(dir) == Some(1L), "gen 1 must not rotate")
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir, 2L)).is_none(), "no gen 2 created")
+  debug_assert(st1.backoff_until_ms == 0L, "must not enter backoff on cancel")
+  debug_assert(!st1.startup_seal_checked, "startup_seal_checked must stay false on cancel")
+  debug_assert(!builders_search::is_history_sidecar_suspect(g1, fid_fresh), "must not mark suspect on cancel")
+  debug_assert(!rhsv12_has_log(logs1, "outcome=error"), "must not emit error log on cancel")
+  debug_assert(!rhsv12_has_log(logs1, "outcome=rotated"), "must not emit rotated log on cancel")
+  debug_assert(!rhsv12_has_log(logs1, "outcome=verified"), "must not emit verified log on cancel")
+
+  // Calling prepare_history_writer directly with stop cancelled also returns Ok(None) cleanly.
+  b1.stop()
+  match b1.prepare_history_writer(st1, dir, db_path, 1000L, fn() -> Int64 { clock_monotonic_us() }, wall, Some(w), log1) {
+    Ok(None) => ()
+    _ => panic("prepare_history_writer must return Ok(None) when stopped")
+  }
+  debug_assert(st1.backoff_until_ms == 0L, "still no backoff")
+
+  // Restart with a fresh ReadIndexBuilder: completes startup_unsealed normally.
+  let stop2 = host_runtime::CancelToken::new()
+  let b2 = ReadIndexBuilder::new(db_path, stop2, handover_open=true)
+  let st2 = HistorySidecarWorkerState::new()
+  let logs2 : Array[String] = []
+  let log2 = Some(fn(m : String) -> Unit { logs2.push(m) })
+  match b2.step_history_sidecar(Some(db), st2, wall_override=wall_fn, w_opt=Some(w), log_fn=log2) {
+    Ok(false) => ()
+    _ => panic("fresh builder step 1 must succeed with Ok(false)")
+  }
+  debug_assert(st2.startup_seal_checked, "fresh builder finishes startup_seal_checked")
+  debug_assert(rhsv12_has_log(logs2, "outcome=verified") && rhsv12_has_log(logs2, "reason=startup_unsealed"), "fresh builder emits verified startup_unsealed")
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid_fresh, wall_ms=wall), "P2-2: startup_unsealed restores .seal immediately on step 1")
+  debug_assert(builders_search::history_sidecar_wal_bytes(g1) == 0L, "P2-2: startup_unsealed truncates WAL to 0 on step 1")
+  rhs_run_builder_to_idle(b2, db, st2, w, wall, logs2)
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid_fresh, wall_ms=wall), "seal restored after restart")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v12: periodic checkpoint+seal mid-scan resumes seamlessly and respects guards" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhsv12-periodic")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = rhsv12_seed_sessions(w, dir, db, 4)
+  let wall = host_shim::wall_ms() + 10000L
+
+  // Initial cold build seals gen 1.
+  let stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b, db, st0, w, wall, logs0)
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let fid1 = sql_db::file_id_of(g1).unwrap_or("")
+
+  // Append fresh lines to all 4 files so each scan step commits a dirty delta.
+  let wall2 = wall + 10000L
+  for i in 0..<4 {
+    rhs_write(paths[i], rhs_make_line("2026-10-18T08:00:00Z", "v12 base token V12_BASE_" + (i + 1).to_string()) +
+      rhs_make_line("2026-10-18T09:00:00Z", "v12 delta token V12_DELTA_" + (i + 1).to_string()))
+  }
+
+  let fake_now : Array[Int64] = [10000L]
+  let now_fn = fn() -> Int64 { fake_now[0] }
+  let wall_fn = Some(fn() -> Int64 { wall2 })
+  let st = HistorySidecarWorkerState::new()
+  let logs : Array[String] = []
+  let log_fn = Some(fn(m : String) -> Unit { logs.push(m) })
+
+  // Step 1: indexes file 1 at t=10s (no periodic seal yet).
+  debug_assert(match b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn) { Ok(false) => true; _ => false }, "step 1")
+  debug_assert(st.scan_sess_idx == 1, "scan_sess_idx advanced to 1")
+  debug_assert(st.periodic_seal_count == 0, "no periodic seal before 30s")
+  debug_assert(st.writer.is_some(), "writer kept open")
+
+  // Advance fake clock by 35s (>= 30s): step 2 indexes file 2 and triggers periodic seal.
+  fake_now[0] = 45000L
+  debug_assert(match b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn) { Ok(false) => true; _ => false }, "step 2")
+  debug_assert(st.periodic_seal_count == 1, "periodic_seal_count == 1 after >=30s")
+  debug_assert(st.writer.is_none(), "writer closed after periodic seal")
+  debug_assert(st.last_seal_ms == 0L, "last_seal_ms cleared by clear_active")
+  debug_assert(st.scan_sess_idx == 2, "scan_sess_idx preserved across periodic seal")
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "valid seal written mid-scan")
+  debug_assert(builders_search::history_sidecar_wal_bytes(g1) == 0L, "WAL truncated to 0 after periodic seal")
+
+  // Step 3: WAL-cap trigger (inject wal_cap_bytes=1L) on file 3 triggers a second periodic seal.
+  debug_assert(match b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn, periodic_seal_wal_cap_bytes=1L) { Ok(false) => true; _ => false }, "step 3 wal cap")
+  debug_assert(st.periodic_seal_count == 2, "periodic_seal_count == 2 via wal_cap_bytes")
+  debug_assert(st.scan_sess_idx == 3, "scan_sess_idx preserved at 3")
+  debug_assert(builders_search::history_sidecar_wal_bytes(g1) == 0L, "WAL truncated to 0 after wal-cap seal")
+
+  // Complete remaining scan: file 4 indexed with zero omissions.
+  let mut steps = 0
+  while steps < 20 {
+    steps = steps + 1
+    match b.step_history_sidecar(Some(db), st, now_ms=now_fn, wall_override=wall_fn, w_opt=Some(w), log_fn=log_fn) {
+      Ok(true) => break
+      Ok(false) => ()
+      Err(_) => panic("unexpected err finishing scan")
+    }
+  }
+  debug_assert(st.scan_done, "scan finished seamlessly")
+  let rd = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall2) {
+    Ok(r) => r
+    Err(e) => panic("open_fast after scan: " + e)
+  }
+  for i in 1..<5 {
+    let tok = "v12_delta_" + i.to_string()
+    rhsv8_assert_hit(rd, w, paths[i - 1], tok, wall2, true)
+  }
+  rd.close()
+
+  // Guard A: active_is_new == true MUST NOT periodic-seal even when overdue and dirty.
+  let st_new = HistorySidecarWorkerState::new()
+  let _ = st_new.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L)
+  st_new.active_is_new = true
+  st_new.dirty = true
+  st_new.last_seal_ms = 1000L
+  st_new.maybe_periodic_seal(dir, 99000L, fn() -> Int64 { clock_monotonic_us() }, wall2, Some(w), log_fn, "scan")
+  debug_assert(st_new.periodic_seal_count == 0 && st_new.writer.is_some(), "active_is_new must skip periodic seal")
+  st_new.close_writer_discard()
+
+  // Guard B: has_in_session_staged() == true MUST NOT periodic-seal.
+  let big_f = dir + "/big_staged.jsonl"
+  let _ = rhsv8_write_rich(big_f, 5242880L, "V12_BIG_1", "V12_BIG_2", "V12_BIG_3")
+  let st_stg = HistorySidecarWorkerState::new()
+  let wr_stg = match st_stg.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L) {
+    Ok(x) => x
+    Err(e) => panic("open staged writer: " + e)
+  }
+  let mut calls = 0
+  match wr_stg.index_file(big_f, "claude", now_ms=wall2, world=Some(w), trust_append_only=true, wall_ms=wall2, is_cancelled=Some(fn() -> Bool { calls = calls + 1; calls > 12 })) {
+    Err("cancelled") => ()
+    _ => panic("expected cancelled with staged rows")
+  }
+  debug_assert(wr_stg.has_in_session_staged(), "writer has in_session_staged")
+  st_stg.dirty = true
+  st_stg.last_seal_ms = 1000L
+  st_stg.maybe_periodic_seal(dir, 99000L, fn() -> Int64 { clock_monotonic_us() }, wall2, Some(w), log_fn, "scan", wal_cap_bytes=1L)
+  debug_assert(st_stg.periodic_seal_count == 0 && st_stg.writer.is_some(), "has_in_session_staged must skip periodic seal")
+  st_stg.close_writer_discard()
+
+  // Guard C: SEAL_BUSY during maybe_periodic_seal cools down, keeps writer open, no error/backoff, then seals after cooldown.
+  let st_busy = HistorySidecarWorkerState::new()
+  let logs_busy : Array[String] = []
+  let log_busy = Some(fn(m : String) -> Unit { logs_busy.push(m) })
+  let wr_busy = match st_busy.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L) {
+    Ok(x) => x
+    Err(e) => panic("open busy writer: " + e)
+  }
+  let _ = wr_busy.set_busy_timeout_ms(50)
+  rhs_write(paths[0], rhs_make_line("2026-10-18T10:00:00Z", "v12 busy seal token V12_BUSY_TOK"))
+  debug_assert(wr_busy.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "dirty writer before busy seal")
+  st_busy.dirty = true
+  st_busy.last_seal_ms = 1000L
+  let held = rhsv12_hold_reader_tx(g1)
+  st_busy.maybe_periodic_seal(dir, 50000L, fn() -> Int64 { clock_monotonic_us() }, wall2, Some(w), log_busy, "scan", wal_cap_bytes=1L)
+  debug_assert(st_busy.periodic_seal_count == 0 && st_busy.seal_count == 1, "busy periodic seal attempted once")
+  debug_assert(st_busy.backoff_until_ms == 0L, "busy periodic seal must not backoff")
+  debug_assert(st_busy.last_seal_ms == 50000L, "busy periodic seal must update last_seal_ms")
+  debug_assert(st_busy.periodic_seal_cooldown_until_ms == 50000L + HISTORY_SIDECAR_PERIODIC_SEAL_MS, "cooldown set")
+  debug_assert(st_busy.writer.is_some(), "busy periodic seal keeps writer open")
+  debug_assert(!rhsv12_has_log(logs_busy, "outcome=error"), "busy periodic seal must not log error")
+  // Calling again inside cooldown (even with wal_cap_bytes=1L) MUST skip write_seal.
+  st_busy.maybe_periodic_seal(dir, 51000L, fn() -> Int64 { clock_monotonic_us() }, wall2, Some(w), log_busy, "scan", wal_cap_bytes=1L)
+  debug_assert(st_busy.seal_count == 1, "cooldown skipped repeat write_seal")
+  held.close()
+  // After releasing reader and advancing past cooldown, periodic seal succeeds.
+  st_busy.maybe_periodic_seal(dir, 50000L + HISTORY_SIDECAR_PERIODIC_SEAL_MS, fn() -> Int64 { clock_monotonic_us() }, wall2, Some(w), log_busy, "scan", wal_cap_bytes=1L)
+  debug_assert(st_busy.periodic_seal_count == 1 && st_busy.writer.is_none(), "periodic seal succeeded after cooldown")
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "valid seal after cooldown")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v12: flush_and_close(stop) seals small WAL after stop_word, skips large WAL, and bounds busy wait" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = rhs_tmp("rhsv12-stop-seal")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = rhsv12_seed_sessions(w, dir, db, 1)
+  let wall = host_shim::wall_ms() + 10000L
+
+  // Seed published gen 1.
+  let stop0 = host_runtime::CancelToken::new()
+  let b0 = ReadIndexBuilder::new(db_path, stop0, handover_open=true)
+  let st0 = HistorySidecarWorkerState::new()
+  let logs0 : Array[String] = []
+  rhs_run_builder_to_idle(b0, db, st0, w, wall, logs0)
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let fid1 = sql_db::file_id_of(g1).unwrap_or("")
+  let wall2 = wall + 10000L
+
+  // 3a. Small WAL (<= 16 MiB) + ReadIndexBuilder::stop() called -> stop_off + 50ms timeout -> writes valid .seal.
+  let stop_a = host_runtime::CancelToken::new()
+  let b_a = ReadIndexBuilder::new(db_path, stop_a, handover_open=true)
+  let st_a = HistorySidecarWorkerState::new()
+  let logs_a : Array[String] = []
+  let wr_a = match st_a.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L, stop_word=Some(b_a.stop_word)) {
+    Ok(x) => x
+    Err(e) => panic("open wr_a: " + e)
+  }
+  rhs_write(paths[0], rhs_make_line("2026-10-18T11:00:00Z", "v12 stop small wal V12_STOP_SMALL"))
+  debug_assert(wr_a.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "index wr_a")
+  st_a.dirty = true
+  let wal_a = builders_search::history_sidecar_wal_bytes(g1)
+  debug_assert(wal_a > 0L && wal_a <= HISTORY_SIDECAR_STOP_SEAL_MAX_WAL_BYTES, "small WAL > 0 and <= 16 MiB")
+  b_a.stop()
+  debug_assert(match wr_a.verify_integrity() { Err("cancelled") => true; _ => false }, "stop() set stop_word")
+  st_a.flush_and_close(db_path, wall_ms=wall2, w_opt=Some(w), log_fn=Some(fn(m : String) -> Unit { logs_a.push(m) }), reason="stop")
+  debug_assert(st_a.writer.is_none(), "wr_a closed")
+  debug_assert(st_a.seal_count == 1, "small WAL stop must seal")
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "valid seal written on stop")
+  debug_assert(builders_search::history_sidecar_wal_bytes(g1) == 0L, "WAL truncated to 0 on stop")
+  let rd_a = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall2) {
+    Ok(r) => r
+    Err(e) => panic("open_fast after stop seal: " + e)
+  }
+  rd_a.close()
+
+  // 3b. Large WAL (stop_seal_max_wal_bytes=1L) -> skips write_seal and closes cleanly in ms.
+  let stop_b = host_runtime::CancelToken::new()
+  let b_b = ReadIndexBuilder::new(db_path, stop_b, handover_open=true)
+  let st_b = HistorySidecarWorkerState::new()
+  let logs_b : Array[String] = []
+  let wr_b = match st_b.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L, stop_word=Some(b_b.stop_word)) {
+    Ok(x) => x
+    Err(e) => panic("open wr_b: " + e)
+  }
+  rhs_write(paths[0], rhs_make_line("2026-10-18T12:00:00Z", "v12 stop large wal V12_STOP_LARGE"))
+  debug_assert(wr_b.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "index wr_b")
+  st_b.dirty = true
+  debug_assert(builders_search::history_sidecar_wal_bytes(g1) > 1L, "wal_b > 1L")
+  b_b.stop()
+  st_b.flush_and_close(db_path, wall_ms=wall2, w_opt=Some(w), log_fn=Some(fn(m : String) -> Unit { logs_b.push(m) }), reason="stop", stop_seal_max_wal_bytes=1L)
+  debug_assert(st_b.writer.is_none(), "wr_b closed")
+  debug_assert(st_b.seal_count == 0, "large WAL stop must skip write_seal")
+  debug_assert(!st_b.opened_had_seal, "opened_had_seal cleared on skipped stop seal")
+  debug_assert(builders_search::history_sidecar_wal_bytes(g1) > 0L, "WAL untouched when write_seal skipped")
+  debug_assert(!rhsv12_has_log(logs_b, "outcome=error"), "no error log on skipped large-WAL stop")
+
+  // 3c. Small WAL with verified writer + concurrent reader holding snapshot -> 50ms busy timeout -> clean exit, no error.
+  let stop_c = host_runtime::CancelToken::new()
+  let b_c = ReadIndexBuilder::new(db_path, stop_c, handover_open=true)
+  let st_c = HistorySidecarWorkerState::new()
+  let logs_c : Array[String] = []
+  let wr_c = match st_c.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L, stop_word=Some(b_c.stop_word)) {
+    Ok(x) => x
+    Err(e) => panic("open wr_c: " + e)
+  }
+  debug_assert(match wr_c.verify_integrity() { Ok(true) => true; _ => false }, "verify wr_c so fast_only reaches busy checkpoint")
+  let _ = sql_db::unlink_file(builders_search::history_sidecar_seal_path(dir, 1L))
+  st_c.dirty = true
+  let held = rhsv12_hold_reader_tx(g1)
+  b_c.stop()
+  st_c.flush_and_close(db_path, wall_ms=wall2, w_opt=Some(w), log_fn=Some(fn(m : String) -> Unit { logs_c.push(m) }), reason="stop", stop_seal_busy_ms=50)
+  held.close()
+  debug_assert(st_c.writer.is_none(), "wr_c closed on busy stop")
+  debug_assert(!st_c.opened_had_seal, "opened_had_seal false on busy stop")
+  debug_assert(st_c.seal_count == 1, "verified writer attempted seal before hitting busy")
+  debug_assert(!builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "no valid seal after busy stop")
+  debug_assert(!rhsv12_has_log(logs_c, "outcome=error"), "no error log on busy stop")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
+
+test "history_sidecar_v12: R2 stop during Step 3 publish, periodic interrupt, prune/cold close_no_ckpt, and fast_only" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  debug_assert(HISTORY_SIDECAR_PERIODIC_SEAL_WAL_BYTES == HISTORY_SIDECAR_STOP_SEAL_MAX_WAL_BYTES, "P1-5 thresholds aligned at 16 MiB")
+
+  // R2-A (P0): b.stop() right as Step 3 enters seal_and_close_writer keeps gen 1 writer open, then flush_and_close publishes it.
+  let dir_p0 = rhs_tmp("rhsv12-r2-p0")
+  debug_assert(host_native::acquire_shell(dir_p0 + "/shell"), "acquire shell p0")
+  let (db_p0_path, db_p0) = rhs_open_db(dir_p0)
+  let _ = rhsv12_seed_sessions(w, dir_p0, db_p0, 1)
+  let wall = host_shim::wall_ms() + 10000L
+  let stop_p0 = host_runtime::CancelToken::new()
+  let b_p0 = ReadIndexBuilder::new(db_p0_path, stop_p0, handover_open=true)
+  let st_p0 = HistorySidecarWorkerState::new()
+  let logs_p0 : Array[String] = []
+  let log_p0 = Some(fn(m : String) -> Unit { logs_p0.push(m) })
+  let fired_p0 : Array[Bool] = [false]
+  let wall_p0 = Some(fn() -> Int64 {
+    if st_p0.scan_done && st_p0.writer.is_some() && !fired_p0[0] {
+      fired_p0[0] = true
+      b_p0.stop()
+    }
+    wall
+  })
+  // Step 1 indexes the sole file; step 2 marks scan_done and calls Step 3 seal_and_close_writer where wall_override fires b.stop().
+  let mut steps_p0 = 0
+  while steps_p0 < 10 && !fired_p0[0] {
+    steps_p0 = steps_p0 + 1
+    match b_p0.step_history_sidecar(Some(db_p0), st_p0, wall_override=wall_p0, w_opt=Some(w), log_fn=log_p0) {
+      Ok(false) => ()
+      Ok(true) => break
+      Err(_) => panic("unexpected err in P0 setup")
+    }
+  }
+  debug_assert(fired_p0[0], "Step 3 triggered b.stop() via wall_override")
+  debug_assert(st_p0.writer.is_some(), "P0: Step 3 kept writer open on cancel")
+  debug_assert(sql_db::file_stat_of(builders_search::history_sidecar_db_path(dir_p0, 1L)).is_some(), "P0: new gen 1 not deleted")
+  debug_assert(!rhsv12_has_log(logs_p0, "outcome=rotated"), "P0: no rotated log")
+  debug_assert(!rhsv12_has_log(logs_p0, "outcome=error"), "P0: no error log")
+  st_p0.flush_and_close(db_p0_path, wall_ms=wall, w_opt=Some(w), log_fn=log_p0, reason="stop")
+  debug_assert(st_p0.writer.is_none(), "P0: flush_and_close closed writer")
+  debug_assert(builders_search::read_history_sidecar_current(dir_p0) == Some(1L), "P0: gen 1 published after stop unbind")
+  let rd_p0 = match builders_search::HistorySidecarReader::open_fast(builders_search::history_sidecar_db_path(dir_p0, 1L), wall_ms=wall) {
+    Ok(r) => r
+    Err(e) => panic("P0: open_fast after stop publish: " + e)
+  }
+  rd_p0.close()
+  db_p0.close()
+  host_native::release_shell()
+  rhs_cleanup(dir_p0)
+
+  // R2-B (P1-1 + P1-2 + P1-3 + P1-4): periodic interrupt, prune_abandoned_staged close_no_ckpt, cold close_no_ckpt, fast_only skip.
+  let dir = rhs_tmp("rhsv12-r2-guards")
+  debug_assert(host_native::acquire_shell(dir + "/shell"), "acquire shell r2")
+  let (db_path, db) = rhs_open_db(dir)
+  let paths = rhsv12_seed_sessions(w, dir, db, 2)
+  let wall2 = wall + 10000L
+
+  // Seed published gen 1 with non-zero WAL via close_no_ckpt.
+  let stop0 = host_runtime::CancelToken::new()
+  let b0 = ReadIndexBuilder::new(db_path, stop0, handover_open=true)
+  let st0 = HistorySidecarWorkerState::new()
+  rhs_run_builder_to_idle(b0, db, st0, w, wall, [])
+  let g1 = builders_search::history_sidecar_db_path(dir, 1L)
+  let fid1 = sql_db::file_id_of(g1).unwrap_or("")
+  let wr_wal = match builders_search::HistorySidecarWriter::open(g1, db_path) { Ok(x) => x; Err(e) => panic(e) }
+  rhs_write(paths[0], rhs_make_line("2026-10-18T13:00:00Z", "r2 wal frame R2_WAL_FRAME"))
+  debug_assert(wr_wal.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "write WAL frame")
+  wr_wal.close_no_ckpt()
+  debug_assert(builders_search::history_sidecar_wal_bytes(g1) > 0L, "WAL > 0 before prune interrupt")
+
+  // P1-2 & P2-3: interrupt inside prune_abandoned_staged via read_now_us callback keeps writer open for flush_and_close(stop).
+  let stop_pr = host_runtime::CancelToken::new()
+  let b_pr = ReadIndexBuilder::new(db_path, stop_pr, handover_open=true)
+  let st_pr = HistorySidecarWorkerState::new()
+  let logs_pr : Array[String] = []
+  let pr_read_us = fn() -> Int64 {
+    unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(b_pr.stop_word)) }
+    clock_monotonic_us()
+  }
+  match b_pr.prepare_history_writer(st_pr, dir, db_path, 1000L, pr_read_us, wall2, Some(w), Some(fn(m : String) -> Unit { logs_pr.push(m) })) {
+    Ok(None) => ()
+    _ => panic("P1-2: expected Ok(None) when prune_abandoned_staged interrupted")
+  }
+  debug_assert(st_pr.writer.is_some(), "P2-3: writer retained on prune interrupt for outer flush_and_close")
+  st_pr.flush_and_close(db_path, wall_ms=wall2, w_opt=Some(w), log_fn=Some(fn(m : String) -> Unit { logs_pr.push(m) }), reason="stop")
+  debug_assert(st_pr.writer.is_none(), "P1-2: writer closed by flush_and_close(stop)")
+  debug_assert(builders_search::history_sidecar_wal_bytes(g1) > 0L, "P1-2: close_no_ckpt kept WAL > 0")
+  debug_assert(!rhsv12_has_log(logs_pr, "outcome=error"), "P1-2: no error log")
+
+  // P1-4: unverified writer (verified_dv < 0) on flush_and_close(stop) hits fast_only -> skips verify/seal and close_no_ckpt.
+  let stop_fo = host_runtime::CancelToken::new()
+  let b_fo = ReadIndexBuilder::new(db_path, stop_fo, handover_open=true)
+  let st_fo = HistorySidecarWorkerState::new()
+  let logs_fo : Array[String] = []
+  let _ = match st_fo.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L, stop_word=Some(b_fo.stop_word)) {
+    Ok(x) => x
+    Err(e) => panic("P1-4 open: " + e)
+  }
+  let _ = sql_db::unlink_file(builders_search::history_sidecar_seal_path(dir, 1L))
+  st_fo.dirty = true
+  b_fo.stop()
+  st_fo.flush_and_close(db_path, wall_ms=wall2, w_opt=Some(w), log_fn=Some(fn(m : String) -> Unit { logs_fo.push(m) }), reason="stop")
+  debug_assert(st_fo.writer.is_none(), "P1-4: writer closed")
+  debug_assert(st_fo.seal_count == 1, "P1-4: attempted fast_only write_seal")
+  debug_assert(!builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "P1-4: no seal written")
+  debug_assert(builders_search::history_sidecar_wal_bytes(g1) > 0L, "P1-4: WAL preserved by close_no_ckpt")
+  debug_assert(!rhsv12_has_log(logs_fo, "outcome=error") && !rhsv12_has_log(logs_fo, "outcome=rotated"), "P1-4: no error/rotated log")
+
+  // P1-1: maybe_periodic_seal interrupted by stop_word keeps writer open silently, then flush_and_close(stop) seals it.
+  let stop_ps = host_runtime::CancelToken::new()
+  let b_ps = ReadIndexBuilder::new(db_path, stop_ps, handover_open=true)
+  let st_ps = HistorySidecarWorkerState::new()
+  let logs_ps : Array[String] = []
+  let log_ps = Some(fn(m : String) -> Unit { logs_ps.push(m) })
+  let wr_ps = match st_ps.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L, stop_word=Some(b_ps.stop_word)) {
+    Ok(x) => x
+    Err(e) => panic("P1-1 open: " + e)
+  }
+  rhs_write(paths[1], rhs_make_line("2026-10-18T14:00:00Z", "r2 periodic int R2_PERIODIC_INT"))
+  debug_assert(wr_ps.index_file(paths[1], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "P1-1 index")
+  st_ps.dirty = true
+  st_ps.last_seal_ms = 1000L
+  unsafe { sql_db::stop_word_say(sql_db::stop_word_from_id(b_ps.stop_word)) }
+  st_ps.maybe_periodic_seal(dir, 50000L, fn() -> Int64 { clock_monotonic_us() }, wall2, Some(w), log_ps, "scan")
+  debug_assert(st_ps.writer.is_some(), "P1-1: writer kept open on periodic cancel")
+  debug_assert(st_ps.periodic_seal_count == 0, "P1-1: periodic_seal_count unchanged")
+  debug_assert(!rhsv12_has_log(logs_ps, "outcome=error") && !rhsv12_has_log(logs_ps, "outcome=rotated"), "P1-1: silent return")
+  st_ps.flush_and_close(db_path, wall_ms=wall2, w_opt=Some(w), log_fn=log_ps, reason="stop")
+  debug_assert(st_ps.writer.is_none(), "P1-1: writer closed by flush_and_close(stop)")
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "P1-1: valid seal written after stop unbind")
+
+  // R3-P1: interrupting a write tx AFTER ensure_seal_unlinked() + row mutation increments total_changes()
+  // and rolls back; write_tx_err must sync verified_tc so flush_and_close(stop) fast_only STILL writes a valid .seal.
+  let seal1_path = builders_search::history_sidecar_seal_path(dir, 1L)
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "R3-P1: valid seal before write tx")
+  let stop_rb = host_runtime::CancelToken::new()
+  let b_rb = ReadIndexBuilder::new(db_path, stop_rb, handover_open=true)
+  let st_rb = HistorySidecarWorkerState::new()
+  let logs_rb : Array[String] = []
+  let wr_rb = match st_rb.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L, stop_word=Some(b_rb.stop_word)) {
+    Ok(x) => x
+    Err(e) => panic("R3-P1 open: " + e)
+  }
+  debug_assert(st_rb.active_gen == 1L, "R3-P1: opened published gen 1")
+  debug_assert(match wr_rb.verify_integrity() { Ok(true) => true; _ => false }, "R3-P1 verify")
+  rhs_write(paths[0], rhs_make_line("2026-10-18T15:00:00Z", "r3 rollback seal R3_RB_TOK"))
+  let rb_fired : Array[Bool] = [false]
+  let rb_cancel = Some(fn() -> Bool {
+    if !rb_fired[0] && sql_db::file_stat_of(seal1_path).is_none() {
+      rb_fired[0] = true
+      b_rb.stop()
+      return true
+    }
+    false
+  })
+  match wr_rb.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true, is_cancelled=rb_cancel) {
+    Err("cancelled") => ()
+    Err(e) => panic("R3-P1 expected cancelled from write tx rollback, got: " + e)
+    Ok(_) => panic("R3-P1 index_file must roll back on cancel")
+  }
+  debug_assert(rb_fired[0], "R3-P1 cancel fired strictly inside write tx after .seal unlinked")
+  debug_assert(sql_db::file_stat_of(seal1_path).is_none(), "R3-P1 .seal deleted before rollback")
+  st_rb.flush_and_close(db_path, wall_ms=wall2, w_opt=Some(w), log_fn=Some(fn(m : String) -> Unit { logs_rb.push(m) }), reason="stop")
+  debug_assert(st_rb.writer.is_none(), "R3-P1 writer closed")
+  debug_assert(builders_search::history_sidecar_seal_valid_for_file(g1, fid1, wall_ms=wall2), "R3-P1 fast_only stop restored valid .seal after rollback")
+  let rd_rb = match builders_search::HistorySidecarReader::open_fast(g1, wall_ms=wall2) {
+    Ok(r) => r
+    Err(e) => panic("R3-P1 open_fast after rollback stop seal: " + e)
+  }
+  rd_rb.close()
+
+  // P1-3: unpublished cold build (active_is_new && !scan_done) with non-zero WAL uses close_no_ckpt on stop.
+  // Kept last in R2-B so earlier cases open published gen 1 instead of resuming gen 2.
+  let g2 = builders_search::history_sidecar_db_path(dir, 2L)
+  let st_cnew = HistorySidecarWorkerState::new()
+  st_cnew.force_new_gen = true
+  st_cnew.scan_done = false
+  let wr_cnew = match st_cnew.ensure_writer_open(dir, db_path, fn() -> Int64 { clock_monotonic_us() }, wall2, now_ms=1000L) {
+    Ok(x) => x
+    Err(e) => panic("P1-3 open: " + e)
+  }
+  debug_assert(st_cnew.active_is_new && st_cnew.active_gen == 2L, "P1-3: opened new gen 2")
+  debug_assert(wr_cnew.index_file(paths[0], "claude", world=Some(w), wall_ms=wall2, force_rebuild=true).is_ok(), "P1-3 index")
+  st_cnew.dirty = true
+  debug_assert(builders_search::history_sidecar_wal_bytes(g2) > 0L, "P1-3: cold WAL > 0 before stop")
+  st_cnew.flush_and_close(db_path, wall_ms=wall2, w_opt=Some(w), reason="stop")
+  debug_assert(st_cnew.writer.is_none(), "P1-3: cold writer closed")
+  debug_assert(builders_search::history_sidecar_wal_bytes(g2) > 0L, "P1-3: cold stop kept WAL > 0 via close_no_ckpt")
+
+  db.close()
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}

@@ -114,7 +114,7 @@ pub fn ClientCore::attach_station_transport(
   hub_alive : Option[() -> Bool] = None,
   // (told as a stream over that Hub is established: `Transport::note_events_established`)
   hub_established : Option[() -> Unit] = None,
-  upload_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
+  upload_wrote_k : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
   persist_bindings : Bool = true,
   refresh_wants : Bool = true,
   kept_last_seen : Option[Option[Int64]] = None,
@@ -160,11 +160,12 @@ pub fn ClientCore::attach_station_transport(
         headers : Array[(String, String)],
         body : Bytes,
         wrote : (Int) -> Unit,
+        may : () -> Bool,
         k : (effect::Exit[HttpReply]) -> Unit,
       ) -> Unit {
         let single_tr = StationTransport::{
           request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k2 : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-            writer(m, p, h, b, wrote, k2)
+            writer(m, p, h, b, wrote, may, k2)
           },
           stream_k: stream_k,
         }
@@ -682,20 +683,14 @@ fn ClientCore::refresh_active_station_topic_keys(self : ClientCore, station : St
   for i in 0..<topics.length() {
     let topic = topics[i]
     if topic.name == "chat" || topic.name == "chatJobs" {
-      let raw_st = match topic.param("station") {
-        Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
-        _ => self.station
+      let raw_st = topic.param_nonempty_str("station").unwrap_or(self.station)
+      let th_opt : Option[Int] = match topic.param_num("thread") {
+        Some(n) => Some(n.to_int())
+        None => None
       }
-      let th_opt : Option[Int] = match topic.param("thread") {
-        Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-        _ => None
-      }
-      let sess_opt : Option[String] = match topic.param("session") {
-        Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-        _ => match topic.param("key") {
-          Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-          _ => None
-        }
+      let sess_opt : Option[String] = match topic.param_str("session") {
+        Some(s) => if s.length() > 0 { Some(s) } else { None }
+        None => topic.param_nonempty_str("key")
       }
       match self.resolve_consistent_chat_target(raw_st, th_opt, sess_opt) {
         Ok((dest_st, dest_th_opt, dest_sess_opt)) => {
@@ -722,10 +717,7 @@ fn ClientCore::refresh_active_station_topic_keys(self : ClientCore, station : St
         Err(_) => ()
       }
     } else if topic.name == "longJobs" {
-      let sc = match topic.param("scope") {
-        Some(base_codec::Json::Str(s)) => s
-        _ => self.workspace
-      }
+      let sc = topic.param_str("scope").unwrap_or(self.workspace)
       if sc.length() == 0 || sc == ws {
         want_station_jobs = true
       }

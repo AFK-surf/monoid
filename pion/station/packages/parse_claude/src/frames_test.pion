@@ -380,7 +380,7 @@ test "parse_claude: bearer token and expired token failures classify as auth" {
 }
 
 test "parse_claude: lone surrogate round-trip in Live, Turn, and tools_lost_in" {
-  // Distinct lone surrogates \ud800 and \ud801 in tool ids, deltas, state snapshot
+  // Distinct lone surrogates \ud800 and \ud801 in tool ids and deltas
   let live = Live::new()
   let _ = live.feed_with(
     jparse("{\"type\":\"stream_event\",\"event\":{\"type\":\"message_start\",\"message\":{\"id\":\"m\\ud800\"}}}"),
@@ -411,16 +411,9 @@ test "parse_claude: lone surrogate round-trip in Live, Turn, and tools_lost_in" 
     "{\"kind\":\"start\",\"id\":\"t\\ud801\",\"step\":\"tool\",\"tool\":\"bash\"}",
     "start ud801",
   )
-  let snap = live.state()
-  let sb = StringBuilder::new()
-  js_json::write_utf8_with_num(sb, snap, claude_fmt_num)
-  let again = Live::of_state(jparse(sb.to_string()))
-  let sb2 = StringBuilder::new()
-  js_json::write_utf8_with_num(sb2, again.state(), claude_fmt_num)
-  assert_eq_str(sb2.to_string(), sb.to_string(), "live state roundtrip")
 
   // Closing t\ud800 must NOT close t\ud801
-  let end_ev = again.feed_with(
+  let end_ev = live.feed_with(
     jparse(
       "{\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\\ud800\",\"content\":\"out\\udc00\"}]}}",
     ),
@@ -433,7 +426,7 @@ test "parse_claude: lone surrogate round-trip in Live, Turn, and tools_lost_in" 
     "{\"kind\":\"delta\",\"id\":\"t\\ud800\",\"field\":\"output\",\"text\":\"out\\udc00\"}",
     "tool_result delta",
   )
-  assert_eq_int(again.tools.length(), 1, "t\\ud801 still open")
+  assert_eq_int(live.tools.length(), 1, "t\\ud801 still open")
 
   // Result error message with lone surrogate preserved verbatim
   let res = outcomes(
@@ -653,7 +646,7 @@ test "parse_claude: Live streaming input_json_delta, INPUT_MOST cap, content_blo
   }
 }
 
-test "parse_claude: a subagent tool without partial messages keeps its result after restoring Live state" {
+test "parse_claude: a subagent tool without partial messages keeps its result" {
   let now = fn() -> Double { 0.0 }
   let live = Live::new()
   let call = jparse(
@@ -667,9 +660,8 @@ test "parse_claude: a subagent tool without partial messages keeps its result af
   )
   assert_eq_int(live.feed_with(main, now, claude_fmt_num).length(), 0, "main tool stays on the streaming path")
   let started = live.feed_with(call, now, claude_fmt_num)
-  let again = Live::of_state(jparse(jstr_out(live.state())))
-  assert_eq_int(again.feed_with(call, now, claude_fmt_num).length(), 0, "no duplicate start")
-  let ended = again.feed_with(result, now, claude_fmt_num)
+  assert_eq_int(live.feed_with(call, now, claude_fmt_num).length(), 0, "no duplicate start")
+  let ended = live.feed_with(result, now, claude_fmt_num)
   assert_eq_str(
     jstr_out(js_json::JValue::Arr(started)),
     "[{\"kind\":\"start\",\"id\":\"read\",\"step\":\"tool\",\"tool\":\"Read\",\"input\":\"{\\\"file_path\\\":\\\"a.txt\\\"}\",\"subagent\":true,\"parent\":\"agent\"}]",
@@ -678,7 +670,7 @@ test "parse_claude: a subagent tool without partial messages keeps its result af
   assert_eq_str(
     jstr_out(js_json::JValue::Arr(ended)),
     "[{\"kind\":\"delta\",\"id\":\"read\",\"field\":\"output\",\"text\":\"hello\"},{\"kind\":\"end\",\"id\":\"read\"}]",
-    "output and end after restoring Live state",
+    "output and end",
   )
-  assert_eq_int(again.feed_with(result, now, claude_fmt_num).length(), 0, "no duplicate end")
+  assert_eq_int(live.feed_with(result, now, claude_fmt_num).length(), 0, "no duplicate end")
 }

@@ -73,6 +73,11 @@ test "call auth: each call's target as callAuthTarget resolves it" {
   ca_must(t("profile.put", "{\"station\":\"w1/s1\",\"input\":{\"models\":[]}}") == "r - - -", "profile.put of its models")
   ca_must(t("profile.put", "{\"station\":\"w1/s1\",\"id\":\"p\",\"input\":{\"name\":\"n\"}}") == "w w1 - -", "profile.put otherwise an operation")
   ca_must(t("workspace.setRelays", "{\"workspace\":\"w1\"}") == "r - - -", "workspace.setRelays")
+  ca_must(t("workspace.wakeServerless", "{\"account\":\"u1\",\"workspace\":\"w1\",\"id\":\"m1\"}") == "w w1 u1 -", "workspace.wakeServerless")
+  ca_must(t("workspace.setServerlessSleepMode", "{\"account\":\"u1\",\"workspace\":\"w1\",\"id\":\"m1\",\"sleep_mode\":\"always_on\"}") == "w w1 u1 -", "workspace.setServerlessSleepMode")
+  ca_must(t("workspace.replicaStatus", "{\"account\":\"u1\",\"workspace\":\"w1\"}") == "r - - -", "workspace.replicaStatus")
+  ca_must(t("workspace.issueReplicaToken", "{\"account\":\"u1\",\"workspace\":\"w1\"}") == "w w1 u1 -", "workspace.issueReplicaToken")
+  ca_must(t("workspace.revokeReplicaToken", "{\"account\":\"u1\",\"workspace\":\"w1\"}") == "w w1 u1 -", "workspace.revokeReplicaToken")
   ca_must(t("password.state", "{\"workspace\":\"w1\"}") == "r - - -", "password.*")
   ca_must(t("prefs.get", "{}") == "r - - -", "a call of the device")
   // a view's own calls: its opening a read of its station's workspace, a view not open bound to nothing

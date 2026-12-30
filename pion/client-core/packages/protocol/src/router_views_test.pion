@@ -464,3 +464,1882 @@ test "view_as_json_from reuses unchanged row Json pointers and matches view_as_j
   let gj1 = view_as_json_from(Some((g0, gj0)), g1)
   rv_must(json_equal(gj1, view_as_json(g1)), "group rename equals fresh")
 }
+
+fn rv_pm_row(id : String, name : String, named : Bool) -> core_bus::TypedProfileModel {
+  core_bus::TypedProfileModel::{ id, name, maker: "anthropic", series: "Claude", named, added: false, disabled: false, saving: false }
+}
+
+fn rv_pm(items : Array[core_bus::TypedProfileModel], reading : Bool) -> core_bus::TypedView {
+  core_bus::TypedView::ProfileModels(core_bus::TypedProfileModelsView::{
+    ..core_bus::TypedProfileModelsView::bare("fresh"),
+    items: core_bus::Rows::of(items),
+    enabled_count: Some(items.length()),
+    total_count: Some(items.length()),
+    models_reading: reading,
+  })
+}
+
+fn rv_pm_topic() -> Topic {
+  Topic::{ name: "profileModels", params: [("station", base_codec::json_str("ws1/st1")), ("id", base_codec::json_str("p1"))] }
+}
+
+test "router views: profileModels normalizes unkeyed to Value+Delta, deltas keyed by items.id, and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let rows0 = fn() { [rv_pm_row("m1", "Model 1", true), rv_pm_row("m2", "Model 2", false), rv_pm_row("m3", "Model 3", true)] }
+  let cur = [rv_pm(rows0(), false)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "profileModels" }, fn(_) { () })
+  // 1. Non-keyed first frame is Value without `"view":"profileModels"`.
+  let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.handle(CoreRequest::Subscribe(1L, rv_pm_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, j0), "unkeyed first value")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":\"profileModels\"") && !wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first")
+  }
+  // 2. Identical update is silent.
+  cur[0] = rv_pm(rows0(), false)
+  rv_must(r.refresh_sub(1L) is None, "identical unkeyed update is silent")
+  // 3. Changing only `modelsReading` emits Delta (not full page Value).
+  cur[0] = rv_pm(rows0(), true)
+  let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply_keyed(j0, ops), j1), "unkeyed modelsReading delta matches")
+    _ => rv_must(false, "expected unkeyed Delta when only modelsReading changes")
+  }
+  // 4. Keyed subscription emits incremental Delta keyed by `items.id`.
+  rv_must(r.handle(CoreRequest::Subscribe(2L, rv_pm_topic(), true, None, None, SubGen::none())) is Some(CoreEvent::Value(2L, _, None)), "keyed first Value")
+  let rows2 = fn() { [rv_pm_row("m1", "Model 1", true), rv_pm_row("m2", "Model 2 renamed", false), rv_pm_row("m3", "Model 3", true)] }
+  cur[0] = rv_pm(rows2(), true)
+  let j2 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(j1, ops), j2), "keyed items.id delta matches")
+      let op_wire = base_codec::json_stringify(base_codec::json_arr(ops))
+      rv_must(op_wire.contains("\"m2\"") && !op_wire.contains("\"m1\"") && !op_wire.contains("\"m3\""), "keyed delta touches only m2: " + op_wire)
+    }
+    _ => rv_must(false, "expected keyed Delta on item rename")
+  }
+  // 5. Native bus (`typed_whole`) keeps `TypedView::ProfileModels` intact.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, rv_pm_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ProfileModels(v))) => rv_must(v.models_reading && v.items.length() == 3, "native first TypedView")
+    _ => rv_must(false, "expected native TypedView::ProfileModels first")
+  }
+  cur[0] = rv_pm(rows2(), false)
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ProfileModels(v))) => rv_must(!v.models_reading, "native update stays TypedView")
+    _ => rv_must(false, "expected native TypedView::ProfileModels update")
+  }
+}
+
+fn rv_cs_hit(station : String, session : String, title : String, found_text : Option[String] = None) -> core_bus::TypedSubchatHit {
+  let marks = match found_text {
+    Some(_) => Some(core_bus::Rows::of([core_bus::TypedTextMark::{ from: 0, to: 4 }]))
+    None => None
+  }
+  core_bus::TypedSubchatHit::of(core_bus::TypedOpenedChat::{
+    station, session, title,
+    station_name: Some("Station A"), station_emoji: None, station_icon: None,
+    agents: None, mark: None, tone: None,
+    state_text: None, state_lead: None, state_lead_text: None, state_rest: None,
+    last: None, archived: None, note: None, led: Some(true), since: None,
+  }, found_text, marks)
+}
+
+fn rv_cs(items : Array[core_bus::TypedSubchatHit], words : Array[String], reading : Bool) -> core_bus::TypedView {
+  core_bus::TypedView::ChatSubchats(core_bus::TypedChatSubchatsView::{
+    items: core_bus::Rows::of(items),
+    words: core_bus::Rows::of(words),
+    reading,
+  })
+}
+
+fn rv_cs_topic() -> Topic {
+  Topic::{ name: "chatSubchats", params: [("station", base_codec::json_str("ws1/st1")), ("thread", base_codec::json_int(7)), ("q", base_codec::json_str(""))] }
+}
+
+test "router views: chatSubchats normalizes unkeyed to Value+Delta, deltas keyed by station+session, and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let rows0 = fn() { [rv_cs_hit("ws1/st1", "s-shared", "Alpha"), rv_cs_hit("ws1/st2", "s-shared", "Beta"), rv_cs_hit("ws1/st2", "s3", "Gamma")] }
+  let cur = [rv_cs(rows0(), [], false)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "chatSubchats" }, fn(_) { () })
+  // 1. Non-keyed first frame is Value without `"view"` tag.
+  let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.handle(CoreRequest::Subscribe(1L, rv_cs_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, j0), "unkeyed first value")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first")
+  }
+  // 2. Identical update is silent.
+  cur[0] = rv_cs(rows0(), [], false)
+  rv_must(r.refresh_sub(1L) is None, "identical unkeyed update is silent")
+  // 3. Changing only `reading` emits Delta (not full page Value).
+  cur[0] = rv_cs(rows0(), [], true)
+  let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply_keyed(j0, ops), j1), "unkeyed reading delta matches")
+    _ => rv_must(false, "expected unkeyed Delta when only reading changes")
+  }
+  // 4. Keyed subscription emits incremental Delta keyed by `["station", "session"]` across stations sharing a session ID.
+  rv_must(r.handle(CoreRequest::Subscribe(2L, rv_cs_topic(), true, None, None, SubGen::none())) is Some(CoreEvent::Value(2L, _, None)), "keyed first Value")
+  let rows2 = fn() { [rv_cs_hit("ws1/st1", "s-shared", "Alpha"), rv_cs_hit("ws1/st2", "s-shared", "Beta excerpt", found_text=Some("Beta hit")), rv_cs_hit("ws1/st2", "s3", "Gamma")] }
+  cur[0] = rv_cs(rows2(), ["beta"], true)
+  let j2 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply_keyed(j1, ops)
+      rv_must(json_equal(replayed, j2), "keyed station+session delta matches")
+      let want_key = base_codec::json_arr([base_codec::json_str("station"), base_codec::json_str("session")])
+      let want_path = base_codec::json_arr([base_codec::json_str("items")])
+      let mut saw_items_op = false
+      for op in ops {
+        if json_equal(base_codec::json_get(op, "path").unwrap_or(base_codec::Json::Null), want_path) {
+          rv_must(json_equal(base_codec::json_get(op, "key").unwrap_or(base_codec::Json::Null), want_key), "items op key must be [station, session]: " + base_codec::json_stringify(op))
+          saw_items_op = true
+        }
+      }
+      rv_must(saw_items_op, "expected keyed op on items: " + base_codec::json_stringify(base_codec::json_arr(ops)))
+      match base_codec::json_get(replayed, "items") {
+        Some(base_codec::Json::Arr(items)) => {
+          let field_is = fn(row : base_codec::Json, key : String, want : String) -> Bool {
+            json_equal(base_codec::json_get(row, key).unwrap_or(base_codec::Json::Null), base_codec::json_str(want))
+          }
+          rv_must(items.length() == 3, "expected 3 items after replay")
+          rv_must(field_is(items[0], "station", "ws1/st1") && field_is(items[0], "session", "s-shared") && field_is(items[0], "title", "Alpha") && base_codec::json_get(items[0], "foundText").is_none(), "other station row sharing s-shared must remain unchanged")
+          rv_must(field_is(items[1], "station", "ws1/st2") && field_is(items[1], "session", "s-shared") && field_is(items[1], "foundText", "Beta hit"), "modified ws1/st2 s-shared row must update")
+          rv_must(field_is(items[2], "session", "s3") && field_is(items[2], "title", "Gamma"), "s3 must remain unchanged")
+        }
+        _ => rv_must(false, "expected items array after replay")
+      }
+      let op_wire = base_codec::json_stringify(base_codec::json_arr(ops))
+      rv_must(op_wire.contains("\"ws1/st2\"") && op_wire.contains("\"s-shared\"") && op_wire.contains("\"foundText\"") && !op_wire.contains("\"ws1/st1\"") && !op_wire.contains("\"s3\""), "keyed delta touches only ws1/st2 s-shared: " + op_wire)
+    }
+    _ => rv_must(false, "expected keyed Delta on hit update")
+  }
+  // 5. Native bus (`typed_whole`) keeps `TypedView::ChatSubchats` intact.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, rv_cs_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ChatSubchats(v))) => rv_must(v.reading && v.items.length() == 3 && v.items.items[1].found_text == Some("Beta hit"), "native first TypedView")
+    _ => rv_must(false, "expected native TypedView::ChatSubchats first")
+  }
+  cur[0] = rv_cs(rows2(), ["beta"], false)
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ChatSubchats(v))) => rv_must(!v.reading, "native update stays TypedView")
+    _ => rv_must(false, "expected native TypedView::ChatSubchats update")
+  }
+}
+
+fn rv_dt_row(id : String, station : String, state : String, copied : Int64, error : Option[String]) -> core_bus::TypedDriveTransferShown {
+  core_bus::TypedDriveTransferShown::{
+    id, station, station_name: "Maple", from_station: "ws1/st1", from_station_name: "Willow",
+    from_root: "/src", from_path: "sub", names: core_bus::Rows::of(["a.png"]),
+    to_root: "/dst", to_path: "out", to_text: "Maple › out", title: "a.png",
+    is_move: false, state, active: state == "copying", progress: copied.to_double() / 4096.0,
+    total: 4096L, copied, count: 1L, files: 1L, current: None,
+    status_text: if error.is_some() { "failed" } else { "copying" }, error, created_at: 100L, ended_at: None,
+  }
+}
+
+fn rv_dt(rows : Array[core_bus::TypedDriveTransferShown], supported : Bool, loaded : Bool) -> core_bus::TypedView {
+  core_bus::TypedView::DriveTransfers(core_bus::TypedDriveTransfersView::{ supported, loaded, transfers: core_bus::Rows::of(rows) })
+}
+
+fn rv_dt_topic() -> Topic {
+  Topic::{ name: "driveTransfers", params: [("workspace", base_codec::json_str("ws1"))] }
+}
+
+test "router views: driveTransfers normalizes unkeyed to Value+Delta, deltas keyed by transfers, and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let rows0 = fn() { [rv_dt_row("t1", "ws1/st2", "copying", 1024L, None), rv_dt_row("t1", "ws1/st1", "copying", 512L, None)] }
+  let cur = [rv_dt(rows0(), true, true)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "driveTransfers" }, fn(_) { () })
+  // 1. Unkeyed first frame is Value without `"view"` tag and with None optionals omitted.
+  let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.handle(CoreRequest::Subscribe(1L, rv_dt_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, j0), "unkeyed first value")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+      rv_must(!wire.contains("\"current\"") && !wire.contains("\"error\"") && !wire.contains("\"endedAt\""), "None optionals omitted: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first")
+  }
+  // 2. Identical update is silent.
+  cur[0] = rv_dt(rows0(), true, true)
+  rv_must(r.refresh_sub(1L) is None, "identical unkeyed update is silent")
+  // 3. Updating copied emits unkeyed Delta.
+  let rows1 = fn() { [rv_dt_row("t1", "ws1/st2", "copying", 2048L, None), rv_dt_row("t1", "ws1/st1", "copying", 512L, None)] }
+  cur[0] = rv_dt(rows1(), true, true)
+  let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply_keyed(j0, ops), j1), "unkeyed delta matches")
+    _ => rv_must(false, "expected unkeyed Delta on progress update")
+  }
+  // 4. Keyed subscription emits composite-key Delta on `transfers` keyed by ["station","id"] even when both stations share id "t1".
+  rv_must(r.handle(CoreRequest::Subscribe(2L, rv_dt_topic(), true, None, None, SubGen::none())) is Some(CoreEvent::Value(2L, _, None)), "keyed first Value")
+  let rows2 = fn() { [rv_dt_row("t1", "ws1/st2", "failed", 2048L, Some("disk full")), rv_dt_row("t1", "ws1/st1", "copying", 512L, None)] }
+  cur[0] = rv_dt(rows2(), true, true)
+  let j2 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply_keyed(j1, ops)
+      rv_must(json_equal(replayed, j2), "keyed driveTransfers delta matches")
+      let op_wire = base_codec::json_stringify(base_codec::json_arr(ops))
+      let expected_path = base_codec::json_arr([base_codec::json_str("transfers")])
+      let expected_key = base_codec::json_arr([base_codec::json_str("station"), base_codec::json_str("id")])
+      let expected_patch = base_codec::json_arr([base_codec::json_str("ws1/st2"), base_codec::json_str("t1")])
+      let mut found_patch = false
+      for i in 0..<ops.length() {
+        let p = base_codec::json_get(ops[i], "path")
+        let k = base_codec::json_get(ops[i], "key")
+        let pk = base_codec::json_get(ops[i], "patch")
+        if p is Some(pv) && k is Some(kv) && pk is Some(pkv) && json_equal(pv, expected_path) && json_equal(kv, expected_key) && json_equal(pkv, expected_patch) {
+          found_patch = true
+        }
+      }
+      rv_must(found_patch, "expected composite-key patch on [\"ws1/st2\",\"t1\"]: " + op_wire)
+      rv_must(op_wire.contains("disk full") && !op_wire.contains("ws1/st1"), "keyed delta touches only ws1/st2 t1: " + op_wire)
+    }
+    _ => rv_must(false, "expected keyed Delta on transfer failure")
+  }
+  // 5. Native bus (`typed_whole`) keeps `TypedView::DriveTransfers`.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, rv_dt_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::DriveTransfers(v))) => rv_must(v.transfers.length() == 2 && v.transfers.items[0].error == Some("disk full"), "native first TypedView")
+    _ => rv_must(false, "expected native TypedView::DriveTransfers first")
+  }
+  cur[0] = rv_dt(rows2(), true, false)
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::DriveTransfers(v))) => rv_must(!v.loaded, "native update stays TypedView")
+    _ => rv_must(false, "expected native TypedView::DriveTransfers update")
+  }
+}
+
+test "router views: imageNear goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_near = fn(count : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::ImageNear(core_bus::TypedImageNearView::{
+      before: None,
+      after: None,
+      before_at: None,
+      after_at: None,
+      index: None,
+      count,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_near(2L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "imageNear" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"ws1/st1\",\"thread\":7,\"path\":\"/a.png\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  // keyed=false: first frame has no "view":"imageNear", count 2->3 emits Delta.
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false first frame must not include view tag: " + wire1)
+  rv_must(wire1.contains("\"count\":2"), "keyed=false first frame count: " + wire1)
+  cur[0] = make_near(3L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply_keyed(rv_parse_json("{\"count\":2}"), ops)
+      rv_must(json_equal(replayed, rv_parse_json("{\"count\":3}")), "keyed=false delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false expected Delta on count 2->3: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed=true: with a neighbor attachment (so Delta is smaller than full Value), first frame has no "view":"imageNear", count 3->4 emits Delta.
+  let make_near_with_before = fn(count : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::ImageNear(core_bus::TypedImageNearView::{
+      before: Some(core_bus::TypedChatAttachment::{
+        name: "photo.png",
+        path: "/workspace/uploads/photo.png",
+        size: 12345L,
+        width: Some(1024L),
+        height: Some(768L),
+        thumbhash: Some("abcdef123456"),
+        duration: None,
+        frames: None,
+        owner: Some("k1"),
+        upload: None,
+        sub: None,
+        unsigned: None,
+        join: None,
+        old_station: None,
+        held: None,
+        pv: None,
+      }),
+      after: None,
+      before_at: Some("m:1.0/f"),
+      after_at: None,
+      index: Some(1L),
+      count,
+    })
+  }
+  cur[0] = make_near_with_before(3L)
+  let wire2 = sub_wire(2, true)
+  let frame2 = rv_parse_json(wire2)
+  let want_frame2 = rv_parse_json("{\"id\":2,\"value\":{\"before\":{\"name\":\"photo.png\",\"path\":\"/workspace/uploads/photo.png\",\"size\":12345,\"width\":1024,\"height\":768,\"thumbhash\":\"abcdef123456\",\"owner\":\"k1\"},\"beforeAt\":\"m:1.0/f\",\"index\":1,\"count\":3}}")
+  rv_must(!wire2.contains("\"view\":"), "keyed=true first frame must not include view tag: " + wire2)
+  rv_must(json_equal(frame2, want_frame2), "keyed=true first frame mismatch: " + wire2)
+  let val2_actual = base_codec::json_get(frame2, "value").unwrap_or(base_codec::Json::Null)
+  cur[0] = make_near_with_before(4L)
+  let want_val2_after = rv_parse_json("{\"before\":{\"name\":\"photo.png\",\"path\":\"/workspace/uploads/photo.png\",\"size\":12345,\"width\":1024,\"height\":768,\"thumbhash\":\"abcdef123456\",\"owner\":\"k1\"},\"beforeAt\":\"m:1.0/f\",\"index\":1,\"count\":4}")
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply_keyed(val2_actual, ops)
+      rv_must(json_equal(replayed, want_val2_after), "keyed=true delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true expected Delta on count 3->4: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // Native bus (typed_whole) stays CoreEvent::View(_, TypedView::ImageNear).
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "imageNear", params: [("station", base_codec::json_str("ws1/st1")), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/a.png"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ImageNear(v))) => rv_must(v.count == 4L, "native count mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::ImageNear")
+  }
+}
+
+test "router views: connection normalizes unkeyed to Value+Delta against fixed wire JSON and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let empty = core_bus::TypedView::Connection(core_bus::TypedConnectionView::{
+    tone: None, text: None, detail: None, items: core_bus::Rows::of([]),
+  })
+  let busy = core_bus::TypedView::Connection(core_bus::TypedConnectionView::{
+    tone: Some("busy"),
+    text: Some("Reconnecting"),
+    detail: Some("Trying relay"),
+    items: core_bus::Rows::of([core_bus::TypedStatusItem::{ state: "slow", text: "Cloud", detail: "2s" }]),
+  })
+  let back = core_bus::TypedView::Connection(core_bus::TypedConnectionView::{
+    tone: Some("back"),
+    text: Some("Connected"),
+    detail: None,
+    items: core_bus::Rows::of([]),
+  })
+  let want0 = rv_parse_json("{\"items\":[]}")
+  let want1 = rv_parse_json("{\"tone\":\"busy\",\"text\":\"Reconnecting\",\"detail\":\"Trying relay\",\"items\":[{\"state\":\"slow\",\"text\":\"Cloud\",\"detail\":\"2s\"}]}")
+  let want2 = rv_parse_json("{\"tone\":\"back\",\"text\":\"Connected\",\"items\":[]}")
+  let cur = [empty]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "connection", params: [("station", base_codec::json_str("ws1/st1"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "connection" }, fn(_) { () })
+  // 1. Off-bus unkeyed first frame is Value without `"view"` tag and matches independent fixed JSON.
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "first wire connection mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+      rv_must(wire.contains("\"value\":{\"items\":[]}"), "empty connection omits tone/text/detail: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for connection")
+  }
+  // 2. Identical refresh stays silent.
+  rv_must(r.refresh_sub(1L) is None, "identical connection refresh must stay silent")
+  // 3. Updating to busy emits Delta that replays onto want0 to produce exact independent want1.
+  cur[0] = busy
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want1), "busy delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on connection busy update")
+  }
+  // 4. Transitioning to back removes detail and clears items via Delta.
+  cur[0] = back
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want1, ops)
+      rv_must(json_equal(replayed, want2), "back delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on connection back update")
+  }
+  // 5. Clearing back to empty removes tone/text via Delta.
+  cur[0] = empty
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want2, ops)
+      rv_must(json_equal(replayed, want0), "clear delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on connection clear")
+  }
+  // 6. Native bus (`typed_whole`) keeps TypedView::Connection.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::Connection(v))) => rv_must(v.tone is None && v.items.length() == 0, "native first TypedView::Connection")
+    _ => rv_must(false, "expected native TypedView::Connection first")
+  }
+  cur[0] = busy
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::Connection(v))) => rv_must(v.tone == Some("busy") && v.detail == Some("Trying relay") && v.items.length() == 1, "native update stays TypedView::Connection")
+    _ => rv_must(false, "expected native TypedView::Connection update")
+  }
+}
+
+test "boardDrafts off-bus normalizes to Value + unkeyed Delta (no view tag) while native bus stays TypedView::BoardDrafts" {
+  rv_must(wire_delta_view("boardDrafts", false), "boardDrafts must normalize unkeyed")
+  rv_must(wire_delta_view("boardDrafts", true), "boardDrafts must normalize keyed")
+  let make_drafts = fn(title0 : String) -> core_bus::TypedView {
+    core_bus::TypedView::BoardDrafts(core_bus::TypedBoardDraftsView::{
+      drafts: core_bus::Rows::of([
+        core_bus::TypedBoardDraft::{
+          id: "d1",
+          title: title0,
+          station: "ws1/st1",
+          station_name: "Willow",
+          files: Some(core_bus::Rows::of([core_bus::TypedBoardFile::{ id: "f1", name: "spec.md" }])),
+          encoding: Some(1L),
+        },
+        core_bus::TypedBoardDraft::{
+          id: "d2",
+          title: "Second task with longer body text",
+          station: "ws1/st2",
+          station_name: "Maple",
+          files: None,
+          encoding: None,
+        },
+      ]),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_drafts("First task")]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "boardDrafts" }, fn(_) { () })
+  let req = "{\"id\":1,\"subscribe\":{\"topic\":\"boardDrafts\",\"scope\":\"ws1\"}}"
+  let wire1 = match r.handle_wire(req) {
+    Some((text, _)) => text
+    None => panic("missing boardDrafts wire response")
+  }
+  rv_must(!wire1.contains("\"view\":"), "off-bus boardDrafts must not include view tag: " + wire1)
+  let want1 = rv_parse_json("{\"id\":1,\"value\":{\"drafts\":[{\"id\":\"d1\",\"title\":\"First task\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"files\":[{\"id\":\"f1\",\"name\":\"spec.md\"}],\"encoding\":1},{\"id\":\"d2\",\"title\":\"Second task with longer body text\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\"}]}}")
+  rv_must(json_equal(rv_parse_json(wire1), want1), "boardDrafts initial frame mismatch: " + wire1)
+  let val1 = base_codec::json_get(want1, "value").unwrap_or(base_codec::Json::Null)
+  cur[0] = make_drafts("First task updated")
+  let want2 = rv_parse_json("{\"drafts\":[{\"id\":\"d1\",\"title\":\"First task updated\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"files\":[{\"id\":\"f1\",\"name\":\"spec.md\"}],\"encoding\":1},{\"id\":\"d2\",\"title\":\"Second task with longer body text\",\"station\":\"ws1/st2\",\"stationName\":\"Maple\"}]}")
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(val1, ops)
+      rv_must(json_equal(replayed, want2), "unkeyed boardDrafts apply delta replay mismatch")
+    }
+    other => rv_must(false, "expected unkeyed Delta on boardDrafts update: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, Topic::{ name: "boardDrafts", params: [("scope", base_codec::json_str("ws1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::BoardDrafts(v))) => rv_must(v.drafts.length() == 2 && v.drafts.items[0].title == "First task updated", "native boardDrafts view mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::BoardDrafts")
+  }
+}
+
+test "router views: workspaceWays goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_ww = fn(off : Int64, off_label : String, agy : Bool) -> core_bus::TypedView {
+    core_bus::TypedView::WorkspaceWays(core_bus::TypedWorkspaceWaysView::{
+      ways: core_bus::Rows::of([
+        core_bus::TypedWayRow::{ id: "https://tokyo.relay.example.com/", kind: "relay", name: "Tokyo", own: false, by: None, on: true },
+        core_bus::TypedWayRow::{ id: "https://own.example.net/", kind: "relay", name: "own.example.net", own: true, by: Some("Ash"), on: true },
+        core_bus::TypedWayRow::{ id: "lan", kind: "lan", name: "", own: false, by: None, on: off == 0L },
+      ]),
+      off,
+      off_label,
+      git_identity: Some(core_bus::TypedGitIdentityShown::{
+        git_name: "Lin",
+        git_email: "lin@example.com",
+        outdated: core_bus::Rows::of(["Oak"]),
+        error: "",
+        seq: 3L,
+        personal_name: None,
+        personal_email: None,
+      }),
+      agy_file_input: agy,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_ww(0L, "All on", false)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "workspaceWays" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"workspaceWays\",\"workspace\":\"ws1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let want_before = "{\"ways\":[{\"id\":\"https://tokyo.relay.example.com/\",\"kind\":\"relay\",\"name\":\"Tokyo\",\"own\":false,\"on\":true},{\"id\":\"https://own.example.net/\",\"kind\":\"relay\",\"name\":\"own.example.net\",\"own\":true,\"by\":\"Ash\",\"on\":true},{\"id\":\"lan\",\"kind\":\"lan\",\"name\":\"\",\"own\":false,\"on\":true}],\"off\":0,\"offLabel\":\"All on\",\"gitIdentity\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Oak\"],\"error\":\"\",\"seq\":3},\"agyFileInput\":false}"
+  let want_after = "{\"ways\":[{\"id\":\"https://tokyo.relay.example.com/\",\"kind\":\"relay\",\"name\":\"Tokyo\",\"own\":false,\"on\":true},{\"id\":\"https://own.example.net/\",\"kind\":\"relay\",\"name\":\"own.example.net\",\"own\":true,\"by\":\"Ash\",\"on\":true},{\"id\":\"lan\",\"kind\":\"lan\",\"name\":\"\",\"own\":false,\"on\":false}],\"off\":1,\"offLabel\":\"1 off\",\"gitIdentity\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Oak\"],\"error\":\"\",\"seq\":3},\"agyFileInput\":true}"
+  // keyed=false: first frame has no "view":"workspaceWays", update emits Delta matching fixed expectation.
+  let wire1 = sub_wire(1, false)
+  let frame1 = rv_parse_json(wire1)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false first frame must not include view tag: " + wire1)
+  rv_must(json_equal(frame1, rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "keyed=false first frame mismatch: " + wire1)
+  cur[0] = make_ww(1L, "1 off", true)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply_keyed(rv_parse_json(want_before), ops)
+      rv_must(json_equal(replayed, rv_parse_json(want_after)), "keyed=false delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed=true: non-keyed topic still uses standard Value (no view tag) + Delta replay.
+  cur[0] = make_ww(0L, "All on", false)
+  let wire2 = sub_wire(2, true)
+  let frame2 = rv_parse_json(wire2)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true first frame must not include view tag: " + wire2)
+  rv_must(json_equal(frame2, rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "keyed=true first frame mismatch: " + wire2)
+  cur[0] = make_ww(1L, "1 off", true)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply_keyed(rv_parse_json(want_before), ops)
+      rv_must(json_equal(replayed, rv_parse_json(want_after)), "keyed=true delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // Native bus (typed_whole) stays CoreEvent::View(_, TypedView::WorkspaceWays).
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "workspaceWays", params: [("workspace", base_codec::json_str("ws1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::WorkspaceWays(v))) => rv_must(v.off == 1L && v.agy_file_input, "native workspaceWays mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::WorkspaceWays")
+  }
+}
+
+test "router views: chatRow and chatPeek normalize off-bus to Value+Delta, switch cleanly with Value(Null), and honor have/Same and authGen" {
+  let mk_row = fn(title : String, archived : Option[Bool], is_peek : Bool) -> core_bus::TypedView {
+    let item = core_bus::TypedChatItem::{
+      ..core_bus::TypedChatItem::empty("c1", "s1", "ws1/st1", "Maple", title, false),
+      thread: Some(7L),
+      archived,
+      time: Some(core_bus::TypedRowTime::{ last_active_at: Some(core_bus::TypedRowStamp::{ ago: "1m", full: "12/29 10:00" }) }),
+    }
+    if is_peek { core_bus::TypedView::ChatPeek(item) } else { core_bus::TypedView::ChatRow(item) }
+  }
+  for name in ["chatRow", "chatPeek"] {
+    let is_peek = name == "chatPeek"
+    rv_must(wire_delta_view(name, false) && wire_delta_view(name, true), name + " must be in wire_delta_view")
+    let fake = ProtoFakeDb::new()
+    let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+    let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+    let ag = [1L]
+    r.set_gen_of(fn(_t : Topic) -> (Int64, Int64) { (ag[0], 0L) })
+    let cur_ev : Array[(Int64) -> CoreEvent] = [fn(id : Int64) { CoreEvent::View(id, mk_row("First Title", if is_peek { Some(true) } else { None }, is_peek)) }]
+    let whole_flag = [false]
+    r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some((cur_ev[0])(id)) })
+    r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == name }, fn(_) { () })
+    let topic = Topic::{ name, params: [("station", base_codec::json_str("ws1/st1")), ("session", base_codec::json_str("s1"))] }
+
+    // 1. Off-bus keyed=false: first frame is Value without `"view"` tag; title change emits Delta.
+    let v0 = match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(1L, v, None)) => {
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), name + " off-bus frame must omit view tag: " + wire)
+        v
+      }
+      _ => panic(name + " off-bus expected Value first")
+    }
+    cur_ev[0] = fn(id : Int64) { CoreEvent::View(id, mk_row("Second Title", if is_peek { Some(true) } else { None }, is_peek)) }
+    let j1 = rv_parse_json(core_bus::view_text(mk_row("Second Title", if is_peek { Some(true) } else { None }, is_peek)).1)
+    match r.refresh_sub(1L) {
+      Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply_keyed(v0, ops), j1), name + " off-bus delta mismatch")
+      _ => panic(name + " off-bus expected Delta")
+    }
+
+    // 2. Native bus: View -> Value(Null) -> View clears last_view/last_value cleanly.
+    whole_flag[0] = true
+    match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::View(2L, _)) => ()
+      _ => panic(name + " native expected View")
+    }
+    rv_must(r.refresh_sub(2L) is None, name + " identical native View is silent")
+    cur_ev[0] = fn(id : Int64) { CoreEvent::Value(id, base_codec::json_null(), None) }
+    match r.refresh_sub(2L) {
+      Some(CoreEvent::Value(2L, base_codec::Json::Null, None)) => ()
+      _ => panic(name + " expected Value(Null) on switch")
+    }
+    rv_must(r.refresh_sub(2L) is None, name + " identical Value(Null) is silent")
+    cur_ev[0] = fn(id : Int64) { CoreEvent::View(id, mk_row("Second Title", if is_peek { Some(true) } else { None }, is_peek)) }
+    match r.refresh_sub(2L) {
+      Some(CoreEvent::View(2L, _)) => ()
+      _ => panic(name + " expected View after Value(Null)")
+    }
+
+    // 3. Unsubscribe(keep=true): chatRow keeps its view and honors have/Same and authGen; chatPeek is non-kept.
+    let tok = match r.handle(CoreRequest::Unsubscribe(2L, true, true)) {
+      Some(CoreEvent::Unsubscribed(2L, t)) => t
+      _ => panic(name + " expected Unsubscribed token")
+    }
+    if is_peek {
+      rv_must(tok.is_none(), "chatPeek must not return a kept token")
+      match r.handle(CoreRequest::Subscribe(3L, topic, true, None, None, SubGen::none())) {
+        Some(CoreEvent::View(3L, _)) => ()
+        _ => panic("chatPeek expected full View on re-subscribe")
+      }
+    } else {
+      rv_must(tok.is_some(), name + " expected kept token")
+      match r.handle(CoreRequest::Subscribe(3L, topic, true, None, tok, SubGen::none())) {
+        Some(CoreEvent::Same(3L)) => ()
+        _ => panic(name + " expected Same for matching have token")
+      }
+      let tok2 = match r.handle(CoreRequest::Unsubscribe(3L, true, true)) {
+        Some(CoreEvent::Unsubscribed(3L, Some(t))) => Some(t)
+        _ => panic(name + " expected Unsubscribed kept token on second unsubscribe")
+      }
+      ag[0] = 2L
+      match r.handle(CoreRequest::Subscribe(4L, topic, true, None, tok2, SubGen::none())) {
+        Some(CoreEvent::View(4L, _)) => ()
+        _ => panic(name + " expected full View after authGen bump")
+      }
+    }
+  }
+}
+
+test "router views: terminals normalizes unkeyed and keyed to Value+Delta without view tag and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let empty = core_bus::TypedView::Terminals(core_bus::TypedTerminalsView::{
+    terminals: core_bus::Rows::of([]), outdated: false, open: true, known: true, confirmed: true, denied: None,
+  })
+  let one = core_bus::TypedView::Terminals(core_bus::TypedTerminalsView::{
+    terminals: core_bus::Rows::of([core_bus::TypedTerminalItem::{
+      id: "term-1", by: "Lin", by_email: Some("lin@example.com"), at: 1794650000000.0, cwd: "/work/proj",
+      chat: Some("c-1"), typing: Some("Ana"), looking: core_bus::Rows::of(["Bo"]), ended: false,
+    }]),
+    outdated: false, open: true, known: true, confirmed: true, denied: None,
+  })
+  let denied = core_bus::TypedView::Terminals(core_bus::TypedTerminalsView::{
+    terminals: core_bus::Rows::of([]), outdated: false, open: false, known: false, confirmed: false, denied: Some(true),
+  })
+  let want0 = rv_parse_json("{\"terminals\":[],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}")
+  let want1 = rv_parse_json("{\"terminals\":[{\"id\":\"term-1\",\"by\":\"Lin\",\"byEmail\":\"lin@example.com\",\"at\":1794650000000,\"cwd\":\"/work/proj\",\"chat\":\"c-1\",\"typing\":\"Ana\",\"looking\":[\"Bo\"],\"ended\":false}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}")
+  let want2 = rv_parse_json("{\"terminals\":[],\"outdated\":false,\"open\":false,\"known\":false,\"confirmed\":false,\"denied\":true}")
+  let cur = [empty]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "terminals", params: [("station", base_codec::json_str("ws1/st1"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "terminals" }, fn(_) { () })
+  // 1. Off-bus unkeyed (`keyed=false`) first frame is Value without `"view"` tag and matches fixed JSON.
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first terminals mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for terminals")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical terminals refresh must stay silent")
+  cur[0] = one
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want1), "unkeyed delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on unkeyed terminals update")
+  }
+  cur[0] = denied
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want1, ops)
+      rv_must(json_equal(replayed, want2), "unkeyed denied delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on unkeyed terminals denied")
+  }
+  // 2. Off-bus keyed (`keyed=true`) also normalizes to Value+Delta without `"view"` tag.
+  rv_must(wire_delta_view("terminals", false) && wire_delta_view("terminals", true), "wire_delta_view must cover both keyed=false and keyed=true")
+  cur[0] = empty
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first terminals mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for terminals")
+  }
+  cur[0] = one
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want1), "keyed delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on keyed terminals update")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::Terminals.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Terminals(v))) => rv_must(v.terminals.length() == 1 && v.open && v.known && v.confirmed, "native first TypedView::Terminals")
+    _ => rv_must(false, "expected native TypedView::Terminals first")
+  }
+  cur[0] = denied
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Terminals(v))) => rv_must(v.denied == Some(true) && !v.known && !v.confirmed, "native update stays TypedView::Terminals")
+    _ => rv_must(false, "expected native TypedView::Terminals update")
+  }
+}
+
+test "router views: projects normalizes unkeyed and keyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("projects", false), "projects must normalize unkeyed")
+  rv_must(wire_delta_view("projects", true), "projects must normalize keyed")
+  let make_projects = fn(alpha_unread : Option[Int64], alpha_running : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::Projects(core_bus::TypedProjectsView::{
+      items: core_bus::Rows::of([
+        core_bus::TypedProjectSummary::{
+          name: "Alpha", chat_count: 6L, running_count: alpha_running, waiting_count: Some(1L),
+          alert_count: None, asking_count: None, unread_count: alpha_unread,
+          latest_active_at: 70L, has_info: true, icon: Some("glyph:folder:blue"),
+        },
+        core_bus::TypedProjectSummary::{
+          name: "Beta", chat_count: 1L, running_count: 0L, waiting_count: None,
+          alert_count: None, asking_count: Some(1L), unread_count: None,
+          latest_active_at: 90L, has_info: false, icon: None,
+        },
+      ]),
+      total: 2L,
+      unclassified_count: 4L,
+      cross_count: 0L,
+      next_cursor: None,
+      stale_cursor: None,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_projects(Some(1L), 2L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "projects" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"projects\",\"scope\":\"ws1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing projects wire response for id " + id.to_string())
+    }
+  }
+  let want_before = "{\"items\":[{\"name\":\"Alpha\",\"chatCount\":6,\"runningCount\":2,\"waitingCount\":1,\"unreadCount\":1,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:folder:blue\"},{\"name\":\"Beta\",\"chatCount\":1,\"runningCount\":0,\"askingCount\":1,\"latestActiveAt\":90,\"hasInfo\":false}],\"total\":2,\"unclassifiedCount\":4,\"crossCount\":0}"
+  let want_after = "{\"items\":[{\"name\":\"Alpha\",\"chatCount\":6,\"runningCount\":3,\"waitingCount\":1,\"unreadCount\":2,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:folder:blue\"},{\"name\":\"Beta\",\"chatCount\":1,\"runningCount\":0,\"askingCount\":1,\"latestActiveAt\":90,\"hasInfo\":false}],\"total\":2,\"unclassifiedCount\":4,\"crossCount\":0}"
+  // keyed=false: Value without view tag + Delta replay.
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "projects keyed=false must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "projects keyed=false first frame mismatch: " + wire1)
+  cur[0] = make_projects(Some(2L), 3L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "projects keyed=false delta replay mismatch")
+    }
+    other => rv_must(false, "projects keyed=false expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed=true: Value without view tag + keyed Delta on items by "name".
+  cur[0] = make_projects(Some(1L), 2L)
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "projects keyed=true must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "projects keyed=true first frame mismatch: " + wire2)
+  cur[0] = make_projects(Some(2L), 3L)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "projects keyed=true delta replay mismatch")
+      let op_wire = base_codec::json_stringify(base_codec::json_arr(ops))
+      rv_must(op_wire.contains("\"Alpha\"") && !op_wire.contains("\"Beta\""), "projects keyed delta should touch only Alpha: " + op_wire)
+    }
+    other => rv_must(false, "projects keyed=true expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // Native bus keeps TypedView::Projects.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "projects", params: [("scope", base_codec::json_str("ws1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Projects(v))) => rv_must(v.items.length() == 2 && v.items.items[0].running_count == 3L && v.items.items[0].unread_count == Some(2L), "native projects mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::Projects")
+  }
+}
+
+test "router views: project normalizes unkeyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("project", false), "project must normalize unkeyed")
+  rv_must(wire_delta_view("project", true), "project must normalize keyed")
+  let make_project = fn(running : Int64, note : Option[String]) -> core_bus::TypedView {
+    core_bus::TypedView::Project(core_bus::TypedProjectDetailView::{
+      name: "Alpha",
+      note,
+      refs: core_bus::Rows::of(["https://example.com/a", "https://example.com/b"]),
+      chat_count: 6L,
+      running_count: running,
+      waiting_count: Some(1L),
+      latest_active_at: 70L,
+      has_info: true,
+      icon: Some("glyph:box:teal"),
+      info_revision: Some("0123456789abcdef"),
+      next_cursor: None,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_project(2L, Some("first note text with extra padding for delta"))]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "project" }, fn(_) { () })
+  let req = "{\"id\":1,\"subscribe\":{\"topic\":\"project\",\"scope\":\"ws1\",\"name\":\"Alpha\"}}"
+  let wire1 = match r.handle_wire(req) {
+    Some((text, _)) => text
+    None => panic("missing project wire response")
+  }
+  let want_before = "{\"name\":\"Alpha\",\"note\":\"first note text with extra padding for delta\",\"refs\":[\"https://example.com/a\",\"https://example.com/b\"],\"chatCount\":6,\"runningCount\":2,\"waitingCount\":1,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:box:teal\",\"infoRevision\":\"0123456789abcdef\"}"
+  let want_after = "{\"name\":\"Alpha\",\"note\":\"first note text with extra padding for delta\",\"refs\":[\"https://example.com/a\",\"https://example.com/b\"],\"chatCount\":6,\"runningCount\":3,\"waitingCount\":1,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:box:teal\",\"infoRevision\":\"0123456789abcdef\"}"
+  rv_must(!wire1.contains("\"view\":"), "project off-bus must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "project first frame mismatch: " + wire1)
+  cur[0] = make_project(3L, Some("first note text with extra padding for delta"))
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "project unkeyed delta replay mismatch")
+    }
+    other => rv_must(false, "project expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, Topic::{ name: "project", params: [("scope", base_codec::json_str("ws1")), ("name", base_codec::json_str("Alpha"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::Project(v))) => rv_must(v.name == "Alpha" && v.running_count == 3L && v.refs.length() == 2, "native project mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::Project")
+  }
+}
+
+test "router views: live goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let empty = core_bus::TypedView::Live(core_bus::TypedLiveView::{ activity: None })
+  let running = fn(text : String, lp_at : Int64, lp_clock : String) -> core_bus::TypedView {
+    core_bus::TypedView::Live(core_bus::TypedLiveView::{
+      activity: Some(core_bus::TypedActivity::{
+        now: core_bus::TypedActivityNow::{
+          key: "bash",
+          text,
+          mono: Some(true),
+          important: None,
+          since: Some(1791000000000L),
+          last_progress_at: Some(lp_at),
+          last_progress_clock: Some(lp_clock),
+        },
+      }),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [empty]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "live" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"live\",\"station\":\"ws1/st1\",\"key\":\"s-c1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let want_empty = "{}"
+  let want_before = "{\"activity\":{\"now\":{\"key\":\"bash\",\"text\":\"npm test\",\"mono\":true,\"important\":null,\"since\":1791000000000,\"lastProgressAt\":1791000000000,\"lastProgressClock\":\"14:20\"}}}"
+  let want_after = "{\"activity\":{\"now\":{\"key\":\"bash\",\"text\":\"npm test\",\"mono\":true,\"important\":null,\"since\":1791000000000,\"lastProgressAt\":1791000060000,\"lastProgressClock\":\"14:21\"}}}"
+  // Empty initial value emits Value without view tag.
+  let wire0 = sub_wire(1, false)
+  rv_must(!wire0.contains("\"view\":"), "keyed=false empty live first frame must not include view tag: " + wire0)
+  rv_must(json_equal(rv_parse_json(wire0), rv_parse_json("{\"id\":1,\"value\":" + want_empty + "}")), "keyed=false empty live first frame mismatch: " + wire0)
+  // keyed=false: running -> tick emits Delta matching fixed expectation.
+  cur[0] = running("npm test", 1791000000000L, "14:20")
+  let wire1 = sub_wire(2, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false live first frame must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "keyed=false live first frame mismatch: " + wire1)
+  cur[0] = running("npm test", 1791000060000L, "14:21")
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=false live delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false live expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed=true: running -> tick emits Value (no view tag) then Delta matching fixed expectation.
+  cur[0] = running("npm test", 1791000000000L, "14:20")
+  let wire2 = sub_wire(3, true)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true live first frame must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":3,\"value\":" + want_before + "}")), "keyed=true live first frame mismatch: " + wire2)
+  cur[0] = running("npm test", 1791000060000L, "14:21")
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::Delta(3L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=true live delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true live expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(4L, Topic::{ name: "live", params: [("station", base_codec::json_str("ws1/st1")), ("key", base_codec::json_str("s-c1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(4L, core_bus::TypedView::Live(v))) => rv_must(v.activity is Some(act) && act.now.key == "bash" && act.now.text == "npm test", "native live mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::Live")
+  }
+}
+
+test "filesTabs off-bus normalizes to Value + unkeyed Delta and View<->Null (no view tag) while native bus stays TypedView::FilesTabs" {
+  rv_must(wire_delta_view("filesTabs", false), "filesTabs must normalize unkeyed")
+  rv_must(wire_delta_view("filesTabs", true), "filesTabs must normalize keyed")
+  let make_tabs = fn(path0 : String) -> core_bus::TypedView {
+    let p0 = core_bus::TypedFilesPane::{ station: "ws1/st1", root: "/", path: path0 }
+    let p1 = core_bus::TypedFilesPane::{ station: "ws1/st1", root: "/", path: "docs/specs/long-folder" }
+    core_bus::TypedView::FilesTabs(core_bus::TypedFilesTabsView::{
+      tabs: core_bus::Rows::of([
+        core_bus::TypedFilesTab::{ id: "t0", panes: core_bus::Rows::of([p0, p1]), front: 0L },
+        core_bus::TypedFilesTab::{ id: "t1", panes: core_bus::Rows::of([p1]), front: 0L },
+      ]),
+      current: "t0",
+      front: p0,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur : Array[Option[core_bus::TypedView]] = [None]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+    match cur[0] {
+      Some(v) => Some(CoreEvent::View(id, v))
+      None => Some(CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "filesTabs" }, fn(_) { () })
+  let req = "{\"id\":1,\"subscribe\":{\"topic\":\"filesTabs\",\"workspace\":\"ws1\"}}"
+  let wire0 = match r.handle_wire(req) {
+    Some((text, _)) => text
+    None => panic("missing filesTabs null response")
+  }
+  rv_must(!wire0.contains("\"view\":"), "off-bus filesTabs null must not include view tag: " + wire0)
+  rv_must(json_equal(rv_parse_json(wire0), rv_parse_json("{\"id\":1,\"value\":null}")), "filesTabs initial null mismatch: " + wire0)
+  // Null -> View
+  cur[0] = Some(make_tabs("src"))
+  let want1 = rv_parse_json("{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"},{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs/specs/long-folder\"}],\"front\":0},{\"id\":\"t1\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs/specs/long-folder\"}],\"front\":0}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"src\"}}")
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, want1), "filesTabs Null->View mismatch")
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus filesTabs Null->View must not include view tag: " + frame)
+      rv_must(json_equal(apply(base_codec::json_null(), ops), want1), "filesTabs Null->View delta mismatch")
+    }
+    _ => rv_must(false, "expected Value or Delta on filesTabs Null->View")
+  }
+  // View -> View (strictly unkeyed Delta)
+  cur[0] = Some(make_tabs("lib"))
+  let want2 = rv_parse_json("{\"tabs\":[{\"id\":\"t0\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"lib\"},{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs/specs/long-folder\"}],\"front\":0},{\"id\":\"t1\",\"panes\":[{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"docs/specs/long-folder\"}],\"front\":0}],\"current\":\"t0\",\"front\":{\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"lib\"}}")
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply(want1, ops), want2), "unkeyed filesTabs delta replay mismatch")
+    other => rv_must(false, "expected unkeyed Delta on filesTabs update: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // View -> Null
+  cur[0] = None
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, base_codec::Json::Null, None)) => ()
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus filesTabs View->Null must not include view tag: " + frame)
+      rv_must(json_equal(apply(want2, ops), base_codec::json_null()), "filesTabs View->Null delta mismatch")
+    }
+    _ => rv_must(false, "expected Null Value or Delta on filesTabs View->Null")
+  }
+  // Native bus stays TypedView::FilesTabs
+  cur[0] = Some(make_tabs("lib"))
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, Topic::{ name: "filesTabs", params: [("workspace", base_codec::json_str("ws1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::FilesTabs(v))) => rv_must(v.tabs.length() == 2 && v.front.path == "lib", "native filesTabs mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::FilesTabs")
+  }
+  cur[0] = None
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Value(2L, base_codec::Json::Null, None)) => ()
+    _ => rv_must(false, "native filesTabs View->Null mismatch")
+  }
+}
+
+test "drivePlace off-bus normalizes to Value + unkeyed Delta and View<->Null (no view tag) while native bus stays TypedView::DrivePlace" {
+  rv_must(wire_delta_view("drivePlace", false), "drivePlace must normalize unkeyed")
+  rv_must(wire_delta_view("drivePlace", true), "drivePlace must normalize keyed")
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let p1 = core_bus::TypedView::DrivePlace(core_bus::TypedDrivePlace::{ at: 120.0, of: Some(1000.0), changed: 1798619275483L })
+  let p2 = core_bus::TypedView::DrivePlace(core_bus::TypedDrivePlace::{ at: 480.0, of: None, changed: 1798619275999L })
+  let cur : Array[Option[core_bus::TypedView]] = [Some(p1)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+    match cur[0] {
+      Some(v) => Some(CoreEvent::View(id, v))
+      None => Some(CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "drivePlace" }, fn(_) { () })
+  let req = "{\"id\":1,\"subscribe\":{\"topic\":\"drivePlace\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"book.txt\"}}"
+  let wire1 = match r.handle_wire(req) {
+    Some((text, _)) => text
+    None => panic("missing drivePlace wire response")
+  }
+  rv_must(!wire1.contains("\"view\":"), "off-bus drivePlace must not include view tag: " + wire1)
+  let want1 = rv_parse_json("{\"id\":1,\"value\":{\"at\":120,\"of\":1000,\"changed\":1798619275483}}")
+  rv_must(json_equal(rv_parse_json(wire1), want1), "drivePlace initial frame mismatch: " + wire1)
+  let val1 = base_codec::json_get(want1, "value").unwrap_or(base_codec::Json::Null)
+  cur[0] = Some(p2)
+  let want2 = rv_parse_json("{\"at\":480,\"changed\":1798619275999}")
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply(val1, ops), want2), "unkeyed drivePlace delta replay mismatch")
+    other => rv_must(false, "expected unkeyed Delta on drivePlace update: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // View -> Null -> View
+  cur[0] = None
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, base_codec::Json::Null, None)) => ()
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus drivePlace View->Null must not include view tag: " + frame)
+      rv_must(json_equal(apply(want2, ops), base_codec::json_null()), "drivePlace View->Null delta mismatch")
+    }
+    _ => rv_must(false, "expected Null Value or Delta on drivePlace View->Null")
+  }
+  cur[0] = Some(p1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, val1), "expected Value on drivePlace Null->View")
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus drivePlace Null->View must not include view tag: " + frame)
+      rv_must(json_equal(apply(base_codec::json_null(), ops), val1), "drivePlace Null->View delta mismatch")
+    }
+    _ => rv_must(false, "expected Value or Delta on drivePlace Null->View")
+  }
+  // Native bus stays TypedView::DrivePlace
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, Topic::{ name: "drivePlace", params: [("station", base_codec::json_str("ws1/st1")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str("book.txt"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::DrivePlace(v))) => rv_must(v.at == 120.0 && v.of == Some(1000.0) && v.changed == 1798619275483L, "native drivePlace mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::DrivePlace")
+  }
+}
+
+test "router views: fonts normalizes keyed and unkeyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("fonts", false), "fonts must normalize unkeyed")
+  rv_must(wire_delta_view("fonts", true), "fonts must normalize keyed")
+  let make_fonts = fn(progress : Double, kept : Array[String], got : Int64, share_failed : Array[core_bus::TypedFontMessage]) -> core_bus::TypedView {
+    core_bus::TypedView::Fonts(core_bus::TypedFontsView::{
+      fetching: core_bus::Rows::of([core_bus::TypedFontFetching::{ id: "lxgw-wenkai", progress }]),
+      failed: core_bus::Rows::of([]),
+      kept: core_bus::Rows::of(kept),
+      share: core_bus::Rows::of([
+        core_bus::TypedFontShareEntry::{ key: "1/face-400.gz", share: core_bus::TypedFontShare::{ got, bytes: 2000L } },
+      ]),
+      share_failed: core_bus::Rows::of(share_failed),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_fonts(0.25, ["inter"], 500L, [core_bus::TypedFontMessage::{ id: "1/a.webp", message: "previous hash mismatch detail kept long enough for delta" }])]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "fonts" }, fn(_) { () })
+  let want_before = "{\"fetching\":{\"lxgw-wenkai\":0.25},\"failed\":{},\"kept\":[\"inter\"],\"share\":{\"1/face-400.gz\":{\"got\":500,\"bytes\":2000}},\"shareFailed\":{\"1/a.webp\":\"previous hash mismatch detail kept long enough for delta\"}}"
+  let want_after = "{\"fetching\":{\"lxgw-wenkai\":0.5},\"failed\":{},\"kept\":[\"inter\"],\"share\":{\"1/face-400.gz\":{\"got\":1500,\"bytes\":2000}},\"shareFailed\":{\"1/a.webp\":\"previous hash mismatch detail kept long enough for delta\"}}"
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"fonts\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing fonts wire response for id " + id.to_string())
+    }
+  }
+  // unkeyed
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "fonts unkeyed must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "fonts unkeyed first frame mismatch: " + wire1)
+  cur[0] = make_fonts(0.5, ["inter"], 1500L, [core_bus::TypedFontMessage::{ id: "1/a.webp", message: "previous hash mismatch detail kept long enough for delta" }])
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "fonts unkeyed delta replay mismatch")
+    }
+    other => rv_must(false, "fonts unkeyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed
+  cur[0] = make_fonts(0.25, ["inter"], 500L, [core_bus::TypedFontMessage::{ id: "1/a.webp", message: "previous hash mismatch detail kept long enough for delta" }])
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "fonts keyed must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "fonts keyed first frame mismatch: " + wire2)
+  cur[0] = make_fonts(0.5, ["inter"], 1500L, [core_bus::TypedFontMessage::{ id: "1/a.webp", message: "previous hash mismatch detail kept long enough for delta" }])
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "fonts keyed delta replay mismatch")
+    }
+    other => rv_must(false, "fonts keyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // native bus stays TypedView::Fonts
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "fonts", params: [] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Fonts(v))) => {
+      rv_must(v.fetching_of("lxgw-wenkai") == Some(0.5) && v.is_kept("inter") && v.share_of("1/face-400.gz") == Some(core_bus::TypedFontShare::{ got: 1500L, bytes: 2000L }) && v.share_failed_of("1/a.webp") == Some("previous hash mismatch detail kept long enough for delta"), "native fonts mismatch")
+    }
+    _ => rv_must(false, "native bus must receive TypedView::Fonts")
+  }
+}
+
+test "router views: settings normalizes unkeyed and keyed to Value+Delta without view tag and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let base = core_bus::TypedView::Settings(core_bus::TypedSettingsView::{
+    progress_minutes: 10L,
+    progress_strength: "require",
+    progress_during_turn: false,
+    progress_seq: 1L,
+    reply_suggest: Some(false),
+    reply_suggest_ask: true,
+    reply_suggest_seq: 1L,
+    garden_suggests: None,
+    git_personal: Some(core_bus::TypedGitPersonalShown::{
+      git_name: "",
+      git_email: "",
+      outdated: core_bus::Rows::of([]),
+      suggest_name: None,
+      suggest_email: None,
+    }),
+  })
+  let updated = core_bus::TypedView::Settings(core_bus::TypedSettingsView::{
+    progress_minutes: 30L,
+    progress_strength: "remind",
+    progress_during_turn: true,
+    progress_seq: 2L,
+    reply_suggest: Some(true),
+    reply_suggest_ask: false,
+    reply_suggest_seq: 2L,
+    garden_suggests: Some(core_bus::TypedGardenSuggests::{
+      origin: "https://monoid.garden",
+      tenant: "spark-lab",
+      on: true,
+    }),
+    git_personal: Some(core_bus::TypedGitPersonalShown::{
+      git_name: "Lin",
+      git_email: "lin@example.com",
+      outdated: core_bus::Rows::of(["Elm"]),
+      suggest_name: None,
+      suggest_email: None,
+    }),
+  })
+  let want0 = rv_parse_json("{\"progressMinutes\":10,\"progressStrength\":\"require\",\"progressDuringTurn\":false,\"progressSeq\":1,\"replySuggest\":false,\"replySuggestAsk\":true,\"replySuggestSeq\":1,\"gitPersonal\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[]}}")
+  let want1 = rv_parse_json("{\"progressMinutes\":30,\"progressStrength\":\"remind\",\"progressDuringTurn\":true,\"progressSeq\":2,\"replySuggest\":true,\"replySuggestAsk\":false,\"replySuggestSeq\":2,\"gardenSuggests\":{\"origin\":\"https://monoid.garden\",\"tenant\":\"spark-lab\",\"on\":true},\"gitPersonal\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Elm\"]}}")
+  let cur = [base]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "settings", params: [("scope", base_codec::json_str("ws1"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "settings" }, fn(_) { () })
+  rv_must(wire_delta_view("settings", false) && wire_delta_view("settings", true), "wire_delta_view must cover settings keyed=false and keyed=true")
+  // 1. Off-bus unkeyed (`keyed=false`)
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first settings mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed settings frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for settings")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical settings refresh must stay silent")
+  cur[0] = updated
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want1), "unkeyed settings delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on unkeyed settings update")
+  }
+  // 2. Off-bus keyed (`keyed=true`): small update emits Delta, full-object rewrite may fall back to Value.
+  let small_update = core_bus::TypedView::Settings(core_bus::TypedSettingsView::{
+    progress_minutes: 30L,
+    progress_strength: "require",
+    progress_during_turn: false,
+    progress_seq: 2L,
+    reply_suggest: Some(false),
+    reply_suggest_ask: true,
+    reply_suggest_seq: 1L,
+    garden_suggests: None,
+    git_personal: Some(core_bus::TypedGitPersonalShown::{
+      git_name: "",
+      git_email: "",
+      outdated: core_bus::Rows::of([]),
+      suggest_name: None,
+      suggest_email: None,
+    }),
+  })
+  let want_small = rv_parse_json("{\"progressMinutes\":30,\"progressStrength\":\"require\",\"progressDuringTurn\":false,\"progressSeq\":2,\"replySuggest\":false,\"replySuggestAsk\":true,\"replySuggestSeq\":1,\"gitPersonal\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[]}}")
+  cur[0] = base
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first settings mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed settings frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for settings")
+  }
+  cur[0] = small_update
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want_small), "keyed settings delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on keyed settings small update")
+  }
+  cur[0] = updated
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want1), "keyed settings full value fallback mismatch: " + base_codec::json_stringify(v))
+    }
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply(want_small, ops)
+      rv_must(json_equal(replayed, want1), "keyed settings full delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Value or Delta on keyed settings full update")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::Settings.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Settings(v))) => rv_must(v.progress_minutes == 30L && v.progress_during_turn && v.reply_suggest == Some(true), "native first TypedView::Settings")
+    _ => rv_must(false, "expected native TypedView::Settings first")
+  }
+  cur[0] = base
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Settings(v))) => rv_must(v.progress_minutes == 10L && v.garden_suggests is None && v.reply_suggest == Some(false), "native update stays TypedView::Settings")
+    _ => rv_must(false, "expected native TypedView::Settings update")
+  }
+}
+
+test "router views: folders and folder normalize to Value without view tag and unkeyed Delta (keyed false and true), and stay TypedView on native bus" {
+  let mk_folders = fn(name : String) -> core_bus::TypedView {
+    core_bus::TypedView::Folders(core_bus::TypedPersonalFoldersView::{
+      items: core_bus::Rows::of([
+        core_bus::TypedPersonalFolderSummary::{ id: "f_1", name, icon: None, rev: 1L, updated_at: 100L },
+      ]),
+      next_cursor: None,
+    })
+  }
+  let mk_folder = fn(prompt : String) -> core_bus::TypedView {
+    core_bus::TypedView::Folder(core_bus::TypedPersonalFolderView::{
+      id: "f_1", name: Some("Design"), gone: None, icon: None, prompt: Some(prompt),
+      refs: Some(core_bus::Rows::of([])), rev: Some(1L), updated_at: Some(100L),
+      sessions: Some(core_bus::Rows::of([])), next_cursor: None,
+    })
+  }
+  let cases : Array[(String, Topic, () -> core_bus::TypedView, () -> core_bus::TypedView)] = [
+    ("folders", Topic::{ name: "folders", params: [("scope", base_codec::json_str("ws1"))] }, fn() { mk_folders("Design") }, fn() { mk_folders("Design 2") }),
+    ("folder", Topic::{ name: "folder", params: [("scope", base_codec::json_str("ws1")), ("id", base_codec::json_str("f_1"))] }, fn() { mk_folder("One") }, fn() { mk_folder("Two") }),
+  ]
+  for c in cases {
+    let (name, topic, make0, make1) = c
+    rv_must(wire_delta_view(name, false) && wire_delta_view(name, true), name + " must be in wire_delta_view")
+    let fake = ProtoFakeDb::new()
+    let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+    let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+    let cur = [make0()]
+    let whole_flag = [false]
+    r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+    r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == name }, fn(_) { () })
+    // Off-bus keyed=false and keyed=true: Value without `"view"` tag, then unkeyed Delta.
+    for keyed in [false, true] {
+      cur[0] = make0()
+      let sid = if keyed { 2L } else { 1L }
+      let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+      match r.handle(CoreRequest::Subscribe(sid, topic, keyed, None, None, SubGen::none())) {
+        Some(CoreEvent::Value(got_id, v, None)) => {
+          rv_must(got_id == sid, name + " first sub id")
+          rv_must(json_equal(v, j0), name + " first value")
+          let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(sid, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+          rv_must(!wire.contains("\"view\":"), name + " off-bus frame must omit view tag: " + wire)
+        }
+        _ => panic(name + " off-bus expected Value first")
+      }
+      rv_must(r.refresh_sub(sid) is None, name + " identical update must be silent")
+      cur[0] = make1()
+      let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+      match r.refresh_sub(sid) {
+        Some(CoreEvent::Delta(got_id, ops, None, false)) => {
+          rv_must(got_id == sid, name + " delta sub id")
+          rv_must(json_equal(apply_keyed(j0, ops), j1), name + " unkeyed delta mismatch")
+        }
+        _ => panic(name + " off-bus expected Delta")
+      }
+    }
+    // Native bus stays TypedView.
+    whole_flag[0] = true
+    cur[0] = make0()
+    match r.handle(CoreRequest::Subscribe(3L, topic, true, None, None, SubGen::none())) {
+      Some(CoreEvent::View(3L, v)) => rv_must(core_bus::same_view(Some(v), Some(cur[0])), name + " native first TypedView")
+      _ => panic(name + " expected native TypedView first")
+    }
+    rv_must(r.refresh_sub(3L) is None, name + " native identical update is silent")
+    cur[0] = make1()
+    match r.refresh_sub(3L) {
+      Some(CoreEvent::View(3L, v)) => rv_must(core_bus::same_view(Some(v), Some(cur[0])), name + " native update stays TypedView")
+      _ => panic(name + " expected native TypedView update")
+    }
+  }
+}
+
+test "router views: filePeek goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_fp = fn(line_at : Int64, line_text : String, size : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::FilePeek(core_bus::TypedFilePeekView::{
+      kind: "text",
+      path: "/Users/lin/proj/src/main.pion",
+      name: "main.pion",
+      size,
+      mtime: 1791000000000L,
+      mime_type: "text/plain",
+      lines: Some(core_bus::TypedFilePeekLines::{
+        start: 1L,
+        text: core_bus::Rows::of([line_text, "let y = 2", "let z = 3"]),
+        at: Some(line_at),
+      }),
+      image: None,
+      entries: None,
+      count: None,
+      time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{
+        key: "mtime",
+        stamp: core_bus::TypedStamp::{ at: 1791000000000.0, ago: "5m ago", full: "10/26 11:00", until: "", past: true },
+      }])),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_fp(1L, "let x = 1 // padding for delta", 120L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "filePeek" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"filePeek\",\"station\":\"ws1/st1\",\"key\":\"s-c1\",\"path\":\"src/main.pion\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let want_before = "{\"kind\":\"text\",\"path\":\"/Users/lin/proj/src/main.pion\",\"name\":\"main.pion\",\"size\":120,\"mtime\":1791000000000,\"type\":\"text/plain\",\"lines\":{\"start\":1,\"text\":[\"let x = 1 // padding for delta\",\"let y = 2\",\"let z = 3\"],\"at\":1},\"time\":{\"mtime\":{\"at\":1791000000000.0,\"ago\":\"5m ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  let want_after = "{\"kind\":\"text\",\"path\":\"/Users/lin/proj/src/main.pion\",\"name\":\"main.pion\",\"size\":124,\"mtime\":1791000000000,\"type\":\"text/plain\",\"lines\":{\"start\":1,\"text\":[\"let x = 2 // padding for delta\",\"let y = 2\",\"let z = 3\"],\"at\":1},\"time\":{\"mtime\":{\"at\":1791000000000.0,\"ago\":\"5m ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false filePeek first frame must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "keyed=false filePeek first frame mismatch: " + wire1)
+  cur[0] = make_fp(1L, "let x = 2 // padding for delta", 124L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=false filePeek delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false filePeek expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  cur[0] = make_fp(1L, "let x = 1 // padding for delta", 120L)
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true filePeek first frame must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "keyed=true filePeek first frame mismatch: " + wire2)
+  cur[0] = make_fp(1L, "let x = 2 // padding for delta", 124L)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=true filePeek delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true filePeek expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "filePeek", params: [("station", base_codec::json_str("ws1/st1")), ("key", base_codec::json_str("s-c1")), ("path", base_codec::json_str("src/main.pion"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::FilePeek(v))) => rv_must(v.name == "main.pion" && v.size == 124L && v.lines is Some(ls) && ls.at == Some(1L), "native filePeek mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::FilePeek")
+  }
+}
+
+test "router views: driveBrowse normalizes keyed and unkeyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("driveBrowse", false), "driveBrowse must normalize unkeyed")
+  rv_must(wire_delta_view("driveBrowse", true), "driveBrowse must normalize keyed")
+  let make_browse = fn(by : String, width : Int64, lead : Option[String]) -> core_bus::TypedView {
+    core_bus::TypedView::DriveBrowse(core_bus::TypedDriveBrowseView::{
+      arrangement: core_bus::TypedDriveArrangement::{ by, down: false, hidden: false },
+      folders: core_bus::Rows::of([
+        core_bus::TypedDriveBrowseFolder::{ folder: "", names: core_bus::Rows::of(["alpha-long-folder-name", "beta-long-file-name.txt", "gamma-long-file-name.md"]) },
+      ]),
+      count_text: Some("1 folder · 2 files"),
+      chosen: core_bus::TypedDriveChosen::{ folder: "", names: core_bus::Rows::of(["alpha-long-folder-name"]), anchor: Some("alpha-long-folder-name"), lead },
+      open: core_bus::Rows::of(["alpha-long-folder-name"]),
+      widths: core_bus::Rows::of([core_bus::TypedDriveBrowseWidth::{ folder: "", width }]),
+      keys: core_bus::Rows::of(["ArrowDown", "ArrowUp", "Enter", "mod+a", "mod+shift+Period"]),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_browse("name", 240L, Some("alpha-long-folder-name"))]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "driveBrowse" }, fn(_) { () })
+  let want_before = "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{\"\":[\"alpha-long-folder-name\",\"beta-long-file-name.txt\",\"gamma-long-file-name.md\"]},\"countText\":\"1 folder · 2 files\",\"chosen\":{\"folder\":\"\",\"names\":[\"alpha-long-folder-name\"],\"anchor\":\"alpha-long-folder-name\",\"lead\":\"alpha-long-folder-name\"},\"open\":[\"alpha-long-folder-name\"],\"widths\":{\"\":240},\"keys\":[\"ArrowDown\",\"ArrowUp\",\"Enter\",\"mod+a\",\"mod+shift+Period\"]}"
+  let want_after = "{\"arrangement\":{\"by\":\"size\",\"down\":false,\"hidden\":false},\"folders\":{\"\":[\"alpha-long-folder-name\",\"beta-long-file-name.txt\",\"gamma-long-file-name.md\"]},\"countText\":\"1 folder · 2 files\",\"chosen\":{\"folder\":\"\",\"names\":[\"alpha-long-folder-name\"],\"anchor\":\"alpha-long-folder-name\",\"lead\":\"beta-long-file-name.txt\"},\"open\":[\"alpha-long-folder-name\"],\"widths\":{\"\":4294967295},\"keys\":[\"ArrowDown\",\"ArrowUp\",\"Enter\",\"mod+a\",\"mod+shift+Period\"]}"
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"driveBrowse\",\"owner\":\"page\",\"place\":\"p1\",\"view\":\"columns\",\"station\":\"ws1/st1\",\"root\":\"/\",\"path\":\"\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing driveBrowse wire response for id " + id.to_string())
+    }
+  }
+  // unkeyed
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "driveBrowse unkeyed must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "driveBrowse unkeyed first frame mismatch: " + wire1)
+  cur[0] = make_browse("size", 4294967295L, Some("beta-long-file-name.txt"))
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "driveBrowse unkeyed delta replay mismatch")
+    }
+    other => rv_must(false, "driveBrowse unkeyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed
+  cur[0] = make_browse("name", 240L, Some("alpha-long-folder-name"))
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "driveBrowse keyed must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "driveBrowse keyed first frame mismatch: " + wire2)
+  cur[0] = make_browse("size", 4294967295L, Some("beta-long-file-name.txt"))
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "driveBrowse keyed delta replay mismatch")
+    }
+    other => rv_must(false, "driveBrowse keyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // native bus stays TypedView::DriveBrowse
+  whole_flag[0] = true
+  let params = [("owner", base_codec::json_str("page")), ("place", base_codec::json_str("p1")), ("view", base_codec::json_str("columns")), ("station", base_codec::json_str("ws1/st1")), ("root", base_codec::json_str("/")), ("path", base_codec::json_str(""))]
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "driveBrowse", params }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::DriveBrowse(v))) => {
+      rv_must(v.arrangement.by == "size" && v.width_of("") == Some(4294967295L) && v.chosen.lead == Some("beta-long-file-name.txt"), "native driveBrowse mismatch")
+    }
+    _ => rv_must(false, "native bus must receive TypedView::DriveBrowse")
+  }
+}
+
+test "router views: lockDraft and lockLive normalize keyed and unkeyed without view tag and stay TypedView on native bus" {
+  for name in ["lockDraft", "lockLive"] {
+    rv_must(wire_delta_view(name, false), name + " must normalize unkeyed")
+    rv_must(wire_delta_view(name, true), name + " must normalize keyed")
+  }
+  let make_draft = fn(ready : Bool) -> core_bus::TypedView {
+    core_bus::TypedView::LockDraft(core_bus::TypedLockDraftView::{
+      available: true,
+      loading: !ready,
+      can_sign: true,
+      owner: true,
+      ready,
+      members: core_bus::Rows::of([
+        core_bus::TypedLockDraftMember::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", name_text: "Lin", role_text: "Owner" },
+      ]),
+      devices: core_bus::Rows::of([
+        core_bus::TypedLockDraftDevice::{ id: "d1", person: "Lin", kind: "app", label: "Mac", older: false, current: true, last_seen: 100L, on: true, fixed: true, name_text: "Lin · This", how_text: "App", time: None },
+      ]),
+      stations: core_bus::Rows::of([
+        core_bus::TypedLockDraftStation::{ id: "st1", name: "Willow", version: Some("1.0"), state: if ready { "ok" } else { "asking" }, on: ready, fixed: !ready, state_text: if ready { None } else { Some("Asking") } },
+      ]),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur_draft = [make_draft(false)]
+  let cur_live = [core_bus::TypedView::LockLive(true)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, t : Topic) -> Option[CoreEvent] {
+    if t.name == "lockDraft" {
+      Some(CoreEvent::View(id, cur_draft[0]))
+    } else if t.name == "lockLive" {
+      Some(CoreEvent::View(id, cur_live[0]))
+    } else {
+      None
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && (t.name == "lockDraft" || t.name == "lockLive") }, fn(_) { () })
+  let draft_topic = Topic::{ name: "lockDraft", params: [("workspace", base_codec::json_str("ws1"))] }
+  let live_topic = Topic::{ name: "lockLive", params: [("workspace", base_codec::json_str("ws1"))] }
+  for keyed in [false, true] {
+    cur_draft[0] = make_draft(false)
+    let sid = if keyed { 2L } else { 1L }
+    let j0 = rv_parse_json(core_bus::view_text(cur_draft[0]).1)
+    match r.handle(CoreRequest::Subscribe(sid, draft_topic, keyed, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(got_id, v, None)) => {
+        rv_must(got_id == sid && json_equal(v, j0), "lockDraft off-bus Value mismatch")
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(sid, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), "lockDraft off-bus must omit view tag: " + wire)
+      }
+      _ => panic("lockDraft expected off-bus Value")
+    }
+    rv_must(r.refresh_sub(sid) is None, "lockDraft unchanged must be silent")
+    cur_draft[0] = make_draft(true)
+    let j1 = rv_parse_json(core_bus::view_text(cur_draft[0]).1)
+    match r.refresh_sub(sid) {
+      Some(CoreEvent::Delta(got_id, ops, None, false)) => rv_must(got_id == sid && json_equal(apply_keyed(j0, ops), j1), "lockDraft delta mismatch")
+      _ => panic("lockDraft expected Delta")
+    }
+    let lid = if keyed { 4L } else { 3L }
+    match r.handle(CoreRequest::Subscribe(lid, live_topic, keyed, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(got_id, v, None)) => {
+        rv_must(got_id == lid && json_equal(v, base_codec::Json::Bool(true)), "lockLive off-bus Value mismatch")
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(lid, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), "lockLive off-bus must omit view tag: " + wire)
+      }
+      _ => panic("lockLive expected off-bus Value")
+    }
+    rv_must(r.refresh_sub(lid) is None, "lockLive unchanged must be silent")
+  }
+  whole_flag[0] = true
+  cur_draft[0] = make_draft(true)
+  cur_live[0] = core_bus::TypedView::LockLive(true)
+  match r.handle(CoreRequest::Subscribe(5L, draft_topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::View(5L, core_bus::TypedView::LockDraft(v))) => rv_must(v.ready && v.stations.items[0].state == "ok", "native lockDraft mismatch")
+    _ => panic("native bus must receive TypedView::LockDraft")
+  }
+  match r.handle(CoreRequest::Subscribe(6L, live_topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::View(6L, core_bus::TypedView::LockLive(true))) => ()
+    _ => panic("native bus must receive TypedView::LockLive(true)")
+  }
+}
+
+test "router views: shareIn normalizes off-bus (keyed=false and keyed=true) without view tag, keeps native TypedView::ShareIn, and tolerates unknown fields" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let row1 = core_bus::TypedChatItem::empty("c1", "s1", "ws1/st1", "Maple", "First", false)
+  let row2 = core_bus::TypedChatItem::empty("c2", "s2", "ws1/st1", "Maple", "Second", true)
+  let st1 = core_bus::TypedShareInStation::{ station: "ws1/st1", name: "Maple" }
+  let base = core_bus::TypedView::ShareIn(core_bus::TypedShareInView::{
+    site: Some("youtube.com"),
+    items: core_bus::Rows::of([row1]),
+    kept: None,
+    stations: core_bus::Rows::of([st1]),
+    new_on: Some("ws1/st1"),
+    loading: false,
+    note: None,
+  })
+  let updated = core_bus::TypedView::ShareIn(core_bus::TypedShareInView::{
+    site: Some("youtube.com"),
+    items: core_bus::Rows::of([row2, row1]),
+    kept: Some(core_bus::TypedShareInKept::{ station: "ws1/st1", id: "c2", text: "youtube.com 的链接上次发到这里" }),
+    stations: core_bus::Rows::of([st1]),
+    new_on: Some("ws1/st1"),
+    loading: false,
+    note: None,
+  })
+  let want0 = rv_parse_json("{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"title\":\"First\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}],\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":false}")
+  let want1 = rv_parse_json("{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c2\",\"session\":\"s2\",\"title\":\"Second\",\"agents\":[],\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"},{\"id\":\"c1\",\"session\":\"s1\",\"title\":\"First\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}],\"kept\":{\"station\":\"ws1/st1\",\"id\":\"c2\",\"text\":\"youtube.com 的链接上次发到这里\"},\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":false}")
+  let cur = [base]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "shareIn", params: [("scope", base_codec::json_str("ws1")), ("source", base_codec::json_str("https://youtu.be/x"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "shareIn" }, fn(_) { () })
+  rv_must(wire_delta_view("shareIn", false) && wire_delta_view("shareIn", true), "wire_delta_view must cover shareIn keyed=false and keyed=true")
+  // 1. Off-bus unkeyed (`keyed=false`)
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first shareIn mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed shareIn frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for shareIn")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical shareIn refresh must stay silent")
+  cur[0] = updated
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply(want0, ops), want1), "unkeyed shareIn delta replay mismatch")
+    }
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want1), "unkeyed shareIn value fallback mismatch")
+    }
+    _ => rv_must(false, "expected Delta or Value on unkeyed shareIn update")
+  }
+  // 2. Off-bus keyed (`keyed=true`)
+  cur[0] = base
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first shareIn mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed shareIn frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for shareIn")
+  }
+  cur[0] = updated
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want1), "keyed shareIn value mismatch")
+    }
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply(want0, ops), want1), "keyed shareIn delta replay mismatch")
+    }
+    _ => rv_must(false, "expected Value or Delta on keyed shareIn update")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::ShareIn
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ShareIn(v))) => rv_must(v.site == Some("youtube.com") && v.items.length() == 2 && v.kept is Some(_), "native first TypedView::ShareIn")
+    _ => rv_must(false, "expected native TypedView::ShareIn first")
+  }
+  cur[0] = base
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ShareIn(v))) => rv_must(v.items.length() == 1 && v.kept is None, "native update stays TypedView::ShareIn")
+    _ => rv_must(false, "expected native TypedView::ShareIn update")
+  }
+  // 4. Unknown field compatibility in wire decode
+  let with_extra = "{\"site\":\"youtube.com\",\"futureTop\":1,\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"title\":\"First\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\",\"futureItem\":true}],\"kept\":{\"station\":\"ws1/st1\",\"id\":\"c1\",\"text\":\"t\",\"futureKept\":[]},\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\",\"futureSt\":\"x\"}],\"loading\":false}"
+  guard core_bus::view_read("shareIn", with_extra) is Some(core_bus::TypedView::ShareIn(ev)) else {
+    panic("shareIn must ignore unknown fields")
+  }
+  rv_must(ev.items.length() == 1 && ev.stations.length() == 1 && ev.kept is Some(_), "unknown field decode mismatch")
+}
+
+test "notify off-bus normalizes to Value + keyed/unkeyed Delta and View<->Null (no view tag) while native bus stays TypedView::Notify" {
+  rv_must(wire_delta_view("notify", false), "notify must normalize unkeyed")
+  rv_must(wire_delta_view("notify", true), "notify must normalize keyed")
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let raw1 = "{\"on\":true,\"asked\":false,\"push\":true,\"kinds\":{\"wait\":true,\"failed\":true,\"done\":\"away\",\"message\":true,\"billed\":false},\"preview\":true,\"muted\":[],\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Studio\",\"on\":true}],\"permission\":\"granted\",\"dndUntil\":0,\"suppressWhenActive\":true,\"withdraw\":{\"seq\":1,\"tags\":[\"ws1/st1/s0\"]},\"show\":[{\"id\":\"n1\",\"kind\":\"done\",\"station\":\"ws1/st1\",\"workspace\":\"ws1\",\"stationId\":\"st1\",\"session\":\"s1\",\"title\":\"Done\",\"body\":\"OK\",\"tag\":\"ws1/st1/s1\",\"url\":\"/o/ws1/st1/s1\",\"at\":1798624400000}]}"
+  let raw2 = "{\"on\":true,\"asked\":true,\"push\":false,\"kinds\":{\"wait\":false,\"failed\":true,\"done\":\"always\",\"message\":true,\"billed\":true},\"preview\":false,\"muted\":[\"ws2\"],\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Studio\",\"emoji\":\"🚀\",\"on\":true},{\"id\":\"ws2\",\"name\":\"Solo\",\"on\":false}],\"permission\":\"denied\",\"dndUntil\":1798628000000,\"suppressWhenActive\":false,\"withdraw\":{\"seq\":2,\"tags\":[\"ws1/st1/s0\",\"ws1/st1/s1\"]},\"show\":[]}"
+  guard core_bus::view_read("notify", raw1) is Some(v1) else { panic("bad notify raw1") }
+  guard core_bus::view_read("notify", raw2) is Some(v2) else { panic("bad notify raw2") }
+  let cur : Array[Option[core_bus::TypedView]] = [Some(v1)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+    match cur[0] {
+      Some(v) => Some(CoreEvent::View(id, v))
+      None => Some(CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "notify" }, fn(_) { () })
+  // Unkeyed wire subscribe + update + View->Null->View
+  let wire1 = match r.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"notify\"}}") {
+    Some((text, _)) => text
+    None => panic("missing unkeyed notify wire response")
+  }
+  rv_must(!wire1.contains("\"view\":"), "off-bus notify must not include view tag: " + wire1)
+  let want1 = rv_parse_json(raw1)
+  let want2 = rv_parse_json(raw2)
+  rv_must(json_equal(rv_parse_json(wire1), "{\"id\":1,\"value\":" + raw1 + "}" |> rv_parse_json), "unkeyed notify initial frame mismatch: " + wire1)
+  cur[0] = Some(v2)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply(want1, ops), want2), "unkeyed notify delta replay mismatch")
+    _ => rv_must(false, "expected unkeyed Delta on notify update")
+  }
+  cur[0] = None
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, base_codec::Json::Null, None)) => ()
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus notify View->Null must not include view tag: " + frame)
+      rv_must(json_equal(apply(want2, ops), base_codec::json_null()), "notify View->Null delta mismatch")
+    }
+    _ => rv_must(false, "expected Null Value or Delta on notify View->Null")
+  }
+  cur[0] = Some(v1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, want1), "expected Value on notify Null->View")
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus notify Null->View must not include view tag: " + frame)
+      rv_must(json_equal(apply(base_codec::json_null(), ops), want1), "notify Null->View delta mismatch")
+    }
+    _ => rv_must(false, "expected Value or Delta on notify Null->View")
+  }
+  // Keyed wire subscribe + update
+  let wire_k = match r.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"notify\",\"workspace\":\"ws1\"},\"keyed\":true}") {
+    Some((text, _)) => text
+    None => panic("missing keyed notify wire response")
+  }
+  rv_must(!wire_k.contains("\"view\":"), "off-bus keyed notify must not include view tag: " + wire_k)
+  rv_must(json_equal(rv_parse_json(wire_k), rv_parse_json("{\"id\":2,\"value\":" + raw1 + "}")), "keyed notify initial frame mismatch: " + wire_k)
+  cur[0] = Some(v2)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => rv_must(json_equal(apply(want1, ops), want2), "keyed notify delta replay mismatch")
+    Some(CoreEvent::Value(2L, v, None)) => rv_must(json_equal(v, want2), "keyed notify value update mismatch")
+    _ => rv_must(false, "expected Delta or Value on keyed notify update")
+  }
+  // Native bus stays TypedView::Notify
+  cur[0] = Some(v1)
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "notify", params: [] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Notify(nv))) => rv_must(nv.on && !nv.asked && nv.show.length() == 1 && nv.withdraw.seq == 1L, "native notify mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::Notify")
+  }
+}
+
+test "router views: lockPrompts normalizes keyed and unkeyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("lockPrompts", false), "lockPrompts must normalize unkeyed")
+  rv_must(wire_delta_view("lockPrompts", true), "lockPrompts must normalize keyed")
+  let make_lp = fn(code : String, until_text : String) -> core_bus::TypedView {
+    core_bus::TypedView::LockPrompts(core_bus::TypedLockPromptsView::{
+      pairing: core_bus::Rows::of([
+        core_bus::TypedLockPairing::{
+          device: "dev-long-device-id-001",
+          name: "Lin Zhang",
+          email: "lin@example.com",
+          kind: "app",
+          label: "MacBook Pro 16",
+          code,
+          device_text: "MacBook Pro 16 · still.fail",
+          device_code: Some("K7M-4PX"),
+          build: Some("0.1.12345"),
+          own_request: Some(true),
+          will_sign: Some(true),
+          handover_vaults: Some(core_bus::Rows::of([
+            core_bus::TypedLockPromptVault::{ id: "v1", name: "Personal Vault", vault_scope: "personal", items: 5L, workspace: "ws1", workspace_name: "Studio" },
+          ])),
+          role_text: None,
+          workspaces: core_bus::Rows::of([
+            core_bus::TypedLockPromptWorkspace::{ id: "ws1", name: "Studio", emoji: Some("🌲"), icon: None },
+          ]),
+          created_at: 1700000000L,
+          time: None,
+          until: 1700000300000L,
+          until_text,
+        },
+      ]),
+      asks: core_bus::Rows::of([]),
+      pending_approvals: core_bus::Rows::of([]),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_lp("482915", "14:05 前有效")]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "lockPrompts" }, fn(_) { () })
+  let want_before = core_bus::view_text(cur[0]).1
+  let next_view = make_lp("731026", "14:10 前有效")
+  let want_after = core_bus::view_text(next_view).1
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"lockPrompts\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing lockPrompts wire response for id " + id.to_string())
+    }
+  }
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "lockPrompts unkeyed must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "lockPrompts unkeyed first frame mismatch: " + wire1)
+  cur[0] = next_view
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "unkeyed lockPrompts delta replay mismatch")
+    }
+    other => rv_must(false, "unkeyed lockPrompts expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  cur[0] = make_lp("482915", "14:05 前有效")
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "lockPrompts keyed must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "lockPrompts keyed first frame mismatch: " + wire2)
+  cur[0] = next_view
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=true lockPrompts delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true lockPrompts expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "lockPrompts", params: [] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::LockPrompts(v))) => rv_must(v.pairing.length() == 1 && v.pairing.items[0].code == "731026", "native lockPrompts mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::LockPrompts")
+  }
+}
+
+test "stationRates: wire_delta_view covers unkeyed and keyed off-bus and keeps native TypedView" {
+  let base_raw = "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":20}]}"
+  let next_raw = "{\"online\":true,\"supported\":true,\"items\":[{\"key\":\"k1\",\"rate\":42},{\"key\":\"k2\",\"rate\":12.5}]}"
+  guard core_bus::view_read("stationRates", base_raw) is Some(core_bus::TypedView::StationRates(base)) else {
+    panic("bad base stationRates")
+  }
+  guard core_bus::view_read("stationRates", next_raw) is Some(core_bus::TypedView::StationRates(updated)) else {
+    panic("bad updated stationRates")
+  }
+  let want0 = rv_parse_json(base_raw)
+  let want1 = rv_parse_json(next_raw)
+  let cur : Array[core_bus::TypedStationRatesView] = [base]
+  let whole_flag : Array[Bool] = [false]
+  let topic = Topic::{ name: "stationRates", params: [("station", base_codec::json_str("ws1/st1"))] }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  r.set_topic_evaluator(fn(id : Int64, t : Topic) -> Option[CoreEvent] {
+    if t.name == "stationRates" {
+      Some(CoreEvent::View(id, core_bus::TypedView::StationRates(cur[0])))
+    } else {
+      None
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "stationRates" }, fn(_) { () })
+  rv_must(wire_delta_view("stationRates", false) && wire_delta_view("stationRates", true), "wire_delta_view must cover stationRates keyed=false and keyed=true")
+  // 1. Off-bus unkeyed (`keyed=false`)
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first stationRates mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed stationRates frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for stationRates")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical stationRates refresh must stay silent")
+  cur[0] = updated
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(ops.length() > 0, "unkeyed stationRates delta must be non-empty")
+      rv_must(json_equal(apply(want0, ops), want1), "unkeyed stationRates delta replay mismatch")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops, None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed stationRates delta frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected non-empty Delta on unkeyed stationRates update")
+  }
+  // 2. Off-bus keyed (`keyed=true`)
+  cur[0] = base
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first stationRates mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed stationRates frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for stationRates")
+  }
+  cur[0] = updated
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(ops.length() > 0, "keyed stationRates delta must be non-empty")
+      rv_must(json_equal(apply_keyed(want0, ops), want1), "keyed stationRates delta replay mismatch")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(2L, ops, None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed stationRates delta frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected non-empty Delta on keyed stationRates update")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::StationRates
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::StationRates(v))) => rv_must(v.online && v.supported && v.items.length() == 2 && v.items.items[0].rate == 42.0, "native first TypedView::StationRates")
+    _ => rv_must(false, "expected native TypedView::StationRates first")
+  }
+  cur[0] = base
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::StationRates(v))) => rv_must(v.items.length() == 1 && v.items.items[0].rate == 20.0, "native update stays TypedView::StationRates")
+    _ => rv_must(false, "expected native TypedView::StationRates update")
+  }
+}

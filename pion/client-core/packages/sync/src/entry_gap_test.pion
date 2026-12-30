@@ -585,28 +585,47 @@ test "entry gap account change, shutdown and revoked access during a yield relea
 test "entry gap extend committed suffixes only through adjacent keys in the same database, generation and thread" {
   let rt = effect::Runtime::new()
   let (core, sh, _) = gap_core(rt, ChStation::new())
+  let alt_sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(alt_sh, "gap-alt")
+  let alt_db = match store::open_account_db(alt_sh.sh, "gap-alt") {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(_) => panic("open gap-alt failed")
+  }
   let st = ch_st("st1")
   let h = core.history
   let a = core.history_suffix(st, 7, 8)
   let b = core.history_suffix(st, 8, 6)
   let other = core.history_suffix(ch_st("st2"), 7, 8)
-  let db = core.db.id
-  let gen = a.gen
+  let gen = a.guard_.gen_at(0)
   core.history_keep_suffix(entry_span_key(st, 7), a, true)
   core.history_keep_suffix(entry_span_key(st, 8), b, false)
   core.history_keep_suffix(entry_span_key(ch_st("st2"), 7), other, false)
   let items = [(7, 1), (7, 4), (8, 2), (7, 5), (8, 4), (7, 6), (7, 6), (8, 5), (7, 7), (7, 8), (7, 9), (7, 10)]
-  h.entry_suffix_committed(db + 1, st, gen, gen + 1L, items)
-  h.entry_suffix_committed(db, st, gen - 1L, gen + 1L, items)
-  ch_must(a.low == 8 && a.high == 8 && b.low == 6 && a.gen == gen, "stale commit")
-  h.entry_suffix_committed(db, st, gen, gen + 1L, items)
-  ch_must(a.low == 4 && a.high == 10 && b.low == 4 && other.low == 8 && other.gen == gen + 1L, "adjacent keys only")
-  h.entry_suffix_committed(db, st, gen + 1L, gen + 2L, [(7, 2), (7, 11), (7, 3), (7, 3), (8, 3), (8, 6)])
+  let alt_g = store::DbGuard::new(["entry"], require_trusted=false)
+  let _ = alt_g.settle(alt_db)
+  let alt_before = alt_g.gen_at(0)
+  let _ = alt_db.run("UPDATE entry SET json = json WHERE 0")
+  let _ = alt_g.settle(alt_db)
+  h.entry_suffix_committed(alt_db, st, alt_before, alt_g.gen_at(0), items)
+  let db_g = store::DbGuard::new(["entry"], require_trusted=false)
+  let _ = core.db.run("UPDATE entry SET json = json WHERE 0")
+  let _ = db_g.settle(core.db)
+  let gen1 = db_g.gen_at(0)
+  h.entry_suffix_committed(core.db, st, gen - 1L, gen1, items)
+  ch_must(a.low == 8 && a.high == 8 && b.low == 6 && a.guard_.gen_at(0) == gen, "stale commit")
+  h.entry_suffix_committed(core.db, st, gen, gen1, items)
+  ch_must(a.low == 4 && a.high == 10 && b.low == 4 && other.low == 8 && other.guard_.gen_at(0) == gen1, "adjacent keys only")
+  let _ = core.db.run("UPDATE entry SET json = json WHERE 0")
+  let _ = db_g.settle(core.db)
+  let gen2 = db_g.gen_at(0)
+  h.entry_suffix_committed(core.db, st, gen1, gen2, [(7, 2), (7, 11), (7, 3), (7, 3), (8, 3), (8, 6)])
   ch_must(a.low == 2 && a.high == 11 && b.low == 3 && b.high == 6, "mixed order and rewrites")
   let edge = core.history_suffix(st, 9, 2147483647)
   core.history_keep_suffix(entry_span_key(st, 9), edge, false)
-  h.entry_suffix_committed(db, st, edge.gen, edge.gen, [(9, -2147483648), (9, 2147483645), (9, 2147483646), (9, 2147483647)])
+  h.entry_suffix_committed(core.db, st, edge.guard_.gen_at(0), edge.guard_.gen_at(0), [(9, -2147483648), (9, 2147483645), (9, 2147483646), (9, 2147483647)])
   ch_must(edge.low == 2147483645 && edge.high == 2147483647, "no wrapping through max")
+  alt_db.close()
+  alt_sh.dispose()
   sh.dispose()
 }
 
@@ -743,6 +762,7 @@ test "entry gap filling the upper or lower hole rechecks the highest gap during 
       ch_must(done, "filled one of two holes")
       let _ = core.db.exec("DELETE FROM entry WHERE n = 2999")
       gap_check_deleted(core, meter, st, walk)
+      core.stop()
       sh.dispose()
     }
   }
@@ -773,6 +793,7 @@ test "entry gap composer drops stale progress on deletion or a database switch" 
       let _ = core.db.exec("DELETE FROM entry WHERE n = 2999")
       gap_check_deleted(core, meter, st, walk)
     }
+    core.stop()
     sh.dispose()
   }
 }

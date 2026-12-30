@@ -3,7 +3,11 @@
 // Keeps `query_only=false` so `run_local_search_with`'s fallback index build still works when no `ReadIndexBuilder`
 // is registered. Verifies `file_id` before and after `attach` (retrying once on concurrent replacement) so an
 // unverified handle is never reused across requests, keeps warm handles across normal writes to the same inode,
-// and closes on idle trim, error, dirty/preempted/non-autocommit state, unverified identity, or worker exit.
+// and closes on idle trim, error, dirty/preempted/non-autocommit state, unverified identity, worker exit, or SQLite
+// hard memory/connection pressure. Pressure relief runs at search completion (`after_search`) and idle ticks
+// (`close_if_idle`) to bound retained and cross-search peak memory and connections; it does not enforce a hard
+// mid-query instantaneous ceiling. Byte soft pressure releases clean page caches without dropping parsed schemas or
+// kept statements (`Db::release_memory`); connection soft pressure closes secondary sidecars without touching `self.db`.
 
 import "builders_search"
 import "host_shim"
@@ -12,10 +16,27 @@ import "sqlite_ffi"
 import "station_sys"
 
 pub let SEARCH_READ_CONN_IDLE_CLOSE_MS : Int64 = 30000L
+pub let SEARCH_READ_CONN_SOFT_SQLITE_BYTES : Int64 = 134217728L
+pub let SEARCH_READ_CONN_SOFT_SQLITE_CONNS : Int64 = 40L
+pub let SEARCH_READ_CONN_HARD_SQLITE_BYTES : Int64 = 159383552L
+pub let SEARCH_READ_CONN_HARD_SQLITE_CONNS : Int64 = 44L
+
+fn default_search_sqlite_stats() -> (Int64, Int64) {
+  (sqlite_ffi::memory_used(), sqlite_ffi::open_conns())
+}
+
+fn srb_sidecar_dirty(d : sql_db::Db) -> Bool {
+  d.iter_depth() == 0 && (d.is_closed() || d.preempted() || !d.autocommit() || d.has_untrusted_temp())
+}
 
 pub struct SearchReadConn {
   opened : (sql_db::Db) -> Bool
   now_ms : () -> Int64
+  mem_stats : () -> (Int64, Int64)
+  soft_bytes : Int64
+  soft_conns : Int64
+  hard_bytes : Int64
+  hard_conns : Int64
   mut last_used_ms : Int64
   mut db : Option[sql_db::Db]
   mut path : String
@@ -47,9 +68,34 @@ pub fn SearchReadConn::new(
   opened~ : (sql_db::Db) -> Bool = fn(_d : sql_db::Db) -> Bool { true },
   now_ms~ : () -> Int64 = host_shim::now_ms,
 ) -> SearchReadConn {
+  SearchReadConn::new_with_budget(
+    opened=opened,
+    now_ms=now_ms,
+    mem_stats=default_search_sqlite_stats,
+    soft_bytes=SEARCH_READ_CONN_SOFT_SQLITE_BYTES,
+    soft_conns=SEARCH_READ_CONN_SOFT_SQLITE_CONNS,
+    hard_bytes=SEARCH_READ_CONN_HARD_SQLITE_BYTES,
+    hard_conns=SEARCH_READ_CONN_HARD_SQLITE_CONNS,
+  )
+}
+
+fn SearchReadConn::new_with_budget(
+  opened~ : (sql_db::Db) -> Bool = fn(_d : sql_db::Db) -> Bool { true },
+  now_ms~ : () -> Int64 = host_shim::now_ms,
+  mem_stats~ : () -> (Int64, Int64) = default_search_sqlite_stats,
+  soft_bytes~ : Int64 = SEARCH_READ_CONN_SOFT_SQLITE_BYTES,
+  soft_conns~ : Int64 = SEARCH_READ_CONN_SOFT_SQLITE_CONNS,
+  hard_bytes~ : Int64 = SEARCH_READ_CONN_HARD_SQLITE_BYTES,
+  hard_conns~ : Int64 = SEARCH_READ_CONN_HARD_SQLITE_CONNS,
+) -> SearchReadConn {
   SearchReadConn::{
     opened: opened,
     now_ms: now_ms,
+    mem_stats: mem_stats,
+    soft_bytes: soft_bytes,
+    soft_conns: soft_conns,
+    hard_bytes: hard_bytes,
+    hard_conns: hard_conns,
     last_used_ms: 0L,
     db: None,
     path: "",
@@ -113,13 +159,63 @@ fn SearchReadConn::touch(self : SearchReadConn) -> Unit {
   self.last_used_ms = (self.now_ms)()
 }
 
-/// Closes all cached handles when at least one handle is open and idle for at least `idle_ms`.
+fn SearchReadConn::refresh_cache_mem_all(self : SearchReadConn) -> Unit {
+  match self.db {
+    Some(d) if !d.is_closed() => { let _ = d.refresh_cache_mem() }
+    _ => ()
+  }
+  match self.sidecar_db {
+    Some(d) if !d.is_closed() => { let _ = d.refresh_cache_mem() }
+    _ => ()
+  }
+  match self.jobs_sidecar_db {
+    Some(d) if !d.is_closed() => { let _ = d.refresh_cache_mem() }
+    _ => ()
+  }
+  match self.history_sidecar_reader {
+    Some(r) if !r.is_closed() => r.refresh_cache_mem()
+    _ => ()
+  }
+}
+
+fn SearchReadConn::release_bytes_soft(self : SearchReadConn) -> Unit {
+  match self.db {
+    Some(d) if !d.is_closed() => d.release_memory()
+    _ => ()
+  }
+  match self.sidecar_db {
+    Some(d) if !d.is_closed() => d.release_memory()
+    _ => ()
+  }
+  match self.jobs_sidecar_db {
+    Some(d) if !d.is_closed() => d.release_memory()
+    _ => ()
+  }
+  if self.history_sidecar_reader.is_some() { self.invalidate_history_sidecar(evict_verified=false) }
+}
+
+fn SearchReadConn::close_secondary_sidecars(self : SearchReadConn) -> Unit {
+  if self.history_sidecar_reader.is_some() { self.invalidate_history_sidecar(evict_verified=false) }
+  if self.jobs_sidecar_db.is_some() { self.invalidate_jobs_sidecar(evict_verified=false) }
+  if self.sidecar_db.is_some() { self.invalidate_sidecar(evict_verified=false) }
+}
+
+/// Closes all cached handles when at least one handle is open and either SQLite hard pressure
+/// is hit (regardless of `last_used_ms` or `idle_ms`) or the handle has been idle for `idle_ms`.
 pub fn SearchReadConn::close_if_idle(
   self : SearchReadConn,
   now_ms~ : Option[Int64] = None,
   idle_ms~ : Int64 = SEARCH_READ_CONN_IDLE_CLOSE_MS,
 ) -> Bool {
-  if !self.has_open_handles() || self.last_used_ms <= 0L {
+  if !self.has_open_handles() {
+    return false
+  }
+  let (used_bytes, open_conns) = (self.mem_stats)()
+  if used_bytes >= self.hard_bytes || open_conns >= self.hard_conns {
+    self.close()
+    return true
+  }
+  if self.last_used_ms <= 0L {
     return false
   }
   let now = match now_ms {
@@ -564,7 +660,10 @@ fn SearchReadConn::acquire_with_fid(
 
 /// Closes the cached connection on error, unverified identity, tainted temp state, or if left closed, preempted,
 /// or inside an open transaction (ensuring idle connections never block WAL checkpoints, poison history snapshots,
-/// or reuse an unverified handle).
+/// or reuse an unverified handle). Under SQLite hard pressure it closes all handles immediately; under byte soft
+/// pressure it releases clean page caches without dropping parsed schemas or kept statements and closes the history
+/// reader without evicting its verified seal; under connection soft pressure alone it closes secondary sidecars
+/// while keeping `self.db` untouched.
 pub fn SearchReadConn::after_search(self : SearchReadConn, ok : Bool) -> Unit {
   if !ok || !self.verified {
     self.close()
@@ -574,10 +673,33 @@ pub fn SearchReadConn::after_search(self : SearchReadConn, ok : Bool) -> Unit {
     Some(d) => {
       if d.is_closed() || d.preempted() || !d.autocommit() || d.has_untrusted_temp() {
         self.close()
-      } else {
-        self.touch()
+        return
       }
     }
-    None => self.close()
+    None => {
+      self.close()
+      return
+    }
   }
+  self.touch()
+  match self.sidecar_db {
+    Some(sdb) if srb_sidecar_dirty(sdb) => self.invalidate_sidecar(evict_verified=false)
+    _ => ()
+  }
+  match self.jobs_sidecar_db {
+    Some(sdb) if srb_sidecar_dirty(sdb) => self.invalidate_jobs_sidecar(evict_verified=false)
+    _ => ()
+  }
+  match self.history_sidecar_reader {
+    Some(hr) if !hr.can_reuse(self.history_sidecar_file_id.unwrap_or("")) => self.invalidate_history_sidecar(evict_verified=false)
+    _ => ()
+  }
+  self.refresh_cache_mem_all()
+  let (used_bytes, open_conns) = (self.mem_stats)()
+  if used_bytes >= self.hard_bytes || open_conns >= self.hard_conns {
+    self.close()
+    return
+  }
+  if used_bytes >= self.soft_bytes { self.release_bytes_soft() }
+  if open_conns >= self.soft_conns { self.close_secondary_sidecars() }
 }

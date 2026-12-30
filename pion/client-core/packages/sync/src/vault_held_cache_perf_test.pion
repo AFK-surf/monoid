@@ -1,0 +1,130 @@
+// Regression and deterministic benchmark for `vault_held_kept`:
+// 1. Holds up to 64 workspaces (no thrashing at 16 workspaces).
+// 2. Unrelated `workspace_pref` writes (e.g. SSE cursor / `station_heard`) bump the table generation
+//    but never force re-parsing `vault_core::held_of` when `(ws, "vault")` raw text is unchanged.
+// 3. Modifying the `"vault"` key immediately invalidates the cache and returns the new value.
+// 4. Read-only / unverified handles never read from or write to `held_kept`.
+
+import "base_codec"
+import "store"
+import "vault_core"
+
+extern "C" fn vhp_cpu() -> Int64 = "clock"
+extern "C" fn vhp_puts(line : Ptr) -> Int = "puts"
+
+fn vhp_say(line : String) -> Unit {
+  let held = line + "\u{0}"
+  let _ = unsafe { vhp_puts(str_data_ptr(held)) }
+}
+
+/// Generates a synthetic ~24 KB vault JSON payload with dummy entries (no real emails or keys).
+fn vhp_large_vault_json(tag : String, keep_val : String) -> String {
+  let pad = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let entries : Array[(String, base_codec::Json)] = []
+  for i in 0..<24 {
+    let mut blob = ""
+    for _ in 0..<12 {
+      blob = blob + pad
+    }
+    entries.push((
+      "dev-" + tag + "-" + i.to_string(),
+      base_codec::json_obj([
+        ("label", base_codec::json_str("device-" + i.to_string())),
+        ("box", base_codec::json_str(blob)),
+      ]),
+    ))
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("keeps", base_codec::json_arr([base_codec::json_str(keep_val)])),
+    ("boxes", base_codec::json_obj(entries)),
+  ]))
+}
+
+test "vault held kept cache: 16 workspaces stay cached across unrelated workspace_pref writes and invalidate on vault write" {
+  let w = vhk_open("vhk-perf-16")
+  let core = w.core
+  let n_ws = 16
+  let wss : Array[String] = []
+  let warm : Array[vault_core::VaultHeld] = []
+  for i in 0..<n_ws {
+    let ws = "ws-perf-" + i.to_string()
+    wss.push(ws)
+    core.membership.set_role(ws, "owner")
+    let raw = vhp_large_vault_json(i.to_string(), "v0-" + i.to_string())
+    mt_run(core.db, store::sql_pref_put(), params=[base_codec::json_str(ws), base_codec::json_str("vault"), base_codec::json_str(raw)])
+  }
+  vt_must(core.membership.known_workspaces().length() >= n_ws, "all 16 workspaces registered for vault_asks_rows")
+  // Cold parse all 16 workspaces through the real `vault_asks_rows()` enumeration path.
+  let t0_cold = unsafe { vhp_cpu() }
+  let _ = core.vault_asks_rows()
+  let cold_us = unsafe { vhp_cpu() } - t0_cold
+  vt_must(core.vault.held_kept.length() >= n_ws, "all 16 workspaces held")
+  for ws in wss {
+    vt_must(core.vault.held_kept.contains(ws), "workspace held: " + ws)
+    match core.vault_held(ws) {
+      Ok(h) => warm.push(h)
+      Err(e) => panic("warm capture vault_held failed for " + ws + ": " + e.message)
+    }
+  }
+
+  // Alternate unrelated `workspace_pref` writes (cursor / station_heard) across 10 rounds.
+  let rounds = 10
+  let t0_warm = unsafe { vhp_cpu() }
+  for r in 0..<rounds {
+    let key = if r % 2 == 0 { "event_cursor" } else { "station_heard" }
+    match store::put_workspace_pref(core.db, wss[r % n_ws], key, "seq-" + r.to_string()) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic("put_workspace_pref failed: " + e.to_string())
+    }
+    for i in 0..<n_ws {
+      let h = match core.vault_held(wss[i]) {
+        Ok(x) => x
+        Err(e) => panic("warm vault_held failed: " + e.message)
+      }
+      vt_must(physical_equal(h, warm[i]), "unrelated write must not re-parse ws " + wss[i])
+    }
+    let _ = core.vault_asks_rows()
+  }
+  let warm_us = unsafe { vhp_cpu() } - t0_warm
+  vhp_say("vault-held-cache-bench workspaces=" + n_ws.to_string() + " rounds=" + rounds.to_string() +
+    " cold_us=" + cold_us.to_string() + " warm_after_unrelated_writes_us=" + warm_us.to_string())
+
+  // Modifying `"vault"` key for ws-5 immediately invalidates and returns new value.
+  let target = wss[5]
+  let updated = vhp_large_vault_json("5", "v1-updated")
+  match store::put_workspace_pref(core.db, target, "vault", updated) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("put_workspace_pref vault update failed: " + e.to_string())
+  }
+  let h_new = match core.vault_held(target) {
+    Ok(x) => x
+    Err(e) => panic("updated vault_held failed: " + e.message)
+  }
+  vt_must(!physical_equal(h_new, warm[5]), "vault key write must invalidate cached VaultHeld")
+  vt_must(h_new.text().contains("v1-updated"), "updated value must be returned")
+  // Other workspaces remain cached with zero re-parse.
+  match core.vault_held(wss[0]) {
+    Ok(h0) => vt_must(physical_equal(h0, warm[0]), "other workspace must stay cached")
+    Err(e) => panic(e.message)
+  }
+
+  // Read-only handle must never reuse held_kept.
+  core.db.set_read_only(true)
+  let ro_h = match core.vault_held(wss[0]) {
+    Ok(x) => x
+    Err(e) => panic(e.message)
+  }
+  vt_must(!physical_equal(ro_h, warm[0]), "read-only handle must not reuse held_kept")
+  core.db.set_read_only(false)
+
+  // Unverified handle must never reuse held_kept.
+  core.db.verified_tables.remove("station_fit")
+  let uv_h = match core.vault_held(wss[0]) {
+    Ok(x) => x
+    Err(e) => panic(e.message)
+  }
+  vt_must(!physical_equal(uv_h, warm[0]), "unverified handle must not reuse held_kept")
+  core.db.verified_tables.set("station_fit", true)
+
+  core.stop()
+}

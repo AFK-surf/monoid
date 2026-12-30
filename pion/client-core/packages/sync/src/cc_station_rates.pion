@@ -1,5 +1,6 @@
 // The current stream's positive live rates (`station/sync.ts` `ratesOpened` and `#onLive`).
 import "base_codec"
+import "core_bus"
 import "protocol"
 
 fn ClientCore::rates_topic_matches(self : ClientCore, topic : protocol::Topic, st : String) -> Bool {
@@ -62,30 +63,26 @@ fn ClientCore::live_rate_told(self : ClientCore, st : String, data : base_codec:
   self.push_station_rates(st)
 }
 
-fn ClientCore::station_rates_value(self : ClientCore, st : String) -> base_codec::Json {
+fn ClientCore::station_rates_value(self : ClientCore, st : String) -> core_bus::TypedStationRatesView {
   let mut online = false
   let mut supported = false
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedStationRateItem] = []
   match self.station_events(st) {
     Some(ev) if self.station_read_open(st) && ev.is_admitted_for_current_auth() => {
       online = ev.connection_state() is ConnectionState::Connected
       supported = ev.live_rates_supported
       if online && supported {
         for key in ev.live_rates.keys() {
-          items.push(base_codec::json_obj([
-            ("key", base_codec::json_str(key)),
-            ("rate", base_codec::json_num(ev.live_rates.get(key).unwrap_or(0.0))),
-          ]))
+          items.push(core_bus::TypedStationRateItem::{
+            key,
+            rate: ev.live_rates.get(key).unwrap_or(0.0),
+          })
         }
       }
     }
     _ => ()
   }
-  base_codec::json_obj([
-    ("online", base_codec::json_bool(online)),
-    ("supported", base_codec::json_bool(supported)),
-    ("items", base_codec::json_arr(items)),
-  ])
+  core_bus::TypedStationRatesView::{ online, supported, items: core_bus::Rows::of(items) }
 }
 
 fn ClientCore::evaluate_station_rates_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
@@ -95,5 +92,5 @@ fn ClientCore::evaluate_station_rates_topic(self : ClientCore, id : Int64, topic
     Some(event) => return Some(event)
     None => ()
   }
-  Some(protocol::CoreEvent::Value(id, self.station_rates_value(st), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::StationRates(self.station_rates_value(st))))
 }

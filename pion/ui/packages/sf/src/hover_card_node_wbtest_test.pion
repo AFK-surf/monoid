@@ -1920,3 +1920,142 @@ test "hover card row alignment in an unpadded card follows the skin" {
     if faults != [] { panic(faults.join("\n")) }
   }
 }
+
+///|
+test "hover_panel_node: diagonal leave through the 8pt gap into the aiming corridor keeps panel open past 160ms until 300ms; leaving away closes at 160ms" {
+  let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0)
+  t.check_looks(false)
+  let hand : signals::Ref[Option[HoverHand]] = signals::ref_new(Option::None)
+  let layer_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  ui::set_view_app(fn(root) {
+    let tips = TipLayer::new(fn() { layer_ref.v })
+    root.box(fn(k) {
+      k
+      .margin(.Is((820.0, 240.0, 0.0, 0.0)))
+      .width(.Is(Some(44.0)))
+      .height(.Is(Some(120.0)))
+      .presses(.Is(true))
+      .points(.Is(true))
+      .says(.Is(Some(view::said(.Button, label="刻度"))))
+      |> ignore
+      hand.v = Some(hover_panel_node(tips, k, "目录浮卡", fn(b, _close) {
+        b.box(fn(w) { w.words(.Is("浮卡内容")) |> ignore }) |> ignore
+      }, pointed=fn() { k.pointed_in() }))
+    })
+    |> ignore
+    layer_ref.v = Some(root.box(fn(l) { l.over(.Is(true)).over_all(.Is(true)) |> ignore }))
+  })
+  t.draw()
+  let open = fn() { hand.v is Some(h) && signals::untracked(h.open) }
+  // Open panel from anchor center.
+  t.move_to(840.0, 300.0)
+  t.run_for(hover_panel_open_ms + hover_settled_ms)
+  if !open() { panic("expected hover panel open") }
+  // Move diagonally left into the 8pt gap between anchor (x=820) and panel (right edge x=812).
+  t.move_to(815.0, 315.0)
+  // Still open past normal close_delay (160ms + 20ms = 180ms < 300ms corridor grace).
+  t.run_for(hover_panel_close_ms + hover_short_ms)
+  if !open() { panic("expected hover panel held open inside aiming corridor past 160ms") }
+  // Closes after corridor grace (300ms) elapses.
+  t.run_for(submenu_corridor_ms - hover_panel_close_ms + hover_short_ms)
+  if open() { panic("expected hover panel closed after 300ms aiming corridor grace") }
+  // Re-open and leave far away (outside corridor): still closes at 160ms.
+  t.move_to(840.0, 300.0)
+  t.run_for(hover_panel_open_ms + hover_settled_ms)
+  if !open() { panic("expected hover panel reopened") }
+  t.move_to(100.0, 100.0)
+  t.run_for(hover_panel_close_ms - hover_short_ms)
+  if !open() { panic("expected hover panel open before 160ms on away leave") }
+  t.run_for(hover_short_ms * 2.0)
+  if open() { panic("expected hover panel closed at 160ms on away leave") }
+  if !(t.audit() == []) { panic("unexpected audit faults") }
+}
+
+///|
+test "hover_panel_node: refreshes last_on_anchor inside a 120pt tall anchor and limits aim corridor to Left/Right sides" {
+  // Part 1: 120pt tall anchor with short centered panel — fresh bottom point vs stale top point, plus down-right away leave.
+  let t = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0)
+  t.check_looks(false)
+  let hand : signals::Ref[Option[HoverHand]] = signals::ref_new(Option::None)
+  let layer_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  ui::set_view_app(fn(root) {
+    let tips = TipLayer::new(fn() { layer_ref.v })
+    root.box(fn(k) {
+      k
+      .margin(.Is((820.0, 240.0, 0.0, 0.0)))
+      .width(.Is(Some(44.0)))
+      .height(.Is(Some(120.0)))
+      .presses(.Is(true))
+      .points(.Is(true))
+      .says(.Is(Some(view::said(.Button, label="高锚点"))))
+      |> ignore
+      hand.v = Some(hover_panel_node(tips, k, "短浮卡", fn(b, _close) {
+        b.box(fn(w) { w.words(.Is("一行")) |> ignore }) |> ignore
+      }, spec=hover_panel_spec(tall=0.0), pointed=fn() { k.pointed_in() }))
+    })
+    |> ignore
+    layer_ref.v = Some(root.box(fn(l) { l.over(.Is(true)).over_all(.Is(true)) |> ignore }))
+  })
+  t.draw()
+  let open = fn() { hand.v is Some(h) && signals::untracked(h.open) }
+  // Enter top of anchor (y=244), open panel, slide down inside anchor to bottom (y=356), then leave down-right away (890, 380).
+  t.move_to(822.0, 244.0)
+  t.run_for(hover_panel_open_ms + hover_settled_ms)
+  if !open() { panic("expected short hover panel open") }
+  t.move_to(822.0, 356.0)
+  t.run_for(hover_short_ms)
+  t.move_to(890.0, 380.0)
+  t.run_for(hover_panel_close_ms - hover_short_ms)
+  if !open() { panic("expected panel open before 160ms on down-right away leave") }
+  t.run_for(hover_short_ms * 2.0)
+  if open() { panic("expected panel closed at 160ms on down-right away leave") }
+
+  // Re-open at top (y=244), slide inside anchor to bottom (y=356), then leave left into the fresh bottom transition strip (816, 358).
+  // A stale top point (822, 244) would be outside the corridor and close at 160ms; a fresh bottom point (822, 356) keeps it open until 300ms.
+  t.move_to(822.0, 244.0)
+  t.run_for(hover_panel_open_ms + hover_settled_ms)
+  if !open() { panic("expected short hover panel reopened") }
+  t.move_to(822.0, 356.0)
+  t.run_for(hover_short_ms)
+  t.move_to(816.0, 358.0)
+  t.run_for(hover_panel_close_ms + hover_short_ms)
+  if !open() { panic("expected fresh bottom last_on_anchor to hold panel open past 160ms") }
+  t.run_for(submenu_corridor_ms - hover_panel_close_ms + hover_short_ms)
+  if open() { panic("expected panel closed after 300ms corridor grace from bottom") }
+  if !(t.audit() == []) { panic("unexpected audit faults in tall anchor test") }
+
+  // Part 2: Side::Bottom panel disables the horizontal aiming corridor and closes at 160ms.
+  let tb = ui::Tester::new(fn(_c) { }, w=900.0, h=600.0, platform=0)
+  tb.check_looks(false)
+  let bhand : signals::Ref[Option[HoverHand]] = signals::ref_new(Option::None)
+  let blayer : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  ui::set_view_app(fn(root) {
+    let tips = TipLayer::new(fn() { blayer.v })
+    root.box(fn(k) {
+      k
+      .margin(.Is((300.0, 120.0, 0.0, 0.0)))
+      .width(.Is(Some(120.0)))
+      .height(.Is(Some(40.0)))
+      .presses(.Is(true))
+      .points(.Is(true))
+      .says(.Is(Some(view::said(.Button, label="下浮卡锚点"))))
+      |> ignore
+      bhand.v = Some(hover_panel_node(tips, k, "下浮卡", fn(b, _close) {
+        b.box(fn(w) { w.words(.Is("内容")) |> ignore }) |> ignore
+      }, spec=hover_panel_spec(side=.Bottom, tall=0.0), pointed=fn() { k.pointed_in() }))
+    })
+    |> ignore
+    blayer.v = Some(root.box(fn(l) { l.over(.Is(true)).over_all(.Is(true)) |> ignore }))
+  })
+  tb.draw()
+  let bopen = fn() { bhand.v is Some(h) && signals::untracked(h.open) }
+  // Start inside the bottom edge (y=158) and leave downward into the +-8pt transition strip (y=164)
+  // so removing the horizontal_corridor guard would wrongly hold the panel open until 300ms.
+  tb.move_to(360.0, 158.0)
+  tb.run_for(hover_panel_open_ms + hover_settled_ms)
+  if !bopen() { panic("expected bottom hover panel open") }
+  tb.move_to(360.0, 164.0)
+  tb.run_for(hover_panel_close_ms + hover_short_ms)
+  if bopen() { panic("expected bottom panel closed at 160ms without horizontal aiming corridor") }
+  if !(tb.audit() == []) { panic("unexpected audit faults in bottom panel test") }
+}

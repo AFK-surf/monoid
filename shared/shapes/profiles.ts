@@ -776,6 +776,7 @@ export const PROFILE_SHAPES: Record<string, Shape> = {
     ["options", vec("ModelOption")],
     ["pendingStations", opt("u32"), { skipNone: true, doc: "Online stations awaiting a model overview or their first automatic assignment status. Only for automatic picks." }],
     ["otherStations", opt("bool"), { doc: "Other stations have models this station could borrow: false until `pick.set {otherStations:true}` asks to show them. Omitted when there are none; reset each time the panel opens." }],
+    ["offers", opt("bool"), { doc: "Whether this control offers at least one local or borrowable model; emitted by summary pick views so closed controls know whether to show No models without carrying the full options list." }],
     ["runtimeFixed", "bool"],
     ["showRuntime", opt("bool"), { doc: "Show the short runtime name even when this model has one runtime, because the station runs more than one runtime." }],
     ["value", "Picked"],

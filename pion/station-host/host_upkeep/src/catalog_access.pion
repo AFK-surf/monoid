@@ -37,9 +37,9 @@ fn catalog_sql[T](r : Result[T, sql_db::SqlError]) -> Result[T, String] {
 
 pub fn delete_target_scope(t : station_replica::NormalizedS3Target) -> String {
   if t.kind == "broker" {
-    crypto::sha256_hex(("broker\n" + t.endpoint + "\n" + t.broker_domain + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
+    host_shim::sha256_hex(("broker\n" + t.endpoint + "\n" + t.broker_domain + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
   } else {
-    crypto::sha256_hex((t.endpoint + "\n" + t.bucket + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
+    host_shim::sha256_hex((t.endpoint + "\n" + t.bucket + "\n" + t.prefix + "\n" + t.encryption_key).to_bytes())
   }
 }
 
@@ -530,7 +530,7 @@ fn update_pending(t : sql_db::Db, target : station_replica::NormalizedS3Target, 
 }
 
 fn save_catalog_pin_tx(db : sql_db::Db, domain : String, expected : Option[station_replica::FencePin], pin : station_replica::FencePin,
-  clear : Bool, ws : String, origin : String, target : station_replica::NormalizedS3Target, pending : Option[CatalogPending]) -> Result[Int64, String] {
+  clear : Bool, ws : String, origin : String, target : station_replica::NormalizedS3Target, pending : Option[CatalogPending], reserve_pending : Bool = false) -> Result[Int64, String] {
   catalog_sql(db.tx(fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
     let current = read_catalog_pin(t, domain, delete_target_scope(target), ws, origin)?; let mut wm = 0L
     let valid = match (current, expected) {
@@ -554,16 +554,16 @@ fn save_catalog_pin_tx(db : sql_db::Db, domain : String, expected : Option[stati
       base_codec::json_str(pin.hash), match pin.ledger { None => base_codec::json_null(); Some(v) => base_codec::json_str(v) },
       base_codec::json_str(delete_target_scope(target)), base_codec::json_str(ws), base_codec::json_str(origin), base_codec::json_str(target.id),
     ])?
-    if let Some(flag) = pending { update_pending(t,target,ws,origin,flag)? }
+    if let Some(flag) = pending { update_pending(t,target,ws,origin,flag,reserve=reserve_pending)? }
     Ok(wm)
   }))
 }
 
 fn save_catalog_pin(db : sql_db::Db, domain : String, expected : Option[station_replica::FencePin], pin : station_replica::FencePin,
-  clear : Bool, ws : String, origin : String, target : station_replica::NormalizedS3Target, pending : Option[CatalogPending]) -> Result[Int64, String] {
+  clear : Bool, ws : String, origin : String, target : station_replica::NormalizedS3Target, pending : Option[CatalogPending], reserve_pending : Bool = false) -> Result[Int64, String] {
   let fk = catalog_fence_key(target, ws, origin)
   let res = CATALOG_PENDING_EPOCH.with_lock(fn(m) {
-    let tx_res = save_catalog_pin_tx(db, domain, expected, pin, clear, ws, origin, target, pending)
+    let tx_res = save_catalog_pin_tx(db, domain, expected, pin, clear, ws, origin, target, pending, reserve_pending=reserve_pending)
     if tx_res.is_ok() { m.set(fk, m.get(fk).unwrap_or(0L) + 1L) }
     tx_res
   })
@@ -625,7 +625,7 @@ fn CatalogRead::allowed(self : CatalogRead, members : Array[String]) -> Bool {
 fn catalog_read(db : Option[sql_db::Db], target : station_replica::NormalizedS3Target, ws : String, origin : String,
   data : String = "", allow_archive_preserving : Bool = false) -> Result[CatalogRead,String] {
   let fence = local_fence(target,ws,origin)?
-  let domain = crypto::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
+  let domain = host_shim::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
   let binding = delete_target_scope(target)
   let load = fn() -> Result[Option[station_replica::FencePin],String] {
     if let Some(d) = db { return catalog_sql(read_catalog_pin(d,domain,binding,ws,origin)) }
@@ -714,11 +714,14 @@ fn sync_pending_tx(db : sql_db::Db, domain : String, expected : Option[station_r
 }
 
 pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Target, ws : String, origin : String,
-  owner : String, formerly : Array[String], backup : () -> station_replica::NormalizedBackupConfig) -> Result[CatalogAccess, String] {
+  owner : String, formerly : Array[String], backup : () -> station_replica::NormalizedBackupConfig, flush_unsaved : Bool = true) -> Result[CatalogAccess, String] {
   let fence = local_fence(target, ws, origin)?
-  let domain = crypto::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
+  let domain = host_shim::sha256_hex((station_replica::target_namespace(target) + "\n" + fence.base).to_bytes())
   let prior = formerly.contains(origin)
-  let initial = catalog_sql(read_catalog_pin(db, domain, delete_target_scope(target), ws, origin))?
+  let raw_initial = catalog_sql(read_catalog_pin(db, domain, delete_target_scope(target), ws, origin))?
+  let db_key = catalog_unsaved_db_key(db)
+  let unsaved_key = catalog_unsaved_pin_key(db_key, target, ws, origin)
+  let initial = catalog_recover_unsaved_pin(db, unsaved_key, domain, raw_initial, ws, origin, target, flush_unsaved)?
   let mut expected = initial; let mut pending : Option[CatalogPending] = None; let mut failed = false; let mut saw_remote_replay = false
   let check = fn() -> Result[Unit, String] {
     if !failed && (owner == origin || prior) {
@@ -774,7 +777,17 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
     save: fn(pin : station_replica::FencePin, clear : Bool) -> Result[Unit, String] {
       check()?
       let had_local = expected.is_some()
-      let replay_wm = save_catalog_pin(db, domain, expected, pin, clear, ws, origin, target, pending)?
+      let replay_wm = match save_catalog_pin(db, domain, expected, pin, clear, ws, origin, target, pending) {
+        Ok(wm) => { catalog_unsaved_pin_clear(unsaved_key); wm }
+        Err(e) => {
+          if !clear && e != "The backup pin changed. Open the catalog again." &&
+          e != "The backup endpoint changed. Restore its settings before cleanup." {
+            catalog_unsaved_pin_record(unsaved_key, domain, expected, pin, pending)
+            catalog_note_mod(target, ws, origin)
+          }
+          return Err(e)
+        }
+      }
       expected = Some(pin)
       if clear && (had_local || saw_remote_replay) && replay_wm > 0L { catalog_note_remote_replay(db, target, ws, origin, replay_wm) }
       saw_remote_replay = false

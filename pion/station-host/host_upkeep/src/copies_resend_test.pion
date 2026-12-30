@@ -274,6 +274,8 @@ test "resend: the copy's own station gone, keepers reaching different stations, 
     let drops : Array[Int] = Array::make(n, 0)
     let mut sent = 0
     let mut last = 0
+    let mut holders_dirty = true
+    let mut holders_count = 0
     // (half the pairs see each other through a relay alone, others each quarter of an hour; the same for good at last)
     let mut roll = seed * 7919 + 13
     let off : Map[String, Bool] = Map::new()
@@ -300,13 +302,23 @@ test "resend: the copy's own station gone, keepers reaching different stations, 
               }
             }
           }
-          mesh(w2, to, r, b)
+          let res = mesh(w2, to, r, b)
+          if jstr(r, "method") == "replica.put" { holders_dirty = true }
+          res
         }, clock)
-        if held && !hlt_kept(roots[me], ws, a) { drops[x] = drops[x] + 1 }
-        debug_assert(rsc_holders(roots, ids, ws, a).length() >= 2, "two whole copies at every moment")
+        if held && !hlt_kept(roots[me], ws, a) {
+          drops[x] = drops[x] + 1
+          holders_dirty = true
+        }
+        if holders_dirty {
+          holders_count = rsc_holders(roots, ids, ws, a).length()
+          holders_dirty = false
+        }
+        debug_assert(holders_count >= 2, "two whole copies at every moment")
       }
       now += 60000L
     }
+    debug_assert(rsc_holders(roots, ids, ws, a).length() >= 2, "two whole copies at end")
     let said : Array[String] = []
     for d in drops { said.push(d.to_string()) }
     io_eprintln(w, "seed " + seed.to_string() + ": " + sent.to_string() + " whole copies sent in 6 hours, the last in minute " + last.to_string() + ", let go by rank [" + said.join(" ") + "], held by " + rsc_holders(roots, ids, ws, a).length().to_string())

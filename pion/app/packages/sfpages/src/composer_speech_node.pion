@@ -141,7 +141,10 @@ fn composer_speech_node(tail : view::View, box : view::View, src : sfbase::Sourc
     if id == "" || !mine() {
       false
     } else {
-      settings::field(src.topic("sttSession", collections::ordered_map_from_array([("workspace", settings::str(ws)), ("station", settings::str(station)), ("id", settings::str(id))])).get().value, "ended") is Some(_)
+      match sfbase::stt_session_of(src.topic("sttSession", collections::ordered_map_from_array([("workspace", settings::str(ws)), ("station", settings::str(station)), ("id", settings::str(id))])).get().value) {
+        Some(s) => s.ended is Some(_)
+        Option::None => false
+      }
     }
   }, fn(ended) { if ended { sfbase::speech_settle(src) } })
   // (refused or failed: a toast says why, with the way to the plugin that hears; the composer as it was)

@@ -141,11 +141,16 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
       make_cloud_op(params, "PUT", "/v1/workspaces/" + ws + "/garden/files", Some(base_codec::json_obj([("files", base_codec::json_bool(files))])))
     }
     "workspace.deleteGarden" => make_ws_cloud_op(params, "DELETE", "/garden", None)
-    "workspace.addServerless" => make_ws_cloud_op(params, "POST", "/serverless-stations", Some(p_pick(params, ["size", "system"])))
+    "workspace.addServerless" => make_ws_cloud_op(params, "POST", "/serverless-stations", Some(p_pick(params, ["size", "system", "pool", "sleep_mode"])))
+    "workspace.wakeServerless" => make_ws_cloud_op_at(params, "id", "POST", "/serverless-stations/", "/wake", None)
+    "workspace.setServerlessSleepMode" => make_ws_cloud_op_at(params, "id", "PATCH", "/serverless-stations/", "", Some(p_pick(params, ["sleep_mode"])))
     "workspace.deleteServerless" => {
       let forced = if p_bool(params, "force") { "?force=1" } else { "" }
       make_ws_cloud_op_at(params, "id", "DELETE", "/serverless-stations/", forced, None)
     }
+    "workspace.replicaStatus" => make_ws_cloud_op(params, "GET", "/replica", None)
+    "workspace.issueReplicaToken" => make_ws_cloud_op(params, "POST", "/replica/token", None)
+    "workspace.revokeReplicaToken" => make_ws_cloud_op(params, "DELETE", "/replica/token", None)
     "workspace.setRelays" => make_ws_cloud_op(params, "PUT", "/relays", Some(p_pick(params, ["relays"])))
     "workspace.setWay" => make_ws_cloud_op(params, "PUT", "/ways", Some(p_pick(params, ["way", "on"])))
     "workspace.delete" => make_ws_cloud_op(params, "DELETE", "", None)
@@ -180,6 +185,17 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
       let org = match p_at(params, "org") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
       make_cloud_op(params, "GET", "/v1/orgs/" + org + "/devices/mine", None)
     }
+    // Organization OIDC SSO step-up (PR A contract): start returns `{ authorize_url, state }`, finish clears the block.
+    "org.sso.start" => {
+      let org = match p_at(params, "org") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+      make_cloud_op(params, "POST", "/v1/orgs/" + org + "/sso/start", Some(p_pick(params, ["redirect_uri"])))
+    }
+    "org.sso.finish" => {
+      let org = match p_at(params, "org") { Ok(s) => s; Err(e) => return OpResult::Invalid(e) }
+      match op_str(params, "code") { Ok(_) => (); Err(e) => return OpResult::Invalid(e) }
+      match op_str(params, "state") { Ok(_) => (); Err(e) => return OpResult::Invalid(e) }
+      make_cloud_op(params, "POST", "/v1/orgs/" + org + "/sso/finish", Some(p_pick(params, ["code", "state", "iss"])))
+    }
     "workspace.createProvisionKey" => make_ws_cloud_op(params, "POST", "/provision-keys", Some(p_pick(params, ["name", "days"])))
     "workspace.revokeProvisionKey" => make_ws_cloud_op_at(params, "key", "DELETE", "/provision-keys/", "", None)
     "workspace.revokeOperatorProvision" => make_ws_cloud_op(params, "DELETE", "/operator-provision", None)
@@ -207,6 +223,11 @@ fn ops_cloud_request(op : String, params : base_codec::Json) -> OpResult {
     // The account's referral code and what its referrals came to; someone's code claimed as this account.
     "account.referral" => make_cloud_op(params, "GET", "/v1/me/referral", None)
     "account.claimReferral" => make_cloud_op(params, "POST", "/v1/me/referral/claim", Some(p_pick(params, ["code"])))
+    // The account's billing status, checkout session, portal session and sync with the payment provider.
+    "account.billing" => make_cloud_op(params, "GET", "/v1/billing/status", None)
+    "account.billingCheckout" => make_cloud_op(params, "POST", "/v1/billing/checkout", Some(p_pick(params, ["plan", "interval", "return_url", "expected_env", "expected_amount_cents", "expected_currency", "expected_attempt_id"])))
+    "account.billingPortal" => make_cloud_op(params, "POST", "/v1/billing/portal", Some(p_pick(params, ["return_url"])))
+    "account.billingSync" => make_cloud_op(params, "POST", "/v1/billing/sync", Some(p_pick(params, ["session_id", "cancel", "attempt_id"])))
     "auth.identityToken" => {
       let audience = match proto_str(params, "audience") {
         Some(s) if s == "monoid.link" => s

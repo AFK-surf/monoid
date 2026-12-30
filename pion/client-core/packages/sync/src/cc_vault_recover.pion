@@ -380,7 +380,7 @@ struct VaultRecovering {
   root : Option[String]
   mut waited : Option[base_codec::Json]
   /// The prior roots of the person's own lock that pin these words' key (`buildVerifiedRoots`), each its lock.
-  roots : Array[(String, vault::LockView)]
+  mut roots : Array[(String, vault::LockView)]
   /// Whether the succession was said on the root pinned this recovery (`recordedSuccession`, `VAULT_SUCCESSION_*`).
   mut succession : Int
   /// The certificate a re-anchored vault is keyed to this device by (`reanchorCert`): this device's, else one made for it.
@@ -392,6 +392,98 @@ struct VaultRecovering {
   mut root_missing : Bool
   mut unverified : Int
   mut key_err : Option[protocol::CoreError]
+  init_read_incomplete : Bool
+  mut init_missed_sids : Array[String]
+  mut catchup_done : Bool
+  seen_ids : Map[String, Bool]
+  done_ids : Map[String, Bool]
+  skipped_sigs : Map[String, String]
+  unverified_ids : Map[String, Bool]
+}
+
+/// Snapshot current per-station `read_ok` counters for `sids` (defaulting missing entries to 0).
+fn ClientCore::vault_read_ok_snapshot(self : ClientCore, ws : String, sids : Array[String]) -> Map[String, Int] {
+  let out : Map[String, Int] = Map::new()
+  for sid in sids {
+    if !out.contains(sid) {
+      out.set(sid, match self.vault.read_ok.get(ws + "/" + sid) { Some(n) => n; None => 0 })
+    }
+  }
+  out
+}
+
+/// Whether `sid` completed a clean full read after `read_ok_before`; missing baseline always returns false.
+fn ClientCore::vault_station_caught_up_after(self : ClientCore, ws : String, sid : String, read_ok_before : Map[String, Int], h_opt : Option[VaultHeldEdit]) -> Bool {
+  match read_ok_before.get(sid) {
+    Some(b) => (match self.vault.read_ok.get(ws + "/" + sid) { Some(a) => a > b; None => false }) && !self.vault_station_save_failed(ws, sid, h_opt)
+    None => false
+  }
+}
+
+/// Settle per-station recovery reads across deduplicated `sids`, returning `(clean_ok, still_missed, missed_count)`.
+fn ClientCore::vault_settle_station_reads(
+  self : ClientCore,
+  ws : String,
+  sids : Array[String],
+  answered : Array[String],
+  save_failed : Array[String],
+  read_ok_before : Option[Map[String, Int]],
+  h_opt : Option[VaultHeldEdit],
+) -> (Map[String, Bool], Array[String], Int) {
+  let clean_ok : Map[String, Bool] = Map::new()
+  let still_missed : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  let mut missed_n = 0
+  for sid in sids {
+    if seen.contains(sid) { continue }
+    seen.set(sid, true)
+    let caught_up = match read_ok_before {
+      Some(mp) => self.vault_station_caught_up_after(ws, sid, mp, h_opt)
+      None => false
+    }
+    let still_sf = !caught_up && (save_failed.contains(sid) || self.vault_station_save_failed(ws, sid, h_opt))
+    let eff_answered = answered.contains(sid) || caught_up
+    if eff_answered && !still_sf {
+      clean_ok.set(sid, true)
+    } else {
+      still_missed.push(sid)
+      if still_sf || self.vault_recover_station_expected(ws, sid, h_opt) {
+        missed_n += 1
+      }
+    }
+  }
+  (clean_ok, still_missed, missed_n)
+}
+
+/// Count workspace stations missed during the unified pre-read, deduplicated by `sids`.
+fn ClientCore::vault_recover_pre_read_missed(
+  self : ClientCore,
+  ws : String,
+  id : String,
+  sids : Array[String],
+  answered : Array[String],
+  save_failed : Array[String],
+  h_opt : Option[VaultHeldEdit],
+  read_ok_before~ : Option[Map[String, Int]] = None,
+) -> Int {
+  if sids.length() == 0 {
+    return if self.vault_stationless(ws, id) { 0 } else { 1 }
+  }
+  let (_, _, missed) = self.vault_settle_station_reads(ws, sids, answered, save_failed, read_ok_before, h_opt)
+  missed
+}
+
+/// Whether `sid` is currently reachable and not refused in `ws`, so a failed recovery read counts as incomplete.
+fn ClientCore::vault_recover_station_expected(self : ClientCore, ws : String, sid : String, h : Option[VaultHeldEdit]) -> Bool {
+  let addr = ws + "/" + sid
+  if self.station_down(addr) || !self.stars_reached(addr) {
+    return false
+  }
+  match h {
+    Some(he) => if he.get_in("refused", sid).is_some() { return false }
+    None => ()
+  }
+  true
 }
 
 /// `vault.recover`: this device keyed into the person's own vaults the 24 words open (`recover`); outside safe mode,
@@ -444,6 +536,7 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
     let st_ids = self.vault_station_ids(ws)
     // Astra #6: Explicitly collect stations whose `/vault/vaults`, `/vault/items`, and `/vault/boxes` all answered.
     let answered_vault_sids : Array[String] = []
+    let pre_save_failed : Array[String] = []
     self.vault_recover_read_k(ws, st_ids, 0, answered_vault_sids, fn() -> Unit {
       self.personal_refresh_with_pin_k(fence, None, fn(_ : Result[Option[LockRead], protocol::CoreError]) -> Unit {
         if self.account_epoch != epoch || self.membership.effective_sub() != sub0 {
@@ -532,8 +625,13 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
         }
         match matched_chain {
           None => {
-            // P0-5 #2: Fail closed when any workspace station did not answer and no verified recovery root matched.
-            if cands.length() == 0 || ws_unanswered > 0 {
+            let h_opt = match self.vault_held(ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+            let sf_n = self.vault_ws_save_failed_count(ws, h_opt)
+            let fail_n = if pre_save_failed.length() > sf_n { pre_save_failed.length() } else { sf_n }
+            if fail_n > 0 {
+              k(Err(vault_err("vault_recovery_incomplete", i18n::tr(self.lang, "core-misc.vault.recoveryIncomplete", [("n", fail_n.to_string())]))))
+            } else if cands.length() == 0 || ws_unanswered > 0 {
+              // Fail closed when any workspace station did not answer and no verified recovery root matched.
               k(Err(vault_err("vault_recovery_stations_offline", i18n::tr(self.lang, "core-misc.vault.recoveryStationsOffline", []))))
             } else if !saw_any_pin {
               // Opus P0-3 pre-replace gate: refuse blind replace when old root lacks a pinned recovery key.
@@ -566,7 +664,7 @@ fn ClientCore::vault_recover_k(self : ClientCore, ws : String, words : String, k
           }
         }
       }, corroborate=true)
-    })
+    }, save_failed=Some(pre_save_failed))
     return
   }
   self.vault_recover_member_k(ws, start, epoch, rpub, rpriv, spub, sseed, entropy, k)
@@ -591,9 +689,28 @@ fn ClientCore::vault_recover_member_k(
       return
     }
   }
+  let prev_rec = match self.vault.recovering_ws.get(ws) { Some(n) => n; None => 0 }
+  self.vault.recovering_ws.set(ws, prev_rec + 1)
+  let rec_done = [false]
+  let k = fn(res : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+    if !rec_done[0] {
+      rec_done[0] = true
+      if self.account_epoch == epoch {
+        match self.vault.recovering_ws.get(ws) {
+          Some(n) if n <= 1 => {
+            self.vault.recovering_ws.remove(ws)
+            self.vault_converge_epochs_soon(ws)
+          }
+          Some(n) => self.vault.recovering_ws.set(ws, n - 1)
+          None => ()
+        }
+      }
+    }
+    k(res)
+  }
   // (the root of the person's own lock taken with the lock: a recovery never pairs this lock with a root pinned later)
   let root0 = self.vault_person_root(ws, sub)
-  let ok = fn() -> Bool { self.account_epoch == epoch && self.membership.effective_sub() == sub && self.vault_person_root(ws, sub) == root0 }
+  let ok = fn() -> Bool { self.vault_ws_cap_ok(self.vault_start_ws(start, ws), epoch) && self.account_epoch == epoch && self.membership.effective_sub() == sub && self.vault_person_root(ws, sub) == root0 }
   let mine = fn() -> Option[base_codec::Json] {
     match self.vault_held(ws) {
       Ok(x) => self.vault_box_for(VaultHeldEdit::of(x), lock, device, sub)
@@ -607,7 +724,7 @@ fn ClientCore::vault_recover_member_k(
       k(Err(self.vault_stale()))
       return
     }
-    let begin = fn() -> Unit {
+    let begin = fn(init_read_incomplete : Bool, init_missed_sids : Array[String]) -> Unit {
       if !ok() {
         k(Err(self.vault_stale()))
         return
@@ -621,6 +738,7 @@ fn ClientCore::vault_recover_member_k(
         }
       }
       let ids : Array[String] = []
+      let seen_ids : Map[String, Bool] = Map::new()
       let mut at_base = 0L
       let mut targets = false
       let mut verified = false
@@ -632,6 +750,7 @@ fn ClientCore::vault_recover_member_k(
           recoverable = true
         }
         ids.push(f.0)
+        seen_ids.set(f.0, true)
         if vj_text(f.1, "owner") == sub && vj_num(f.1, "at") > at_base {
           at_base = vj_num(f.1, "at")
         }
@@ -642,6 +761,11 @@ fn ClientCore::vault_recover_member_k(
           }
         }
       }
+      let sf_n = self.vault_ws_save_failed_count(ws, Some(h))
+      if (ids.length() == 0 || (here.is_none() && !verified && !targets && !recoverable)) && sf_n > 0 {
+        k(Err(vault_err("vault_recovery_incomplete", i18n::tr(self.lang, "core-misc.vault.recoveryIncomplete", [("n", sf_n.to_string())]))))
+        return
+      }
       if here.is_none() && !verified && !targets && !recoverable {
         k(Err(vault_err("vault_not_set_up", i18n::tr(self.lang, "core-misc.vault.notSetUp", []))))
         return
@@ -649,20 +773,58 @@ fn ClientCore::vault_recover_member_k(
       let r = VaultRecovering::{
         ws, sub, device, lock, here, cert_published: here.is_some(), start, epoch, rpub, rpriv, spub, sseed, entropy, tag, ids,
         recovered: 0, others: 0, waited: None, root: root0, roots, succession: VAULT_SUCCESSION_UNSAID, cert: here, at_base,
-        unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0, key_err: None,
+        unrecoverable: 0, incomplete: 0, root_missing: false, unverified: 0, key_err: None, init_read_incomplete,
+        init_missed_sids, catchup_done: false, seen_ids, done_ids: Map::new(), skipped_sigs: Map::new(), unverified_ids: Map::new(),
       }
       self.vault_recover_step(r, 0, k)
     }
     // (outside safe mode, every station read first where this device is not set up, a vault of theirs no lock takes
-    // is held, or no prior root pinning these words is: the chains each keeps beside the box certificates with it)
+    // is held, no prior root pinning these words is, or a prior station read failed local saving)
+    let h_pre = match self.vault_held(ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+    let has_sf0 = self.vault_ws_save_failed_count(ws, h_pre) > 0
     let fresh = match root0 {
-      Some(_) => here.is_none() || self.vault_untrusted_own(ws, lock, sub) || self.vault_verified_roots(ws, sub, root0, tag, spub).length() == 0
-      None => false
+      Some(_) => has_sf0 || here.is_none() || self.vault_untrusted_own(ws, lock, sub) || self.vault_verified_roots(ws, sub, root0, tag, spub).length() == 0
+      None => has_sf0
     }
+    let init_sids = self.vault_station_ids(ws)
+    let init_answered : Array[String] = []
+    let init_save_failed : Array[String] = []
     if fresh {
-      self.vault_recover_read_k(ws, self.vault_station_ids(ws), 0, [], begin)
+      self.vault_recover_read_k(ws, init_sids, 0, init_answered, fn() -> Unit {
+        let h_opt = match self.vault_held(ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+        let sf_n = self.vault_ws_save_failed_count(ws, h_opt)
+        let mut missed_expected = init_save_failed.length() > 0 || sf_n > 0
+        if !missed_expected {
+          for sid in init_sids {
+            if !init_answered.contains(sid) && self.vault_recover_station_expected(ws, sid, h_opt) {
+              missed_expected = true
+              break
+            }
+          }
+        }
+        let init_missed_sids : Array[String] = []
+        for sid in init_sids {
+          if !init_answered.contains(sid) && !init_missed_sids.contains(sid) {
+            init_missed_sids.push(sid)
+          }
+        }
+        begin(missed_expected, init_missed_sids)
+      }, save_failed=Some(init_save_failed))
     } else {
-      begin()
+      let mut any_stale = false
+      let init_missed_sids : Array[String] = []
+      for sid in init_sids {
+        let sid_fresh = self.vault.station_read_fresh.get(ws + "/" + sid) == Some(true)
+        if !sid_fresh {
+          if !init_missed_sids.contains(sid) {
+            init_missed_sids.push(sid)
+          }
+          if self.vault_recover_station_expected(ws, sid, h_pre) {
+            any_stale = true
+          }
+        }
+      }
+      begin(any_stale, init_missed_sids)
     }
   }
   // (no certificate here: no box key made yet, only once a vault these words re-anchor needs one, `#current`)
@@ -696,25 +858,74 @@ fn ClientCore::vault_recover_member_k(
 }
 
 /// The stations `ids` of `ws` read again one after the other (`readStationChecked(..., { force: true })`), whatever each
-/// answers; records each `sid` whose vault/items/boxes reads all succeeded in `answered`; `k` once all were.
-fn ClientCore::vault_recover_read_k(self : ClientCore, ws : String, ids : Array[String], i : Int, answered : Array[String], k : () -> Unit) -> Unit {
+/// answers; records each `sid` whose vault/items/boxes reads all succeeded in `answered`, and each `sid` whose HTTP 200
+/// response failed local SQLite saving in `save_failed`; `k` once all were.
+fn ClientCore::vault_recover_read_k(
+  self : ClientCore,
+  ws : String,
+  ids : Array[String],
+  i : Int,
+  answered : Array[String],
+  k : () -> Unit,
+  save_failed~ : Option[Array[String]] = None,
+) -> Unit {
   if i >= ids.length() {
     k()
     return
   }
   let sid = ids[i]
   let addr = ws + "/" + sid
-  self.vault_read_station_ok_k(addr, true, fn(ok_this : Bool) -> Unit {
+  self.vault_read_station_status_k(addr, true, fn(ok_this : Bool, save_failed_this : Bool) -> Unit {
     if ok_this && !answered.contains(sid) {
       answered.push(sid)
     }
-    self.vault_recover_read_k(ws, ids, i + 1, answered, k)
+    if save_failed_this {
+      match save_failed {
+        Some(xs) => if !xs.contains(sid) { xs.push(sid) }
+        None => ()
+      }
+    }
+    self.vault_recover_read_k(ws, ids, i + 1, answered, k, save_failed=save_failed)
   })
 }
 
 /// The `i`-th vault held as the recovery began, as it is held now.
 fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : Int, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   if i >= r.ids.length() {
+    match self.vault_held(r.ws) {
+      Err(e) => {
+        k(Err(e))
+        return
+      }
+      Ok(x) => {
+        let h = VaultHeldEdit::of(x)
+        r.roots = self.vault_verified_roots(r.ws, r.sub, r.root, r.tag, r.spub)
+        let mut found_new = false
+        for f in h.map("vaults") {
+          let new_id = !r.seen_ids.contains(f.0)
+          let changed_skipped = !r.done_ids.contains(f.0) && (match r.skipped_sigs.get(f.0) {
+            Some(old_sig) => old_sig != vj_sig(f.1)
+            None => false
+          })
+          let now_verified = r.unverified_ids.contains(f.0) && self.vault_prev_lock(r.ws, r.roots, f.1).is_some()
+          if new_id || changed_skipped || now_verified {
+            r.ids.push(f.0)
+            r.seen_ids.set(f.0, true)
+            r.skipped_sigs.remove(f.0)
+            r.unverified_ids.remove(f.0)
+            found_new = true
+            if vj_text(f.1, "owner") == r.sub && vj_num(f.1, "at") > r.at_base {
+              r.at_base = vj_num(f.1, "at")
+            }
+          }
+        }
+        if found_new {
+          self.vault_recover_step(r, i, k)
+          return
+        }
+      }
+    }
+    r.unverified += r.unverified_ids.length()
     k(self.vault_recovered(r))
     return
   }
@@ -732,12 +943,60 @@ fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : In
   let reanchor = self.vault_reanchor_target(r.ws, r.lock, r.sub, r.root, v)
   let waits = !reanchor && !trusted && self.vault_waiting_as(r.ws, r.lock, v).is_some()
   if vj_true(v, "deleted") || (!reanchor && !trusted && !waits) || vault_is_ws(v) || !vault_members(v).contains(r.sub) {
+    r.skipped_sigs.set(id, vj_sig(v))
     next()
     return
+  }
+  if reanchor && !r.catchup_done {
+    r.catchup_done = true
+    let h_opt = match self.vault_held(r.ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+    let catchup : Array[String] = []
+    for sid in r.init_missed_sids {
+      if (self.vault_recover_station_expected(r.ws, sid, h_opt) || self.vault_station_save_failed(r.ws, sid, h_opt)) && !catchup.contains(sid) {
+        catchup.push(sid)
+      }
+    }
+    for sid in self.vault_station_ids(r.ws) {
+      if self.vault_station_save_failed(r.ws, sid, h_opt) && !catchup.contains(sid) {
+        catchup.push(sid)
+      }
+    }
+    if catchup.length() > 0 {
+      let snap_sids = r.init_missed_sids.copy()
+      for sid in catchup {
+        if !snap_sids.contains(sid) { snap_sids.push(sid) }
+      }
+      let read_ok_before = self.vault_read_ok_snapshot(r.ws, snap_sids)
+      let got : Array[String] = []
+      self.vault_recover_read_k(r.ws, catchup, 0, got, fn() -> Unit {
+        if self.vault_rec_ws_fence(r) is Some(e) {
+          k(Err(e))
+          return
+        }
+        let h_after = match self.vault_held(r.ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+        let (_, still_missed, _) = self.vault_settle_station_reads(r.ws, r.init_missed_sids, got, [], Some(read_ok_before), h_after)
+        r.init_missed_sids = still_missed
+        r.roots = self.vault_verified_roots(r.ws, r.sub, r.root, r.tag, r.spub)
+        match h_after {
+          Some(ha) => {
+            for f in ha.map("vaults") {
+              if vj_text(f.1, "owner") == r.sub && vj_num(f.1, "at") > r.at_base {
+                r.at_base = vj_num(f.1, "at")
+              }
+            }
+          }
+          None => ()
+        }
+        self.vault_recover_step(r, i, k)
+      })
+      return
+    }
   }
   let ctx = vault_core::key_context(r.ws, id, vj_num(v, "epoch"))
   let v_cap = self.vault_start_cap(r.start, r.ws, id)
   let with_key = fn(key : Bytes) -> Unit {
+    r.skipped_sigs.remove(id)
+    r.done_ids.set(id, true)
     // (another's vault the words open: counted, its key let go of, nothing kept, written or attested)
     if vj_text(v, "owner") != r.sub {
       vault_core::zero_bytes(key)
@@ -765,12 +1024,17 @@ fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : In
       let may_move = !reanchor && trusted && vj_text(v, "owner") == r.sub && pinned == Some(r.spub) && r.here.is_some() &&
       vault_keyed_to(v, r.device, here_box) && (vj_field(v, "recovery").is_none() || vj_field(v, "recoveryPub") != Some(r.rpub))
       if !may_move {
+        r.skipped_sigs.set(id, vj_sig(v))
         next()
         return
       }
       self.vault_key_k(r.ws, v, r.device, i18n::tr(self.lang, "core-misc.vault.reason.turnOn", []), v_cap, fn(got : Result[Bytes, protocol::CoreError]) -> Unit {
         match got {
-          Ok(key) => self.vault_recover_one(r, v, key, true, v_cap, next, k)
+          Ok(key) => {
+            r.skipped_sigs.remove(id)
+            r.done_ids.set(id, true)
+            self.vault_recover_one(r, v, key, true, v_cap, next, k)
+          }
           Err(e) => {
             if r.key_err.is_none() {
               r.key_err = Some(e)
@@ -786,8 +1050,11 @@ fn ClientCore::vault_recover_step(self : ClientCore, r : VaultRecovering, i : In
 /// What a recovery that went over every vault answers: a re-anchoring left to finish, a root not on a station yet,
 /// a vault no prior root of the words takes, a vault waiting to be keyed anew, in that order; else how many.
 fn ClientCore::vault_recovered(self : ClientCore, r : VaultRecovering) -> Result[base_codec::Json, protocol::CoreError] {
-  if r.incomplete > 0 {
-    return Err(vault_err("vault_recovery_incomplete", i18n::tr(self.lang, "core-misc.vault.recoveryIncomplete", [("n", r.incomplete.to_string())])))
+  let h_opt = match self.vault_held(r.ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+  let sf_n = self.vault_ws_save_failed_count(r.ws, h_opt)
+  let inc = if r.incomplete > 0 { r.incomplete } else { sf_n }
+  if inc > 0 {
+    return Err(vault_err("vault_recovery_incomplete", i18n::tr(self.lang, "core-misc.vault.recoveryIncomplete", [("n", inc.to_string())])))
   }
   if r.root_missing {
     return Err(vault_err("vault_recovery_root_missing", i18n::tr(self.lang, "core-misc.vault.recoveryRootMissing", [])))
@@ -868,12 +1135,7 @@ fn ClientCore::vault_recover_one(
   let here_box = vj_text(mine, "box")
   let heal = rewrap || vj_field(v, "recoveryPub") != Some(r.rpub) || !vj_has_num(v, "recoveryEpoch") || vj_num(v, "recoveryEpoch") != vj_num(v, "epoch")
   let keyed = vault_keyed_to(v, r.device, here_box)
-  let fence = fn() -> Option[protocol::CoreError] {
-    match self.vault_rec_fence(r, v_cap) {
-      Some(e) => Some(e)
-      None => if self.vault_owns_key(r.ws, id, vj_num(v, "epoch"), key) { None } else { Some(self.vault_stale()) }
-    }
-  }
+  let fence = fn() -> Option[protocol::CoreError] { self.vault_rec_vault_fence(r, v, key, v_cap) }
   // (a certificate made here published once a vault keys this device to it, as a re-anchoring publishes its own: a
   // refusal said, the certificate left to publish on the next try; one no station heard kept here as published)
   let published = fn(then : () -> Unit) -> Unit {
@@ -898,10 +1160,17 @@ fn ClientCore::vault_recover_one(
   }
   let done = fn(now : base_codec::Json) -> Unit {
     if fence() is Some(e) { k(Err(e)); return }
-    self.vault_resume_reanchor_k(r, now, key, v_cap, fence, next, k, fn() -> Unit {
+    if !rewrap {
+      if !self.vault_mark_recovered_by_words(r.ws, id) {
+        k(Err(self.vault_unwritten()))
+        return
+      }
+    }
+    let pin_and_next = fn() -> Unit {
+      if fence() is Some(e) { k(Err(e)); return }
       let stands = fn() -> Bool { fence().is_none() }
       self.vault_pin_words_k(r.ws, r.sub, r.spub, r.sseed, stands, fn() -> Unit {
-        match self.vault_rec_fence(r, v_cap) {
+        match fence() {
           Some(e) => k(Err(e))
           None => {
             r.recovered += 1
@@ -909,7 +1178,46 @@ fn ClientCore::vault_recover_one(
           }
         }
       })
-    })
+    }
+    let resumable = match self.vault_resumable(r, now) {
+      Ok(b) => b
+      Err(e) => { k(Err(e)); return }
+    }
+    let h0 = match self.vault_held(r.ws) {
+      Ok(x) => VaultHeldEdit::of(x)
+      Err(e) => { k(Err(e)); return }
+    }
+    if !resumable && !self.vault_recover_should_scan(r, h0, now) {
+      pin_and_next()
+      return
+    }
+    let sids = self.vault_station_ids(r.ws)
+    let read_ok_before = self.vault_read_ok_snapshot(r.ws, sids)
+    let answered : Array[String] = []
+    let save_failed : Array[String] = []
+    self.vault_recover_read_k(r.ws, sids, 0, answered, fn() -> Unit {
+      if fence() is Some(e) { k(Err(e)); return }
+      r.roots = self.vault_verified_roots(r.ws, r.sub, r.root, r.tag, r.spub)
+      let h_pre = match self.vault_held(r.ws) { Ok(x) => Some(VaultHeldEdit::of(x)); Err(_) => None }
+      let (clean_ok, still_missed, missed_raw) = self.vault_settle_station_reads(r.ws, sids, answered, save_failed, Some(read_ok_before), h_pre)
+      let stationless = sids.length() == 0 && self.vault_stationless(r.ws, id)
+      let missed_n = if sids.length() == 0 { if stationless { 0 } else { 1 } } else { missed_raw }
+      let keep_missed : Array[String] = []
+      for sid in r.init_missed_sids {
+        if !clean_ok.contains(sid) { keep_missed.push(sid) }
+      }
+      r.init_missed_sids = keep_missed
+      let all_read_ok = stationless || (still_missed.length() == 0 && clean_ok.length() > 0 && self.vault_ws_save_failed_count(r.ws, h_pre) == 0)
+      let pre = Some((missed_n, all_read_ok))
+      let reanchor_retried : Map[String, Bool] = Map::new()
+      self.vault_resume_reanchor_k(r, now, key, v_cap, fence, k, fn() -> Unit {
+        if fence() is Some(e) { k(Err(e)); return }
+        self.vault_recover_migrate_priors_k(r, now, key, v_cap, fence, fn() -> Unit {
+          if missed_n > 0 { r.incomplete += missed_n }
+          pin_and_next()
+        }, k, pre_read=pre, skip_ids=Some(reanchor_retried))
+      }, pre_read=pre, retried_ids=Some(reanchor_retried))
+    }, save_failed=Some(save_failed))
   }
   if keyed && !heal {
     published(fn() -> Unit {

@@ -373,7 +373,7 @@ test "a notice that a chat was opened: its line is its Markdown drawn, the chat'
     let words = "已创建对话：[共享调试：配对后连不上](\{link})"
     let t = edited_core(calls, "chat", fn(name, v) {
       if name == "chat" {
-        with_chat_message(v, 9.0, [("text", codec::Json::String(words)), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]), codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])])])]))])))])
+        with_chat_message(v, 9.0, [("text", codec::Json::String(words)), ("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::False), ("words", codec::Json::String(words)), ("openedChat", codec::Json::True), ("md", codec::Json::Array([codec::Json::Array([codec::Json::String("p"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4018000000000000UL.reinterpret_as_int64()), Option::None)]), codec::Json::Array([codec::Json::String("a"), codec::Json::Array([codec::Json::Array([codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None), codec::Json::Number(Double::from_bits(0x4032000000000000UL.reinterpret_as_int64()), Option::None)])]), codec::Json::Object(collections::ordered_map_from_array([("href", codec::Json::String(link)), ("to", codec::Json::Object(collections::ordered_map_from_array([("chat", codec::Json::True)])))]))])])])]))])))])
       } else {
         v
       }
@@ -384,9 +384,9 @@ test "a notice that a chat was opened: its line is its Markdown drawn, the chat'
       }
       t.wheel(195.0, 400.0, -300.0)
     }
-    if !(t.find("已创建对话：共享调试：配对后连不上") is Some(_) && t.find("@共享调试：配对后连不上") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line, led by its marks, not an @") }
+    if !(t.find("共享调试：配对后连不上") is Some(_) && t.find("已创建对话") is Some(_) && t.find("@共享调试：配对后连不上") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:381: the chat's chip in its line, led by its marks, not an @") }
     if !(t.find("](") is Option::None) { panic("assertion failed at chat_parity_wbtest.mbt:382: none of its Markdown") }
-    t.tap_run("共享调试：配对后连不上")
+    t.tap_text("共享调试：配对后连不上")
     if !(named(calls, "link.parse").length() == 1) { panic("assert_eq failed at chat_parity_wbtest.mbt:384") }
     match sfbase::app.nav.top() {
       .Chat(r) => { if !(r.session == "s-c2") { panic("assert_eq failed at chat_parity_wbtest.mbt:386") } }

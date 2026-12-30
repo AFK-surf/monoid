@@ -639,13 +639,13 @@ fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, p
     let clear_d = delivery_clear_held_sql(t, "deliveries")?
     let clear_l = delivery_clear_held_sql(t, "letter_deliveries")?
     // (kept with it: its turn, and the number it was read with there. A move to another station goes by both, handoff_owed.pion)
-    if !t.has_column("deliveries", "turn_seq")? { station_store::ensure_turn_seq_columns(t)? }
+    for its in ["deliveries", "letter_deliveries"] { if !t.has_column(its, "turn_seq")? { station_store::ensure_turn_seq_columns(t)? } }
     read_in_tx(t, key, turn, read_at)?
     for item in pending.deliveries {
+      let args = [now,k,item.thread,item.n,base_codec::json_str(turn),sql_db::int64_to_json(read_at)]
       if item.letter {
-        let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1" + clear_l + " WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
+        let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1" + clear_l + ", turn=NULLIF(?5,''), turn_seq=?6 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",args)?
       } else {
-        let args = [now,k,item.thread,item.n,base_codec::json_str(turn),sql_db::int64_to_json(read_at)]
         let _ = t.run_thread_entry_json("UPDATE deliveries SET delivered_at=?1" + clear_d + ", turn=NULLIF(?5,''), turn_seq=?6 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",args,item.thread)?
       }
     }
@@ -1632,14 +1632,37 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let by = base_codec::json_obj(by_fields)
       // (what the station alone tells it, its background work's end: Node's `job`, whose end may keep an ask, kept_ask.pion)
       let kind = if batch.person.is_some() { "message" } else if batch.deliveries.length() == 0 { "job" } else { "input" }
+      let gated = match owner.notices.sleep_plane {
+        Some(p) => {
+          if !p.try_begin_work() {
+            owner.unclaim(key)
+            look_failed(owner)
+            return Ok(false)
+          }
+          true
+        }
+        None => false
+      }
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
-      e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
+      match e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true) {
+        Ok(_) => ()
+        Err(err) => {
+          if gated {
+            match owner.notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+          }
+          return Err(err)
+        }
+      }
       // (what its chat waits for is let go of once this turn is written: one the store refuses leaves it as its chat was told)
       if owner.failed_input.contains(key) || owner.retries.count_of(RetryCountKind::BorrowStarts, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
       owner.failover.spans.sends.given(key, turn, text_column(row, "runtime"), batch.deliveries, false, opening=owner.failover.spans.opens.contains(key))
       if thawing.is_some() { consume_restore_error(key) }
       let failure = [TurnFailKind::Other]
-      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~, begins=Some(pending)) }) {
+      let started_res = match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~, begins=Some(pending), already_gated=gated) }
+      if gated {
+        match owner.notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+      }
+      match started_res {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
           if thawing.is_none() && !owner.failover.explicit_target.contains(key) {
@@ -1685,7 +1708,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
             None => ()
           }
           let user_err = if is_missing_or_disabled_profile_error(err) {
-            format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
+            format_missing_profile_user_error_for_row(Some(w), owner, row, key, err)
           } else { err }
           if pressed != "" && key == pressed {
             if let Some(out) = pressed_outcome {

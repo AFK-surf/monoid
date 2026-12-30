@@ -4,6 +4,12 @@ import "protocol"
 import "sql"
 import "store"
 
+fn thread_guard_snap(db : sql::Sql, require_trusted~ : Bool = false) -> store::DbGuard {
+  let g = store::DbGuard::new(["thread"], require_trusted~)
+  let _ = g.settle(db)
+  g
+}
+
 fn HistoryLink::clear_thread_list(self : HistoryLink) -> Unit {
   match self.thread_watch { Some(w) => w.release(); None => () }
   self.thread_watch = None
@@ -19,7 +25,7 @@ fn HistoryState::clear_thread_lists(self : HistoryState) -> Unit {
 /// A transient thread list failure leaves the cursor owed and retries under the same roster and account.
 fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFence, turn : Int, heard_epoch : Option[Int], attempt : Int, listed : (Bool) -> Unit) -> Unit {
   let run = self.run_epoch
-  let db = self.db.id
+  let db0 = self.db
   let owner = self.db_account_sub
   let member = self.membership.account_sub
   let (live_epoch, retry_gen) = match self.station_events(st) {
@@ -36,7 +42,7 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
   let current = fn() -> Bool {
     if heard_epoch.is_none() && (match self.station_events(st) { Some(ev) => ev.live_epoch(); None => 0L }) != live_epoch { return false }
     match self.history.links.get(st) {
-      Some(link) if self.run_epoch == run && self.db.id == db && self.db_account_sub == owner && self.membership.account_sub == member && link.lists_turn == turn => {
+      Some(link) if self.run_epoch == run && physical_equal(self.db, db0) && self.db_account_sub == owner && self.membership.account_sub == member && link.lists_turn == turn => {
         let now = self.history_fence(st, link.sweep)
         now.acct == f.acct && now.epoch == f.epoch && now.station_epoch == f.station_epoch && now.ws == f.ws && now.gen == f.gen &&
         self.history_stands(st, now)
@@ -112,15 +118,18 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
     }
   }
   // Freeze exactly the keys we can offer. The answer must supply every other listed row.
-  let mut gen = self.db.table_generation("thread")
+  let mut gen = thread_guard_snap(self.db).gen_at(0)
   let mut offered = match held {
-    Some(h) => match store::thread_since(self.db, st, h.gen) {
+    Some(h) => match store::thread_since(self.db, st, h.guard_.gen_at(0)) {
       Some(writes) => {
         for id in writes.rows.keys() { h.sums.remove(id) }
         for id in writes.water.keys() { h.sums.remove(id) }
         if writes.rows.length() > 0 || writes.water.length() > 0 { h.partial = true }
-        h.gen = gen
-        Some(h)
+        if physical_equal(self.db, h.db) && h.guard_.same_epoch(self.db) && h.guard_.expect_span(h.guard_.gen_at(0), gen) {
+          Some(h)
+        } else {
+          None
+        }
       }
       None => None
     }
@@ -132,8 +141,9 @@ fn ClientCore::read_threads_list(self : ClientCore, st : String, f : HistoryFenc
   let watch = store::watch_thread_list(self.db, st)
   link.thread_watch = watch
   if offered.is_none() && attempt == 0 && heard_epoch.is_some() && !refused && watch.is_some() {
-    let gen_now = self.db.table_generation("thread")
-    match self.load_persisted_thread_held(st, link, gen_now) {
+    let gen_guard = thread_guard_snap(self.db, require_trusted=true)
+    let gen_now = gen_guard.gen_at(0)
+    match self.load_persisted_thread_held(st, link, gen_guard) {
       Some(h) => {
         offered = Some(h)
         gen = gen_now
@@ -235,10 +245,11 @@ fn ClientCore::ask_thread_list(
         match store::thread_since(self.db, st, gen) {
           Some(changes) if changes.rows.length() == 0 && changes.water.length() == 0 && changes.absent.length() == 0 && w.finish() => {
             // finish moved the start past any writes on other stations.
-            h.gen = self.db.table_generation("thread")
-            link.thread_held = Some(h)
-            complete(false, true)
-            return
+            if physical_equal(self.db, h.db) && h.guard_.same_epoch(self.db) && h.guard_.settle(self.db) != store::DbSettle::Unusable {
+              link.thread_held = Some(h)
+              complete(false, true)
+              return
+            }
           }
           _ => ()
         }
@@ -281,7 +292,7 @@ fn ClientCore::ask_thread_list(
           }
           None => { finish(false, false); return }
         }
-        let writes_gen = self.db.table_generation("thread")
+        let writes_guard = thread_guard_snap(self.db)
         let mut cursor : Option[Int] = None
         let delta = match held {
           Some(h) if body.is_some() => match thread_changes(value, h) {
@@ -310,8 +321,9 @@ fn ClientCore::ask_thread_list(
           self.sync_thread_lasts_if_present(st)
           let stamp = match watch {
             Some(w) => {
-              let gen_now = self.db.table_generation("thread")
-              let covered = store::thread_covered(self.db, st, gen_now)
+              let gen_guard = thread_guard_snap(self.db)
+              let gen_now = gen_guard.gen_at(0)
+              let covered = gen_guard.is_valid() && store::thread_covered(self.db, st, gen_now)
               if w.finish() {
                 if covered { self.seed_thread_lasts_from_rows(st, gen_now, delta.fresh) }
                 self.new_thread_held(st, link, delta)
@@ -355,7 +367,8 @@ fn ClientCore::ask_thread_list(
           delta,
           held: sent_held,
           ext_writes: writes,
-          prev_gen: writes_gen,
+          prev_db: self.db,
+          prev_guard: writes_guard,
           cut: summary_cut,
           valid,
           writable,
@@ -375,7 +388,11 @@ fn ClientCore::ask_thread_list(
           return
         }
         // A short list over many threads it no longer names unlists the rest a slice a turn.
-        state.prev_gen = self.db.table_generation("thread")
+        if physical_equal(self.db, state.prev_db) && state.prev_guard.same_epoch(self.db) {
+          let _ = state.prev_guard.settle(self.db)
+        } else {
+          state.prev_guard.clear()
+        }
         let _ = self.rt.fork_quiet_named("thread-list-apply:" + st, fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
           self.unlist_thread_k(state, 0, done)
         })
@@ -399,7 +416,8 @@ struct ThreadWholeApply {
   delta : ThreadChanges
   held : Option[ThreadHeld]
   ext_writes : store::ThreadWrites
-  mut prev_gen : Int64
+  prev_db : sql::Sql
+  prev_guard : store::DbGuard
   cut : Int64
   valid : () -> Bool
   writable : () -> Bool
@@ -442,7 +460,12 @@ fn ClientCore::apply_thread_whole_k(
     done(effect::Exit::Succeeded(()))
     return
   }
-  match store::thread_since(self.db, s.st, s.prev_gen) {
+  if !physical_equal(self.db, s.prev_db) || !s.prev_guard.same_epoch(self.db) {
+    (s.finish)(false, true)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  match store::thread_since(self.db, s.st, s.prev_guard.gen_at(0)) {
     Some(more) => merge_thread_writes(s.ext_writes, more)
     None => {
       (s.finish)(false, true)
@@ -459,7 +482,11 @@ fn ClientCore::apply_thread_whole_k(
     done(effect::Exit::Succeeded(()))
     return
   }
-  s.prev_gen = self.db.table_generation("thread")
+  if physical_equal(self.db, s.prev_db) && s.prev_guard.same_epoch(self.db) {
+    let _ = s.prev_guard.settle(self.db)
+  } else {
+    s.prev_guard.clear()
+  }
   if page_end && !is_last {
     self.thread_page_next(s)
     done(effect::Exit::Succeeded(()))
@@ -556,7 +583,12 @@ fn ClientCore::unlist_thread_k(
     done(effect::Exit::Succeeded(()))
     return
   }
-  match store::thread_since(self.db, s.st, s.prev_gen) {
+  if !physical_equal(self.db, s.prev_db) || !s.prev_guard.same_epoch(self.db) {
+    (s.finish)(false, true)
+    done(effect::Exit::Succeeded(()))
+    return
+  }
+  match store::thread_since(self.db, s.st, s.prev_guard.gen_at(0)) {
     Some(more) => {
       merge_thread_writes(s.ext_writes, more)
       // The rows' reconciliation (`put_thread_slice`) is behind: a write since owns its summary, a listed one the
@@ -594,7 +626,11 @@ fn ClientCore::unlist_thread_k(
     done(effect::Exit::Succeeded(()))
     return
   }
-  s.prev_gen = self.db.table_generation("thread")
+  if physical_equal(self.db, s.prev_db) && s.prev_guard.same_epoch(self.db) {
+    let _ = s.prev_guard.settle(self.db)
+  } else {
+    s.prev_guard.clear()
+  }
   if is_last {
     s.delta.unlist_left.clear()
     self.settle_thread_whole(s)
@@ -760,10 +796,10 @@ let THREAD_DIGEST_SLICE_BYTES : Int = 16384
 
 struct ThreadHeld {
   owner : String
-  db : Int
+  db : sql::Sql
   run : Int64
   fence : HistoryFence
-  mut gen : Int64
+  guard_ : store::DbGuard
   mut partial : Bool
   sums : Map[Int, String]
 }
@@ -772,9 +808,9 @@ fn ClientCore::thread_held_valid(self : ClientCore, st : String, h : ThreadHeld)
   let f = h.fence
   let epoch = self.history.station_epochs.get(st).unwrap_or(0L)
   epoch == f.station_epoch && self.run_epoch == h.run && self.account_epoch == f.acct && self.history.epoch == f.epoch &&
-  !self.db.is_read_only() && self.db.id == h.db && self.db_account_sub == Some(h.owner) && self.membership.account_sub == h.owner &&
+  physical_equal(self.db, h.db) && self.db_account_sub == Some(h.owner) && self.membership.account_sub == h.owner &&
   self.membership.station_workspace(st) == f.ws && self.history_read_permitted(st, f) &&
-  store::thread_list_trusted(self.db) && store::thread_covered(self.db, st, h.gen)
+  h.guard_.same_epoch(self.db) && store::thread_covered(self.db, st, h.guard_.gen_at(0))
 }
 
 fn thread_held_body(h : ThreadHeld) -> Option[Bytes] {
@@ -797,11 +833,12 @@ fn held_digests_body(fields : Array[(String, base_codec::Json)]) -> Option[Bytes
 
 fn ClientCore::new_thread_held(self : ClientCore, st : String, link : HistoryLink, change : ThreadChanges) -> Option[ThreadHeld] {
   let count = change.kept.length() + change.fresh.length()
-  if !store::thread_list_trusted(self.db) || count == 0 { return None }
+  let guard_ = thread_guard_snap(self.db, require_trusted=true)
+  if !guard_.is_valid() || count == 0 { return None }
   let owner = match self.db_account_sub { Some(sub) if sub.length() > 0 => sub; _ => return None }
   let fence = self.history_fence(st, link.sweep)
   if fence.ws.length() == 0 || self.membership.station_workspace(st) != fence.ws || self.membership.account_sub != owner { return None }
-  Some(ThreadHeld::{ owner, db: self.db.id, run: self.run_epoch, fence, gen: self.db.table_generation("thread"), partial: change.partial, sums: change.kept })
+  Some(ThreadHeld::{ owner, db: self.db, run: self.run_epoch, fence, guard_, partial: change.partial, sums: change.kept })
 }
 
 /// Hash the station's original rows after the list callback. Never retain the rows on the link.
@@ -817,7 +854,7 @@ fn ClientCore::prepare_thread_held(
   let watch = link.thread_watch
   // A replacement can start at the same generation. thread_held_valid
   // separately checks continuous coverage across each pause. The next
-  // request omits rows written since next.gen, including writes during hashing.
+  // request omits rows written since next.guard_.gen_at(0), including writes during hashing.
   let current = fn() -> Bool {
     if !valid() { return false }
     match (watch, link.thread_watch) {
@@ -918,10 +955,10 @@ fn ClientCore::persist_thread_digests(
 ) -> Unit {
   let ev = match self.station_events(st) { Some(e) => e; None => return }
   let _ = ev.mirror_in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    if !valid() || !self.thread_held_valid(st, next) {
+    if !valid() || !physical_equal(b.db, self.db) || !self.thread_held_valid(st, next) {
       return sql::SqlResult::Ok(())
     }
-    let writes = match store::thread_since(self.db, st, next.gen) {
+    let writes = match store::thread_since(self.db, st, next.guard_.gen_at(0)) {
       Some(w) => w
       None => return sql::SqlResult::Ok(())
     }
@@ -962,9 +999,10 @@ fn ClientCore::load_persisted_thread_held(
   self : ClientCore,
   st : String,
   link : HistoryLink,
-  gen_now : Int64,
+  gen_guard : store::DbGuard,
 ) -> Option[ThreadHeld] {
-  if !store::thread_list_trusted(self.db) { return None }
+  if !gen_guard.is_valid() || !store::thread_list_trusted(self.db) { return None }
+  let db0 = self.db
   let owner = match self.db_account_sub { Some(sub) if sub.length() > 0 => sub; _ => return None }
   let fence = self.history_fence(st, link.sweep)
   if fence.ws.length() == 0 || self.membership.station_workspace(st) != fence.ws ||
@@ -992,13 +1030,13 @@ fn ClientCore::load_persisted_thread_held(
     sql::SqlResult::Ok(_) => ()
     sql::SqlResult::Err(_) => return None
   }
-  if sums.length() == 0 { return None }
+  if sums.length() == 0 || !gen_guard.is_valid() || !physical_equal(self.db, db0) || !gen_guard.same_epoch(self.db) { return None }
   Some(ThreadHeld::{
     owner,
-    db: self.db.id,
+    db: self.db,
     run: self.run_epoch,
     fence,
-    gen: gen_now,
+    guard_: gen_guard,
     partial: true,
     sums,
   })

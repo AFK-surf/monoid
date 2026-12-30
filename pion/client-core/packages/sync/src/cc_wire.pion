@@ -614,6 +614,13 @@ pub fn ClientCore::handle_wire(self : ClientCore, json_text : String, bytes : Op
             let _ = self.emit_auth_handshake()
             return if id > 0L { Some(protocol::encode_core_event(protocol::CoreEvent::Ok(id, base_codec::json_null(), None))) } else { None }
           }
+          if call_name == "chatView.put" || call_name == "chatView.delete" || call_name == "wsRecords.batch" {
+            match base_codec::json_parse_strict(json_text) {
+              base_codec::JsonParseResult::Err(msg) =>
+              return Some(protocol::encode_core_event(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_message", message: msg }))),
+              base_codec::JsonParseResult::Ok(_) => ()
+            }
+          }
           match self.verify_call_auth(call_name, params) {
             Some(e) => return Some(protocol::encode_core_event(protocol::CoreEvent::Err(id, e)))
             None => ()

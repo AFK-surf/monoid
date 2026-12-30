@@ -1,0 +1,796 @@
+// End-to-end integration tests for `history_sidecar` `zst_flip` per-file archive targets and wake scheduling:
+// 1. Claude + Codex mixed multi-source session: `pack_session_history_in` enqueues each file with
+//    its true runtime (`claude` / `codex`), flips both old `fid`s in place with zero fallback,
+//    and packs uncarried Claude subagents on disk WITHOUT enqueuing them into `history_sidecar`.
+// 2. Profile parent directory symlink alias: `pack_session_history_in` preserves the logical path
+//    matching `history_sidecar` `files.path` and flips the existing `fid` in place.
+// 3. Steady-state scheduling resilience:
+//    - Second archive within 1s after first steady-state item cleared still schedules & consumes.
+//    - Full `asks` (16 non-history asks) still wakes `ReadIndexBuilder` and consumes urgent item;
+//      respects backoff without busy-spinning.
+//    - 256-entry urgent queue overflow sets overflow flag, resets `state.scan_done = false`, and
+//      triggers a bounded rescan migrating the dropped file in place.
+
+import "builders_replica"
+import "builders_requested"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "locate"
+import "sql_db"
+import "station_sys"
+
+fn pr13b_drain_sidecar_steps(
+  b : ReadIndexBuilder,
+  db : sql_db::Db,
+  st : HistorySidecarWorkerState,
+  wall_ms : Int64,
+  max_steps : Int,
+  label : String,
+) -> Unit {
+  let mut steps = 0
+  let mut done = false
+  while steps < max_steps {
+    steps += 1
+    match b.step_history_sidecar(Some(db), st, wall_override=Some(fn() -> Int64 { wall_ms })) {
+      Ok(true) => { done = true; break }
+      Ok(false) => ()
+      Err(e) => panic(label + " err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(done, label + " did not finish within " + max_steps.to_string() + " steps")
+}
+
+fn pr13b_codex_line(ts : String, text : String) -> String {
+  "{\"type\":\"response_item\",\"timestamp\":\"" + ts + "\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"" + text + "\"}]}}\n"
+}
+
+fn pr13b_make_session_db(db_path : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(db_path) {
+    Ok(d) => d
+    Err(e) => panic("db: " + e.message)
+  }
+  let ddl = "CREATE TABLE sessions(key TEXT PRIMARY KEY, runtime TEXT, original_runtime TEXT, profile TEXT, workspace TEXT, cwd TEXT, runtime_session_id TEXT, archived_at INTEGER, running INTEGER DEFAULT 0, last_active_at INTEGER DEFAULT 0);" +
+  "CREATE TABLE runtime_sessions(session_key TEXT, id TEXT, runtime TEXT, profile TEXT, at INTEGER);" +
+  "CREATE INDEX runtime_sessions_by_id ON runtime_sessions(id);" +
+  "CREATE INDEX sessions_by_runtime_id ON sessions(runtime_session_id);"
+  let ok = db.exec(ddl).is_ok()
+  pr13b_assert(ok, "ddl")
+  db
+}
+
+test "read_index_history_sidecar_pr13b: mixed Claude+Codex, symlink alias, and subagent exclusion" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = station_sys::tmpdir() + "/sf-pr13b-mix-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let data = root + "/data"
+  let db_path = data + "/stillfail.db"
+  let mk = station_sys::mkdir_p(data)
+  pr13b_assert(mk, "mkdir data")
+  let got_shell = host_native::acquire_shell(data + "/shell")
+  pr13b_assert(got_shell, "acquire_shell")
+  let db = pr13b_make_session_db(db_path)
+  let wall_stable = host_shim::wall_ms() + 600000L
+
+  let parent_stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=true)
+  register_search_index_enqueuer_for(b)
+  builders_search::clear_history_sidecar_urgent_queue()
+
+  // Profile parent directory symlink alias: homes/p_alias -> homes/p_real.
+  let real_home = data + "/homes/p_real"
+  let alias_home = data + "/homes/p_alias"
+  let mk_real = station_sys::mkdir_p(real_home + "/.claude/projects")
+  pr13b_assert(mk_real, "mkdir real_home")
+  let sym_ok = fs::symlink(w, real_home, alias_home).is_ok()
+  pr13b_assert(sym_ok, "symlink p_alias -> p_real")
+  let claude_home_logical = alias_home + "/.claude"
+  let codex_home_logical = alias_home + "/.codex"
+  pr13b_write(
+    w,
+    data + "/config.json",
+    ("{\"profiles\":[{\"id\":\"p_claude\",\"home\":\"" + claude_home_logical + "\"},{\"id\":\"p_codex\",\"home\":\"" + codex_home_logical + "\"}]}").to_bytes(),
+  )
+
+  let ws = data + "/sessions/chat/s-mix/workspace"
+  let mk_ws = station_sys::mkdir_p(ws)
+  pr13b_assert(mk_ws, "mkdir ws")
+  let claude_sid = "aaaaaaaa-1111-4222-8333-444444444444"
+  let codex_sid = "bbbbbbbb-1111-4222-8333-555555555555"
+  let slug = locate::claude_project(ws).unwrap_or("-w")
+  let claude_logical = claude_home_logical + "/projects/" + slug + "/" + claude_sid + ".jsonl"
+  let claude_sub_phys = real_home + "/.claude/projects/" + slug + "/" + claude_sid + "/subagents/agent-uncarried.jsonl"
+  let codex_logical = codex_home_logical + "/sessions/2026/10/18/rollout-2026-10-18-" + codex_sid + ".jsonl"
+  let claude_tok = "pr13bmixclaudetok91"
+  let codex_tok = "pr13bmixcodextok92"
+  pr13b_write(w, claude_logical, rhs_make_line("2026-10-18T08:10:00Z", "claude message " + claude_tok).to_bytes())
+  pr13b_write(w, claude_sub_phys, rhs_make_line("2026-10-18T08:10:05Z", "uncarried subagent text").to_bytes())
+  pr13b_write(w, codex_logical, pr13b_codex_line("2026-10-18T08:11:00Z", "codex message " + codex_tok).to_bytes())
+
+  let ins_ok = db.exec(
+    "INSERT INTO sessions VALUES('s-mix','codex','claude','p_codex','" + ws + "',NULL,'" + codex_sid + "',1000,0,1000);" +
+    "INSERT INTO runtime_sessions VALUES('s-mix','" + claude_sid + "','claude','p_claude',500);" +
+    "INSERT INTO runtime_sessions VALUES('s-mix','" + codex_sid + "','codex','p_codex',600);",
+  ).is_ok()
+  pr13b_assert(ins_ok, "insert s-mix")
+
+  // Index both logical paths in history_sidecar while plain.
+  let sidecar_db = builders_search::history_sidecar_db_path(data, 1L)
+  let mk_si = station_sys::mkdir_p(builders_search::history_sidecar_dir(data))
+  pr13b_assert(mk_si, "mkdir search-index")
+  let wr = match builders_search::HistorySidecarWriter::open(sidecar_db, db_path) {
+    Ok(x) => x
+    Err(e) => panic("open sidecar wr: " + e)
+  }
+  let claude_fid0 = match wr.index_file(claude_logical, "claude", zstd_unpack=Some(pr13b_unpack), now_ms=10L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => fid
+    _ => panic("index claude_logical")
+  }
+  let codex_fid0 = match wr.index_file(codex_logical, "codex", zstd_unpack=Some(pr13b_unpack), now_ms=11L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => fid
+    _ => panic("index codex_logical")
+  }
+  let meta0 = pr13b_read_meta_counts(sidecar_db)
+  pr13b_assert(meta0.blocks_count >= 2L, "both claude and codex plain files indexed searchable blocks")
+
+  // Live guard (ready=false) packs 0 and enqueues nothing.
+  let tok = host_runtime::CancelToken::new()
+  let packed_blocked = pack_session_history_in(tok, db, data, "s-mix", ready=fn() -> Bool { false }).unwrap_or(-1)
+  pr13b_assert(packed_blocked == 0, "ready=false packs 0")
+  pr13b_assert(builders_search::history_sidecar_urgent_pending() == 0, "ready=false enqueues nothing")
+
+  // Pack all 3 files (claude main + claude subagent + codex main): only the 2 main searchable files are enqueued!
+  let packed = match pack_session_history_in(tok, db, data, "s-mix") {
+    Ok(n) => n
+    Err(e) => panic("pack_session_history_in s-mix: " + e)
+  }
+  pr13b_assert(packed == 3, "expected 3 packed files (claude + subagent + codex), got " + packed.to_string())
+  pr13b_assert(station_sys::lstat_raw(claude_sub_phys).is_none() && station_sys::lstat_raw(claude_sub_phys + ".zst").is_some(), "subagent packed on disk")
+  pr13b_assert(builders_search::history_sidecar_urgent_pending() == 2, "only 2 searchable main files enqueued, subagent excluded")
+
+  let mut saw_claude = false
+  let mut saw_codex = false
+  for _ in 0..<2 {
+    match builders_search::pop_history_sidecar_urgent_item() {
+      Some((p, rt, force)) => {
+        pr13b_assert(!force, "force_rebuild=false")
+        if p == claude_logical {
+          pr13b_assert(rt == "claude", "claude source carries runtime=claude")
+          saw_claude = true
+        } else if p == codex_logical {
+          pr13b_assert(rt == "codex", "codex source carries runtime=codex")
+          saw_codex = true
+        } else {
+          panic("unexpected urgent path (must preserve symlink alias logical path, no subagents): " + p)
+        }
+        match wr.index_file(p, rt, zstd_unpack=Some(pr13b_unpack), now_ms=20L, world=Some(w), wall_ms=wall_stable) {
+          Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(fid, 0, _)) => {
+            if rt == "claude" {
+              pr13b_assert(fid == claude_fid0, "claude fid preserved under symlink alias")
+            } else {
+              pr13b_assert(fid == codex_fid0, "codex fid preserved under symlink alias")
+            }
+          }
+          _ => panic("expected lossless IndexedDelta for " + rt)
+        }
+      }
+      None => panic("missing urgent item")
+    }
+  }
+  pr13b_assert(saw_claude && saw_codex, "saw both claude and codex urgent items")
+  let meta1 = pr13b_read_meta_counts(sidecar_db)
+  pr13b_assert(meta1.next_bid == meta0.next_bid && meta1.blocks_count == meta0.blocks_count, "zero new bids/blocks across mixed migration")
+
+  // Verify both sources hit via sidecar with files_exact == 2 && files_fallback == 0!
+  let rd = match builders_search::HistorySidecarReader::open(sidecar_db, verify=true, wall_ms=wall_stable) {
+    Ok(r) => r
+    Err(e) => panic("open rd: " + e)
+  }
+  match rd.collect_session_with_fallback(
+    w,
+    [(claude_logical, "claude"), (codex_logical, "codex")],
+    [claude_tok],
+    10,
+    pr13b_no_fb,
+    zstd_unpack=Some(pr13b_unpack),
+    allow_full_verify=false,
+    wall_ms=wall_stable,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      pr13b_assert(hs.length() == 1 && st.files_exact == 2 && st.files_fallback == 0, "claude hit with files_exact=2 files_fallback=0")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("claude query fallback: " + r)
+  }
+  match rd.collect_session_with_fallback(
+    w,
+    [(claude_logical, "claude"), (codex_logical, "codex")],
+    [codex_tok],
+    10,
+    pr13b_no_fb,
+    zstd_unpack=Some(pr13b_unpack),
+    allow_full_verify=false,
+    wall_ms=wall_stable,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      pr13b_assert(
+        hs.length() == 1 && st.files_exact == 2 && st.files_fallback == 0,
+        "codex hit mismatch: hits=" + hs.length().to_string() + " exact=" + st.files_exact.to_string() + " fb=" + st.files_fallback.to_string(),
+      )
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("codex query fallback: " + r)
+  }
+
+  // Verify relative `config.home` (`"homes/z_alias"` -> `homes/a_real`, no `homes/p`) through real
+  // `pack_session_history_in` (both Finder path and fallback path) + cross-runtime NULL sharing guard.
+  let a_real_home = data + "/homes/a_real"
+  let z_alias_home = data + "/homes/z_alias"
+  let rel_ws = data + "/sessions/chat/s-rel-main/workspace"
+  let rel_slug = locate::claude_project(rel_ws).unwrap_or("-w")
+  let rel_sid = "cccccccc-1111-4222-8333-666666666666"
+  let rel_fb_sid = "cccccccc-1111-4222-8333-777777777777"
+  let mk_ar = station_sys::mkdir_p(a_real_home + "/projects/" + rel_slug)
+  let mk_rws = station_sys::mkdir_p(rel_ws)
+  pr13b_assert(mk_ar && mk_rws, "mkdir relative home dirs")
+  let rel_sym_ok = fs::symlink(w, a_real_home, z_alias_home).is_ok()
+  pr13b_assert(rel_sym_ok, "symlink z_alias -> a_real")
+  pr13b_write(w, data + "/config.json", ("{\"profiles\":[{\"id\":\"p\",\"home\":\"./homes/z_alias/\"}]}").to_bytes())
+  let rel_logical = z_alias_home + "/projects/" + rel_slug + "/" + rel_sid + ".jsonl"
+  let rel_fb_logical = z_alias_home + "/projects/" + rel_slug + "/" + rel_fb_sid + ".jsonl"
+  pr13b_write(w, rel_logical, rhs_make_line("2026-10-18T08:12:00Z", "relative home finder tok").to_bytes())
+  pr13b_write(w, rel_fb_logical, rhs_make_line("2026-10-18T08:12:05Z", "relative home fallback tok").to_bytes())
+  let rel_fid0 = match wr.index_file(rel_logical, "claude", zstd_unpack=Some(pr13b_unpack), now_ms=25L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => fid
+    _ => panic("index rel_logical")
+  }
+  let rel_fb_fid0 = match wr.index_file(rel_fb_logical, "claude", zstd_unpack=Some(pr13b_unpack), now_ms=26L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _)) => fid
+    _ => panic("index rel_fb_logical")
+  }
+  let ins_rel = db.exec(
+    "INSERT INTO sessions VALUES('s-rel-main','claude','claude','p','" + rel_ws + "',NULL,'" + rel_sid + "',1000,0,1000);" +
+    "INSERT INTO runtime_sessions VALUES('s-rel-main','" + rel_sid + "','claude','p',700);" +
+    "INSERT INTO sessions VALUES('s-rel-fb','claude','claude','p','',NULL,'" + rel_fb_sid + "',1000,0,1000);" +
+    "INSERT INTO runtime_sessions VALUES('s-rel-fb','" + rel_fb_sid + "','claude','p',710);",
+  ).is_ok()
+  pr13b_assert(ins_rel, "insert s-rel-main and s-rel-fb")
+  builders_search::clear_history_sidecar_urgent_queue()
+  pr13b_assert(pack_session_history_in(tok, db, data, "s-rel-main").unwrap_or(-1) == 1, "pack s-rel-main")
+  match builders_search::pop_history_sidecar_urgent_item() {
+    Some((p, rt, force)) => {
+      pr13b_assert(p == rel_logical && rt == "claude" && !force, "relative config.home Finder preserves z_alias")
+      match wr.index_file(p, rt, zstd_unpack=Some(pr13b_unpack), now_ms=27L, world=Some(w), wall_ms=wall_stable) {
+        Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(fid, 0, _)) => pr13b_assert(fid == rel_fid0, "rel_fid0 preserved")
+        _ => panic("expected IndexedDelta for rel_logical")
+      }
+    }
+    None => panic("missing rel_logical urgent item")
+  }
+  // Empty workspace forces fallback `pack_session_history_targets` through real `pack_session_history_in`!
+  pr13b_assert(pack_session_history_in(tok, db, data, "s-rel-fb").unwrap_or(-1) == 1, "pack s-rel-fb via fallback")
+  match builders_search::pop_history_sidecar_urgent_item() {
+    Some((p, rt, force)) => {
+      pr13b_assert(p == rel_fb_logical && rt == "claude" && !force, "relative config.home fallback resolves z_alias over a_real")
+      match wr.index_file(p, rt, zstd_unpack=Some(pr13b_unpack), now_ms=28L, world=Some(w), wall_ms=wall_stable) {
+        Ok(builders_search::HistoryIndexFileOutcome::IndexedDelta(fid, 0, _)) => pr13b_assert(fid == rel_fb_fid0, "rel_fb_fid0 preserved")
+        _ => panic("expected IndexedDelta for rel_fb_logical")
+      }
+    }
+    None => panic("missing rel_fb_logical urgent item")
+  }
+
+  // Cross-runtime sharing guard: S switched codex -> claude with old segment A having NULL rs.runtime,
+  // while active session U still uses codex A -> pack_session_history_in must skip entire S!
+  let xrt_a = "dddddddd-1111-4222-8333-888888888888"
+  let xrt_b = "eeeeeeee-1111-4222-8333-999999999999"
+  let xrt_b_path = a_real_home + "/projects/" + rel_slug + "/" + xrt_b + ".jsonl"
+  pr13b_write(w, xrt_b_path, rhs_make_line("2026-10-18T08:13:00Z", "cross-runtime shared stay plain").to_bytes())
+  let ins_xrt = db.exec(
+    "INSERT INTO sessions VALUES('s-xrt','claude','codex','p','" + rel_ws + "',NULL,'" + xrt_b + "',1000,0,1000);" +
+    "INSERT INTO runtime_sessions VALUES('s-xrt','" + xrt_a + "',NULL,'p',800);" +
+    "INSERT INTO runtime_sessions VALUES('s-xrt','" + xrt_b + "','claude','p',810);" +
+    "INSERT INTO sessions VALUES('s-holder','claude','codex','p','" + rel_ws + "',NULL,'" + xrt_a + "',5000,1,2000);" +
+    "INSERT INTO runtime_sessions VALUES('s-holder','" + xrt_a + "','','p',800);",
+  ).is_ok()
+  pr13b_assert(ins_xrt, "insert s-xrt and s-holder")
+  builders_search::clear_history_sidecar_urgent_queue()
+  pr13b_assert(pack_session_history_in(tok, db, data, "s-xrt").unwrap_or(-1) == 0, "cross-runtime NULL/empty shared source skips packing")
+  pr13b_assert(station_sys::lstat_raw(xrt_b_path).is_some() && station_sys::lstat_raw(xrt_b_path + ".zst").is_none(), "xrt_b stays plain")
+  pr13b_assert(builders_search::history_sidecar_urgent_pending() == 0, "no urgent enqueue when cross-runtime shared")
+
+  rd.close()
+  wr.close()
+  b.stop()
+  host_upkeep::set_search_index_enqueuer(None)
+  builders_search::clear_history_sidecar_urgent_queue()
+  db.close()
+  host_native::release_shell()
+  pr13b_cleanup_dir(root)
+}
+
+test "read_index_history_sidecar_pr13b: steady-state <1s wake, full asks wake, backoff non-spin, and 256 overflow rescan" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = station_sys::tmpdir() + "/sf-pr13b-sched-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let data = root + "/data"
+  let db_path = data + "/stillfail.db"
+  let mk = station_sys::mkdir_p(data)
+  pr13b_assert(mk, "mkdir data")
+  let got_shell = host_native::acquire_shell(data + "/shell")
+  pr13b_assert(got_shell, "acquire_shell")
+  let db = pr13b_make_session_db(db_path)
+  let wall_stable = host_shim::wall_ms() + 600000L
+
+  let parent_stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=true)
+  // Clear default JobEnds key so next_work cleanly observes history scheduling.
+  b.finish_work(ReadIndexWork::JobEnds)
+  register_search_index_enqueuer_for(b)
+  builders_search::clear_history_sidecar_urgent_queue()
+
+  let prof_home = data + "/homes/p/.claude"
+  let ws = data + "/sessions/chat/s-ov/workspace"
+  let mk_ws = station_sys::mkdir_p(ws)
+  pr13b_assert(mk_ws, "mkdir ws")
+  pr13b_write(w, data + "/config.json", ("{\"profiles\":[{\"id\":\"p\",\"home\":\"" + prof_home + "\"}]}").to_bytes())
+  let slug = locate::claude_project(ws).unwrap_or("-w")
+  let sid1 = "11111111-1111-4222-8333-111111111111"
+  let sid2 = "22222222-1111-4222-8333-222222222222"
+  let sid3 = "33333333-1111-4222-8333-333333333333"
+  let sid4 = "44444444-1111-4222-8333-444444444444"
+  let f1 = prof_home + "/projects/" + slug + "/" + sid1 + ".jsonl"
+  let f2 = prof_home + "/projects/" + slug + "/" + sid2 + ".jsonl"
+  let f3 = prof_home + "/projects/" + slug + "/" + sid3 + ".jsonl"
+  let f4 = prof_home + "/projects/" + slug + "/" + sid4 + ".jsonl"
+  pr13b_write(w, f1, rhs_make_line("2026-10-18T09:00:00Z", "sched one token pr13bsched1").to_bytes())
+  pr13b_write(w, f2, rhs_make_line("2026-10-18T09:01:00Z", "sched two token pr13bsched2").to_bytes())
+  pr13b_write(w, f3, rhs_make_line("2026-10-18T09:02:00Z", "sched three token pr13bsched3").to_bytes())
+  pr13b_write(w, f4, rhs_make_line("2026-10-18T09:03:00Z", "sched four token pr13bsched4").to_bytes())
+  let ins_ok = db.exec(
+    "INSERT INTO sessions VALUES('s-ov','claude','claude','p','" + ws + "',NULL,'" + sid4 + "',1000,0,1000);" +
+    "INSERT INTO runtime_sessions VALUES('s-ov','" + sid1 + "','claude','p',100);" +
+    "INSERT INTO runtime_sessions VALUES('s-ov','" + sid2 + "','claude','p',200);" +
+    "INSERT INTO runtime_sessions VALUES('s-ov','" + sid3 + "','claude','p',300);" +
+    "INSERT INTO runtime_sessions VALUES('s-ov','" + sid4 + "','claude','p',400);",
+  ).is_ok()
+  pr13b_assert(ins_ok, "insert s-ov")
+
+  // Initial steady-state scan finishes and publishes gen 1.
+  let st = HistorySidecarWorkerState::new()
+  let mut steps = 0
+  let mut done_init = false
+  while steps < 32 {
+    steps += 1
+    match b.step_history_sidecar(Some(db), st, wall_override=Some(fn() -> Int64 { wall_stable })) {
+      Ok(true) => { done_init = true; break }
+      Ok(false) => ()
+      Err(e) => panic("init scan err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(done_init && st.scan_done, "initial scan published")
+  let gen1_db = builders_search::history_sidecar_db_path(data, 1L)
+  let f1_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f1), "f1_fid0").fid
+  let f2_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f2), "f2_fid0").fid
+  let f3_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f3), "f3_fid0").fid
+  let f4_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f4), "f4_fid0").fid
+
+  // Pack all 4 plain files into seekable .zst.
+  let client = builders_core::ShellClient::new()
+  let _ = pr13b_pack_seekable_zst(client, f1, f1 + ".zst", 128, true)
+  let _ = pr13b_pack_seekable_zst(client, f2, f2 + ".zst", 128, true)
+  let _ = pr13b_pack_seekable_zst(client, f3, f3 + ".zst", 128, true)
+  let _ = pr13b_pack_seekable_zst(client, f4, f4 + ".zst", 128, true)
+
+  // (a) Archive f1 -> worker schedules HistorySidecar, consumes f1, clears KEY_HISTORY_SIDECAR.
+  //     Then archive f2 IMMEDIATELY (< 1s) -> MUST still schedule & consume f2!
+  host_upkeep::notify_history_sidecar_archived(db, f1, "claude")
+  pr13b_assert(b.next_work() is ReadIndexWork::HistorySidecar, "f1 scheduled")
+  pr13b_drain_sidecar_steps(b, db, st, wall_stable, 32, "drain f1")
+  b.finish_work(ReadIndexWork::HistorySidecar)
+  pr13b_assert(b.next_work() is ReadIndexWork::NoneWork, "KEY_HISTORY_SIDECAR cleared after f1")
+  let f1_row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f1), "f1 after migrate")
+  pr13b_assert(f1_row.fid == f1_fid0 && f1_row.is_zst == 1L, "f1 migrated in place")
+
+  // Immediately archive f2 within <1s of f1!
+  host_upkeep::notify_history_sidecar_archived(db, f2, "claude")
+  pr13b_assert(b.next_work() is ReadIndexWork::HistorySidecar, "f2 scheduled within 1s without throttle drop")
+  pr13b_drain_sidecar_steps(b, db, st, wall_stable, 32, "drain f2")
+  b.finish_work(ReadIndexWork::HistorySidecar)
+  let f2_row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f2), "f2 after migrate")
+  pr13b_assert(f2_row.fid == f2_fid0 && f2_row.is_zst == 1L, "f2 migrated in place")
+
+  // (b) Fill all 16 slots of `search_asks` with non-history asks (`scope_pending=true`),
+  //     then call `notify_history_sidecar_archived` -> wake MUST still fire AND worker still schedules HistorySidecar!
+  let _ = b.wake.try_recv()
+  b.woken.store(0)
+  for _ in 0..<16 {
+    let sent = b.search_asks.try_send((true, false, false, false, false))
+    pr13b_assert(sent, "fill search_asks slot")
+  }
+  host_upkeep::notify_history_sidecar_archived(db, f3, "claude")
+  pr13b_assert(b.woken.load() == 1, "woken bumped even when search_asks full")
+  match b.wake.try_recv() {
+    Ok(Some(true)) => ()
+    _ => panic("wake channel must fire when search_asks full")
+  }
+  // Drain search_asks (enqueues KEY_SEARCH_SCOPE with rerun=true, NOT KEY_HISTORY_SIDECAR),
+  // clear both passes of SearchScope, then verify backoff keeps step_worker_session Idle!
+  b.take_search_asks()
+  b.finish_work(ReadIndexWork::SearchScope)
+  b.finish_work(ReadIndexWork::SearchScope)
+  // While backed off, step_worker_session MUST stay Idle (no CPU spin!) and next_racy_retry_wait_ms > 0.
+  let now_bo = host_shim::now_ms()
+  st.backoff_until_ms = now_bo + 30000L
+  let db_opt : Array[Option[sql_db::Db]] = [Some(db)]
+  let idle_res = b.step_worker_session(
+    Some(w),
+    db_opt,
+    builders_requested::Cc::new(),
+    Map::new(),
+    Map::new(),
+    None,
+    history_sidecar_state=Some(st),
+  )
+  pr13b_assert(idle_res is WorkerStepOutcome::Idle, "backoff prevents busy spin even when urgent_pending > 0")
+  let wait_ms = match st.next_racy_retry_wait_ms(now_bo) {
+    Some(x) => x
+    None => panic("backoff must schedule timed wake")
+  }
+  pr13b_assert(wait_ms > 0L, "backoff wait_ms > 0")
+  // Advance virtual clock past backoff expiry (without manually zeroing backoff_until_ms) and consume f3!
+  let clk_after_bo = now_bo + wait_ms + 1L
+  pr13b_assert(b.next_work() is ReadIndexWork::HistorySidecar, "urgent pending synthesizes HistorySidecar when asks dropped")
+  let mut f3_steps = 0
+  let mut f3_done = false
+  while f3_steps < 32 {
+    f3_steps += 1
+    match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { clk_after_bo }, wall_override=Some(fn() -> Int64 { wall_stable })) {
+      Ok(true) => { f3_done = true; break }
+      Ok(false) => ()
+      Err(e) => panic("drain f3 after backoff err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(f3_done && builders_search::history_sidecar_urgent_pending() == 0, "f3 genuinely consumed after backoff expiry")
+  let f3_row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f3), "f3 after backoff expiry")
+  pr13b_assert(f3_row.fid == f3_fid0 && f3_row.is_zst == 1L, "f3 migrated in place after backoff expiry")
+  b.finish_work(ReadIndexWork::HistorySidecar)
+
+  // (c) 256-cap overflow: verify BOTH `search_asks` and `pending` are empty, push 256 dummies + 257th (`f4`)
+  //     directly into the urgent queue (bypassing `notify` so nothing touches `search_asks`), clear the 256
+  //     dummies leaving ONLY the overflow flag -> overflow synthesis branch itself schedules & rescans `f4`!
+  b.take_search_asks()
+  b.finish_work(ReadIndexWork::HistorySidecar)
+  b.finish_work(ReadIndexWork::HistorySidecar)
+  pr13b_assert(b.search_asks.try_recv().is_err(), "search_asks empty before overflow test")
+  pr13b_assert(b.next_work() is ReadIndexWork::NoneWork, "pending work empty before overflow test")
+  pr13b_assert(st.scan_done, "scan_done true before overflow")
+  for i in 0..<256 {
+    builders_search::enqueue_history_sidecar_path(data + "/dummy-" + i.to_string() + ".jsonl", runtime="claude")
+  }
+  pr13b_assert(!builders_search::has_history_sidecar_urgent_overflow(), "no overflow at exact 256")
+  builders_search::enqueue_history_sidecar_path(f4, runtime="claude")
+  pr13b_assert(builders_search::has_history_sidecar_urgent_overflow(), "overflow flag set on 257th path")
+  for _ in 0..<256 {
+    let _ = builders_search::pop_history_sidecar_urgent_item()
+  }
+  pr13b_assert(builders_search::history_sidecar_urgent_pending() == 0, "urgent queue empty, only overflow flag set")
+  pr13b_assert(b.search_asks.try_recv().is_err(), "search_asks still completely empty")
+  pr13b_assert(b.next_work() is ReadIndexWork::HistorySidecar, "overflow flag alone synthesizes HistorySidecar")
+
+  let mut rescan_steps = 0
+  let mut rescan_done = false
+  let mut saw_scan_reset = false
+  while rescan_steps < 32 {
+    rescan_steps += 1
+    match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { clk_after_bo }, wall_override=Some(fn() -> Int64 { wall_stable })) {
+      Ok(true) => { rescan_done = true; break }
+      Ok(false) => {
+        if !st.scan_done { saw_scan_reset = true }
+      }
+      Err(e) => panic("overflow rescan err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(saw_scan_reset && rescan_done, "overflow reset scan_done=false and completed bounded rescan")
+  pr13b_assert(!builders_search::has_history_sidecar_urgent_overflow(), "overflow flag cleared after consumption")
+  let f4_row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, f4), "f4 after overflow rescan")
+  pr13b_assert(f4_row.fid == f4_fid0 && f4_row.is_zst == 1L, "overflowed f4 migrated in place by bounded rescan")
+
+  b.stop()
+  host_upkeep::set_search_index_enqueuer(None)
+  builders_search::clear_history_sidecar_urgent_queue()
+  db.close()
+  host_native::release_shell()
+  pr13b_cleanup_dir(root)
+}
+
+test "read_index_history_sidecar_pr13b: racy_retry cap-64 eviction schedules delayed rescan and migrates all 65 files" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = station_sys::tmpdir() + "/sf-pr13b-r65-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let data = root + "/data"
+  let db_path = data + "/stillfail.db"
+  let mk = station_sys::mkdir_p(data)
+  pr13b_assert(mk, "mkdir data")
+  let got_shell = host_native::acquire_shell(data + "/shell")
+  pr13b_assert(got_shell, "acquire_shell")
+  let db = pr13b_make_session_db(db_path)
+
+  let parent_stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=true)
+  b.finish_work(ReadIndexWork::JobEnds)
+  builders_search::clear_history_sidecar_urgent_queue()
+
+  let prof_home = data + "/homes/p/.claude"
+  let ws = data + "/sessions/chat/s-r65/workspace"
+  let mk_ws = station_sys::mkdir_p(ws)
+  pr13b_assert(mk_ws, "mkdir ws")
+  pr13b_write(w, data + "/config.json", ("{\"profiles\":[{\"id\":\"p\",\"home\":\"" + prof_home + "\"}]}").to_bytes())
+  let slug = locate::claude_project(ws).unwrap_or("-w")
+
+  let paths : Array[String] = []
+  let mut sql = ""
+  for i in 0..<65 {
+    let suffix = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let sid = "44444444-1111-4222-8333-0000000000" + suffix
+    let f = prof_home + "/projects/" + slug + "/" + sid + ".jsonl"
+    pr13b_write(w, f, rhs_make_line("2026-10-18T10:00:00Z", "racy65 item " + suffix + " tok_r65_" + suffix).to_bytes())
+    paths.push(f)
+    sql = sql + "INSERT INTO runtime_sessions VALUES('s-r65','" + sid + "','claude','p'," + (i + 1).to_string() + ");"
+  }
+  let ins_s = db.exec(
+    "INSERT INTO sessions VALUES('s-r65','claude','claude','p','" + ws + "',NULL,'44444444-1111-4222-8333-000000000064',1000,0,1000);" + sql,
+  ).is_ok()
+  pr13b_assert(ins_s, "insert s-r65 with 65 sources")
+
+  // Initial scan finishes to steady-state `scan_done = true` with wall far ahead of file mtime.
+  let wall_stable = host_shim::wall_ms() + 600000L
+  let st = HistorySidecarWorkerState::new()
+  let mut clk = 10000L
+  let mut init_steps = 0
+  let mut init_done = false
+  while init_steps < 200 {
+    init_steps += 1
+    match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { clk }, wall_override=Some(fn() -> Int64 { wall_stable })) {
+      Ok(true) => { init_done = true; break }
+      Ok(false) => ()
+      Err(e) => panic("r65 init scan err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(init_done && st.scan_done, "r65 initial scan finished")
+  let gen1_db = builders_search::history_sidecar_db_path(data, 1L)
+  let orig_fids : Array[Int64] = []
+  for i in 0..<65 {
+    let row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, paths[i]), "orig_fids[" + i.to_string() + "]")
+    pr13b_assert(row.is_zst == 0L, "initially plain")
+    orig_fids.push(row.fid)
+  }
+
+  // Pack all 65 files to seekable .zst; capture `wall_racy` BEFORE packing so every file's mtime/ctime
+  // is guaranteed inside the 2s stability window regardless of how long packing takes under CPU load!
+  let wall_racy = host_shim::wall_ms()
+  let client = builders_core::ShellClient::new()
+  for i in 0..<65 {
+    let _ = pr13b_pack_seekable_zst(client, paths[i], paths[i] + ".zst", 128, true)
+  }
+  for i in 0..<65 {
+    builders_search::enqueue_history_sidecar_path(paths[i], runtime="claude")
+  }
+  pr13b_assert(builders_search::history_sidecar_urgent_pending() == 65, "65 urgent items queued (< 256)")
+  pr13b_assert(!builders_search::has_history_sidecar_urgent_overflow(), "urgent queue never overflowed")
+
+  // Step through all 65 urgent items at virtual clock `clk`: every item returns SkippedRacy -> 65th evicts 1st from cap-64 racy_retry!
+  let mut racy_steps = 0
+  while racy_steps < 120 && builders_search::history_sidecar_urgent_pending() > 0 {
+    racy_steps += 1
+    clk = clk + 10L
+    match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { clk }, wall_override=Some(fn() -> Int64 { wall_racy })) {
+      Ok(_) => ()
+      Err(e) => panic("r65 racy phase err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(builders_search::history_sidecar_urgent_pending() == 0, "all 65 urgent items processed")
+  pr13b_assert(!builders_search::has_history_sidecar_urgent_overflow(), "still zero urgent overflow")
+  pr13b_assert(st.racy_retry.length() == 64, "racy_retry capped at 64")
+  pr13b_assert(st.racy_evict_rescan_due_ms > clk, "evicted 1st item recorded delayed rescan due time")
+  pr13b_assert(st.scan_done, "scan_done not immediately reset before due")
+  match st.next_racy_retry_wait_ms(clk) {
+    Some(w_ms) => pr13b_assert(w_ms > 0L, "sleeps until due without busy spin")
+    None => panic("expected timed wait for racy_retry / evicted rescan")
+  }
+
+  // Advance virtual clock past due & files past 2s stability window without any search query or new enqueue.
+  let mut migrate_steps = 0
+  let mut finished_idle = false
+  while migrate_steps < 400 {
+    migrate_steps += 1
+    match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { clk }, wall_override=Some(fn() -> Int64 { wall_stable })) {
+      Ok(true) => {
+        match st.next_racy_retry_wait_ms(clk) {
+          None => { finished_idle = true; break }
+          Some(wait_ms) => clk = clk + (if wait_ms > 0L { wait_ms } else { 1L })
+        }
+      }
+      Ok(false) => ()
+      Err(e) => panic("r65 migrate phase err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(finished_idle, "r65 worker converged to completely idle state")
+  pr13b_assert(st.scan_done && st.racy_retry.length() == 0 && st.racy_evict_rescan_due_ms == 0L, "r65 queues and evicted rescan due cleared")
+  pr13b_assert(st.next_racy_retry_wait_ms(clk).is_none(), "no further timer wait when idle")
+
+  // Assert ALL 65/65 files migrated in place preserving original `fid`!
+  for i in 0..<65 {
+    let row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, paths[i]), "post_fids[" + i.to_string() + "]")
+    pr13b_assert(row.fid == orig_fids[i] && row.is_zst == 1L, "file " + i.to_string() + " must migrate in place with same fid")
+  }
+
+  b.stop()
+  host_upkeep::set_search_index_enqueuer(None)
+  builders_search::clear_history_sidecar_urgent_queue()
+  db.close()
+  host_native::release_shell()
+  pr13b_cleanup_dir(root)
+}
+
+test "read_index_history_sidecar_pr13b: perpetual 65-racy bounds rescan retries, never starves 66th tail, and recovers on external notify" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let root = station_sys::tmpdir() + "/sf-pr13b-r65-bound-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  let data = root + "/data"
+  let db_path = data + "/stillfail.db"
+  let mk = station_sys::mkdir_p(data)
+  pr13b_assert(mk, "mkdir data")
+  let got_shell = host_native::acquire_shell(data + "/shell")
+  pr13b_assert(got_shell, "acquire_shell")
+  let db = pr13b_make_session_db(db_path)
+
+  let parent_stop = host_runtime::CancelToken::new()
+  let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=true)
+  b.finish_work(ReadIndexWork::JobEnds)
+  builders_search::clear_history_sidecar_urgent_queue()
+
+  let prof_home = data + "/homes/p/.claude"
+  let ws = data + "/sessions/chat/s-r65b/workspace"
+  let mk_ws = station_sys::mkdir_p(ws)
+  pr13b_assert(mk_ws, "mkdir ws")
+  pr13b_write(w, data + "/config.json", ("{\"profiles\":[{\"id\":\"p\",\"home\":\"" + prof_home + "\"}]}").to_bytes())
+  let slug = locate::claude_project(ws).unwrap_or("-w")
+
+  // Session s-r65-head (last_active_at=2000) holds 65 files; s-r65-tail (last_active_at=1000) holds 66th tail file.
+  let paths : Array[String] = []
+  let mut sql = ""
+  for i in 0..<65 {
+    let suffix = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let sid = "55555555-1111-4222-8333-0000000000" + suffix
+    let f = prof_home + "/projects/" + slug + "/" + sid + ".jsonl"
+    pr13b_write(w, f, rhs_make_line("2026-10-18T11:00:00Z", "r65bound item " + suffix).to_bytes())
+    paths.push(f)
+    sql = sql + "INSERT INTO runtime_sessions VALUES('s-r65-head','" + sid + "','claude','p'," + (i + 1).to_string() + ");"
+  }
+  let tail_sid = "66666666-1111-4222-8333-000000000066"
+  let tail_f = prof_home + "/projects/" + slug + "/" + tail_sid + ".jsonl"
+  pr13b_write(w, tail_f, rhs_make_line("2026-10-18T11:01:00Z", "r65bound tail stable file").to_bytes())
+  let ins_s = db.exec(
+    "INSERT INTO sessions VALUES('s-r65-head','claude','claude','p','" + ws + "',NULL,'55555555-1111-4222-8333-000000000064',1000,0,2000);" +
+    "INSERT INTO sessions VALUES('s-r65-tail','claude','claude','p','" + ws + "',NULL,'" + tail_sid + "',1000,0,1000);" +
+    "INSERT INTO runtime_sessions VALUES('s-r65-tail','" + tail_sid + "','claude','p',1);" + sql,
+  ).is_ok()
+  pr13b_assert(ins_s, "insert head+tail sessions")
+
+  let wall_stable = host_shim::wall_ms() + 600000L
+  let st = HistorySidecarWorkerState::new()
+  let mut clk = 10000L
+  let mut init_steps = 0
+  let mut init_done = false
+  while init_steps < 200 {
+    init_steps += 1
+    match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { clk }, wall_override=Some(fn() -> Int64 { wall_stable })) {
+      Ok(true) => { init_done = true; break }
+      Ok(false) => ()
+      Err(e) => panic("r65b init err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(init_done && st.scan_done, "r65b initial scan finished")
+  let gen1_db = builders_search::history_sidecar_db_path(data, 1L)
+  let tail_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, tail_f), "tail_fid0").fid
+  let head0_fid0 = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, paths[0]), "head0_fid0").fid
+
+  // Pack 66th tail file (stable under `wall_racy`), then pack all 65 head files with future mtime
+  // (+10 min) so the 65 head files stay perpetually racy under `wall_racy` (+10s) while tail stays stable!
+  let client = builders_core::ShellClient::new()
+  let _ = pr13b_pack_seekable_zst(client, tail_f, tail_f + ".zst", 128, true)
+  let future_sec = ((host_shim::wall_ms() + 600000L) / 1000L).to_double()
+  for i in 0..<65 {
+    let _ = pr13b_pack_seekable_zst(client, paths[i], paths[i] + ".zst", 128, true)
+    let u_head = builders_replica::c_utimes(paths[i] + ".zst", future_sec)
+    pr13b_assert(u_head == 0, "future mtime for head " + i.to_string())
+    builders_search::enqueue_history_sidecar_path(paths[i], runtime="claude")
+  }
+  let wall_racy = host_shim::wall_ms() + 10000L
+  let wall_recover = host_shim::wall_ms() + 1200000L
+
+  // Advance virtual clock across all 5 backoff rounds (> 150s), counting scan resets (true -> false transitions).
+  // Advance clk by +200ms per step during scans so scans exceed early 3s/6s due times and prove non-interruption!
+  let start_clk = clk
+  let mut scan_resets = 0
+  let mut prev_scan_done = st.scan_done
+  let mut steps = 0
+  let mut converged = false
+  while steps < 2500 {
+    steps += 1
+    clk = clk + 200L
+    match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { clk }, wall_override=Some(fn() -> Int64 { wall_racy })) {
+      Ok(true) => {
+        if prev_scan_done && !st.scan_done { scan_resets += 1 }
+        prev_scan_done = st.scan_done
+        match st.next_racy_retry_wait_ms(clk) {
+          None => { converged = true; break }
+          Some(w_ms) => clk = clk + (if w_ms > 0L { w_ms } else { 1L })
+        }
+      }
+      Ok(false) => {
+        if prev_scan_done && !st.scan_done { scan_resets += 1 }
+        prev_scan_done = st.scan_done
+      }
+      Err(e) => panic("r65b bound err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(converged, "perpetual 65-racy must converge to idle")
+  pr13b_assert(clk - start_clk > 150000L, "virtual clock advanced past all 5 backoff rounds (>150s)")
+  pr13b_assert(scan_resets >= 1 && scan_resets <= HISTORY_SIDECAR_RACY_RETRY_MAX_ATTEMPTS, "scan resets bounded by max attempts: " + scan_resets.to_string())
+  pr13b_assert(st.racy_retry.length() == 0 && st.racy_evict_rescan_due_ms == 0L && st.next_racy_retry_wait_ms(clk).is_none(), "final idle state completely clean")
+  let tail_row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, tail_f), "tail after bound")
+  pr13b_assert(tail_row.fid == tail_fid0 && tail_row.is_zst == 1L, "66th tail stable file migrated in place without starvation")
+
+  // Switch to `wall_stable` and inject a new external urgent notification -> resets attempts and migrates!
+  builders_search::enqueue_history_sidecar_path(paths[0], runtime="claude")
+  let mut rec_steps = 0
+  let mut rec_done = false
+  while rec_steps < 32 {
+    rec_steps += 1
+    match b.step_history_sidecar(Some(db), st, now_ms=fn() -> Int64 { clk }, wall_override=Some(fn() -> Int64 { wall_recover })) {
+      Ok(true) => { rec_done = true; break }
+      Ok(false) => ()
+      Err(e) => panic("r65b recover err: " + step_error_text(e))
+    }
+  }
+  pr13b_assert(rec_done && st.racy_evict_rescan_attempts == 0, "external urgent item resets rescan attempts and drains")
+  let head0_row = pr13b_unwrap_row(pr13b_read_file_row(gen1_db, paths[0]), "head0 after recover")
+  pr13b_assert(head0_row.fid == head0_fid0 && head0_row.is_zst == 1L, "head0 migrated in place on recovery")
+
+  b.stop()
+  host_upkeep::set_search_index_enqueuer(None)
+  builders_search::clear_history_sidecar_urgent_queue()
+  db.close()
+  host_native::release_shell()
+  pr13b_cleanup_dir(root)
+}
+
+test "read_index_history_sidecar_pr13b: racy_retry cap-64 retains force_rebuild over ordinary items" {
+  let st = HistorySidecarWorkerState::new()
+  st.scan_done = true
+  st.enqueue_racy_retry("/tmp/force-0.jsonl", "claude", 1000L, force_rebuild=true)
+  for i in 0..<HISTORY_SIDECAR_RACY_RETRY_CAP {
+    st.enqueue_racy_retry("/tmp/ord-" + i.to_string() + ".jsonl", "claude", 1000L + i.to_int64(), force_rebuild=false)
+  }
+  pr13b_assert(st.racy_retry.length() == HISTORY_SIDECAR_RACY_RETRY_CAP && st.racy_retry_has_force_rebuild("/tmp/force-0.jsonl"), "leading force survives 64 ordinary inserts")
+  pr13b_assert(st.racy_retry[1].0 == "/tmp/ord-1.jsonl" && st.racy_evict_rescan_due_ms > 0L, "oldest ordinary evicted and rescan scheduled")
+  let st2 = HistorySidecarWorkerState::new()
+  st2.scan_done = true
+  for i in 0..<HISTORY_SIDECAR_RACY_RETRY_CAP {
+    st2.enqueue_racy_retry("/tmp/allf-" + i.to_string() + ".jsonl", "claude", 2000L + i.to_int64(), force_rebuild=true)
+  }
+  st2.enqueue_racy_retry("/tmp/ord-drop.jsonl", "claude", 2100L, force_rebuild=false)
+  pr13b_assert(st2.racy_retry.length() == HISTORY_SIDECAR_RACY_RETRY_CAP && st2.racy_evict_rescan_due_ms > 0L, "all-force schedules rescan for ordinary drop")
+  for i in 0..<HISTORY_SIDECAR_RACY_RETRY_CAP {
+    pr13b_assert(st2.racy_retry[i].0 == "/tmp/allf-" + i.to_string() + ".jsonl" && st2.racy_retry[i].3, "force item " + i.to_string() + " intact")
+  }
+  st2.enqueue_racy_retry("/tmp/allf-new.jsonl", "claude", 2200L, force_rebuild=true)
+  pr13b_assert(st2.racy_retry[0].0 == "/tmp/allf-1.jsonl" && st2.racy_retry[HISTORY_SIDECAR_RACY_RETRY_CAP - 1].0 == "/tmp/allf-new.jsonl", "force against all-force evicts slot 0")
+}

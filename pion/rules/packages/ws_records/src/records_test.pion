@@ -66,7 +66,7 @@ test "rows from a peer: the later wins, a malformed one is none" {
     Some(r) => records_must(r.body_json == "{}" && r.deleted_at == Some(7L), "tombstone")
     None => panic("tombstone")
   }
-  records_must(record_kinds("").join(",") == "remote_folder,remote_item,station_folder,station_item" && record_kinds("remote_item,BAD,remote_item").join(",") == "remote_item", "kinds")
+  records_must(record_kinds("").join(",") == "remote_folder,remote_item,station_folder,station_item" && records_kinds_known().join(",") == "remote_folder,remote_item,station_folder,station_item,chat_view" && record_kinds("remote_item,BAD,remote_item").join(",") == "remote_item", "kinds")
 }
 
 test "the 远程 page's plan by rules, byte for byte the TypeScript's" {

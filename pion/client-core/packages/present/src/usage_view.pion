@@ -33,6 +33,108 @@ fn uv_add_day_part(m : Map[String, Double], ks : Array[String], k : String, cost
   }
 }
 
+fn UsageDayEntry::add_part(self : UsageDayEntry, split_asked : Option[String], person_key : String, chat_key : Option[String], profile_key : String, m_key : String, row_cost : Double) -> Unit {
+  match split_asked {
+    Some("people") => uv_add_day_part(self.people, self.people_keys, person_key, row_cost)
+    Some("chats") => match chat_key { Some(ck) => uv_add_day_part(self.chats, self.chats_keys, ck, row_cost); None => () }
+    Some("profiles") => uv_add_day_part(self.profiles, self.profiles_keys, profile_key, row_cost)
+    Some(_) => uv_add_day_part(self.models, self.models_keys, m_key, row_cost)
+    None => {
+      uv_add_day_part(self.people, self.people_keys, person_key, row_cost)
+      uv_add_day_part(self.models, self.models_keys, m_key, row_cost)
+    }
+  }
+}
+
+struct UsageProfileMeta {
+  billing_mask : Map[String, Int]
+  account_places : Map[String, Array[String]]
+  models : Map[String, Map[String, (String, Double)]]
+  model_keys : Map[String, Array[String]]
+}
+
+fn UsageProfileMeta::record(self : UsageProfileMeta, seen : Map[String, Bool], profile_key : String, station_name : String, billing : String, model_raw : String, m_key : String, m_name : String, tokens : Double) -> Unit {
+  let b_bit = if billing == "api" { 1 } else if billing == "subscription" { 2 } else { 4 }
+  self.billing_mask.set(profile_key, self.billing_mask.get(profile_key).unwrap_or(0) | b_bit)
+  if !seen.contains(profile_key) {
+    seen.set(profile_key, true)
+    match self.account_places.get(profile_key) {
+      Some(ps) => if !ch_has(ps, station_name) { ps.push(station_name) }
+      None => self.account_places.set(profile_key, [station_name])
+    }
+  }
+  if model_raw != "" {
+    let pm = match self.models.get(profile_key) {
+      Some(m) => m
+      None => {
+        let m : Map[String, (String, Double)] = Map::new()
+        self.models.set(profile_key, m)
+        self.model_keys.set(profile_key, [])
+        m
+      }
+    }
+    match pm.get(m_key) {
+      Some((mn, mt)) => pm.set(m_key, (mn, mt + tokens))
+      None => {
+        pm.set(m_key, (m_name, tokens))
+        match self.model_keys.get(profile_key) { Some(ks) => ks.push(m_key); None => () }
+      }
+    }
+  }
+}
+
+fn uv_get_item(m : Map[String, UsageItem], order : Array[String], key : String, title : String, sub : Option[String], deleted : Bool = false) -> UsageItem {
+  match m.get(key) {
+    Some(it) => it
+    None => {
+      let fresh = UsageItem::of(key, title, sub, deleted=deleted)
+      m.set(key, fresh)
+      order.push(key)
+      fresh
+    }
+  }
+}
+
+fn uv_get_profile_item(res : UsageStationResolver, profiles_map : Map[String, UsageItem], profiles_order : Array[String], profile_key : String, prof_id : String, account_opt : Option[base_codec::Json], place : Option[String]) -> UsageItem {
+  match profiles_map.get(profile_key) {
+    Some(pi) => pi
+    None => {
+      let plan_opt = match account_opt { Some(acc) => cj_string(cj_at(acc, "profile"), "planText"); None => None }
+      let fresh = UsageItem::of(profile_key, res.profile_title(prof_id, account_opt), place, plan=plan_opt)
+      profiles_map.set(profile_key, fresh)
+      profiles_order.push(profile_key)
+      fresh
+    }
+  }
+}
+
+fn uv_get_model_item(models_map : Map[String, UsageItem], models_order : Array[String], m_key : String, model_raw : String, m_name : String, priced : Bool, lang : String) -> UsageItem {
+  match models_map.get(m_key) {
+    Some(mi) => mi
+    None => uv_get_item(
+      models_map,
+      models_order,
+      m_key,
+      if model_raw == "" { i18n::tr(lang, "core-views.usage.unknown_which_model") } else { m_name },
+      if priced { None } else { Some(i18n::tr(lang, "core-views.usage.no_price")) },
+    )
+  }
+}
+
+fn uv_bump_model_weights(env : UsageResolveEnv, chat_model : Map[String, UsageWeightMap], chat_key : String, models_obj : base_codec::Json) -> Unit {
+  match models_obj {
+    base_codec::Json::Obj(fs) => {
+      for kv in fs {
+        if kv.0 != "" {
+          let (_, mn) = env.resolve_model(kv.0)
+          match kv.1 { base_codec::Json::Num(w, _) => uv_bump(chat_model, chat_key, mn, w); _ => () }
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
 /// `usage.ts` `usageView`: everything but `summary` (`usage_summary`).
 pub fn usage_view(
   sources : Array[UsageSource],
@@ -46,14 +148,12 @@ pub fn usage_view(
   lang : String = "zh",
   indexes : Array[Option[StationUsageIndex]] = [],
 ) -> core_bus::TypedUsageView {
-  let days = if days_asked < 1 { 1 } else if days_asked > 30 { 30 } else { days_asked }
-  let day_list : Array[String] = []
-  let mut di = days - 1
-  while di >= 0 {
-    day_list.push(usage_local_day(now_ms - di.to_int64() * USAGE_DAY_MS, offset_min))
-    di -= 1
-  }
-  let first = day_list[0]
+  let win = usage_window(days_asked, now_ms, offset_min, pick)
+  let days = win.days
+  let day_list = win.day_list
+  let first = win.first
+  let today = win.today
+  let day_only = win.day_only
   let before_days : Map[String, Bool] = Map::new()
   let mut bi = 2 * days - 1
   while bi >= days {
@@ -61,20 +161,8 @@ pub fn usage_view(
     bi -= 1
   }
   let before_first = usage_local_day(now_ms - (2 * days - 1).to_int64() * USAGE_DAY_MS, offset_min)
-  let only : Option[(String, String)] = match pick.only {
-    Some(oj) => match (cj_get(oj, "list"), cj_get(oj, "key")) {
-      (Some(base_codec::Json::Str(ol)), Some(base_codec::Json::Str(ok_k))) =>
-      if ol == "people" || ol == "profiles" || ol == "models" { Some((ol, ok_k)) } else { None }
-      _ => None
-    }
-    None => None
-  }
   let split_asked : Option[String] = match pick.split {
     Some(sp) => if sp == "people" || sp == "chats" || sp == "profiles" || sp == "models" { Some(sp) } else { None }
-    None => None
-  }
-  let day_only : Option[String] = match pick.day {
-    Some(ds) => if ch_has(day_list, ds) { Some(ds) } else { None }
     None => None
   }
   let mut counted_n = 0
@@ -88,6 +176,7 @@ pub fn usage_view(
   let mut partial = false
   let mut details_preparing = false
   let mut has_auto_owner = false
+  let mut has_offline = false
   let waiting : Array[String] = []
   let failing : Array[(String, String, String)] = []
   let notes : Array[String] = []
@@ -127,118 +216,11 @@ pub fn usage_view(
   let profile_models : Map[String, Map[String, (String, Double)]] = Map::new()
   let profile_model_keys : Map[String, Array[String]] = Map::new()
 
-  let heard : Map[String, base_codec::Json] = Map::new()
-  let person_score = fn(x : base_codec::Json) -> Int {
-    let has_em = match cj_text(x, "email") { Some(_) => 4; None => 0 }
-    let has_nm = match cj_text(x, "name") {
-      Some(nm) => if nm != cj_text(x, "id").unwrap_or("") { 2 } else { 0 }
-      None => 0
-    }
-    let has_pic = match cj_text(x, "picture") { Some(_) => 1; None => 0 }
-    has_em + has_nm + has_pic
-  }
-  for s in sources {
-    if !uv_counted(s) {
-      continue
-    }
-    match uv_ok_of(s.value) {
-      Some(v_doc) => {
-        match cj_get(v_doc, "people") {
-          Some(base_codec::Json::Obj(ps)) => {
-            for pair in ps {
-              let (ref_k, p) = pair
-              if cj_is_obj(p) {
-                let pk = usage_person_ref(ref_k)
-                match heard.get(pk) {
-                  None => heard.set(pk, p)
-                  Some(was) => {
-                    if person_score(p) > person_score(was) {
-                      heard.set(pk, p)
-                    }
-                  }
-                }
-              }
-            }
-          }
-          _ => ()
-        }
-      }
-      None => ()
-    }
-  }
-  let person_of = fn(station_people : Map[String, base_codec::Json], ref_opt : Option[String]) -> Option[base_codec::Json] {
-    let ref_s = match ref_opt {
-      Some(r) => r
-      None => return None
-    }
-    let here_opt = match station_people.get(ref_s) {
-      Some(h) => if cj_is_obj(h) { Some(h) } else { None }
-      None => None
-    }
-    let there_opt = heard.get(usage_person_ref(ref_s))
-    match (here_opt, there_opt) {
-      (None, t) => t
-      (Some(here), None) => Some(here)
-      (Some(here), Some(there)) => {
-        if cj_text(here, "email").is_some() {
-          Some(here)
-        } else {
-          let merged : Array[(String, base_codec::Json)] = []
-          let seen_f : Map[String, Bool] = Map::new()
-          match here {
-            base_codec::Json::Obj(hfs) => {
-              for f in hfs {
-                if f.0 != "email" && f.0 != "picture" {
-                  seen_f.set(f.0, true)
-                  merged.push(f)
-                }
-              }
-            }
-            _ => ()
-          }
-          match there {
-            base_codec::Json::Obj(tfs) => {
-              for f in tfs {
-                if f.0 != "email" && f.0 != "picture" && seen_f.get(f.0).is_none() {
-                  merged.push(f)
-                }
-              }
-            }
-            _ => ()
-          }
-          merged.push(("email", match cj_get(there, "email") { Some(base_codec::Json::Str(em)) => base_codec::json_str(em); _ => base_codec::Json::Null }))
-          match cj_get(here, "picture") {
-            Some(base_codec::Json::Str(hp)) => merged.push(("picture", base_codec::json_str(hp)))
-            _ => {
-              match cj_get(there, "picture") {
-                Some(base_codec::Json::Str(tp)) => merged.push(("picture", base_codec::json_str(tp)))
-                _ => ()
-              }
-            }
-          }
-          Some(base_codec::json_obj(merged))
-        }
-      }
-    }
-  }
-
-  let account_of : Map[String, base_codec::Json] = Map::new()
-  for a in accounts {
-    for m in cj_arr(a, "members") {
-      let st_s = cj_string(m, "station").unwrap_or("")
-      let pid_s = cj_string(m, "profileId").unwrap_or("")
-      account_of.set(st_s + "/" + pid_s, a)
-    }
-  }
-  let account_places : Map[String, Array[String]] = Map::new()
-  let profile_billing_mask : Map[String, Int] = Map::new()
+  let env = UsageResolveEnv::of(sources, me, members, accounts, lang)
+  let pmeta = UsageProfileMeta::{ billing_mask: Map::new(), account_places: Map::new(), models: profile_models, model_keys: profile_model_keys }
   let deleted_chats : Map[String, Bool] = Map::new()
   let mut deleted_chat_count = 0
   let mut extra_chat_count = 0
-  let model_cache : Map[String, (String, String)] = Map::new()
-  let managed_person = (USAGE_CMFT_MANAGED, i18n::tr(lang, "core-views.usage.cmft_managed"), i18n::tr(lang, "core-views.usage.cmft_managed_sub"))
-  let automated_person = (USAGE_AUTOMATED, i18n::tr(lang, "core-views.usage.automated"), i18n::tr(lang, "core-views.usage.automated_sub"))
-  let unknown_person = i18n::tr(lang, "core-views.usage.unknown_person")
 
   for si in 0..<sources.length() {
     let s = sources[si]
@@ -251,12 +233,9 @@ pub fn usage_view(
       _ => ()
     }
     if !s.online {
+      has_offline = true
       let held = uv_held_offline(s).is_some()
-      notes.push(if held {
-        i18n::tr(lang, "core-views.usage.note.offline_held", [("name", s.name)])
-      } else {
-        i18n::tr(lang, "core-views.usage.note.offline", [("name", s.name)])
-      })
+      notes.push(usage_note_offline(lang, s.name, held))
       if !held {
         partial = true
         continue
@@ -270,13 +249,10 @@ pub fn usage_view(
       UsageRead::Refused(status, msg) => {
         partial = true
         if status != 404 {
+          has_offline = true
           failing.push((s.address, s.name, msg))
         }
-        notes.push(if status == 404 {
-          i18n::tr(lang, "core-views.usage.note.outdated", [("name", s.name)])
-        } else {
-          i18n::tr(lang, "core-views.named_error", [("name", s.name), ("error", msg)])
-        })
+        notes.push(usage_note_refused(lang, s.name, status, msg))
         continue
       }
       UsageRead::Said(v) => v
@@ -301,166 +277,22 @@ pub fn usage_view(
       }
       None => compared = false
     }
-    match cj_num(v_doc, "since") {
-      Some(since_n) => {
-        let sn = since_n.floor().to_int64()
-        since = match since {
-          None => Some(sn)
-          Some(prev_s) => Some(if sn < prev_s { sn } else { prev_s })
-        }
-      }
-      None => ()
-    }
+    since = usage_min_since(since, v_doc)
     let place : Option[String] = if several { Some(s.name) } else { None }
-    let (threads_m, people_m, profiles_m, owners_m) = match idx_opt {
-      Some(idx) => (idx.threads, idx.people, idx.profiles, idx.owners)
-      None => (
-        uv_json_obj_to_map(cj_at(v_doc, "threads")),
-        uv_json_obj_to_map(cj_at(v_doc, "people")),
-        uv_json_obj_to_map(cj_at(v_doc, "profiles")),
-        uv_json_obj_to_owners_map(cj_at(v_doc, "owners")),
-      )
+    let res = match idx_opt {
+      Some(idx) => UsageStationResolver::of(env, s.address, idx.threads, idx.people, idx.profiles, idx.owners)
+      None => UsageStationResolver::from_doc(env, s.address, v_doc)
     }
-    let first_detail_day : Option[String] = match cj_num(v_doc, "detailSince") {
-      Some(dsn) => if (dsn - dsn) == 0.0 { Some(usage_local_day(dsn.floor().to_int64(), offset_min)) } else { None }
-      None => None
-    }
-    match first_detail_day {
-      Some(fdd) => {
-        if protocol::compare_utf16(fdd, first) > 0 {
-          partial = true
-          let (mm, dd) = usage_day_month_day(fdd)
-          notes.push(i18n::tr(lang, "core-views.usage.note.partial", [("name", s.name), ("month", mm.to_string()), ("day", dd.to_string())]))
-        }
-      }
-      None => ()
-    }
-
-    // A reference's display may differ between stations. Keep null and the empty string distinct.
-    let people_cache : Map[String, (Bool, String, String)] = Map::new()
-    let mut no_reference : Option[(Bool, String, String)] = None
-    let member_index = views::Members::of(members)
-    let resolve_person = fn(reference : Option[String]) -> (Bool, String, String) {
-      let known = person_of(people_m, reference)
-      let raw = match known {
-        Some(p) => p
-        None => base_codec::json_obj([
-          ("id", base_codec::json_str(reference.unwrap_or(""))),
-          ("name", base_codec::json_str(unknown_person)),
-          ("email", base_codec::Json::Null),
-        ])
-      }
-      let person = uv_person_shown(raw, me, member_index, lang)
-      let key = uv_person_key(person, reference, me)
-      (known.is_some(), key, cj_string(cj_at(person, "shown"), "display").unwrap_or(""))
+    let first_detail_day = usage_first_detail_day(v_doc, offset_min)
+    if usage_note_partial(notes, s.name, first_detail_day, first, lang) {
+      partial = true
     }
     let station_profiles_seen : Map[String, Bool] = Map::new()
-    let thread_cache : Map[Int64, (base_codec::Json, String, Bool)] = Map::new()
-    let profile_cache : Map[String, (Option[base_codec::Json], String, String)] = Map::new()
-    let station_prefix = s.address + "/"
     let process_row = fn(row : base_codec::Json, day : String, at_opt : Option[UsageDayEntry]) -> Unit {
-      let raw_ref = match cj_get(row, "person") { Some(base_codec::Json::Str(ps)) => Some(ps); _ => None }
-      let session = match cj_get(row, "session") { Some(base_codec::Json::Str(ss)) => ss; _ => "" }
-      let managed = session.starts_with(USAGE_CMFT_SESSION)
-      let resolved_owner : Option[String] = if raw_ref == Some(USAGE_AUTOMATED) && !managed && session != "" {
-        owners_m.get(session)
-      } else {
-        None
+      let rr = match res.resolve_row(row, win.only, pick.auto_to_owner, at_opt.is_some()) {
+        Some(x) => x
+        None => return
       }
-      if at_opt.is_some() && resolved_owner.is_some() { has_auto_owner = true }
-      let model_raw = match cj_get(row, "model") { Some(base_codec::Json::Str(ms)) => ms; _ => "" }
-      let (m_key, m_name) = match model_cache.get(model_raw) {
-        Some(hit) => hit
-        None => {
-          let found = (model_key(model_raw), if model_raw == "" { "" } else { model_name(model_raw, lang) })
-          model_cache.set(model_raw, found)
-          found
-        }
-      }
-
-      match only {
-        Some(("models", key)) if m_key != key => return
-        _ => ()
-      }
-      let reference = if pick.auto_to_owner && resolved_owner.is_some() { resolved_owner } else { raw_ref }
-      let automated = reference == Some(USAGE_AUTOMATED)
-      let (known_person, key, name) = if automated {
-        (false, "", "")
-      } else {
-        match reference {
-          Some(r) => match people_cache.get(r) {
-            Some(hit) => hit
-            None => {
-              let found = resolve_person(reference)
-              people_cache.set(r, found)
-              found
-            }
-          }
-          None => match no_reference {
-            Some(hit) => hit
-            None => {
-              let found = resolve_person(None)
-              no_reference = Some(found)
-              found
-            }
-          }
-        }
-      }
-      let own = if managed && !known_person {
-        Some(managed_person)
-      } else if automated {
-        Some(automated_person)
-      } else {
-        None
-      }
-      let (person_key, person_name, person_sub) = match own {
-        Some((own_key, own_name, sub)) => (own_key, own_name, Some(sub))
-        None => (key, name, None)
-      }
-      let thread_opt : Option[Int64] = match cj_num(row, "thread") {
-        Some(tn) => if pt_safe_int(tn) && tn >= 0.0 { Some(tn.to_int64()) } else { None }
-        None => None
-      }
-      let (known, own_chat_key, titled) = match thread_opt {
-        Some(th) => match thread_cache.get(th) {
-          Some(hit) => hit
-          None => {
-            let id = th.to_string()
-            let doc = threads_m.get(id).unwrap_or(base_codec::Json::Null)
-            let found = (doc, station_prefix + id, cj_string(doc, "title").is_some())
-            thread_cache.set(th, found)
-            found
-          }
-        }
-        None => (base_codec::Json::Null, station_prefix + session, false)
-      }
-      let chat_key = if titled { own_chat_key } else if managed { USAGE_CMFT_MANAGED } else { USAGE_DELETED_CHATS }
-      let prof_id = cj_string(row, "profile").unwrap_or("")
-      let (account_opt, profile_key, billing) = match profile_cache.get(prof_id) {
-        Some(hit) => hit
-        None => {
-          let local_key = station_prefix + prof_id
-          let account = account_of.get(local_key)
-          let key = match account {
-            Some(acc) => cj_text(acc, "key").unwrap_or(local_key)
-            None => local_key
-          }
-          let found = (account, key, usage_profile_billing(account, profiles_m.get(prof_id).unwrap_or(base_codec::Json::Null)))
-          profile_cache.set(prof_id, found)
-          found
-        }
-      }
-
-      match only {
-        Some((ol, ok_k)) => {
-          let chosen_k = if ol == "people" { person_key } else if ol == "profiles" { profile_key } else { m_key }
-          if chosen_k != ok_k {
-            return
-          }
-        }
-        None => ()
-      }
-
       let (cost, priced, calls, input, cache_read, cache_write, output, unattributed, unattributed_calls) = uv_row_values(row)
       let at = match at_opt {
         Some(de) => de
@@ -471,64 +303,46 @@ pub fn usage_view(
       }
       uv_sum_add_values(at.sum, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
       let row_cost = cost.unwrap_or(0.0)
-      match split_asked {
-        Some("people") => uv_add_day_part(at.people, at.people_keys, person_key, row_cost)
-        Some("chats") => uv_add_day_part(at.chats, at.chats_keys, chat_key, row_cost)
-        Some("profiles") => uv_add_day_part(at.profiles, at.profiles_keys, profile_key, row_cost)
-        Some(_) => uv_add_day_part(at.models, at.models_keys, m_key, row_cost)
-        None => {
-          uv_add_day_part(at.people, at.people_keys, person_key, row_cost)
-          uv_add_day_part(at.models, at.models_keys, m_key, row_cost)
-        }
-      }
+      at.add_part(split_asked, rr.person_key, Some(rr.chat_key), rr.profile_key, rr.m_key, row_cost)
 
       match day_only {
         Some(d_only) if day != d_only => return
         _ => ()
       }
       uv_sum_add_values(total, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
-      let billing = usage_row_billing(row, billing)
+      let billing = usage_row_billing(row, rr.billing)
       let bill_sum = if billing == "api" { api_sum } else if billing == "subscription" { sub_sum } else { other_sum }
       uv_sum_add_values(bill_sum, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
       let weight = if row_cost > 0.0 { row_cost } else { calls * 1.0e-9 }
-      uv_bump(chat_who, chat_key, person_name, weight)
-      if own.is_none() {
-        uv_bump(chat_people, chat_key, person_key, weight)
+      uv_bump(chat_who, rr.chat_key, rr.person_name, weight)
+      if rr.person_sub.is_none() {
+        uv_bump(chat_people, rr.chat_key, rr.person_key, weight)
       }
-      if model_raw != "" {
-        uv_bump(chat_model, chat_key, m_name, weight)
+      if rr.model_raw != "" {
+        uv_bump(chat_model, rr.chat_key, rr.m_name, weight)
       }
 
-      let p_item = match people_map.get(person_key) {
-        Some(pi) => pi
-        None => {
-          let fresh = UsageItem::of(person_key, person_name, person_sub)
-          people_map.set(person_key, fresh)
-          people_order.push(person_key)
-          fresh
-        }
-      }
-      uv_sum_add_values(p_item.sum, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
+      uv_sum_add_values(uv_get_item(people_map, people_order, rr.person_key, rr.person_name, rr.person_sub).sum, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
 
-      if chat_key == USAGE_DELETED_CHATS {
-        deleted_chats.set(own_chat_key, true)
+      if rr.chat_key == USAGE_DELETED_CHATS {
+        deleted_chats.set(rr.own_chat_key, true)
       }
-      let c_item = match chats_map.get(chat_key) {
-        Some(ci) => ci
-        None => {
-          let fresh_c = if chat_key == USAGE_DELETED_CHATS {
-            UsageItem::of(chat_key, i18n::tr(lang, "core-views.usage.deleted_chat"), None, deleted=true)
-          } else if chat_key == USAGE_CMFT_MANAGED {
-            UsageItem::of(chat_key, i18n::tr(lang, "core-views.usage.cmft_managed"), None)
-          } else {
-            let ctitle = views::chat_title_or_new(cj_string(known, "title"), lang)
-            let arch = cj_true(known, "archived")
+      let c_item = if rr.chat_key == USAGE_DELETED_CHATS {
+        uv_get_item(chats_map, chats_order, rr.chat_key, env.deleted_chat_name, None, deleted=true)
+      } else if rr.chat_key == USAGE_CMFT_MANAGED {
+        uv_get_item(chats_map, chats_order, rr.chat_key, env.cmft_managed_name, None)
+      } else {
+        match chats_map.get(rr.chat_key) {
+          Some(ci) => ci
+          None => {
+            let ctitle = views::chat_title_or_new(cj_string(rr.known, "title"), lang)
+            let arch = cj_true(rr.known, "archived")
             let sub_parts : Array[String] = []
             match place { Some(pl) => sub_parts.push(pl); None => () }
-            if managed {
+            if rr.managed {
               sub_parts.push("Comma for Teams")
             } else {
-              match usage_surface_name(cj_string(known, "surface").unwrap_or(""), lang) {
+              match usage_surface_name(cj_string(rr.known, "surface").unwrap_or(""), lang) {
                 Some(sn) => sub_parts.push(sn)
                 None => ()
               }
@@ -536,94 +350,22 @@ pub fn usage_view(
             if arch {
               sub_parts.push(i18n::tr(lang, "core-views.usage.archived"))
             }
-            let home_s = match cj_text(known, "home") { Some(hs) => hs; None => session }
-            let page = if cj_is_obj(known) && home_s != "" { Some(core_bus::TypedUsageChat::{ station: s.address, session: Some(home_s) }) } else { None }
-            UsageItem::of(chat_key, ctitle, if sub_parts.length() > 0 { Some(sub_parts.join(" · ")) } else { None }, chat=page)
+            let home_s = match cj_text(rr.known, "home") { Some(hs) => hs; None => rr.session }
+            let page = if cj_is_obj(rr.known) && home_s != "" { Some(core_bus::TypedUsageChat::{ station: s.address, session: Some(home_s) }) } else { None }
+            let fresh_c = UsageItem::of(rr.chat_key, ctitle, if sub_parts.length() > 0 { Some(sub_parts.join(" · ")) } else { None }, chat=page)
+            chats_map.set(rr.chat_key, fresh_c)
+            chats_order.push(rr.chat_key)
+            fresh_c
           }
-          chats_map.set(chat_key, fresh_c)
-          chats_order.push(chat_key)
-          fresh_c
         }
       }
       uv_sum_add_values(c_item.sum, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
 
-      let pr_item = match profiles_map.get(profile_key) {
-        Some(pri) => pri
-        None => {
-          let pname = cj_text(profiles_m.get(prof_id).unwrap_or(base_codec::Json::Null), "name")
-          let atitle = match account_opt { Some(acc) => cj_text(acc, "title"); None => None }
-          let pr_title = match atitle {
-            Some(at_s) => at_s
-            None => match pname {
-              Some(pn) => pn
-              None => if prof_id == "" { i18n::tr(lang, "core-views.usage.unknown_account") } else { i18n::tr(lang, "core-views.usage.deleted_account", [("profile", prof_id)]) }
-            }
-          }
-          let plan_opt = match account_opt {
-            Some(acc) => match cj_get(cj_at(acc, "profile"), "planText") {
-              Some(base_codec::Json::Str(ps)) => Some(ps)
-              _ => None
-            }
-            None => None
-          }
-          let fresh_pr = UsageItem::of(profile_key, pr_title, place, plan=plan_opt)
-          profiles_map.set(profile_key, fresh_pr)
-          profiles_order.push(profile_key)
-          fresh_pr
-        }
-      }
-      let b_bit = if billing == "api" { 1 } else if billing == "subscription" { 2 } else { 4 }
-      profile_billing_mask.set(profile_key, profile_billing_mask.get(profile_key).unwrap_or(0) | b_bit)
+      let pr_item = uv_get_profile_item(res, profiles_map, profiles_order, rr.profile_key, rr.prof_id, rr.account_opt, place)
+      pmeta.record(station_profiles_seen, rr.profile_key, s.name, billing, rr.model_raw, rr.m_key, rr.m_name, input + cache_read + cache_write + output + unattributed)
       uv_sum_add_values(pr_item.sum, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
 
-      if station_profiles_seen.get(profile_key).is_none() {
-        station_profiles_seen.set(profile_key, true)
-        match account_places.get(profile_key) {
-          Some(places) => {
-            if !ch_has(places, s.name) {
-              places.push(s.name)
-            }
-          }
-          None => account_places.set(profile_key, [s.name])
-        }
-      }
-      if model_raw != "" {
-        let pm_map = match profile_models.get(profile_key) {
-          Some(pm) => pm
-          None => {
-            let npm : Map[String, (String, Double)] = Map::new()
-            profile_models.set(profile_key, npm)
-            npm
-          }
-        }
-        let pm_ks = match profile_model_keys.get(profile_key) {
-          Some(pks) => pks
-          None => {
-            let npks : Array[String] = []
-            profile_model_keys.set(profile_key, npks)
-            npks
-          }
-        }
-        let r_tok = input + cache_read + cache_write + output + unattributed
-        match pm_map.get(m_key) {
-          Some((mnm, prev_tok)) => pm_map.set(m_key, (mnm, prev_tok + r_tok))
-          None => {
-            pm_ks.push(m_key)
-            pm_map.set(m_key, (m_name, r_tok))
-          }
-        }
-      }
-
-      let md_item = match models_map.get(m_key) {
-        Some(mdi) => mdi
-        None => {
-          let fresh_m = UsageItem::of(m_key, if model_raw == "" { i18n::tr(lang, "core-views.usage.unknown_which_model") } else { m_name }, if priced { None } else { Some(i18n::tr(lang, "core-views.usage.no_price")) })
-          models_map.set(m_key, fresh_m)
-          models_order.push(m_key)
-          fresh_m
-        }
-      }
-      uv_sum_add_values(md_item.sum, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
+      uv_sum_add_values(uv_get_model_item(models_map, models_order, rr.m_key, rr.model_raw, rr.m_name, priced, lang).sum, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
     }
     if is_usage_rollup_tag(v_doc) {
       match cj_get(v_doc, "dayTotals") {
@@ -644,109 +386,33 @@ pub fn usage_view(
         let managed = match rr[2] { base_codec::Json::Num(n, _) => n == 1.0; base_codec::Json::Bool(b) => b; _ => false }
         let resolved_owner = match rr[3] { base_codec::Json::Str(ov) if ov != "" && ov != USAGE_AUTOMATED => Some(ov); _ => None }
         if resolved_owner.is_some() { has_auto_owner = true }
-        let reference = if pick.auto_to_owner && resolved_owner.is_some() { resolved_owner } else { raw_ref }
-        let automated = reference == Some(USAGE_AUTOMATED)
-        let (known_person, pkey0, pname0) = if automated {
-          (false, "", "")
-        } else {
-          match reference {
-            Some(r) => match people_cache.get(r) {
-              Some(hit) => hit
-              None => { let f = resolve_person(reference); people_cache.set(r, f); f }
-            }
-            None => match no_reference {
-              Some(hit) => hit
-              None => { let f = resolve_person(None); no_reference = Some(f); f }
-            }
-          }
-        }
-        let own = if managed && !known_person { Some(managed_person) } else if automated { Some(automated_person) } else { None }
-        let (person_key, person_name, person_sub) = match own {
-          Some((ok, onm, osub)) => (ok, onm, Some(osub))
-          None => (pkey0, pname0, None)
-        }
+        let (person_key, person_name, person_sub) = env.person_entry(res.classify_person(raw_ref, resolved_owner, managed, pick.auto_to_owner))
         let prof_id = match rr[4] { base_codec::Json::Str(s) => s; _ => "" }
-        let (account_opt, profile_key, base_billing) = match profile_cache.get(prof_id) {
-          Some(hit) => hit
-          None => {
-            let local_key = station_prefix + prof_id
-            let account = account_of.get(local_key)
-            let pk = match account { Some(acc) => cj_text(acc, "key").unwrap_or(local_key); None => local_key }
-            let found = (account, pk, usage_profile_billing(account, profiles_m.get(prof_id).unwrap_or(base_codec::Json::Null)))
-            profile_cache.set(prof_id, found)
-            found
-          }
-        }
+        let (account_opt, profile_key, base_billing) = res.resolve_profile(prof_id)
         let model_raw = match rr[5] { base_codec::Json::Str(ms) => ms; _ => "" }
-        let (m_key, m_name) = match model_cache.get(model_raw) {
-          Some(hit) => hit
-          None => { let f = (model_key(model_raw), if model_raw == "" { "" } else { model_name(model_raw, lang) }); model_cache.set(model_raw, f); f }
-        }
+        let (m_key, m_name) = env.resolve_model(model_raw)
         let row_cost = match rr[8] { base_codec::Json::Num(v, _) => v; _ => 0.0 }
         uv_add_rollup_row_sum(at.sum, rr)
-        match split_asked {
-          Some("people") => uv_add_day_part(at.people, at.people_keys, person_key, row_cost)
-          Some("profiles") => uv_add_day_part(at.profiles, at.profiles_keys, profile_key, row_cost)
-          Some("models") => uv_add_day_part(at.models, at.models_keys, m_key, row_cost)
-          None => { uv_add_day_part(at.people, at.people_keys, person_key, row_cost); uv_add_day_part(at.models, at.models_keys, m_key, row_cost) }
-          _ => ()
-        }
+        at.add_part(split_asked, person_key, None, profile_key, m_key, row_cost)
         uv_add_rollup_row_sum(total, rr)
         let billing = match rr[6] {
           base_codec::Json::Str(b) if b == "api" || b == "subscription" || b == "other" => b
           _ => base_billing
         }
         uv_add_rollup_row_sum(if billing == "api" { api_sum } else if billing == "subscription" { sub_sum } else { other_sum }, rr)
-        let p_item = match people_map.get(person_key) {
-          Some(pi) => pi
-          None => {
-            let fresh = UsageItem::of(person_key, person_name, person_sub)
-            people_map.set(person_key, fresh); people_order.push(person_key); fresh
-          }
-        }
-        uv_add_rollup_row_sum(p_item.sum, rr)
-        let pf_item = match profiles_map.get(profile_key) {
-          Some(pi) => pi
-          None => {
-            let pname = cj_text(profiles_m.get(prof_id).unwrap_or(base_codec::Json::Null), "name")
-            let atitle = match account_opt { Some(acc) => cj_text(acc, "title"); None => None }
-            let pf_title = match atitle { Some(t) => t; None => match pname { Some(t) => t; None => if prof_id == "" { i18n::tr(lang, "core-views.usage.unknown_account") } else { i18n::tr(lang, "core-views.usage.deleted_account", [("profile", prof_id)]) } } }
-            let plan_opt = match account_opt { Some(acc) => cj_string(cj_at(acc, "profile"), "planText"); None => None }
-            let fresh = UsageItem::of(profile_key, pf_title, place, plan=plan_opt)
-            profiles_map.set(profile_key, fresh); profiles_order.push(profile_key); fresh
-          }
-        }
-        let b_bit = if billing == "api" { 1 } else if billing == "subscription" { 2 } else { 4 }
-        profile_billing_mask.set(profile_key, profile_billing_mask.get(profile_key).unwrap_or(0) | b_bit)
-        uv_add_rollup_row_sum(pf_item.sum, rr)
-        if !station_profiles_seen.contains(profile_key) {
-          station_profiles_seen.set(profile_key, true)
-          match account_places.get(profile_key) {
-            Some(ps) => if !ch_has(ps, s.name) { ps.push(s.name) }
-            None => account_places.set(profile_key, [s.name])
-          }
-        }
-        if model_raw != "" {
-          let row_tok = (match rr[11] { base_codec::Json::Num(v, _) => v; _ => 0.0 }) +
+        uv_add_rollup_row_sum(uv_get_item(people_map, people_order, person_key, person_name, person_sub).sum, rr)
+        let pf_item = uv_get_profile_item(res, profiles_map, profiles_order, profile_key, prof_id, account_opt, place)
+        let row_tok = if model_raw != "" {
+          (match rr[11] { base_codec::Json::Num(v, _) => v; _ => 0.0 }) +
           (match rr[12] { base_codec::Json::Num(v, _) => v; _ => 0.0 }) +
           (match rr[13] { base_codec::Json::Num(v, _) => v; _ => 0.0 }) +
           (match rr[14] { base_codec::Json::Num(v, _) => v; _ => 0.0 }) +
           (if rr.length() >= 16 { match rr[15] { base_codec::Json::Num(v, _) => v; _ => 0.0 } } else { 0.0 })
-          let pm = match profile_models.get(profile_key) { Some(m) => m; None => { let m : Map[String, (String, Double)] = Map::new(); profile_models.set(profile_key, m); profile_model_keys.set(profile_key, []); m } }
-          match pm.get(m_key) {
-            Some((mn, mt)) => pm.set(m_key, (mn, mt + row_tok))
-            None => { pm.set(m_key, (m_name, row_tok)); match profile_model_keys.get(profile_key) { Some(ks) => ks.push(m_key); None => () } }
-          }
-        }
-        let md_item = match models_map.get(m_key) {
-          Some(mi) => mi
-          None => {
-            let priced = match rr[7] { base_codec::Json::Num(n, _) => n == 1.0; base_codec::Json::Bool(b) => b; _ => false }
-            let fresh = UsageItem::of(m_key, if model_raw == "" { i18n::tr(lang, "core-views.usage.unknown_which_model") } else { m_name }, if priced { None } else { Some(i18n::tr(lang, "core-views.usage.no_price")) })
-            models_map.set(m_key, fresh); models_order.push(m_key); fresh
-          }
-        }
-        uv_add_rollup_row_sum(md_item.sum, rr)
+        } else { 0.0 }
+        pmeta.record(station_profiles_seen, profile_key, s.name, billing, model_raw, m_key, m_name, row_tok)
+        uv_add_rollup_row_sum(pf_item.sum, rr)
+        let priced = match rr[7] { base_codec::Json::Num(n, _) => n == 1.0; base_codec::Json::Bool(b) => b; _ => false }
+        uv_add_rollup_row_sum(uv_get_model_item(models_map, models_order, m_key, model_raw, m_name, priced, lang).sum, rr)
       }
       let mut station_active_chats = 0
       match cj_get(v_doc, "chatMaxDayCounts") {
@@ -799,7 +465,7 @@ pub fn usage_view(
           Some(base_codec::Json::Num(n, _)) => n.to_int64().to_string()
           _ => ""
         }
-        let chat_key = station_prefix + th_s
+        let chat_key = res.station_prefix + th_s
         let mut c_item_opt : Option[UsageItem] = None
         match cj_get(rc, "days") {
           Some(base_codec::Json::Obj(days_fs)) => {
@@ -839,33 +505,14 @@ pub fn usage_view(
                     let wo = match xs[1] { base_codec::Json::Str(os) => Some(os); _ => None }
                     let wm = match xs[2] { base_codec::Json::Bool(b) => b; _ => false }
                     let ww = match xs[3] { base_codec::Json::Num(d, _) => d; _ => 0.0 }
-                    let wref = if pick.auto_to_owner && wo.is_some() { wo } else { wp }
-                    let wauto = wref == Some(USAGE_AUTOMATED)
-                    let (wk, wpk0, wnm0) = if wauto { (false, "", "") } else {
-                      match wref {
-                        Some(r) => match people_cache.get(r) { Some(hit) => hit; None => { let f = resolve_person(wref); people_cache.set(r, f); f } }
-                        None => match no_reference { Some(hit) => hit; None => { let f = resolve_person(None); no_reference = Some(f); f } }
-                      }
-                    }
-                    let wown = if wm && !wk { Some(managed_person) } else if wauto { Some(automated_person) } else { None }
-                    let (wpk, wnm) = match wown { Some((ok, onm, _)) => (ok, onm); None => (wpk0, wnm0) }
+                    let (wpk, wnm, wsub) = env.person_entry(res.classify_person(wp, wo, wm, pick.auto_to_owner))
                     uv_bump(chat_who, chat_key, wnm, ww)
-                    if wown.is_none() { uv_bump(chat_people, chat_key, wpk, ww) }
+                    if wsub.is_none() { uv_bump(chat_people, chat_key, wpk, ww) }
                   }
                   _ => ()
                 }
               }
-              match cj_get(cday, "models") {
-                Some(base_codec::Json::Obj(fs)) => {
-                  for kv in fs {
-                    if kv.0 != "" {
-                      let (_, mn) = match model_cache.get(kv.0) { Some(hit) => hit; None => { let f = (model_key(kv.0), model_name(kv.0, lang)); model_cache.set(kv.0, f); f } }
-                      match kv.1 { base_codec::Json::Num(w, _) => uv_bump(chat_model, chat_key, mn, w); _ => () }
-                    }
-                  }
-                }
-                _ => ()
-              }
+              uv_bump_model_weights(env, chat_model, chat_key, cj_at(cday, "models"))
             }
           }
           _ => ()
@@ -886,14 +533,7 @@ pub fn usage_view(
         Some(base_codec::Json::Obj(dd_fs)) => {
           for kv in dd_fs {
             let de = match by_day.get(kv.0) { Some(x) => x; None => continue }
-            let c_item = match chats_map.get(USAGE_DELETED_CHATS) {
-              Some(ci) => ci
-              None => {
-                let f = UsageItem::of(USAGE_DELETED_CHATS, i18n::tr(lang, "core-views.usage.deleted_chat"), None, deleted=true)
-                chats_map.set(USAGE_DELETED_CHATS, f); chats_order.push(USAGE_DELETED_CHATS); f
-              }
-            }
-            uv_add_rollup_sum(c_item.sum, kv.1)
+            uv_add_rollup_sum(uv_get_item(chats_map, chats_order, USAGE_DELETED_CHATS, env.deleted_chat_name, None, deleted=true).sum, kv.1)
             if split_asked == Some("chats") {
               uv_add_day_part(de.chats, de.chats_keys, USAGE_DELETED_CHATS, uv_rollup_sum_at(kv.1, 0))
             }
@@ -905,29 +545,12 @@ pub fn usage_view(
         Some(base_codec::Json::Obj(cd_fs)) => {
           for kv in cd_fs {
             let de = match by_day.get(kv.0) { Some(x) => x; None => continue }
-            let c_item = match chats_map.get(USAGE_CMFT_MANAGED) {
-              Some(ci) => ci
-              None => {
-                let f = UsageItem::of(USAGE_CMFT_MANAGED, i18n::tr(lang, "core-views.usage.cmft_managed"), None)
-                chats_map.set(USAGE_CMFT_MANAGED, f); chats_order.push(USAGE_CMFT_MANAGED); f
-              }
-            }
             let dsum = cj_at(kv.1, "sum")
-            uv_add_rollup_sum(c_item.sum, dsum)
+            uv_add_rollup_sum(uv_get_item(chats_map, chats_order, USAGE_CMFT_MANAGED, env.cmft_managed_name, None).sum, dsum)
             if split_asked == Some("chats") {
               uv_add_day_part(de.chats, de.chats_keys, USAGE_CMFT_MANAGED, uv_rollup_sum_at(dsum, 0))
             }
-            match cj_get(kv.1, "models") {
-              Some(base_codec::Json::Obj(fs)) => {
-                for mkv in fs {
-                  if mkv.0 != "" {
-                    let (_, mn) = match model_cache.get(mkv.0) { Some(hit) => hit; None => { let f = (model_key(mkv.0), model_name(mkv.0, lang)); model_cache.set(mkv.0, f); f } }
-                    match mkv.1 { base_codec::Json::Num(w, _) => uv_bump(chat_model, USAGE_CMFT_MANAGED, mn, w); _ => () }
-                  }
-                }
-              }
-              _ => ()
-            }
+            uv_bump_model_weights(env, chat_model, USAGE_CMFT_MANAGED, cj_at(kv.1, "models"))
           }
         }
         _ => ()
@@ -951,7 +574,7 @@ pub fn usage_view(
               None => ()
             }
             None => if before_days.get(day).is_some() {
-              if only.is_none() {
+              if win.only.is_none() {
                 match idx.day_sum.get(day) {
                   Some(ds) => uv_sum_add_sum(earlier, ds)
                   None => ()
@@ -981,7 +604,7 @@ pub fn usage_view(
           if at_opt.is_none() && before_days.get(day).is_none() {
             continue
           }
-          if at_opt.is_none() && only.is_none() {
+          if at_opt.is_none() && win.only.is_none() {
             let (cost, _, calls, input, cache_read, cache_write, output, unattributed, unattributed_calls) = uv_row_values(row)
             uv_sum_add_values(earlier, cost, calls, input, cache_read, cache_write, output, unattributed~, unattributed_calls~)
             continue
@@ -989,6 +612,9 @@ pub fn usage_view(
           process_row(row, day, at_opt)
         }
       }
+    }
+    if res.has_auto_owner {
+      has_auto_owner = true
     }
   }
 
@@ -1087,7 +713,7 @@ pub fn usage_view(
   for pk in profiles_order {
     match profiles_map.get(pk) {
       Some(item) => {
-        let places_arr = account_places.get(pk).unwrap_or([])
+        let places_arr = pmeta.account_places.get(pk).unwrap_or([])
         let pl_opt = if places_arr.length() > 1 { Some(places_arr.join(list_sep)) } else { item.sub }
         let parts : Array[String] = []
         match item.plan {
@@ -1099,7 +725,7 @@ pub fn usage_view(
           _ => ()
         }
         item.sub = if parts.length() > 0 { Some(parts.join(" · ")) } else { None }
-        match profile_billing_mask.get(pk).unwrap_or(0) {
+        match pmeta.billing_mask.get(pk).unwrap_or(0) {
           1 => item.billing = Some("api")
           2 => item.billing = Some("subscription")
           4 => item.billing = Some("other")
@@ -1211,7 +837,6 @@ pub fn usage_view(
     series.push(core_bus::TypedUsageSeries::{ key: "", name: i18n::tr(lang, "core-views.usage.others"), cost_text: Some(usage_money(rest_nanos / 1.0e9)) })
   }
 
-  let today = usage_local_day(now_ms, offset_min)
   let many = day_list.length() > 10
   let daily : Array[core_bus::TypedUsageDay] = []
   let mut max_cost = 0.0
@@ -1342,29 +967,20 @@ pub fn usage_view(
     uv_build_list("models", i18n::tr(lang, "core-views.usage.by.models"), collect_items(models_map, models_order), total, pick.all, lang),
   ]
 
-  let final_notes : Array[String] = []
-  if reading || details_preparing {
-    final_notes.push(i18n::tr(lang, "core-views.usage.note.reading"))
-  }
-  for ns in notes {
-    final_notes.push(ns)
-  }
-  match since {
-    Some(sn) => {
-      let sday = usage_local_day(sn, offset_min)
-      if protocol::compare_utf16(sday, first) > 0 {
-        partial = true
-        let (mm, dd) = usage_day_month_day(sday)
-        final_notes.push(i18n::tr(lang, "core-views.usage.note.since", [("month", mm.to_string()), ("day", dd.to_string())]))
-      }
-    }
-    None => ()
-  }
-  if total.unpriced > 0.0 {
-    final_notes.push(i18n::tr(lang, "core-views.usage.note.unpriced", [("n", usage_count_in(lang, total.unpriced))]))
+  let (final_notes, since_partial) = usage_append_common_notes(
+    notes,
+    reading || details_preparing,
+    since,
+    first,
+    offset_min,
+    total.unpriced,
+    lang,
+  )
+  if since_partial {
+    partial = true
   }
 
-  let only = match only {
+  let only = match win.only {
     Some((ol, ok_k)) => {
       let o_map = if ol == "people" { people_map } else if ol == "profiles" { profiles_map } else { models_map }
       Some(core_bus::TypedUsageOnly::{ title: match o_map.get(ok_k) { Some(oit) => uv_item_label(oit); None => ok_k } })
@@ -1379,7 +995,7 @@ pub fn usage_view(
   core_bus::TypedUsageView::{
     split,
     only,
-    wait: Some(uv_wait(waiting, failing, empty, lang)),
+    wait: Some(uv_wait(waiting, failing, empty, lang, has_offline=has_offline)),
     empty,
     tiles: core_bus::Rows::of(tiles),
     versus: i18n::tr(lang, "core-views.usage.tile.versus", [("n", days.to_string())]),

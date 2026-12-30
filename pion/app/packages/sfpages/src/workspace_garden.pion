@@ -207,11 +207,12 @@ pub fn ws_garden_panel(
         ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(pairs) })
       }
       let read_reply_suggest = fn(v : Option[codec::Json]) -> Bool {
-        settings::field(v, "replySuggest") is Some(codec::Json::True)
+        match sfbase::settings_view(v) {
+          Some(s) => s.reply_suggest == Some(true)
+          None => false
+        }
       }
-      let read_reply_suggest_seq = fn(v : Option[codec::Json]) -> Option[Int64] {
-        opt_seq(v, "replySuggestSeq")
-      }
+      let read_reply_suggest_seq = sfbase::settings_reply_suggest_seq
       let reply_suggest_opt = OptimisticChoice::new(body, core, scope_, "settings", params_of, read_reply_suggest, read_reply_suggest_seq)
       sf::style_node(body, fn() { ui::style(gap=.S3) }, loc="src/sfpages/workspace_garden.pion@stillfail")
       body.each_of(fn() {

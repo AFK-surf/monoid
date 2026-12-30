@@ -28,9 +28,11 @@ fn kept_declarations() -> Array[KeptDecl] {
     // (`meta`), so a read that holds the rows asks none of their pages; dropped as that revision moves, a part kept
     // slim saying none of its profiles)
     KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled_rev", version: "13", items: "station_profile"},
-    // A slot write drops only its prepared row. Drop all slots if the profiles column changes or the count
-    // changes or is invalid. Other station metadata affects only profile_row.
-    KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "2", items: "station_profile"},
+    // A slot write drops only its prepared row; separate `WHEN` triggers (`item_put_oob`/`item_set_oob`) clear all
+    // slots on out-of-range or non-integer ord so `items_made`'s covering `count(*) = t.cnt` shortcut stays fail-closed
+    // with zero index scan on valid writes. Drop all slots if the profiles column changes or the count changes or is
+    // invalid. Other station metadata affects only profile_row.
+    KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "3", items: "station_profile"},
     KeptDecl::{table: "chat_gpus_row", columns: "(address TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "1", items: "station_profile"},
     KeptDecl::{table: "station_model_head", columns: "(address TEXT NOT NULL, json TEXT NOT NULL, profiles_n INTEGER NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "3", items: ""},
     KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
@@ -99,7 +101,15 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
     " OR OLD.unread IS NOT NEW.unread OR OLD.tone IS NOT NEW.tone" +
     " BEGIN DELETE FROM chat_row WHERE station = old.station AND id = old.id;" +
     " DELETE FROM chat_row WHERE (new.station IS NOT old.station OR new.id IS NOT old.id) AND station = new.station AND id = new.id; END"
-  } else if self.table == "profile_item" || self.table == "chat_gpus_row" {
+  } else if self.table == "profile_item" {
+    let count = fn(row : String) -> String {
+      "(CASE WHEN json_valid(" + row + ".profiled) THEN CASE WHEN json_type(" + row + ".profiled, '$.profiles') = 'integer' THEN json_extract(" + row + ".profiled, '$.profiles') END END)"
+    }
+    "AFTER UPDATE OF address, profiles, profiled ON " + self.source +
+    " WHEN old.address IS NOT new.address OR old.profiles IS NOT new.profiles OR " + count("new") + " IS NULL OR " + count("old") + " IS NOT " + count("new") +
+    " BEGIN DELETE FROM profile_item WHERE address = new.address;" +
+    " DELETE FROM profile_item WHERE old.address IS NOT new.address AND address = old.address; END"
+  } else if self.table == "chat_gpus_row" {
     let count = fn(row : String) -> String {
       "(CASE WHEN json_valid(" + row + ".profiled) THEN CASE WHEN json_type(" + row + ".profiled, '$.profiles') = 'integer' THEN json_extract(" + row + ".profiled, '$.profiles') END END)"
     }
@@ -120,11 +130,18 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
   }
   events.push(("set", update))
   if self.items != "" {
-    // (`profile_item`: the slot's own row alone)
+    // (`profile_item`: keep `item_put`/`item_set`/`item_drop` as single-slot PK deletes; separate `WHEN` triggers
+    // clear the station only on out-of-range or non-integer ord so valid writes never scan `profile_item`)
     let slot = fn(row : String) -> String { if self.table == "profile_item" { "DELETE FROM profile_item WHERE address = " + row + ".address AND ord = " + row + ".ord;" } else { drop(row) } }
     events.push(("item_put", "AFTER INSERT ON " + self.items + " BEGIN " + slot("new") + " END"))
     events.push(("item_set", "AFTER UPDATE ON " + self.items + " BEGIN " + slot("old") + " " + slot("new") + " END"))
     events.push(("item_drop", "AFTER DELETE ON " + self.items + " BEGIN " + slot("old") + " END"))
+    if self.table == "profile_item" {
+      let oob_when = " WHEN (typeof(new.ord) != 'integer' OR new.ord < 0 OR new.ord >= coalesce((SELECT CASE WHEN json_valid(profiled) AND json_type(profiled, '$.profiles') = 'integer' THEN json_extract(profiled, '$.profiles') END FROM station_part_profiles WHERE address = new.address), 0))"
+      let clear_all = " BEGIN DELETE FROM profile_item WHERE address = new.address; END"
+      events.push(("item_put_oob", "AFTER INSERT ON " + self.items + oob_when + clear_all))
+      events.push(("item_set_oob", "AFTER UPDATE ON " + self.items + oob_when + clear_all))
+    }
   }
   if self.table == "station_model_head" {
     events.push(("field_put", "AFTER INSERT ON station_overview_field WHEN new.field = 'updates' BEGIN " + drop("new") + " END"))
@@ -229,11 +246,18 @@ pub fn list_workspace_stations_merged(db : sql::Sql, workspace : String) -> sql:
 
 // Sweep every declaration, including owners which this reader has not visited.
 // Only Pion keys identify our language and shape. Other clients own their keys.
-pub fn kept_for_language(db : sql::Sql, lang : String) -> Unit {
+pub let KEPT_LANGUAGE_TABLES : Array[String] = ["chat_row", "profile_row", "profile_item", "station_fit"]
+
+pub fn kept_for_language(db : sql::Sql, lang : String, tables~ : Array[String] = KEPT_LANGUAGE_TABLES) -> Unit {
   if db.is_read_only() { return }
-  let checked = "kept language/" + lang
-  if db.verified_tables.contains(checked) { return }
-  for table in ["chat_row", "profile_row", "profile_item", "station_fit"] {
+  let guard_ = DbGuard::new(["__kept_language__"], require_trusted=false)
+  if guard_.settle(db) is DbSettle::Unusable { return }
+  let gen = guard_.gen_at(0).to_string() + "/" + guard_.losses.to_string()
+  for table in tables {
+    if !KEPT_LANGUAGE_TABLES.contains(table) { continue }
+    let prefix = "kept language/" + table + "/"
+    let checked = prefix + gen + "/" + lang
+    if db.verified_tables.contains(checked) { continue }
     if !db.verified_tables.contains(table) { continue }
     let current = match table {
       "chat_row" => LISTED_CHAT_KEY_PREFIX + lang + "/"
@@ -249,18 +273,18 @@ pub fn kept_for_language(db : sql::Sql, lang : String) -> Unit {
       ("(key >= 'pion/' AND key < ?1) OR (key >= ?2 AND key < 'pion0')", [base_codec::json_str(current), base_codec::json_str(current_end)])
     }
     match db.all("SELECT 1 FROM " + table + " WHERE " + clause + " LIMIT 1", params=params) {
-      sql::SqlResult::Ok(rs) if rs.length() > 0 => match db.run("DELETE FROM " + table + " WHERE " + clause,params=params) {
-        sql::SqlResult::Err(_) => return
-        _ => ()
+      sql::SqlResult::Ok(rs) => {
+        if rs.length() > 0 {
+          if db.run("DELETE FROM " + table + " WHERE " + clause, params=params) is sql::SqlResult::Err(_) { return }
+        }
       }
       sql::SqlResult::Err(_) => return
-      _ => ()
     }
+    for k in db.verified_tables.keys() {
+      if k.starts_with(prefix) { db.verified_tables.remove(k) }
+    }
+    db.verified_tables.set(checked, true)
   }
-  for k in db.verified_tables.keys() {
-    if k.starts_with("kept language/") { db.verified_tables.remove(k) }
-  }
-  db.verified_tables.set(checked,true)
 }
 
 /// The table a rollup of `key` is kept in: the 30 days' (`30:<offset>`) in `usage_rollup_30`, the 7 days' in

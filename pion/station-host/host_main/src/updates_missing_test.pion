@@ -29,3 +29,46 @@ test "runtime missing: only probe installed idle runtimes, reject stale probes, 
   debug_assert(u.door.next_runtime_changed().is_none(), "failed install")
   close_follow_fixture(u)
 }
+
+test "runtime install failures write failed, clear updating, emit no runtime_changed, and ignore stale failures after retry succeeds" (w : World) {
+  let u = follow_fixture(w, None, None)
+  u.items.set("station", empty_item())
+  let runtimes = ["copilot", "cursor", "dsh", "pi"]
+  for rt in runtimes {
+    u.items.set(rt, item_of(missing_seen(false)))
+
+    // 1. Node download failure writes failed and clears updating.
+    let (gen_dl, _, _, _) = u.begin_runtime_task(rt)
+    u.set(w, rt, fn(i : Item) -> Unit { i.updating = Some(10L) })
+    scope(w, fn(s : Scope) -> Unit {
+      u.runtime_ended(w, s, rt, gen_dl, Some(said("station.updates.nodeUnverified", [])), Some(missing_seen(false)), false, false)
+    })
+    let after_dl = u.items.get(rt).unwrap_or(empty_item())
+    debug_assert(after_dl.updating is None && after_dl.failed is Some(_) && !after_dl.installed, rt + " node failure recorded and updating cleared")
+
+    // 2. npm non-zero exit writes failed and clears updating.
+    let (gen_npm, _, _, _) = u.begin_runtime_task(rt)
+    u.set(w, rt, fn(i : Item) -> Unit { i.updating = Some(20L) })
+    scope(w, fn(s : Scope) -> Unit {
+      u.runtime_ended(w, s, rt, gen_npm, Some(host_upkeep::Said::Text("npm exited 1")), Some(missing_seen(false)), false, false)
+    })
+    let after_npm = u.items.get(rt).unwrap_or(empty_item())
+    debug_assert(after_npm.updating is None && after_npm.failed is Some(_) && !after_npm.installed, rt + " npm failure recorded and updating cleared")
+
+    // 3. Retry succeeds; a late failure from an older generation must not overwrite success or emit another event.
+    let (gen_ok, _, _, _) = u.begin_runtime_task(rt)
+    u.set(w, rt, fn(i : Item) -> Unit { i.updating = Some(30L) })
+    scope(w, fn(s : Scope) -> Unit {
+      u.runtime_ended(w, s, rt, gen_ok, None, Some(missing_seen(true)), false, false)
+      u.runtime_ended(w, s, rt, gen_npm, Some(host_upkeep::Said::Text("late npm failure")), Some(missing_seen(false)), false, false)
+    })
+    let after_ok = u.items.get(rt).unwrap_or(empty_item())
+    debug_assert(after_ok.updating is None && after_ok.failed is None && after_ok.installed, rt + " retry success preserved against stale failure")
+  }
+  u.door.stop()
+  for rt in runtimes {
+    debug_assert(u.door.next_runtime_changed() == Some((rt, true, false)), rt + " emits exactly one runtime_changed success")
+  }
+  debug_assert(u.door.next_runtime_changed().is_none(), "no events emitted for node failure, npm failure, or stale failure")
+  close_follow_fixture(u)
+}

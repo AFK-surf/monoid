@@ -14,13 +14,27 @@ if ! command -v python3 >/dev/null 2>&1; then
   echo "$RUNNER_TEMP/shim" >> "$GITHUB_PATH"
   export PATH="$RUNNER_TEMP/shim:$PATH"
 fi
+PREFIX="$HOME/.cache/pion-ui-toolchain-win/${PION_SHA}"
+if [ "${INVAR_HIT}" = true ] && [ "${DEPS_HIT}" = true ]; then
+  rc_fw=0
+  python pion/app/scripts/win_git_cache.py finish-warm \
+    --prefix "$PREFIX" --exe .exe --check-prefix \
+    --invar-hit true --deps-matched-key "${DEPS_MATCHED_KEY}" \
+    --github-env "$GITHUB_ENV" || rc_fw=$?
+  if [ "$rc_fw" -eq 0 ]; then
+    "$PREFIX/bin/pionc.exe" --version
+    exit 0
+  fi
+  if [ "$rc_fw" -ne 10 ]; then
+    exit "$rc_fw"
+  fi
+fi
 . .github/ensure-win-unzip.sh
 if [ -n "${PION_TOKEN:-}" ]; then
   export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
   GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
   export GIT_CONFIG_VALUE_0
 fi
-PREFIX="$HOME/.cache/pion-ui-toolchain-win/${PION_SHA}"
 if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX" --exe .exe; then
   T_B0="$(date +%s)"
   MINGW_GCC=""
@@ -49,26 +63,13 @@ if ! sh pion/app/scripts/check-toolchain.sh --prefix-ready "$PREFIX" --exe .exe;
   echo "Phase Windows pionc toolchain build: $(( $(date +%s) - T_B0 ))s"
 fi
 T_G0="$(date +%s)"
-if [ "${INVAR_HIT}" = true ]; then
-  python pion/app/scripts/win_git_cache.py unpack-join invar
-fi
-if [ -n "${DEPS_MATCHED_KEY}" ]; then
-  python pion/app/scripts/win_git_cache.py unpack-join deps
-fi
-if [ "${INVAR_HIT}" = true ]; then
-  python pion/app/scripts/win_git_cache.py publish
-else
-  python pion/app/scripts/win_git_cache.py join
-fi
+python pion/app/scripts/win_git_cache.py finish-warm \
+  --prefix "$PREFIX" --exe .exe \
+  --invar-hit "${INVAR_HIT}" --deps-matched-key "${DEPS_MATCHED_KEY}" \
+  --github-env "$GITHUB_ENV"
 if [ "${INVAR_HIT}" != true ] || [ "${DEPS_HIT}" != true ]; then
   bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/app > /dev/null
   bash scripts/pion-fetch-retry.sh "$PREFIX/bin/pionc.exe" --locked pion/ui > /dev/null
   echo "Phase Windows publish and locked fetch: $(( $(date +%s) - T_G0 ))s"
 fi
 "$PREFIX/bin/pionc.exe" --version
-{
-  echo "PIONC=$(cygpath -m "$PREFIX/bin/pionc.exe")"
-  echo "PION_QBE=$(cygpath -m "$PREFIX/bin/qbe.exe")"
-  echo "PION_RT_LIB=$(cygpath -m "$PREFIX/lib/libpionrt.a")"
-  echo "PION_RT_SRC=$PREFIX/share/pion/runtime/pion_rt.c"
-} >> "$GITHUB_ENV"

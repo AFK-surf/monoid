@@ -172,7 +172,7 @@ let TCH_FACT : TypedNoticeShown = TypedNoticeShown::{
   failed: true, words: "w", note: None, then: None, said: None, said_md: None, standing: None, retry_session: None,
   reassign_session: None, again_session: None, continue_session: None, compact_session: None, link_at: None,
   profile_action: None, proxy_action: None, software: None, detail: Some("raw"), lines: None, md: None, sides: None, count: Some(3L),
-  last_seq: Some(9L), opened_chat: None,
+  last_seq: Some(9L), opened_chat: None, job_action: None, job_id: None,
 }
 
 test "a notice's times stay whole numbers a reader keeps" {
@@ -208,15 +208,17 @@ test "chat_msg helpers match notice folding, in-place cards, and login cards" {
     ("to compact", TypedNoticeShown::{ ..TCH_FACT, compact_session: Some("s1") }),
     ("another account", TypedNoticeShown::{ ..TCH_FACT, reassign_session: Some("s1") }),
     ("a chat opened", TypedNoticeShown::{ ..TCH_FACT, opened_chat: Some(true) }),
+    ("a job check failed", TypedNoticeShown::{ ..TCH_FACT, job_action: Some("View job log") }),
   ]
   for s in stands { tch_must(!with_notice(s.1), s.0 + " keeps a notice whole") }
   let action = TypedNoticeShown::{ ..TCH_FACT, profile_action: Some("Sign in again") }
   tch_must(with_notice(action), "an action of no account is none")
   tch_must(!chat_msg_notice_foldable(TypedChatMessage::{ ..plain, profile: Some("p1"), notice: Some(action) }), "an account's action keeps it whole")
   let empty_card = TypedMessageCard::{
-    assignee: None, assignee_text: None, card_type: "login", options: None, multiple: None, placeholder: None,
+    assignee: None, assignee_text: None, card_type: "login", options: None, multiple: None, questions: None, placeholder: None,
     vault: None, phone_ask: None, plugin_ask: None, rig_ask: None, enroll_ask: None, folder_organize_ask: None,
     vault_ask: None, password_ask: None, signin_ask: None, login: Some("l1"), station: Some("st2"),
+    title: None, context: None, context_md: None, quote: None,
   }
   let with_login = TypedChatMessage::{ ..tch_sample_msg(6L, ""), card: Some(empty_card) }
   tch_must(chat_msg_opening_login(with_login) == Some(("st2", "l1")), "login card")

@@ -60,6 +60,20 @@ test "wave10m1: archive gate never defers when disk_low or no s3 target" (_w : W
   debug_assert(!test_should_defer(1000L, 1000L, true, false), "both bypass gate")
 }
 
+test "wave10m1b: archive gate stays closed in Soft disk tier and opens in Low" (_w : World) {
+  cloud_archive_gate_reset_for_test()
+  let gib = 1073741824L
+  let total = 440L * gib
+  let soft_free = 38L * gib
+  let low_free = 19L * gib
+  debug_assert(station_ops::disk_tier(soft_free, total) is station_ops::DiskTier::Soft, "38/440 GiB is Soft")
+  debug_assert(!station_ops::disk_is_low(soft_free, total), "Soft must not trigger disk_low")
+  debug_assert(test_should_defer(1000L, 1000L, station_ops::disk_is_low(soft_free, total), true), "Soft keeps gate closed")
+  debug_assert(station_ops::disk_tier(low_free, total) is station_ops::DiskTier::Low, "19/440 GiB is Low")
+  debug_assert(station_ops::disk_is_low(low_free, total), "Low triggers disk_low")
+  debug_assert(!test_should_defer(1000L, 1000L, station_ops::disk_is_low(low_free, total), true), "Low opens gate")
+}
+
 test "wave10m1: live_publish releases gate on commit and reports pre_mod retry diagnostic" (w : World) {
   station_sys::set_world(w)
   let rig = LpuRig::new("w10m1-live-gate")
@@ -115,7 +129,7 @@ test "wave10m1: live_publish releases gate on commit and reports pre_mod retry d
 test "wave10m1: drain_cloud_asks stays ungated and pending kick is preserved while deferred" (w : World) {
   station_sys::set_world(w)
   cloud_archive_gate_reset_for_test()
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let stop = host_runtime::CancelToken::new()
   let archive = worker_archive(w, rig.root, CA_ORIGIN, stop, fn(_) {}, false)
   CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { ks.clear(); ks.push(12345L) })

@@ -12,7 +12,7 @@ import { feedbackChatWorkspace } from "./types";
  */
 export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; stationMembers(): void; stationCapFloor(): void }, initEnterprise?: (db: DirectoryDb) => void): LateIndex[] {
   db.ctx.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER);
+      CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', picture TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, last_seen INTEGER, admitted TEXT, beta INTEGER, deleting_at INTEGER, deleting_token TEXT, deleting_lease_at INTEGER, instance_id TEXT);
       CREATE TABLE IF NOT EXISTS workspaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, created_by TEXT NOT NULL, created_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS workspaces_by_creator ON workspaces (created_by);
       CREATE TABLE IF NOT EXISTS told (workspace TEXT PRIMARY KEY, rev INTEGER NOT NULL, view TEXT NOT NULL);
@@ -86,6 +86,12 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
       CREATE TABLE IF NOT EXISTS admin_keys (id TEXT PRIMARY KEY, name TEXT NOT NULL, prefix TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, scopes TEXT, created_by TEXT NOT NULL, created_by_email TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
       CREATE TABLE IF NOT EXISTS provision_keys (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, name TEXT NOT NULL, prefix TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER);
       CREATE INDEX IF NOT EXISTS provision_keys_workspace ON provision_keys (workspace, created_at DESC);
+      CREATE TABLE IF NOT EXISTS billing_customers (sub TEXT NOT NULL, env TEXT NOT NULL, customer_id TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (sub, env), UNIQUE (env, customer_id));
+      CREATE TABLE IF NOT EXISTS billing_subscriptions (env TEXT NOT NULL, subscription_id TEXT NOT NULL, sub TEXT NOT NULL, customer_id TEXT NOT NULL, plan TEXT NOT NULL, interval TEXT NOT NULL, status TEXT NOT NULL, current_period_end INTEGER, cancel_at INTEGER, cancel_at_period_end INTEGER NOT NULL DEFAULT 0, ended_at INTEGER, updated_at INTEGER NOT NULL, sync_version INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (env, subscription_id));
+      CREATE INDEX IF NOT EXISTS billing_subscriptions_by_sub ON billing_subscriptions (sub, status);
+      CREATE TABLE IF NOT EXISTS billing_pending_checkouts (sub TEXT NOT NULL, env TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'pro', interval TEXT NOT NULL, price_id TEXT NOT NULL DEFAULT '', session_id TEXT NOT NULL, url TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open', idempotency_key TEXT NOT NULL DEFAULT '', attempt_id TEXT NOT NULL DEFAULT '', lease_id TEXT NOT NULL DEFAULT '', PRIMARY KEY (sub, env));
+      CREATE TABLE IF NOT EXISTS billing_stripe_events (env TEXT NOT NULL, event_id TEXT NOT NULL, received_at INTEGER NOT NULL, PRIMARY KEY (env, event_id));
+      CREATE INDEX IF NOT EXISTS billing_stripe_events_by_received ON billing_stripe_events (received_at);
     `);
   // users had neither column before invite codes, nor beta (1: let into the test channel) before it, nor blocked (1:
   // the admin blocked the account; the account's own object is what keeps it out) before the console could block,
@@ -93,7 +99,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // production gains them here.
   const columns = new Set(db.rows("PRAGMA table_info(users)").map((r) => r.name as string));
   // (and its email lowered as JavaScript lowers it, which SQLite's lower() does not past ASCII: emailLowers)
-  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT", "classic TEXT", "classic_rev INTEGER"]) {
+  for (const column of ["last_seen INTEGER", "admitted TEXT", "beta INTEGER", "blocked INTEGER", "own_picture TEXT", "referral_code TEXT", "first_station_at INTEGER", "referral_revoked INTEGER", "email_lower TEXT", "classic TEXT", "classic_rev INTEGER", "billing_env TEXT", "deleting_at INTEGER", "deleting_token TEXT", "deleting_lease_at INTEGER", "instance_id TEXT"]) {
     if (!columns.has(column.split(" ")[0]!)) db.run(`ALTER TABLE users ADD COLUMN ${column}`);
   }
   // Nor its referral code (made as it is first asked for), when it first enrolled a whole station, whether the admin
@@ -114,8 +120,20 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     if (!reported.has(column.split(" ")[0]!)) db.run(`ALTER TABLE feedback ADD COLUMN ${column}`);
   }
   db.run("CREATE INDEX IF NOT EXISTS feedback_by_chat_workspace ON feedback (chat_workspace, number DESC) WHERE chat_workspace IS NOT NULL");
+  if (!db.rows("PRAGMA table_info(billing_pending_checkouts)").some((r) => r.name === "plan")) {
+    db.run("ALTER TABLE billing_pending_checkouts ADD COLUMN plan TEXT NOT NULL DEFAULT 'pro'");
+  }
+  if (!db.rows("PRAGMA table_info(billing_pending_checkouts)").some((r) => r.name === "price_id")) {
+    db.run("ALTER TABLE billing_pending_checkouts ADD COLUMN price_id TEXT NOT NULL DEFAULT ''");
+  }
+  if (!db.rows("PRAGMA table_info(billing_pending_checkouts)").some((r) => r.name === "lease_id")) {
+    db.run("ALTER TABLE billing_pending_checkouts ADD COLUMN lease_id TEXT NOT NULL DEFAULT ''");
+  }
   // Nor had invite codes the test channel to give with them (1), before they could.
-  if (!db.rows("PRAGMA table_info(invite_codes)").some((r) => r.name === "beta")) db.run("ALTER TABLE invite_codes ADD COLUMN beta INTEGER");
+  const inviteCols = new Set(db.rows("PRAGMA table_info(invite_codes)").map((r) => r.name as string));
+  for (const column of ["beta INTEGER", "cloud_stations INTEGER", "cloud_station_size TEXT", "cloud_station_ttl_seconds INTEGER", "platform_hub_opt_in INTEGER"]) {
+    if (!inviteCols.has(column.split(" ")[0]!)) db.run(`ALTER TABLE invite_codes ADD COLUMN ${column}`);
+  }
   // Nor had admin API keys explicit scopes (JSON array; legacy NULL decodes to ["*"]).
   if (!db.rows("PRAGMA table_info(admin_keys)").some((r) => r.name === "scopes")) db.run("ALTER TABLE admin_keys ADD COLUMN scopes TEXT");
   // Nor had workspaces relays of their own (a JSON array of URLs, null for none), before they could have.
@@ -154,6 +172,99 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
   if (!marked.has("l4es_enabled")) db.run("ALTER TABLE workspaces ADD COLUMN l4es_enabled INTEGER");
+  if (!marked.has("cloud_stations")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations INTEGER");
+  if (!marked.has("cloud_station_size")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_station_size TEXT");
+  if (!marked.has("cloud_stations_expires_at")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations_expires_at INTEGER");
+  if (!marked.has("cloud_stations_expired_notified_at")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations_expired_notified_at INTEGER");
+  if (!marked.has("platform_hub_opt_in")) db.run("ALTER TABLE workspaces ADD COLUMN platform_hub_opt_in INTEGER");
+  if (!marked.has("storage_gib")) db.run("ALTER TABLE workspaces ADD COLUMN storage_gib INTEGER");
+  if (!marked.has("replica_monthly_puts")) db.run("ALTER TABLE workspaces ADD COLUMN replica_monthly_puts INTEGER");
+  db.ctx.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS replica_tokens (
+      workspace TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS replica_fences (
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      source TEXT NOT NULL,
+      pin_owner TEXT NOT NULL,
+      pin_epoch INTEGER NOT NULL,
+      pin_revision INTEGER NOT NULL,
+      pin_hash TEXT NOT NULL,
+      pin_ledger TEXT,
+      root TEXT,
+      etag TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace, key)
+    );
+    CREATE TABLE IF NOT EXISTS replica_objects (
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      sha256 TEXT,
+      etag TEXT,
+      created_at INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      state TEXT NOT NULL DEFAULT 'committed',
+      expires_at INTEGER,
+      next_check_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (workspace, key)
+    );
+    CREATE INDEX IF NOT EXISTS replica_objects_presigned_expiry ON replica_objects (next_check_at, expires_at) WHERE state = 'presigned';
+    CREATE TABLE IF NOT EXISTS replica_monthly_usage (
+      scope TEXT NOT NULL,
+      month TEXT NOT NULL,
+      puts INTEGER NOT NULL,
+      PRIMARY KEY (scope, month)
+    );
+    CREATE INDEX IF NOT EXISTS replica_monthly_usage_by_month ON replica_monthly_usage (month);
+    CREATE TABLE IF NOT EXISTS replica_workspace_totals (
+      workspace TEXT PRIMARY KEY,
+      committed_bytes INTEGER NOT NULL DEFAULT 0,
+      reserved_bytes INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS replica_seq (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      next_gen INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS replica_inflight_puts (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      delta_bytes INTEGER NOT NULL,
+      target_size INTEGER,
+      target_sha256 TEXT,
+      created_at INTEGER NOT NULL,
+      next_check_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS replica_inflight_by_created ON replica_inflight_puts (next_check_at, created_at);
+    CREATE INDEX IF NOT EXISTS replica_inflight_by_workspace ON replica_inflight_puts (workspace);
+    CREATE TABLE IF NOT EXISTS replica_fence_locks (
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      op_id TEXT NOT NULL,
+      inflight_id TEXT,
+      source TEXT NOT NULL,
+      started_at INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace, key)
+    );
+    CREATE TABLE IF NOT EXISTS replica_cleanup (
+      workspace TEXT PRIMARY KEY,
+      created_by TEXT,
+      explicit_storage INTEGER NOT NULL,
+      pending_bytes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      next_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS replica_cleanup_due ON replica_cleanup (next_at);
+    CREATE INDEX IF NOT EXISTS replica_cleanup_by_creator ON replica_cleanup (created_by, explicit_storage);
+  `);
   db.ctx.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS hub_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -185,7 +296,16 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "failed_code")) db.run("ALTER TABLE managed_stations ADD COLUMN failed_code TEXT");
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "failed_why")) db.run("ALTER TABLE managed_stations ADD COLUMN failed_why TEXT");
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "read_at")) db.run("ALTER TABLE managed_stations ADD COLUMN read_at INTEGER");
+  // NULL or 'workspace': workspace-bound L4ES OAuth; 'platform': platform-managed L4ES pool.
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "pool")) db.run("ALTER TABLE managed_stations ADD COLUMN pool TEXT");
+  // NULL or 'auto': sleep when idle; 'always_on': stay running 24x7.
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "sleep_mode")) db.run("ALTER TABLE managed_stations ADD COLUMN sleep_mode TEXT");
   db.run("CREATE INDEX IF NOT EXISTS managed_stations_starting ON managed_stations (read_at, created_at) WHERE station IS NULL AND failed IS NULL");
+  // Platform-managed cloud station creates cancelled in flight or expired timed grants wait here until L4ES confirms sandbox and volume deleted.
+  db.run("CREATE TABLE IF NOT EXISTS platform_l4es_cleanup (id TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+  if (!db.rows("PRAGMA table_info(platform_l4es_cleanup)").some((r) => r.name === "reason")) db.run("ALTER TABLE platform_l4es_cleanup ADD COLUMN reason TEXT");
+  if (!db.rows("PRAGMA table_info(platform_l4es_cleanup)").some((r) => r.name === "claimed_at")) db.run("ALTER TABLE platform_l4es_cleanup ADD COLUMN claimed_at INTEGER");
+  db.run("CREATE INDEX IF NOT EXISTS platform_l4es_cleanup_by_at ON platform_l4es_cleanup (at)");
   // A granted L4ES token no binding holds any more (disconnected, replaced by connecting again, its workspace deleted
   // by anyone: every way a binding goes, as these triggers see it) waits here until L4ES took it back (RFC 7009,
   // l4es.ts revokeRetired): L4ES never revokes a client's earlier tokens itself.

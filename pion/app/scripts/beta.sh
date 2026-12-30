@@ -195,7 +195,22 @@ released() {
 changed() {
   local part=$1 before=${2:-} prev
   if [ "$part" = ios ]; then
-    local ios_src=("${APP_SRC[@]}" "${APP_BUILD_SCRIPTS[@]}" .github/workflows/preview.yml .github/actions/pion-ui)
+    local ios_src=(
+      "${APP_SRC[@]}" "${APP_BUILD_SCRIPTS[@]}" .github/workflows/preview.yml .github/actions/pion-ui
+      ':(exclude,glob)pion/app/android/**'
+      ':(exclude,glob)pion/app/windows/**'
+      ':(exclude,glob)pion/app/linux/**'
+      ':(exclude,glob)pion/app/macos/**'
+      ':(exclude,glob)pion/updater/**'
+      ':(exclude,literal)pion/station/TOOLCHAIN'
+      ':(exclude,literal)pion/station/scripts/ensure-pionc.sh'
+      ':(exclude,literal)pion/app/scripts/win.sh'
+      ':(exclude,literal)pion/app/scripts/win-compiler.sh'
+      ':(exclude,literal)pion/app/scripts/linux.sh'
+      ':(exclude,literal)pion/app/scripts/mac-app.sh'
+      ':(exclude,literal)pion/app/scripts/android.sh'
+      ':(exclude,literal)pion/app/scripts/android-pion.sh'
+    )
     if [ -n "$before" ] && [ "$before" != "0000000000000000000000000000000000000000" ] \
       && git -C "$REPO" cat-file -e "${before}^{commit}" 2>/dev/null \
       && git -C "$REPO" diff --quiet --no-renames "$before" HEAD -- "${ios_src[@]}"; then

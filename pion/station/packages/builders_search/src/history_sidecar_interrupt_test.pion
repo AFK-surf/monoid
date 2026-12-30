@@ -1,0 +1,58 @@
+// Pure-Pion unit tests for `history_sidecar.pion` interrupt/cancel classification
+// and WAL-size helper (zero C FFI calls so bare `pionc test` passes).
+
+import "sql_db"
+
+fn hsi_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_sidecar_interrupt_test: " + msg)
+  }
+}
+
+test "history_sidecar_interrupt: interrupt messages and SQLITE_INTERRUPT never classify as corrupt" {
+  hsi_expect(history_is_interrupt_msg("cancelled"), "cancelled is interrupt")
+  hsi_expect(history_is_interrupt_msg("interrupted"), "interrupted is interrupt")
+  hsi_expect(history_is_interrupt_msg("preempted: out of its budget"), "preempted budget is interrupt")
+  hsi_expect(!history_is_interrupt_msg("database disk image is malformed"), "malformed is not interrupt")
+  hsi_expect(!history_is_interrupt_msg("database is locked"), "busy is not interrupt")
+
+  let e_code9 = sql_db::SqlError::{ code: 9, message: "query aborted" }
+  let e_msg_int = sql_db::SqlError::{ code: 1, message: "interrupted" }
+  let e_msg_pre = sql_db::SqlError::{ code: 1, message: "preempted: out of its budget" }
+  let e_corrupt = sql_db::SqlError::{ code: 11, message: "database disk image is malformed" }
+  hsi_expect(history_is_interrupt_err(e_code9), "code 9 is interrupt")
+  hsi_expect(history_is_interrupt_err(e_msg_int), "message interrupted is interrupt")
+  hsi_expect(history_is_interrupt_err(e_msg_pre), "message preempted is interrupt")
+  hsi_expect(!history_is_interrupt_err(e_corrupt), "corrupt is not interrupt")
+
+  hsi_expect(!history_is_corrupt_err("cancelled"), "cancelled is not corrupt err")
+  hsi_expect(!history_is_corrupt_err("interrupted"), "interrupted is not corrupt err")
+  hsi_expect(history_sidecar_reason_code("cancelled") == "cancelled", "reason code preserves cancelled")
+}
+
+test "history_sidecar_interrupt: history_sidecar_wal_bytes returns 0 for non-file path" {
+  hsi_expect(history_sidecar_wal_bytes("") == 0L, "empty path has 0 WAL bytes")
+  hsi_expect(history_sidecar_wal_bytes(":memory:") == 0L, "memory path has 0 WAL bytes")
+}
+
+test "history_sidecar_interrupt: history_tx_abort_sql maps interrupt to cancelled" {
+  let e_int = sql_db::SqlError::{ code: 9, message: "interrupted" }
+  let e_pre = sql_db::SqlError::{ code: 1, message: "preempted: out of its budget" }
+  let e_busy = sql_db::SqlError::{ code: 5, message: "database is locked" }
+  hsi_expect(match history_tx_abort_sql(e_int) { TxAbort::Err("cancelled") => true; _ => false }, "code 9 -> cancelled")
+  hsi_expect(match history_tx_abort_sql(e_pre) { TxAbort::Err("cancelled") => true; _ => false }, "preempted -> cancelled")
+  hsi_expect(match history_tx_abort_sql(e_busy) { TxAbort::Err("database is locked") => true; _ => false }, "busy preserved")
+}
+
+test "history_sidecar_interrupt: history_committed_wal_bytes_from_stamp handles WAL and non-WAL modes" {
+  let w2 = 2L << 32L
+  let w1 = 1L << 32L
+  let w0 = 0L
+  let w3 = 3L << 32L
+  hsi_expect(history_committed_wal_bytes_from_stamp(w2, 0L) == Some(0L), "mode=2 mxFrame=0 -> 0")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w2, 1L << 32L) == Some(4120L), "mode=2 mxFrame=1 -> 4120")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w2, 100L << 32L) == Some(412000L), "mode=2 mxFrame=100 -> 412000")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w1, 100L << 32L) == None, "mode=1 -> None")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w0, 100L << 32L) == None, "mode=0 -> None")
+  hsi_expect(history_committed_wal_bytes_from_stamp(w3, 100L << 32L) == None, "mode=3 -> None")
+}

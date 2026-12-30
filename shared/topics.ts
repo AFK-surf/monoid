@@ -130,8 +130,10 @@ export const TOPICS = {
   /// A workspace's records of `kinds` (`a,b`; the remote page's folders and bookmarks when none), as its stations keep
   /// them (cc_ws_records.pion).
   wsRecords: { workspace: S, kinds: ["string", "def"] },
+  /// Saved views of a workspace: local personal views merged with team `chat_view` records by `(realm, id)`.
+  chatViews: { workspace: S },
   shareIn: { scope: S, source: S, query: ["string", "def"] },
-  pick: { station: S, of: S },
+  pick: { station: S, of: S, summary: ["bool", "skipFalse"] },
   chatJobs: { station: S, thread: ["u64", "opt"], session: ["string", "opt"], compact: ["bool", "skipFalse"], summary: ["bool", "skipFalse"] },
   chatGpus: { station: S, thread: ["u64", "opt"], session: ["string", "opt"] },
   chatLetters: { station: S, thread: ["u64", "req"] },
@@ -192,7 +194,7 @@ export const TOPICS = {
   /// The chats a workspace's plugins are connected to, of all its stations (cc_plugin_chats.pion); one chat's alone where it names the session.
   pluginChats: { workspace: S, session: ["string", "skip"] },
   /// Dictionary-normalized chat-list plugin window (`views.chat_list` v1alpha1).
-  chatListPluginData: { scope: S, query: ["object", "skip"], includeTitle: ["bool", "skipFalse"], maxBytes: ["u32", "skip"] },
+  chatListPluginData: { scope: S, query: ["object", "skip"], includeMeta: ["bool", "skipFalse"], includeTitle: ["bool", "skipFalse"], includeStations: ["bool", "skipFalse"], includePeople: ["bool", "skipFalse"], includeFolders: ["bool", "skipFalse"], maxBytes: ["u32", "skip"] },
   /// A speech-to-text session this device began on a station (`plugin.stt.start`), what it heard so far (views/plugin-stt.ts).
   sttSession: { workspace: S, station: S, id: S },
   vaultItems: { workspace: S, vault: S },

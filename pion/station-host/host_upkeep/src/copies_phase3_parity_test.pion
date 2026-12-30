@@ -70,7 +70,7 @@ test "phase3 replica-low-disk: disk_low_now fail-closed hysteresis on unreadable
     drained: Channel::new(1),
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()), plane: None, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history, retry_gate: RetryGate::load(base, 0L),
-    pending_unpins: Mutex::new([]), refresh_log_state: Mutex::new(Map::new()),
+    pending_unpins: Mutex::new([]), refresh_log_state: Mutex::new(Map::new()), boot_mono_ms: 0L, boot_first_ms: Mutex::new((-1L, -1L)),
   }
   let h = CopiesHandle::{keeper_views:Mutex::new(Map::new()),store_stop:CloudStoreStop::new(),
     s3: s3, wake: Channel::new(1), woken: AtomicInt::new(0), said: Mutex::new([]), replies: Mutex::new([]),
@@ -176,7 +176,8 @@ test "phase3 replica-pace: S3Client PUT sends exact Content-Length, non-chunked 
   let mut rem = body_len
   while rem > 0 {
     let chunk = if rem > 65536 { 65536 } else { rem }
-    let wait_ms = pace.take_wait_ms(chunk, 1000000.0, 0.0, [])
+    let tk = pace.reserve(chunk, 1000000.0, 0.0, [])
+    let wait_ms = pace.wait_ticket_ms(tk, 1000000.0, 0.0, [])
     if wait_ms > 0.0 { waits = waits + 1 }
     rem = rem - chunk
   }

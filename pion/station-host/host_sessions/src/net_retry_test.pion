@@ -6,7 +6,6 @@
 import "base_codec"
 import "host_runtime"
 import "host_shim"
-import "sessions_actors"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -111,10 +110,10 @@ test "net retry: a model not reached waits 30 s then 60 s, told once; another fa
     let said = AGY_UNREACHED_ERR + " (failed to get load code assist response: dial tcp: lookup example.invalid: i/o timeout)"
     actor_handle_ended_with(None, None, engine, db, owner, "s6", turn, Some(said), dir, at, mono_at)
   }
-  owner.retries.set_count(RetryCountKind::NetStarts, "s6", sessions_actors::START_RETRY_MOST)
+  owner.retries.set_count(RetryCountKind::NetStarts, "s6", START_RETRY_MOST)
   debug_assert(unreached_fails("t11", now, mono), "its model service not reached: tried again past START_RETRY_MOST")
-  debug_assert(owner.retries.count_of(RetryCountKind::NetStarts, "s6") == sessions_actors::START_RETRY_MOST + 1, "counted")
-  owner.retries.set_count(RetryCountKind::NetStarts, "s6", sessions_actors::NET_RETRY_MOST)
+  debug_assert(owner.retries.count_of(RetryCountKind::NetStarts, "s6") == START_RETRY_MOST + 1, "counted")
+  owner.retries.set_count(RetryCountKind::NetStarts, "s6", NET_RETRY_MOST)
   debug_assert(!unreached_fails("t12", now + 1_000L, mono + 1_000L), "NET_RETRY_MOST in a row: left for a person")
 
   // A turn of its own holding no message (a try at its model) whose start failed so: tried again as a turn.
@@ -133,7 +132,7 @@ test "net retry: a model not reached waits 30 s then 60 s, told once; another fa
 
   // Past the most in a row: left for a person.
   fo_seed_session(db, "s3", "claude", "cc1", 0, "NULL", "opus")
-  owner.retries.set_count(RetryCountKind::NetRetries, "s3", sessions_actors::NET_RETRY_MOST)
+  owner.retries.set_count(RetryCountKind::NetRetries, "s3", NET_RETRY_MOST)
   debug_assert(!nr_end(dir, db, owner, engine, "s3", "t5", Some(lost), now, mono), "left for a person")
   debug_assert(owner.waiting.get("s3").is_none(), "no wait past the most")
 }
@@ -350,16 +349,16 @@ test "net retry: restart without handover restores consecutive network retry cou
 
   // Seed NET_RETRY_MOST consecutive network waiting turns for s2 -> restart restores NET_RETRY_MOST -> next fail leaves for a person.
   fo_seed_session(db, "s2", "codex", "cc1", 0, "NULL", "gpt-6.3-astra")
-  for i in 0..<sessions_actors::NET_RETRY_MOST {
+  for i in 0..<NET_RETRY_MOST {
     let tid = "cap-" + i.to_string()
     let ts = now + i.to_int64() * 1000L
     r2_seed_turn(db, "s2", tid, "cc1", "resume", ts)
     debug_assert(db.run("UPDATE turns SET ended_at=?1,outcome='failed',declared='waiting',wait_seconds=600,detail='network: Reconnecting... 4/5' WHERE id=?2", [base_codec::json_num(ts.to_double()), base_codec::json_str(tid)]).is_ok(), "seed cap turn")
   }
   let next2 = TurnOwner::{ ..wt_test_owner(dir), events: owner.events }
-  let after_cap = now + sessions_actors::NET_RETRY_MOST.to_int64() * 1000L + 10_000L
+  let after_cap = now + NET_RETRY_MOST.to_int64() * 1000L + 10_000L
   restore_waiting_timers(db, next2, Map::new(), after_cap, mono + 900_000L)
-  debug_assert(net_failures_of(next2, "s2") == sessions_actors::NET_RETRY_MOST, "restored NET_RETRY_MOST, got " + net_failures_of(next2, "s2").to_string())
+  debug_assert(net_failures_of(next2, "s2") == NET_RETRY_MOST, "restored NET_RETRY_MOST, got " + net_failures_of(next2, "s2").to_string())
   let _ = next2.waiting.remove("s2")
   debug_assert(!nr_end(dir, db, next2, engine, "s2", "cap-final", Some(lost), after_cap + 600_000L, mono + 1_500_000L), "exhausted after restart: left for a person")
   debug_assert(next2.waiting.get("s2").is_none(), "no further wait armed")

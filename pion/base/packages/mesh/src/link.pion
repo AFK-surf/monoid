@@ -355,6 +355,7 @@ pub struct Link {
   mut answer : Option[base_codec::Json]
   answered : effect::Deferred[Unit]
   gone : effect::Deferred[Closed]
+  retiring : effect::Deferred[Unit]
   mut close_sent : Bool
   mut released_idle : Bool
   mut came : Int
@@ -1401,6 +1402,35 @@ pub fn Link::ended(self : Link) -> Option[Closed] {
 
 pub fn Link::closed_k(self : Link, k : (effect::Exit[Closed]) -> Unit) -> Unit {
   self.gone.wait_k(k)
+}
+
+pub fn Link::is_retiring(self : Link) -> Bool {
+  self.retiring.is_done()
+}
+
+/// Completes when `Mesh::retire` begins retiring this link (ignores `gone`).
+pub fn Link::retiring_k(self : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  self.retiring.wait_k(k)
+}
+
+/// Completes when `Mesh::retire` begins retiring this link or when `gone` completes.
+pub fn Link::retiring_or_closed_k(self : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  if self.retiring.is_done() || self.gone.is_done() {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  effect::race_first_k(
+    fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit { self.retiring.wait_k(rk) },
+    fn(rk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      self.gone.wait_k(fn(ex : effect::Exit[Closed]) -> Unit {
+        match ex {
+          effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+          _ => rk(effect::Exit::Succeeded(()))
+        }
+      })
+    },
+    k,
+  )
 }
 
 pub fn Link::close(self : Link, reason : String = "closed") -> Unit {

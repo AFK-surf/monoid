@@ -14,13 +14,16 @@ test "s3_pace: a changed backup.uploadMbps holds the very next slice" (w : World
   let paced = s3_pace(None, host_runtime::CancelToken::new(), pace, fn() { mbps }, fn() -> Array[station_replica::RttSample] { [] },
     log=fn(_) { () })
   debug_assert((paced.rate)() == 1000000.0, "8 Mbps: 1 MB/s")
-  debug_assert((paced.take_wait)(1000000, (paced.rate)(), 0.0, []) == 750.0, "one second's bytes past the burst")
+  let t1 = match (paced.reserve)(1000000, (paced.rate)(), 0.0, []) { Ok(t) => t; Err(_) => panic("reserve t1") }
+  debug_assert((paced.wait_ticket)(t1, (paced.rate)(), 0.0, []) == 750.0, "one second's bytes past the burst")
   mbps = 1.0
   debug_assert((paced.rate)() == 125000.0, "the new rate is read at once")
-  debug_assert((paced.take_wait)(125000, (paced.rate)(), 750.0, []) == 1000.0,
+  let t2 = match (paced.reserve)(125000, (paced.rate)(), 750.0, []) { Ok(t) => t; Err(_) => panic("reserve t2") }
+  debug_assert((paced.wait_ticket)(t2, (paced.rate)(), 750.0, []) == 1000.0,
     "the next slice goes at the new ceiling (at the old one it would have waited 125 ms)")
   mbps = 0.0
   debug_assert((paced.rate)() == 0.0, "0: unpaced at once")
+  debug_assert((paced.wait_ticket)(t2, 0.0, 750.0, []) == 0.0, "0: clears pending ticket")
 }
 
 fn bpo_set_mbps(w : World, data : String, mbps : Double) -> Unit {
@@ -52,6 +55,17 @@ test "upload_mbps_live: the rate config.json was last written or read with, kept
   refresh_upload_mbps(w, data)
   debug_assert(upload_mbps_live(data, 3.0) == 4.0, "read again")
   let _ = unsafe { upkeep_rm_rf_one_fs(station_sys::tmpdir().as_cstr(), data.as_cstr(), -1, 30000) }
+}
+
+fn pace_slow_word(watch : station_replica::PaceSlowWatch, pace : station_replica::Pace, ceiling : Double, now : Double) -> Option[String] {
+  let (d, m, n) = pace.last_delay_stats()
+  match pace.current_rate() {
+    Some(r) => pace_slow_word_from(watch, r, ceiling, now, d, m, n)
+    None => {
+      if !(ceiling > 0.0) { let _ = watch.observe(now, 0.0, 0.0) }
+      None
+    }
+  }
 }
 
 test "pace_slow_word: a minute at the floor is said once, in numbers alone" {
@@ -145,4 +159,48 @@ test "the cloud archive's progress time moves only as its rounds end, never as i
   debug_assert(bpo_state_int(rig.root, "lastCloudDeleteAt") == Some(333L), "a deletion done is kept")
   rig.db.close()
   ca_cleanup(rig.root)
+}
+
+test "s3_pace: reads live mbps under lock, ignores stale ceiling, and drops reserve when cancelled" (w : World) {
+  station_sys::set_world(w)
+  let pace = UploadPace::new()
+  let stop = host_runtime::CancelToken::new()
+  let mut mbps = 0.0
+  let paced = s3_pace(None, stop, pace, fn() { mbps }, fn() -> Array[station_replica::RttSample] { [] }, log=fn(_) { () })
+  // Caller passes a stale 8 Mbps ceiling, but live mbps is 0 -> unpaced, no debt.
+  let stale = station_replica::bytes_per_second(8.0)
+  let t0 = match (paced.reserve)(1000000, stale, 0.0, []) { Ok(t) => t; Err(_) => panic("live ceiling=0 reserve") }
+  debug_assert(t0.epoch < 0L, "live ceiling=0 overrides stale caller ceiling")
+  // Switch live mbps to 8 Mbps and cancel stop -> reserve returns Err(Cancelled) and writes no ghost debt.
+  mbps = 8.0
+  host_runtime::cancel(stop)
+  let t_cancelled = (paced.reserve)(1000000, stale, 10.0, [])
+  debug_assert(match t_cancelled { Err(station_replica::S3ErrorKind::Cancelled) => true; _ => false }, "cancelled stop returns Err(Cancelled)")
+  debug_assert((paced.wait_prior)(stale, 10.0, []) == 0.0, "no ghost debt left after cancelled reserve")
+}
+
+test "pace_slow_word: ceiling=0 resets continuous low-speed timer without dropping 300s cooldown" {
+  let pace = station_replica::Pace::new()
+  let c2 = station_replica::bytes_per_second(2.0) // 250,000 B/s; slow line = 131,072 B/s
+  let rtts = [station_replica::RttSample::{ key: "peer-w", ms: 20.0 }]
+  let _ = pace.rate(c2, 0.0, rtts) // slow start at ~67,500 B/s (< 131,072 B/s)
+  let watch = station_replica::PaceSlowWatch::new()
+  // Enter low-speed at t=0.
+  debug_assert(pace_slow_word(watch, pace, c2, 0.0).is_none(), "low starts at t=0")
+  // Switch to unpaced at t=1000ms: clears cur_rate and resets watch.low via pace_slow_word.
+  let _ = pace.wait_prior_ms(0.0, 1000.0, [])
+  debug_assert(pace.current_rate().is_none(), "unpaced clears cur_rate")
+  debug_assert(pace_slow_word(watch, pace, 0.0, 1000.0).is_none(), "ceiling=0 resets watch timer")
+  // Restore 2 Mbps at t=70,000ms: first low sample must NOT trigger 60s alert.
+  let _ = pace.rate(c2, 70000.0, rtts)
+  debug_assert(pace_slow_word(watch, pace, c2, 70000.0).is_none(), "70s sample starts a fresh 60s window")
+  debug_assert(pace_slow_word(watch, pace, c2, 129999.0).is_none(), "under 60s since 70s")
+  debug_assert(pace_slow_word(watch, pace, c2, 130000.0).is_some(), "full 60s continuous low triggers alert")
+  // Drop to unpaced at t=140s and back at t=150s -> 300s cooldown from t=130s is still preserved.
+  let _ = pace.wait_prior_ms(0.0, 140000.0, [])
+  debug_assert(pace_slow_word(watch, pace, 0.0, 140000.0).is_none(), "second unpaced resets low only")
+  let _ = pace.rate(c2, 150000.0, rtts)
+  debug_assert(pace_slow_word(watch, pace, c2, 150000.0).is_none(), "re-enter low at 150s")
+  debug_assert(pace_slow_word(watch, pace, c2, 220000.0).is_none(), "still inside 300s cooldown (from 130s)")
+  debug_assert(pace_slow_word(watch, pace, c2, 430000.0).is_some(), "alert fires again at 300s cooldown")
 }

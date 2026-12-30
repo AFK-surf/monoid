@@ -429,16 +429,24 @@ pub fn install_incremental_usage_totals(db : sql_db::Db) -> Result[Unit, sql_db:
 
 /// Whether `session`'s totals in `usage_totals` are complete (table exists and either non-incremental
 /// DB, or incremental source is installed and saw no earlier calls of `session`).
-pub fn usage_totals_complete(db : sql_db::Db, session : String) -> Result[Bool, sql_db::SqlError] {
+pub fn usage_totals_complete(
+  db : sql_db::Db,
+  session : String,
+  stopped~ : () -> Bool = fn() -> Bool { false },
+) -> Result[Bool, sql_db::SqlError] {
+  if stopped() { return Err(sql_db::SqlError::{ code: 0, message: "read cancelled" }) }
   if !db.has_schema("table", "usage_totals")? {
     return Ok(false)
   }
+  if stopped() { return Err(sql_db::SqlError::{ code: 0, message: "read cancelled" }) }
   if !db.has_schema("table", "usage_totals_incremental")? {
     return Ok(true)
   }
+  if stopped() { return Err(sql_db::SqlError::{ code: 0, message: "read cancelled" }) }
   if !db.has_schema("table", "usage_totals_source_sessions")? {
     return Ok(false)
   }
+  if stopped() { return Err(sql_db::SqlError::{ code: 0, message: "read cancelled" }) }
   match db.first("SELECT done FROM usage_totals_source_sessions WHERE session = ?1", [base_codec::json_str(session)])? {
     Some(r) => Ok(row_i64(r, "done", 0L) == 1L)
     None => Ok(false)

@@ -746,7 +746,6 @@ jobs:
           "$BIN_HARNESS" --smoke-sql-db "$RUNNER_TEMP/smoke-sql-db.db"
           mkdir -p "$RUNNER_TEMP/smoke-readops"
           "$BIN_HARNESS" --smoke-readops "$RUNNER_TEMP/smoke-readops"
-          "$BIN_HARNESS" --smoke-sessions-actors-store "$RUNNER_TEMP/smoke-actors-store.db"
           "$BIN_HARNESS" --smoke-parse-codex-num
 
           chmod +x "$BIN_PION"
