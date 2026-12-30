@@ -76,7 +76,8 @@ fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json, r
       return Ok(None)
     }
     let missing_wms = prop(rec, "preserveSession") is Bool(true) && !(base_codec::json_get(rec, "deltaWatermarks") is Some(Arr(_)))
-    let here = field(rec, "state") == "activating" && (missing_wms || match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false })
+    let missing_ho = prop(rec, "preserveSession") is Bool(true) && to != "" && !handoff_connect_has_handed_over(db, key, to, handoff_id)?
+    let here = field(rec, "state") == "activating" && (missing_wms || missing_ho || match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false })
     return Ok(Some(if here { handoff_threads_go(db, owner, rec, owner.wall_ms_opt(None), remoting~, home_ws~)? } else { rec }))
   }
   if !handoff_went(db, key, to, handoff_id)? {
@@ -337,6 +338,9 @@ fn handle_cross_station_handoff_recovered(
   settle(completed, fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
     let returned = field(rec, "kind") != "chat" && prop(rec, "preserveSession") is Bool(true) && handoff_returned_here_after(db, owner.data, sk, rec)?
     if returned { handoff_connect_restore_returned_owed(db, owner, sk, rec, now_ms)?; wake_keys.push(sk) }
+    if !returned && field(rec, "kind") != "chat" && prop(rec, "preserveSession") is Bool(true) && !handoff_connect_has_handed_over(db, sk, field(rec, "to"), field(rec, "handoffId"))? {
+      let _ = handoff_threads_go(db, owner, rec, now_ms, w_opt=Some(w), remoting~, home_ws~)?
+    }
     let gone = field(rec, "kind") != "chat" || handoff_finalize_recovered_chat_in_actor(db, owner, remoting, field(rec, "workspace"), home_ws, sk, now_ms)?
     // (a chat here again keeps what it was lent here)
     if gone && !returned { revoke(sk) }

@@ -100,6 +100,8 @@ fn edit_inbound_in_db(
   hub_relay_key : Option[station_store::HubRelayDedupKey] = None,
   hub_dup~ : Array[Bool] = [],
   data~ : String = "",
+  went~ : String = "",
+  since~ : Int64 = 0L,
 ) -> Result[Bool, String] {
   if hub_inbox_key.is_some() || hub_relay_key.is_some() {
     match station_store::hub_inbox_ensure(db) {
@@ -125,6 +127,27 @@ fn edit_inbound_in_db(
             Some((id, _)) => id
             None => return Ok(false)
           }
+        }
+      }
+      // Refuse edits routed to a retired source so the hub/hosting station retries to the new owner.
+      if went != "" {
+        let joined = t.first(
+          "SELECT m.session, m.left_at FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND (m.connect=?2 OR (?5<>'' AND (m.connect=?5 OR m.connect LIKE ?6))) AND (?3='' OR COALESCE(s.ws,?4)=?3) AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%')) ORDER BY CASE WHEN m.connect=?2 THEN 0 ELSE 1 END, CASE WHEN m.left_at IS NULL THEN 0 ELSE 1 END, m.joined_at DESC, m.rowid DESC LIMIT 1",
+          [
+            sql_db::int64_to_json(tid),
+            base_codec::json_str(ev.connect_id),
+            base_codec::json_str(target_ws),
+            base_codec::json_str(home_ws),
+            base_codec::json_str(cid_head),
+            base_codec::json_str(cid_head + "@%"),
+          ],
+        )?
+        let staged = if joined.is_none() && data != "" && stage_ws != "" {
+          find_staged_connect_session_in_tx(t, data, ev.connect_id, tid, stage_ws, cid_head)?
+        } else { None }
+        let left = match joined { Some(r) => station_store::json_i64(sql_db::row_val(r, "left_at")); None => if staged.is_some() { None } else { Some(0L) } }
+        if let Some(left) = left {
+          refuse_thread_gone(t, went, data, target_ws, tid, ev.connect_id, cid_head, if since > 0L { since } else { now }, left~)?
         }
       }
       // During an unconfirmed preserved handoff window (`coming:<ws>` or self-activated without `historyConfirmed`),

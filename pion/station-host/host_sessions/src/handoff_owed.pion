@@ -301,7 +301,7 @@ fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, 
       }
     }
     let staged_ok = at == "coming:" + ws && match in_rec_opt {
-      Some(m) => field(m, "state") == "prepared" && handoff_is_preserved_connect(m) && field(prop(m, "origin"), "station") == peer
+      Some(m) => { let st = field(m, "state"); (st == "prepared" || st == "active") && handoff_is_preserved_connect(m) && field(prop(m, "origin"), "station") == peer }
       None => false
     }
     if ws_or_home(base_codec::json_str(at), home) == ws || staged_ok {

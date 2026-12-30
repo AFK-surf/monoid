@@ -1598,8 +1598,9 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
         }
       }
       let auto = if workspace_channel(ev) || ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != "" || imported.is_some() { None } else { auto_run_of(bind) }
-      // (the Hub hears no refusal: what a person said is told in its thread to say again, `hub_refused_told`)
-      let went = if !from_hub { THREAD_WENT } else if is_hub_relay || ev.from_bot { "" } else { CONNECT_REFUSED + THREAD_WENT }
+      // (the Hub hears no refusal: what a person said is told in its thread to say again, `hub_refused_told`;
+      // `slack-edit` retries to the new route instead of posting a group refusal notice)
+      let went = if !from_hub || ev.kind == "slack-edit" { THREAD_WENT } else if is_hub_relay || ev.from_bot { "" } else { CONNECT_REFUSED + THREAD_WENT }
       // (the Hub keeps for this station what is said while it is away: that is on its way from then on)
       let since = match station_store::json_i64(prop(request, "mailedAt")) { Some(at) if at > 0L && at < now => at; _ => now }
       let pick = fn() { match account { Some(f) => f(ev, bind); None => (None, "") } }

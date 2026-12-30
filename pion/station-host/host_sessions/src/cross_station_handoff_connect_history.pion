@@ -652,8 +652,9 @@ fn handoff_handle_connect_rows(
     }
   }
   let is_chain_hop = chain_hop_idx >= 0
-  let expected_ws = if st == "prepared" { "coming:" + ws } else { ws }
-  let missing_msg = if st == "active" { "unknown handoff session" } else { "session is not staging on target station" }
+  let stuck_active_coming = st == "active" && direct_ok && handoff_ws_of(db, session_key)? == Some("coming:" + ws)
+  let expected_ws = if st == "prepared" || stuck_active_coming { "coming:" + ws } else { ws }
+  let missing_msg = if st == "active" && !stuck_active_coming { "unknown handoff session" } else { "session is not staging on target station" }
   if handoff_ws_of(db, session_key)? != Some(expected_ws) {
     return Err(missing_msg)
   }

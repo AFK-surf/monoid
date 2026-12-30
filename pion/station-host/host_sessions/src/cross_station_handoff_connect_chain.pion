@@ -353,53 +353,47 @@ fn handoff_connect_restore_returned_owed(
 ) -> Result[Unit, String] {
   if field(rec, "state") != "activating" { return Ok(()) }
   let msgs = values(prop(rec, "triggeringMessages"))
-  if msgs.length() == 0 { return Ok(()) }
-  let by = match ix(db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(key)]))? { Some(r) => text_column(r, "created_by"); None => "" }
-  let touched : Array[Int64] = []
-  let told : Array[base_codec::Json] = []
-  let k = base_codec::json_str(key)
-  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-    for m in msgs {
-      let ts = field(m, "ts")
-      if ts == "" { continue }
-      let replied = if handoff_is_letter(m) {
-        let author = optional(field(m, "author")).unwrap_or(by)
-        match ix(t.first("SELECT l.thread, l.at FROM thread_sessions m JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1", [k, base_codec::json_str(ts), base_codec::json_str(author)]))? {
-          Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND author=?3 AND at>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "at"), k]))?.is_some()
-          None => false
-        }
-      } else {
-        let own = prop(m, "own") is Bool(true)
-        let q = if own {
-          "SELECT t.id AS thread, e.n FROM threads t JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') LIMIT 1"
+  if msgs.length() > 0 {
+    let by = match ix(db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(key)]))? { Some(r) => text_column(r, "created_by"); None => "" }
+    let touched : Array[Int64] = []
+    let told : Array[base_codec::Json] = []
+    let k = base_codec::json_str(key)
+    handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+      for m in msgs {
+        let ts = field(m, "ts")
+        if ts == "" { continue }
+        let replied = if handoff_is_letter(m) {
+          let author = optional(field(m, "author")).unwrap_or(by)
+          match ix(t.first("SELECT l.thread, l.at FROM thread_sessions m JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1", [k, base_codec::json_str(ts), base_codec::json_str(author)]))? {
+            Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND author=?3 AND at>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "at"), k]))?.is_some()
+            None => false
+          }
         } else {
-          "SELECT t.id AS thread, e.n FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE m.session=?1 AND m.left_at IS NULL AND t.channel=?3 AND t.thread_ts=?4 LIMIT 1"
+          let own = prop(m, "own") is Bool(true)
+          let q = if own {
+            "SELECT t.id AS thread, e.n FROM threads t JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') LIMIT 1"
+          } else {
+            "SELECT t.id AS thread, e.n FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE m.session=?1 AND m.left_at IS NULL AND t.channel=?3 AND t.thread_ts=?4 LIMIT 1"
+          }
+          let args = if own { [k, base_codec::json_str(ts)] } else { [k, base_codec::json_str(ts), prop(m, "channel"), prop(m, "threadTs")] }
+          match ix(t.first(q, args))? {
+            Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND author=?3 AND n>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), k]))?.is_some()
+            None => false
+          }
         }
-        let args = if own { [k, base_codec::json_str(ts)] } else { [k, base_codec::json_str(ts), prop(m, "channel"), prop(m, "threadTs")] }
-        match ix(t.first(q, args))? {
-          Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND author=?3 AND n>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), k]))?.is_some()
-          None => false
-        }
+        if !replied { ix(handoff_take_in_tx(t, key, m, by, now_ms, touched, told, reset_stale=true, skip_edit=true))? }
       }
-      if !replied { ix(handoff_take_in_tx(t, key, m, by, now_ms, touched, told, reset_stale=true, skip_edit=true))? }
-    }
-    Ok(())
-  })?
-  for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [key]) }
-  told_rows(owner, told)
-  handoff_connect_settle_returned_in_record(db, owner, key, field(rec, "handoffId"))?;
+      Ok(())
+    })?
+    for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [key]) }
+    told_rows(owner, told)
+  }
+  handoff_connect_settle_returned_in_record(db, owner, key, field(rec, "handoffId"), out_rec_opt=Some(rec))?;
   Ok(())
 }
 
-/// Repairs a preserved connect `in-*.json` stuck in `prepared` after SQLite already promoted `coming:<ws> -> <ws>`.
-fn handoff_connect_repair_active_file(owner : TurnOwner, fpath : String, sk : String, meta : base_codec::Json, now_ms : Int64) -> Bool {
-  let began = with_key(with_key(meta, "state", base_codec::json_str("active")), "beganAt", sql_db::int64_to_json(now_ms))
-  if !handoff_write_json(fpath, began) { return false }
-  handoff_settle_prepared(owner, sk)
-  true
-}
-
-/// Repairs a stuck `prepared` file during sweep, notifies clients if `remoting` is given, and records `sk`.
+/// Repairs a stuck `prepared` file during sweep, reclaims any bounce-back `out-*.json` edits,
+/// settles own outgoing hops, notifies clients if `remoting` is given, and records `sk`.
 /// When called without `remoting` or `repaired_out`, defers the flip to the actor sweep so events/wake are never lost.
 fn handoff_connect_sweep_repair(
   db : sql_db::Db,
@@ -416,7 +410,13 @@ fn handoff_connect_sweep_repair(
     handoff_arm_prepared_sweep(owner, owner.mono_ms())
     return false
   }
-  if !handoff_connect_repair_active_file(owner, fpath, sk, meta, now_ms) { return false }
+  let began = with_key(with_key(meta, "state", base_codec::json_str("active")), "beganAt", sql_db::int64_to_json(now_ms))
+  if handoff_is_preserved_connect(meta) {
+    if handoff_connect_self_activate_settle(db, owner, owner.data, sk, began).is_err() { return false }
+  } else if !handoff_write_json(fpath, began) {
+    return false
+  }
+  handoff_settle_prepared(owner, sk)
   if let Some(out) = repaired_out { out.push(sk) }
   if let Some(r) = remoting {
     let ws_here = field(meta, "workspace")

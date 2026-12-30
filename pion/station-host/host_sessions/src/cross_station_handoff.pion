@@ -733,7 +733,7 @@ fn handoff_load_prepared_on_start(db : sql_db::Db, data : String, owner : TurnOw
         // (where the store cannot tell whether that hand-over was called off, its file is taken at its word till the sweep can)
         if refused.length() > 0 && !handoff_file_is_over(db, m).unwrap_or(false) { owner.failover.handoff_refused.set(sk, refused) }
         // (whether a chat is staged here the store says: what a station from before kept of that the sweep has it take in)
-        if field(m, "kind") == "chat" { look = true } else if field(m, "state") == "prepared" { handoff_lease(owner, sk); look = true }
+        if field(m, "kind") == "chat" { look = true } else if field(m, "state") == "prepared" || handoff_is_stuck_active_coming(db, m, sk) { handoff_lease(owner, sk); look = true }
       }
       Ok(_) => ()
       // (the sweep takes up what this one says, once it can be read)

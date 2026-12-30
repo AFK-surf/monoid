@@ -147,7 +147,8 @@ fn handle_handoff_prepared_verified(
   // (what is staged here now came by another hand-over since: this says nothing of it, and its own answer is still to come)
   if field(meta, "handoffId") != handoff_id { return }
   let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
-  if field(meta, "state") != "prepared" { handoff_settle_prepared(owner, session_key); return }
+  let stuck_ac = handoff_is_stuck_active_coming(db, meta, session_key)
+  if field(meta, "state") != "prepared" && !stuck_ac { handoff_settle_prepared(owner, session_key); return }
   if is_here {
     if field(meta, "kind") == "chat" {
       let told = match base_codec::json_parse(answer) { Ok(said) => !(prop(said, HANDOFF_DELTAS[0]) is Null); Err(_) => false }
@@ -172,7 +173,13 @@ fn handle_handoff_prepared_verified(
       cleared_moved = cm
     }
     let began = with_key(with_key(meta, "state", base_codec::json_str("active")), "beganAt", sql_db::int64_to_json(owner.wall_ms(w)))
-    if !handoff_write_json(handoff_in_path(data, session_key), began) { look_again(); return }
+    if preserved {
+      if let Err(e) = handoff_connect_self_activate_settle(db, owner, data, session_key, began) {
+        io_eprintln(w, "handoff: " + session_key + " could not settle self-activation: " + handoff_outcome_log_err(e))
+        look_again()
+        return
+      }
+    } else if !handoff_write_json(handoff_in_path(data, session_key), began) { look_again(); return }
     handoff_settle_prepared(owner, session_key)
     if preserved && handoff_ws_of(db, session_key) == Ok(Some(ws)) {
       match remoting {
@@ -266,7 +273,7 @@ fn handoff_sweep_stale_files(
       }
       continue
     }
-    let prepared = field(meta, "state") == "prepared"
+    let prepared = field(meta, "state") == "prepared" || handoff_is_stuck_active_coming(db, meta, sk)
     if row.is_none() {
       // (one that began here is answered for as long as its name is kept. One that a crash kept from being staged may be tried
       // again.)
@@ -541,7 +548,7 @@ fn handoff_handle_prepare(
       primary_dst_tid = prep.3
       created_tids = prep.4
       rebound = prep.5
-      handoff_connect_ingest_staged_edits_in_tx(t, handoff_id, session_key, thread_map, None, values(prop(request, "stagedEdits")))?
+      handoff_connect_ingest_prepare_staged_edits_in_tx(t, handoff_id, session_key, thread_map, values(prop(request, "stagedEdits")))?
     } else {
       bound_tids = handoff_legacy_prepare_threads_in_tx(
         t, session_key, local_connect, base_surface, ws, home_ws_str, created_by, now_ms, owner, threads,
@@ -707,11 +714,8 @@ fn handoff_handle_activate(
         hop_opt~, dst_e_map~, dst_l_map~,
       )?
       handoff_connect_verify_watermarks_in_tx(t, session_key, req_wms, tmap, hop_opt, fe, fl)?
-      handoff_connect_ingest_staged_edits_in_tx(t, field(rec, "handoffId"), session_key, tmap, hop_opt, values(prop(request, "deltaStagedEdits")))?
-      let all_conf = match record { Some(r) => handoff_connect_all_confirmed(r); None => false }
-      if all_conf {
-        handoff_connect_replay_staged_edits_in_tx(t, field(rec, "handoffId"), touched, drop_unmatched=true)?
-      }
+      let arrived_hid = match at { Some(i) => field(values(prop(rec, "chain"))[i], "handoffId"); None => field(rec, "handoffId") }
+      handoff_connect_activate_edits_in_tx(t, data, session_key, rec, record.unwrap_or(rec), arrived_hid, at.is_none(), cids, tmap, hop_opt, values(prop(request, "deltaStagedEdits")), touched)?
       final_entry_map = fe
       final_letter_map = fl
     }

@@ -521,6 +521,8 @@ fn execute_cross_station_handoff_with(
   let mut rank_pos = 0
   let max_attempts = if policy_opt.is_some() { policy_left.length() + 1 } else { ranked.length() }
   let mut cached_export : Option[HandoffConnectExport] = None
+  let mut eff_native_threads : Array[HandoffThreadSpec] = []
+  for nt in job.native_threads { eff_native_threads.push(nt) }
   for _ in 0..<max_attempts {
     if host_runtime::cancelled(job.stop) {
       return fail("station stopping", false)
@@ -579,9 +581,15 @@ fn execute_cross_station_handoff_with(
     let export_opt : Option[HandoffConnectExport] = if use_preserve {
       match cached_export {
         Some(ex) => Some(ex)
-        None => match handoff_connect_export_ro(job.data, job.key, job.threads, job.native_threads) {
-          Ok(ex) => { cached_export = Some(ex); Some(ex) }
-          Err(e) => return fail_why("connect handoff export failed: " + e, false, "")
+        None => {
+          // Dekker fence #1: re-query live native `CHAT` home threads right before export.
+          if let Ok(live_nt) = handoff_connect_query_native_threads_ro(job.data, job.key) {
+            eff_native_threads = live_nt
+          }
+          match handoff_connect_export_ro(job.data, job.key, job.threads, ImmArray::from_array(eff_native_threads)) {
+            Ok(ex) => { cached_export = Some(ex); Some(ex) }
+            Err(e) => return fail_why("connect handoff export failed: " + e, false, "")
+          }
         }
       }
     } else {
@@ -686,8 +694,8 @@ fn execute_cross_station_handoff_with(
       Some(ex) => {
         let tmap = values(prop(prep_ans, "threadMap"))
         let primary_dst = handoff_json_i64(prep_ans, "thread", 0L)
-        if job.native_threads.length() > 0 {
-          primary_thread_a = job.native_threads[0].thread_id
+        if eff_native_threads.length() > 0 {
+          primary_thread_a = eff_native_threads[0].thread_id
         } else if job.threads.length() > 0 {
           primary_thread_a = job.threads[0].thread_id
         }
@@ -713,6 +721,22 @@ fn execute_cross_station_handoff_with(
     }
     if !handoff_write_json(out_path, routing) { return called_off(not_kept, "", to_id) }
     if wall() - asked_at >= HANDOFF_PREPARED_TTL_MS { return called_off("route switch failed: this station was held up", "", to_id) }
+    // Dekker fence #2: after `out-*.json` enters `routing` (blocking `POST /threads` with 409)
+    // and before switching routes, verify no new native `CHAT` home thread appeared since export.
+    if use_preserve {
+      match handoff_connect_query_native_threads_ro(job.data, job.key) {
+        Ok(live_nt) => {
+          let known_nt : Map[Int64, Bool] = Map::new()
+          for nt in eff_native_threads { known_nt.set(nt.thread_id, true) }
+          for nt in live_nt {
+            if !known_nt.contains(nt.thread_id) {
+              return called_off("native thread created during handoff", "", to_id)
+            }
+          }
+        }
+        Err(e) => return called_off("native thread check failed: " + e, "", to_id)
+      }
+    }
     let mut route_err = ""
     for t in job.threads {
       if let Err(e) = route_fn(t.connect, t.channel, t.thread_ts, to_id, job.here) { route_err = e; break }
