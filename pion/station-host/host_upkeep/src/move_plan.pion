@@ -265,7 +265,7 @@ fn build_snapshot_core(
   )?
   for r in discovered_repos { repo_dirs.set(r.0, r.1) }
   let repos = repo_items_from(data, ws, to, discovered_repos)
-  let vaults = vault_items(data, db, ws)?
+  let vaults = vault_items(data, db, ws, to=to)?
   let settings = setting_items(data, lang, cfg, peer_settings, peer_settings_err)
   Ok(MoveSnapshot::{
     to: to,

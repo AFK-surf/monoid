@@ -814,7 +814,7 @@ test "B7 F-36: back_peer_step sends move.back wire payload matching peer_back an
   let p2 = b7s_j(seen_payloads.recv().unwrap_or("{}"))
   b7s_check(field(p2, "method") == "move.back" && field(p2, "module") == "accounts" && field(p2, "restoreId") == "p1" && field(p2, "to") == "st-here", "accounts move.back payload with restoreId: " + base_codec::json_stringify(p2))
   let p3 = b7s_j(seen_payloads.recv().unwrap_or("{}"))
-  b7s_check(field(p3, "method") == "move.vault.back" && field(p3, "workspace") == "ws1" && field(p3, "owner") == "alice", "vault move.vault.back payload: " + base_codec::json_stringify(p3))
+  b7s_check(field(p3, "method") == "move.vault.legacy.back" && field(p3, "workspace") == "ws1" && field(p3, "owner") == "alice", "vault move.vault.legacy.back payload: " + base_codec::json_stringify(p3))
 
   // P2-1: Cross-request account `back_item` local cleanup failure keeps shared pending cleanup state on `MoveHandle`,
   // so a SECOND independent request (fresh `build_scheduled_move_modules` + fresh `moved_r2`, NOT reusing `mods_r1`)

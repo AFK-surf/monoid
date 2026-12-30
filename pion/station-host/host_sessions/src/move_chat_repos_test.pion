@@ -257,7 +257,7 @@ test "a chat moved by itself takes its repository, then its secrets" (w : World)
   let there = mcr_there(MCR_NONE, "")
   let last = mcr_moved(w, dir, there, "chats", "chat:c1", true)
   let asks = there.asks()
-  debug_assert(asks.starts_with("move.repo.have move.repo.make move.vault.put") && asks.ends_with("handover.begin handover.drop"), "in turn: " + asks)
+  debug_assert(asks.starts_with("move.repo.have move.repo.make move.vault.batch.put") && asks.ends_with("handover.begin handover.drop"), "in turn: " + asks)
   debug_assert(base_codec::json_stringify(prop(last, "done")) == "[\"repos repo:https://example.test/one.git\",\"vault vault:lin@example.com@ws1\"]", "both went: " + base_codec::json_stringify(last))
 }
 

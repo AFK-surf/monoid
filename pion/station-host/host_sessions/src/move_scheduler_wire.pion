@@ -535,7 +535,21 @@ fn chat_skip_reason_local(
       match host_upkeep::chat_needs(db, ws, k) {
         Ok(needs) => {
           for v in needs {
-            if !moved_vaults.contains(v) {
+            let is_there = if to != "" {
+              match parse_vault_item(v) {
+                Some((owner, vws)) if vws == ws => {
+                  let owner_sub = match host_upkeep::vault_owner_sub(db, ws, owner) { Ok(s) => s; Err(e) => return Some(e) }
+                  match host_upkeep::move_vault_is_moved_to(data, ws, to, owner, v, sub=owner_sub) {
+                    Ok(b) => b
+                    Err(e) => return Some(e)
+                  }
+                }
+                _ => moved_vaults.contains(v)
+              }
+            } else {
+              moved_vaults.contains(v)
+            }
+            if !is_there {
               return Some(lang.tr("station.move.why.moduleSkipped", [("need", lang.tr("station.move.module.vault", []))]))
             }
           }
@@ -620,12 +634,13 @@ fn build_whole_vault_items(
   data : String,
   ws : String,
   moved_state : Map[String, Bool],
+  to~ : String = "",
 ) -> Result[Array[station_replica::MoveItem], String] {
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return Err(e.message)
   }
-  let res = host_upkeep::vault_items(data, db, ws)
+  let res = host_upkeep::vault_items(data, db, ws, to=to)
   db.close()
   let rows = res?
   let out : Array[station_replica::MoveItem] = []
@@ -872,7 +887,7 @@ fn MoveHandle::build_scheduled_move_modules(
         if whole && (skip_accounts || skip_connects || skip_repos || skip_vault) {
           let out : Array[station_replica::MoveItem] = []
           let moved_repos = if skip_repos { host_upkeep::move_repos_moved_load(data) } else { [] }
-          let moved_vaults = if skip_vault { host_upkeep::move_vault_moved_load(data) } else { [] }
+          let moved_vaults = if skip_vault && to == "" { host_upkeep::move_vault_moved_load(data) } else { [] }
           let local_db : Result[sql_db::Db, String] = if skip_connects || skip_repos || skip_vault {
             match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
               Ok(db) => Ok(db)
@@ -1115,7 +1130,7 @@ fn MoveHandle::run_scheduled_go(
     }
   } else { None }
   let whole_vaults : Array[station_replica::MoveItem] = if whole && !skip_vault && !self.stopping() {
-    match build_whole_vault_items(data, ws, moved_state) {
+    match build_whole_vault_items(data, ws, moved_state, to=to) {
       Ok(xs) => xs
       Err(e) => {
         if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
