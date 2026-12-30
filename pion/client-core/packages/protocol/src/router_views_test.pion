@@ -1865,3 +1865,134 @@ test "router views: filePeek goes Value without view tag then Delta on off-bus w
     _ => rv_must(false, "native bus must receive TypedView::FilePeek")
   }
 }
+
+test "router views: linkPreview goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_lp = fn(title : String, comments : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::LinkPreview(core_bus::TypedLinkPreviewView::{
+      kind: "github_pull_request",
+      url: Some("https://github.com/acme/app/pull/42"),
+      title: Some(title),
+      description: None,
+      site: None,
+      icon: None,
+      image: None,
+      repository: Some("acme/app"),
+      number: Some(42L),
+      state: Some("open"),
+      author: Some(core_bus::TypedLinkPerson::{ login: "lin", avatar: None }),
+      additions: Some(120L),
+      deletions: Some(30L),
+      changed_files: Some(5L),
+      comments: Some(comments),
+      labels: Some(core_bus::Rows::of(["perf", "typed"])),
+      checks: Some(core_bus::TypedLinkChecks::{ passed: 8L, failed: 0L, pending: 1L }),
+      workflow: None,
+      branch: None,
+      commit: None,
+      started_at: None,
+      finished_at: None,
+      elapsed: None,
+      counts: None,
+      jobs: None,
+      updated_at: Some(1791000000000L),
+      time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{
+        key: "updatedAt",
+        stamp: core_bus::TypedStamp::{ at: 1791000000000.0, ago: "5m ago", full: "10/26 11:00", until: "", past: true },
+      }])),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_lp("Type linkPreview end to end for padding", 2L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "linkPreview" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"linkPreview\",\"station\":\"ws1/st1\",\"url\":\"https://github.com/acme/app/pull/42\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let want_before = "{\"kind\":\"github_pull_request\",\"url\":\"https://github.com/acme/app/pull/42\",\"title\":\"Type linkPreview end to end for padding\",\"repository\":\"acme/app\",\"number\":42,\"state\":\"open\",\"author\":{\"login\":\"lin\"},\"additions\":120,\"deletions\":30,\"changedFiles\":5,\"comments\":2,\"labels\":[\"perf\",\"typed\"],\"checks\":{\"passed\":8,\"failed\":0,\"pending\":1},\"updatedAt\":1791000000000,\"time\":{\"updatedAt\":{\"at\":1791000000000.0,\"ago\":\"5m ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  let want_after = "{\"kind\":\"github_pull_request\",\"url\":\"https://github.com/acme/app/pull/42\",\"title\":\"Type linkPreview end to end for padding\",\"repository\":\"acme/app\",\"number\":42,\"state\":\"open\",\"author\":{\"login\":\"lin\"},\"additions\":120,\"deletions\":30,\"changedFiles\":5,\"comments\":3,\"labels\":[\"perf\",\"typed\"],\"checks\":{\"passed\":8,\"failed\":0,\"pending\":1},\"updatedAt\":1791000000000,\"time\":{\"updatedAt\":{\"at\":1791000000000.0,\"ago\":\"5m ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false linkPreview first frame must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "keyed=false linkPreview first frame mismatch: " + wire1)
+  cur[0] = make_lp("Type linkPreview end to end for padding", 3L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=false linkPreview delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false linkPreview expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  cur[0] = make_lp("Type linkPreview end to end for padding", 2L)
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true linkPreview first frame must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "keyed=true linkPreview first frame mismatch: " + wire2)
+  cur[0] = make_lp("Type linkPreview end to end for padding", 3L)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=true linkPreview delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true linkPreview expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "linkPreview", params: [("station", base_codec::json_str("ws1/st1")), ("url", base_codec::json_str("https://github.com/acme/app/pull/42"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::LinkPreview(v))) => rv_must(v.number == Some(42L) && v.comments == Some(3L) && v.repository == Some("acme/app"), "native linkPreview mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::LinkPreview")
+  }
+  whole_flag[0] = false
+  let decode_lp = fn(j : base_codec::Json) -> core_bus::TypedLinkPreviewView {
+    let text = base_codec::json_stringify(j)
+    let mut err = ""
+    match core_bus::view_read_or("linkPreview", text, fn(e) { err = e }) {
+      Some(core_bus::TypedView::LinkPreview(lv)) => lv
+      _ => panic("failed to decode replayed linkPreview (" + err + "): " + text)
+    }
+  }
+  let big1 = 9007199254740992L
+  let big2 = 9007199254740993L
+  let pad_title = "Type linkPreview end to end for padding"
+  let pad_title_2 = "Type linkPreview end to end for padding 2"
+  let big_base = "{\"kind\":\"github_pull_request\",\"url\":\"https://github.com/acme/app/pull/42\",\"title\":\"" + pad_title + "\",\"repository\":\"acme/app\",\"number\":42,\"state\":\"open\",\"author\":{\"login\":\"lin\"},\"additions\":120,\"deletions\":30,\"changedFiles\":5,\"comments\":9007199254740992,\"labels\":[\"perf\",\"typed\"],\"checks\":{\"passed\":8,\"failed\":0,\"pending\":1},\"updatedAt\":1791000000000,\"time\":{\"updatedAt\":{\"at\":1791000000000.0,\"ago\":\"5m ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  for case_idx in 0..<2 {
+    let keyed = case_idx == 1
+    let id_i = 10 + case_idx
+    let id = id_i.to_int64()
+    let tag = if keyed { "keyed=true" } else { "keyed=false" }
+    cur[0] = make_lp(pad_title, big1)
+    let init_wire = sub_wire(id_i, keyed)
+    rv_must(init_wire.contains("\"comments\":9007199254740992"), tag + " big int initial wire lost exact digits: " + init_wire)
+    let mut state = rv_parse_json(big_base)
+    // 1) Only `comments` changes from 2^53 to 2^53 + 1: must emit an update and decode back to exact 9007199254740993L.
+    cur[0] = make_lp(pad_title, big2)
+    state = match r.refresh_sub(id) {
+      Some(CoreEvent::Delta(got_id, ops, None, false)) if got_id == id => apply_keyed(state, ops)
+      Some(CoreEvent::Value(got_id, next, None)) if got_id == id => next
+      other => panic(tag + " big int comment-only change dropped: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+    }
+    let got1 = decode_lp(state)
+    rv_must(got1.title == Some(pad_title) && got1.comments == Some(big2), tag + " big int comment-only replay mismatch: " + base_codec::json_stringify(state))
+    // 2) Same big integer repeated: must stay silent.
+    cur[0] = make_lp(pad_title, big2)
+    rv_must(r.refresh_sub(id).is_none(), tag + " repeated 9007199254740993 must stay silent")
+    // 3) Reset back to big1, then change both `title` and `comments`.
+    cur[0] = make_lp(pad_title, big1)
+    state = match r.refresh_sub(id) {
+      Some(CoreEvent::Delta(got_id, ops, None, false)) if got_id == id => apply_keyed(state, ops)
+      Some(CoreEvent::Value(got_id, next, None)) if got_id == id => next
+      other => panic(tag + " big int reset dropped: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+    }
+    cur[0] = make_lp(pad_title_2, big2)
+    state = match r.refresh_sub(id) {
+      Some(CoreEvent::Delta(got_id, ops, None, false)) if got_id == id => apply_keyed(state, ops)
+      Some(CoreEvent::Value(got_id, next, None)) if got_id == id => next
+      other => panic(tag + " big int title+comments change dropped: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+    }
+    let got2 = decode_lp(state)
+    rv_must(got2.title == Some(pad_title_2) && got2.comments == Some(big2), tag + " big int title+comments replay mismatch: " + base_codec::json_stringify(state))
+  }
+}

@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "core_bus"
-import "settings"
 import "signals"
 import "ui"
 import "utf16"
@@ -50,9 +49,40 @@ fn peek_picture_of(src : Source, station : String, id : String, call : String, p
 ///|
 /// Picture `which` (`icon`, `image`, `avatar`: its author's) of the card of link `url` on station `station` whose
 /// value is `v`: its image's key once here, "" while it comes, "!" when it has none.
-pub fn link_picture(src : Source, station : String, url : String, v : Option[codec::Json], which : String) -> String {
-  match link_picture_id(station, url, v, which) {
+fn link_picture_id_typed(station : String, url : String, v : core_bus::TypedLinkPreviewView, which : String) -> Option[String] {
+  let token = match which {
+    "avatar" => match v.author { Some(a) => a.avatar.unwrap_or(""); Option::None => "" }
+    "icon" => v.icon.unwrap_or("")
+    "image" => v.image.unwrap_or("")
+    _ => ""
+  }
+  if token == "" || station == "" {
+    Option::None
+  } else {
+    Some("link\u{1}" + station + "\u{1}" + url + "\u{1}" + which + "\u{1}" + token)
+  }
+}
+
+pub fn link_picture_typed(src : Source, station : String, url : String, v : core_bus::TypedLinkPreviewView, which : String) -> String {
+  match link_picture_id_typed(station, url, v, which) {
     Some(id) => peek_picture_of(src, station, id, "link.preview.picture", link_picture_params(station, url, which))
+    Option::None => "!"
+  }
+}
+
+pub fn link_pictures_typed_here(src : Source, station : String, url : String, v : core_bus::TypedLinkPreviewView) -> Bool {
+  let mut here = true
+  for which in ["icon", "image", "avatar"] {
+    if link_picture_typed(src, station, url, v, which) == "" {
+      here = false
+    }
+  }
+  here
+}
+
+pub fn link_picture(src : Source, station : String, url : String, v : Option[codec::Json], which : String) -> String {
+  match link_preview_view(v) {
+    Some(lv) => link_picture_typed(src, station, url, lv, which)
     Option::None => "!"
   }
 }
@@ -61,11 +91,9 @@ pub fn link_picture(src : Source, station : String, url : String, v : Option[cod
 /// Picture `which` of the card of link `url` on station `station` whose value is `v` (link_picture's): what it is kept
 /// by, its token's; None where it names none or is of no station.
 fn link_picture_id(station : String, url : String, v : Option[codec::Json], which : String) -> Option[String] {
-  let token = if which == "avatar" { settings::text(settings::field(v, "author"), "avatar") } else { settings::text(v, which) }
-  if token == "" || station == "" {
-    Option::None
-  } else {
-    Some("link\u{1}" + station + "\u{1}" + url + "\u{1}" + which + "\u{1}" + token)
+  match link_preview_view(v) {
+    Some(lv) => link_picture_id_typed(station, url, lv, which)
+    Option::None => Option::None
   }
 }
 
@@ -148,6 +176,27 @@ fn file_peek_picture_params(station : String, key : String, path : String, line 
 fn peek_picture_told(src : Source, id : String) -> String {
   src.images.track(id)
   collections::ordered_map_get_mapkey(src.images.keys, id).unwrap_or("")
+}
+
+pub fn link_picture_typed_told(src : Source, station : String, url : String, v : core_bus::TypedLinkPreviewView, which : String) -> String {
+  match link_picture_id_typed(station, url, v, which) {
+    Some(id) => peek_picture_told(src, id)
+    Option::None => "!"
+  }
+}
+
+pub fn link_pictures_typed_here_told(src : Source, station : String, url : String, v : core_bus::TypedLinkPreviewView) -> Bool {
+  let mut here = true
+  for which in ["icon", "image", "avatar"] {
+    if link_picture_typed_told(src, station, url, v, which) == "" {
+      here = false
+    }
+  }
+  here
+}
+
+pub fn link_pictures_typed_ask(src : Source, station : String, url : String, v : core_bus::TypedLinkPreviewView) -> Unit {
+  link_pictures_typed_here(src, station, url, v) |> ignore
 }
 
 ///|

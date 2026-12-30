@@ -1,0 +1,144 @@
+test "linkPreview round-trips all 5 kinds, handles null/omitted/extra keys, exact i64, duplicate keys, same_view, and rejects invalid shapes" {
+  let page_json = "{\"kind\":\"page\",\"url\":\"https://example.org/post\",\"title\":\"Post\",\"description\":\"Desc\",\"site\":\"Example\",\"icon\":\"tok-i\",\"image\":\"tok-m\"}"
+  guard view_read("linkPreview", page_json) is Some(TypedView::LinkPreview(pv)) else {
+    panic("linkPreview page not read")
+  }
+  if pv.kind != "page" || pv.url != Some("https://example.org/post") || pv.title != Some("Post") || pv.icon != Some("tok-i") || pv.image != Some("tok-m") {
+    panic("linkPreview page fields wrong")
+  }
+  let (name, wire) = view_text(TypedView::LinkPreview(pv))
+  if name != "linkPreview" || wire != page_json {
+    panic("linkPreview page round-trip mismatch: " + wire)
+  }
+  if !is_view_topic("linkPreview") { panic("linkPreview must be a view topic") }
+  if view_is_sensitive(TypedView::LinkPreview(pv)) { panic("linkPreview must not be sensitive") }
+
+  let pr_json = "{\"kind\":\"github_pull_request\",\"url\":\"https://github.com/acme/app/pull/42\",\"title\":\"Fix\",\"repository\":\"acme/app\",\"number\":42,\"state\":\"open\",\"author\":{\"login\":\"lin\",\"avatar\":\"tok-a\"},\"additions\":10,\"deletions\":3,\"changedFiles\":2,\"comments\":1,\"labels\":[\"bug\",\"ui\"],\"checks\":{\"passed\":5,\"failed\":1,\"pending\":2},\"updatedAt\":1791277140000,\"time\":{\"updatedAt\":{\"at\":1791277140000.0,\"ago\":\"1m ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  guard view_read("linkPreview", pr_json) is Some(TypedView::LinkPreview(prv)) else {
+    panic("linkPreview PR not read")
+  }
+  if view_text(TypedView::LinkPreview(prv)).1 != pr_json {
+    panic("linkPreview PR round-trip mismatch: " + view_text(TypedView::LinkPreview(prv)).1)
+  }
+
+  let issue_json = "{\"kind\":\"github_issue\",\"url\":\"https://github.com/acme/app/issues/7\",\"title\":\"Bug\",\"repository\":\"acme/app\",\"number\":7,\"state\":\"closed\",\"author\":{\"login\":\"mei\"},\"comments\":4,\"labels\":[]}"
+  guard view_read("linkPreview", issue_json) is Some(TypedView::LinkPreview(iv)) else {
+    panic("linkPreview issue not read")
+  }
+  if view_text(TypedView::LinkPreview(iv)).1 != issue_json {
+    panic("linkPreview issue round-trip mismatch: " + view_text(TypedView::LinkPreview(iv)).1)
+  }
+
+  let run_json = "{\"kind\":\"github_actions_run\",\"url\":\"https://github.com/acme/app/actions/runs/99\",\"title\":\"CI\",\"repository\":\"acme/app\",\"number\":99,\"state\":\"in_progress\",\"workflow\":\"Build\",\"branch\":\"main\",\"commit\":\"abc1234\",\"startedAt\":1791277100000,\"finishedAt\":1791277160000,\"elapsed\":\"1m\",\"counts\":{\"queued\":0,\"in_progress\":1,\"failure\":2},\"jobs\":[{\"name\":\"test\",\"step\":\"cargo test\",\"url\":\"https://github.com/acme/app/actions/runs/99/job/1\"}]}"
+  guard view_read("linkPreview", run_json) is Some(TypedView::LinkPreview(rv)) else {
+    panic("linkPreview run not read")
+  }
+  if view_text(TypedView::LinkPreview(rv)).1 != run_json {
+    panic("linkPreview run round-trip mismatch: " + view_text(TypedView::LinkPreview(rv)).1)
+  }
+
+  let none_json = "{\"kind\":\"none\"}"
+  guard view_read("linkPreview", none_json) is Some(TypedView::LinkPreview(nv)) else {
+    panic("linkPreview none not read")
+  }
+  if view_text(TypedView::LinkPreview(nv)).1 != none_json {
+    panic("linkPreview none round-trip mismatch")
+  }
+
+  // Explicit null for all optional fields decodes to None and omits on encode.
+  let nulls_json = "{\"kind\":\"none\",\"url\":null,\"title\":null,\"description\":null,\"site\":null,\"icon\":null,\"image\":null,\"repository\":null,\"number\":null,\"state\":null,\"author\":null,\"additions\":null,\"deletions\":null,\"changedFiles\":null,\"comments\":null,\"labels\":null,\"checks\":null,\"workflow\":null,\"branch\":null,\"commit\":null,\"startedAt\":null,\"finishedAt\":null,\"elapsed\":null,\"counts\":null,\"jobs\":null,\"updatedAt\":null,\"time\":null}"
+  guard view_read("linkPreview", nulls_json) is Some(TypedView::LinkPreview(nl)) && nl == nv else {
+    panic("linkPreview explicit nulls must equal omitted")
+  }
+  if view_text(TypedView::LinkPreview(nl)).1 != none_json {
+    panic("linkPreview explicit nulls must omit on encode")
+  }
+
+  // author.avatar null omits on encode.
+  let author_null = "{\"kind\":\"github_issue\",\"author\":{\"login\":\"lin\",\"avatar\":null}}"
+  let author_omit = "{\"kind\":\"github_issue\",\"author\":{\"login\":\"lin\"}}"
+  guard view_read("linkPreview", author_null) is Some(TypedView::LinkPreview(an)) else {
+    panic("author.avatar null rejected")
+  }
+  if view_text(TypedView::LinkPreview(an)).1 != author_omit {
+    panic("author.avatar null must omit on encode")
+  }
+
+  // Exact Int64 full range, -0.0, decimal/scientific integer normalization.
+  let bounds_json = "{\"kind\":\"github_actions_run\",\"number\":-9223372036854775808,\"additions\":9223372036854775807,\"deletions\":-0.0,\"changedFiles\":1.5e2,\"comments\":10.0,\"checks\":{\"passed\":9223372036854775807,\"failed\":-9223372036854775808,\"pending\":0.0},\"startedAt\":1.0,\"finishedAt\":2e3,\"counts\":{\"a\":9223372036854775807,\"b\":-9223372036854775808,\"c\":3.0},\"updatedAt\":4e2}"
+  guard view_read("linkPreview", bounds_json) is Some(TypedView::LinkPreview(xb)) else {
+    panic("linkPreview exact i64 bounds rejected")
+  }
+  let bounds_norm = "{\"kind\":\"github_actions_run\",\"number\":-9223372036854775808,\"additions\":9223372036854775807,\"deletions\":0,\"changedFiles\":150,\"comments\":10,\"checks\":{\"passed\":9223372036854775807,\"failed\":-9223372036854775808,\"pending\":0},\"startedAt\":1,\"finishedAt\":2000,\"counts\":{\"a\":9223372036854775807,\"b\":-9223372036854775808,\"c\":3},\"updatedAt\":400}"
+  if view_text(TypedView::LinkPreview(xb)).1 != bounds_norm {
+    panic("linkPreview normalized i64 wire mismatch: " + view_text(TypedView::LinkPreview(xb)).1)
+  }
+
+  // Unknown extra keys at every level are skipped and omitted on encode.
+  let extra_json = "{\"kind\":\"github_pull_request\",\"url\":\"https://github.com/acme/app/pull/42\",\"title\":\"Fix\",\"repository\":\"acme/app\",\"number\":42,\"state\":\"open\",\"author\":{\"login\":\"lin\",\"avatar\":\"tok-a\",\"extra\":1},\"additions\":10,\"deletions\":3,\"changedFiles\":2,\"comments\":1,\"labels\":[\"bug\",\"ui\"],\"checks\":{\"passed\":5,\"failed\":1,\"pending\":2,\"ignored\":true},\"updatedAt\":1791277140000,\"time\":{\"updatedAt\":{\"at\":1791277140000.0,\"ago\":\"1m ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true,\"z\":0}},\"unknown\":[1,2]}"
+  guard view_read("linkPreview", extra_json) is Some(TypedView::LinkPreview(ex)) && ex == prv else {
+    panic("linkPreview extra keys must be ignored")
+  }
+  if view_text(TypedView::LinkPreview(ex)).1 != pr_json {
+    panic("linkPreview extra keys must not be emitted")
+  }
+
+  // Duplicate keys in counts and time overwrite in place keeping first-key order.
+  let dup_json = "{\"kind\":\"github_actions_run\",\"counts\":{\"first\":1,\"second\":2,\"first\":9},\"time\":{\"updatedAt\":{\"at\":1.0,\"ago\":\"old\",\"full\":\"f1\",\"until\":\"\",\"past\":true},\"createdAt\":{\"at\":2.0,\"ago\":\"c\",\"full\":\"f2\",\"until\":\"\",\"past\":true},\"updatedAt\":{\"at\":3.0,\"ago\":\"new\",\"full\":\"f3\",\"until\":\"\",\"past\":false}}}"
+  guard view_read("linkPreview", dup_json) is Some(TypedView::LinkPreview(dv)) else {
+    panic("duplicate counts/time keys rejected")
+  }
+  let dup_want = "{\"kind\":\"github_actions_run\",\"counts\":{\"first\":9,\"second\":2},\"time\":{\"updatedAt\":{\"at\":3.0,\"ago\":\"new\",\"full\":\"f3\",\"until\":\"\",\"past\":false},\"createdAt\":{\"at\":2.0,\"ago\":\"c\",\"full\":\"f2\",\"until\":\"\",\"past\":true}}}"
+  if view_text(TypedView::LinkPreview(dv)).1 != dup_want {
+    panic("duplicate counts/time wire mismatch: " + view_text(TypedView::LinkPreview(dv)).1)
+  }
+
+  let bad = [
+    "{}",
+    "null",
+    "[]",
+    "\"s\"",
+    "{\"kind\":null}",
+    "{\"kind\":1}",
+    "{\"kind\":\"page\",\"url\":1}",
+    "{\"kind\":\"page\",\"number\":1.5}",
+    "{\"kind\":\"page\",\"number\":9223372036854775808}",
+    "{\"kind\":\"page\",\"additions\":-9223372036854775809}",
+    "{\"kind\":\"page\",\"deletions\":1e-1}",
+    "{\"kind\":\"page\",\"changedFiles\":1e20}",
+    "{\"kind\":\"page\",\"comments\":2.5}",
+    "{\"kind\":\"page\",\"startedAt\":9223372036854775808}",
+    "{\"kind\":\"page\",\"finishedAt\":1.5}",
+    "{\"kind\":\"page\",\"updatedAt\":9223372036854775808}",
+    "{\"kind\":\"page\",\"author\":1}",
+    "{\"kind\":\"page\",\"author\":{}}",
+    "{\"kind\":\"page\",\"author\":{\"login\":\"a\",\"avatar\":1}}",
+    "{\"kind\":\"page\",\"labels\":[1]}",
+    "{\"kind\":\"page\",\"labels\":\"a\"}",
+    "{\"kind\":\"page\",\"checks\":1}",
+    "{\"kind\":\"page\",\"checks\":{\"passed\":1,\"failed\":0}}",
+    "{\"kind\":\"page\",\"checks\":{\"passed\":1.5,\"failed\":0,\"pending\":0}}",
+    "{\"kind\":\"page\",\"checks\":{\"passed\":9223372036854775808,\"failed\":0,\"pending\":0}}",
+    "{\"kind\":\"page\",\"counts\":[]}",
+    "{\"kind\":\"page\",\"counts\":{\"a\":1.5}}",
+    "{\"kind\":\"page\",\"counts\":{\"a\":9223372036854775808}}",
+    "{\"kind\":\"page\",\"counts\":{\"a\":\"bad\",\"a\":1}}",
+    "{\"kind\":\"page\",\"jobs\":1}",
+    "{\"kind\":\"page\",\"jobs\":[{\"name\":\"n\",\"step\":\"s\"}]}",
+    "{\"kind\":\"page\",\"jobs\":[{\"name\":\"n\",\"step\":1,\"url\":\"u\"}]}",
+    "{\"kind\":\"page\",\"time\":[]}",
+    "{\"kind\":\"page\",\"time\":{\"updatedAt\":{}}}",
+  ]
+  for s in bad {
+    if view_read("linkPreview", s) is Some(_) { panic("invalid linkPreview accepted: " + s) }
+  }
+
+  let copy = TypedLinkPreviewView::{ ..prv }
+  if !same_view(Some(TypedView::LinkPreview(prv)), Some(TypedView::LinkPreview(copy))) { panic("same_view equal") }
+  if same_view(Some(TypedView::LinkPreview(prv)), Some(TypedView::LinkPreview(TypedLinkPreviewView::{ ..prv, kind: "page" }))) { panic("kind") }
+  if same_view(Some(TypedView::LinkPreview(prv)), Some(TypedView::LinkPreview(TypedLinkPreviewView::{ ..prv, number: Some(43L) }))) { panic("number") }
+  if same_view(Some(TypedView::LinkPreview(prv)), Some(TypedView::LinkPreview(TypedLinkPreviewView::{ ..prv, checks: None }))) { panic("checks") }
+  if same_view(Some(TypedView::LinkPreview(rv)), Some(TypedView::LinkPreview(TypedLinkPreviewView::{ ..rv, counts: None }))) { panic("counts") }
+  if same_view(Some(TypedView::LinkPreview(rv)), Some(TypedView::LinkPreview(TypedLinkPreviewView::{ ..rv, jobs: None }))) { panic("jobs") }
+  if same_view(Some(TypedView::LinkPreview(prv)), None) { panic("some vs none") }
+}

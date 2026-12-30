@@ -1,0 +1,385 @@
+// One link's preview card (`linkPreview`, `shared/shapes/common.ts` `LinkPreview`, `LinkPerson`, `LinkChecks`,
+// `RunJobPreview`), as the core makes it and the app reads it, whole (`view_pipe.pion`). All 8 optional `Int64`
+// fields, all 3 required `LinkChecks` fields, and `counts` map values reuse `read_exact_i64_key` / `read_opt_exact_i64`
+// (exact signed `Int64`, accepting `-0.0`/`10.0`/`1e2`, rejecting fractions and overflow). Optional fields accept omitted
+// keys or explicit `null` on decode and omit when `None` on encode (`2:?`).
+
+import "json"
+
+#derive(Eq)
+pub struct TypedLinkPerson {
+  pub login : String
+  pub avatar : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedLinkChecks {
+  pub passed : Int64
+  pub failed : Int64
+  pub pending : Int64
+}
+
+#derive(Eq)
+pub struct TypedRunJobPreview {
+  pub name : String
+  pub step : String
+  pub url : String
+}
+
+#derive(Eq)
+pub struct TypedLinkCountEntry {
+  pub key : String
+  pub value : Int64
+}
+
+pub impl Field for TypedLinkCountEntry {
+  fn name(self : TypedLinkCountEntry) -> String { self.key }
+  fn write_value(self : TypedLinkCountEntry, sb : StringBuilder) -> Unit { self.value.write_json(sb) }
+  fn read_value(name : String, r : json::Reader) -> Result[TypedLinkCountEntry, json::DecodeError] {
+    Ok(TypedLinkCountEntry::{ key: name, value: read_exact_i64_key(r, name)? })
+  }
+}
+
+#derive(Eq)
+pub struct TypedLinkPreviewView {
+  pub kind : String
+  pub url : Option[String]
+  pub title : Option[String]
+  pub description : Option[String]
+  pub site : Option[String]
+  pub icon : Option[String]
+  pub image : Option[String]
+  pub repository : Option[String]
+  pub number : Option[Int64]
+  pub state : Option[String]
+  pub author : Option[TypedLinkPerson]
+  pub additions : Option[Int64]
+  pub deletions : Option[Int64]
+  pub changed_files : Option[Int64]
+  pub comments : Option[Int64]
+  pub labels : Option[Rows[String]]
+  pub checks : Option[TypedLinkChecks]
+  pub workflow : Option[String]
+  pub branch : Option[String]
+  pub commit : Option[String]
+  pub started_at : Option[Int64]
+  pub finished_at : Option[Int64]
+  pub elapsed : Option[String]
+  pub counts : Option[Fields[TypedLinkCountEntry]]
+  pub jobs : Option[Rows[TypedRunJobPreview]]
+  pub updated_at : Option[Int64]
+  pub time : Option[Fields[TypedStampEntry]]
+}
+
+pub impl json::WriteJson for TypedLinkPerson {
+  fn write_json(self : TypedLinkPerson, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"login\":")
+    json::write_json_string(sb, self.login)
+    match self.avatar {
+      Some(s) => {
+        sb.write_string(",\"avatar\":")
+        json::write_json_string(sb, s)
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedLinkPerson {
+  fn read_json(r : json::Reader) -> Result[TypedLinkPerson, json::DecodeError] {
+    r.begin_object()?
+    let mut login : Option[String] = None
+    let mut avatar : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "login" => login = Some(json::at_key(r.read_string(), k)?)
+        "avatar" => avatar = read_opt_str(r, k)?
+        _ => r.skip_value()?
+      }
+    }
+    let login = match login { Some(v) => v; None => return Err(r.missing_key("login")) }
+    Ok(TypedLinkPerson::{ login, avatar })
+  }
+}
+
+pub impl json::WriteJson for TypedLinkChecks {
+  fn write_json(self : TypedLinkChecks, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"passed\":")
+    self.passed.write_json(sb)
+    sb.write_string(",\"failed\":")
+    self.failed.write_json(sb)
+    sb.write_string(",\"pending\":")
+    self.pending.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedLinkChecks {
+  fn read_json(r : json::Reader) -> Result[TypedLinkChecks, json::DecodeError] {
+    r.begin_object()?
+    let mut passed : Option[Int64] = None
+    let mut failed : Option[Int64] = None
+    let mut pending : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "passed" => passed = Some(read_exact_i64_key(r, k)?)
+        "failed" => failed = Some(read_exact_i64_key(r, k)?)
+        "pending" => pending = Some(read_exact_i64_key(r, k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let passed = match passed { Some(v) => v; None => return Err(r.missing_key("passed")) }
+    let failed = match failed { Some(v) => v; None => return Err(r.missing_key("failed")) }
+    let pending = match pending { Some(v) => v; None => return Err(r.missing_key("pending")) }
+    Ok(TypedLinkChecks::{ passed, failed, pending })
+  }
+}
+
+pub impl json::WriteJson for TypedRunJobPreview {
+  fn write_json(self : TypedRunJobPreview, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"name\":")
+    json::write_json_string(sb, self.name)
+    sb.write_string(",\"step\":")
+    json::write_json_string(sb, self.step)
+    sb.write_string(",\"url\":")
+    json::write_json_string(sb, self.url)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedRunJobPreview {
+  fn read_json(r : json::Reader) -> Result[TypedRunJobPreview, json::DecodeError] {
+    r.begin_object()?
+    let mut name : Option[String] = None
+    let mut step : Option[String] = None
+    let mut url : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "name" => name = Some(json::at_key(r.read_string(), k)?)
+        "step" => step = Some(json::at_key(r.read_string(), k)?)
+        "url" => url = Some(json::at_key(r.read_string(), k)?)
+        _ => r.skip_value()?
+      }
+    }
+    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+    let step = match step { Some(v) => v; None => return Err(r.missing_key("step")) }
+    let url = match url { Some(v) => v; None => return Err(r.missing_key("url")) }
+    Ok(TypedRunJobPreview::{ name, step, url })
+  }
+}
+
+fn read_link_count_fields(r : json::Reader) -> Result[Fields[TypedLinkCountEntry], json::DecodeError] {
+  r.begin_object()?
+  let items : Array[TypedLinkCountEntry] = []
+  while r.next_key()? {
+    let name = r.key()
+    let value = read_exact_i64_key(r, name)?
+    let entry = TypedLinkCountEntry::{ key: name, value }
+    let mut replaced = false
+    for i in 0..<items.length() {
+      if items[i].key == name {
+        items[i] = entry
+        replaced = true
+        break
+      }
+    }
+    if !replaced {
+      items.push(entry)
+    }
+  }
+  Ok(Fields::of(items))
+}
+
+fn write_opt_str_field(sb : StringBuilder, name : String, v : Option[String]) -> Unit {
+  match v {
+    Some(s) => {
+      sb.write_string(",\"")
+      sb.write_string(name)
+      sb.write_string("\":")
+      json::write_json_string(sb, s)
+    }
+    None => ()
+  }
+}
+
+fn write_opt_i64_field(sb : StringBuilder, name : String, v : Option[Int64]) -> Unit {
+  match v {
+    Some(n) => {
+      sb.write_string(",\"")
+      sb.write_string(name)
+      sb.write_string("\":")
+      n.write_json(sb)
+    }
+    None => ()
+  }
+}
+
+pub impl json::WriteJson for TypedLinkPreviewView {
+  fn write_json(self : TypedLinkPreviewView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"kind\":")
+    json::write_json_string(sb, self.kind)
+    write_opt_str_field(sb, "url", self.url)
+    write_opt_str_field(sb, "title", self.title)
+    write_opt_str_field(sb, "description", self.description)
+    write_opt_str_field(sb, "site", self.site)
+    write_opt_str_field(sb, "icon", self.icon)
+    write_opt_str_field(sb, "image", self.image)
+    write_opt_str_field(sb, "repository", self.repository)
+    write_opt_i64_field(sb, "number", self.number)
+    write_opt_str_field(sb, "state", self.state)
+    match self.author {
+      Some(a) => {
+        sb.write_string(",\"author\":")
+        a.write_json(sb)
+      }
+      None => ()
+    }
+    write_opt_i64_field(sb, "additions", self.additions)
+    write_opt_i64_field(sb, "deletions", self.deletions)
+    write_opt_i64_field(sb, "changedFiles", self.changed_files)
+    write_opt_i64_field(sb, "comments", self.comments)
+    match self.labels {
+      Some(ls) => {
+        sb.write_string(",\"labels\":")
+        ls.write_json(sb)
+      }
+      None => ()
+    }
+    match self.checks {
+      Some(ch) => {
+        sb.write_string(",\"checks\":")
+        ch.write_json(sb)
+      }
+      None => ()
+    }
+    write_opt_str_field(sb, "workflow", self.workflow)
+    write_opt_str_field(sb, "branch", self.branch)
+    write_opt_str_field(sb, "commit", self.commit)
+    write_opt_i64_field(sb, "startedAt", self.started_at)
+    write_opt_i64_field(sb, "finishedAt", self.finished_at)
+    write_opt_str_field(sb, "elapsed", self.elapsed)
+    match self.counts {
+      Some(cs) => {
+        sb.write_string(",\"counts\":")
+        cs.write_json(sb)
+      }
+      None => ()
+    }
+    match self.jobs {
+      Some(js) => {
+        sb.write_string(",\"jobs\":")
+        js.write_json(sb)
+      }
+      None => ()
+    }
+    write_opt_i64_field(sb, "updatedAt", self.updated_at)
+    match self.time {
+      Some(t) => {
+        sb.write_string(",\"time\":")
+        t.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedLinkPreviewView {
+  fn read_json(r : json::Reader) -> Result[TypedLinkPreviewView, json::DecodeError] {
+    r.begin_object()?
+    let mut kind : Option[String] = None
+    let mut url : Option[String] = None
+    let mut title : Option[String] = None
+    let mut description : Option[String] = None
+    let mut site : Option[String] = None
+    let mut icon : Option[String] = None
+    let mut image : Option[String] = None
+    let mut repository : Option[String] = None
+    let mut number : Option[Int64] = None
+    let mut state : Option[String] = None
+    let mut author : Option[TypedLinkPerson] = None
+    let mut additions : Option[Int64] = None
+    let mut deletions : Option[Int64] = None
+    let mut changed_files : Option[Int64] = None
+    let mut comments : Option[Int64] = None
+    let mut labels : Option[Rows[String]] = None
+    let mut checks : Option[TypedLinkChecks] = None
+    let mut workflow : Option[String] = None
+    let mut branch : Option[String] = None
+    let mut commit : Option[String] = None
+    let mut started_at : Option[Int64] = None
+    let mut finished_at : Option[Int64] = None
+    let mut elapsed : Option[String] = None
+    let mut counts : Option[Fields[TypedLinkCountEntry]] = None
+    let mut jobs : Option[Rows[TypedRunJobPreview]] = None
+    let mut updated_at : Option[Int64] = None
+    let mut time : Option[Fields[TypedStampEntry]] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "kind" => kind = Some(json::at_key(r.read_string(), k)?)
+        "url" => url = read_opt_str(r, k)?
+        "title" => title = read_opt_str(r, k)?
+        "description" => description = read_opt_str(r, k)?
+        "site" => site = read_opt_str(r, k)?
+        "icon" => icon = read_opt_str(r, k)?
+        "image" => image = read_opt_str(r, k)?
+        "repository" => repository = read_opt_str(r, k)?
+        "number" => number = read_opt_exact_i64(r, k)?
+        "state" => state = read_opt_str(r, k)?
+        "author" => author = if r.take_null() { None } else { Some(json::at_key(TypedLinkPerson::read_json(r), k)?) }
+        "additions" => additions = read_opt_exact_i64(r, k)?
+        "deletions" => deletions = read_opt_exact_i64(r, k)?
+        "changedFiles" => changed_files = read_opt_exact_i64(r, k)?
+        "comments" => comments = read_opt_exact_i64(r, k)?
+        "labels" => labels = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), k)?) }
+        "checks" => checks = if r.take_null() { None } else { Some(json::at_key(TypedLinkChecks::read_json(r), k)?) }
+        "workflow" => workflow = read_opt_str(r, k)?
+        "branch" => branch = read_opt_str(r, k)?
+        "commit" => commit = read_opt_str(r, k)?
+        "startedAt" => started_at = read_opt_exact_i64(r, k)?
+        "finishedAt" => finished_at = read_opt_exact_i64(r, k)?
+        "elapsed" => elapsed = read_opt_str(r, k)?
+        "counts" => counts = if r.take_null() { None } else { Some(json::at_key(read_link_count_fields(r), k)?) }
+        "jobs" => jobs = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), k)?) }
+        "updatedAt" => updated_at = read_opt_exact_i64(r, k)?
+        "time" => time = if r.take_null() { None } else { Some(json::at_key(read_stamp_fields(r), k)?) }
+        _ => r.skip_value()?
+      }
+    }
+    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
+    Ok(TypedLinkPreviewView::{
+      kind,
+      url,
+      title,
+      description,
+      site,
+      icon,
+      image,
+      repository,
+      number,
+      state,
+      author,
+      additions,
+      deletions,
+      changed_files,
+      comments,
+      labels,
+      checks,
+      workflow,
+      branch,
+      commit,
+      started_at,
+      finished_at,
+      elapsed,
+      counts,
+      jobs,
+      updated_at,
+      time,
+    })
+  }
+}

@@ -1,0 +1,222 @@
+// One link's preview card (`linkPreview`), constructed directly as `core_bus::TypedLinkPreviewView` matching
+// `link_shown` + `present.ts` `linkPreview` + `present_times` + `as_shaped("LinkPreview", ...)` without building a
+// shaped JSON tree.
+
+import "base_codec"
+import "core_bus"
+import "protocol"
+
+fn lp_opt_str(obj : base_codec::Json, key : String) -> (Bool, Option[String]) {
+  match base_codec::json_get(obj, key) {
+    None | Some(base_codec::Json::Null) => (true, None)
+    Some(base_codec::Json::Str(s)) => (true, Some(s))
+    _ => (false, None)
+  }
+}
+
+fn lp_is_base64_data_url(s : String) -> Bool {
+  if !s.starts_with("data:") {
+    return false
+  }
+  let comma = s.index_of(",")
+  let head = if comma < 0 { "" } else { s.slice(5, comma) }
+  head.ends_with(";base64")
+}
+
+fn lp_hash_opt_pic(v : Option[String]) -> Option[String] {
+  match v {
+    Some(s) => Some(if lp_is_base64_data_url(s) { protocol::text_hash(s) } else { s })
+    None => None
+  }
+}
+
+fn lp_count_set(entries : Array[core_bus::TypedLinkCountEntry], key : String, value : Int64) -> Unit {
+  for i in 0..<entries.length() {
+    if entries[i].key == key {
+      entries[i] = core_bus::TypedLinkCountEntry::{ key, value }
+      return
+    }
+  }
+  entries.push(core_bus::TypedLinkCountEntry::{ key, value })
+}
+
+fn lp_parse_counts(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedLinkCountEntry]] {
+  match v {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[core_bus::TypedLinkCountEntry] = []
+      for f in fs {
+        match fp_exact_i64(f.1) {
+          Some(n) => lp_count_set(out, f.0, n)
+          None => return None
+        }
+      }
+      Some(core_bus::Fields::of(out))
+    }
+    _ => None
+  }
+}
+
+fn lp_parse_jobs(v : base_codec::Json) -> Option[core_bus::Rows[core_bus::TypedRunJobPreview]] {
+  match v {
+    base_codec::Json::Arr(xs) => {
+      let out : Array[core_bus::TypedRunJobPreview] = []
+      for item in xs {
+        match item {
+          base_codec::Json::Obj(_) => ()
+          _ => return None
+        }
+        let name = match fp_req_str(item, "name") { Some(s) => s; None => return None }
+        let step = match fp_req_str(item, "step") { Some(s) => s; None => return None }
+        let url = match fp_req_str(item, "url") { Some(s) => s; None => return None }
+        out.push(core_bus::TypedRunJobPreview::{ name, step, url })
+      }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+}
+
+/// `present.ts` `linkPreview` constructed directly as `core_bus::TypedLinkPreviewView` from a station response object.
+/// Replaces base64 `data:` URLs in `icon`, `image`, and `author.avatar` with `protocol::text_hash`.
+/// Returns `None` for non-object JSON or when any required or present field is missing/invalid.
+pub fn link_preview_typed(shown : base_codec::Json, c : PresentClock) -> Option[core_bus::TypedLinkPreviewView] {
+  match shown {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let kind = match fp_req_str(shown, "kind") { Some(s) => s; None => return None }
+  let (url_ok, url) = lp_opt_str(shown, "url")
+  if !url_ok { return None }
+  let (title_ok, title) = lp_opt_str(shown, "title")
+  if !title_ok { return None }
+  let (desc_ok, description) = lp_opt_str(shown, "description")
+  if !desc_ok { return None }
+  let (site_ok, site) = lp_opt_str(shown, "site")
+  if !site_ok { return None }
+  let (icon_ok, icon_raw) = lp_opt_str(shown, "icon")
+  if !icon_ok { return None }
+  let icon = lp_hash_opt_pic(icon_raw)
+  let (image_ok, image_raw) = lp_opt_str(shown, "image")
+  if !image_ok { return None }
+  let image = lp_hash_opt_pic(image_raw)
+  let (repo_ok, repository) = lp_opt_str(shown, "repository")
+  if !repo_ok { return None }
+  let (num_ok, number) = fp_opt_i64(shown, "number")
+  if !num_ok { return None }
+  let (state_ok, state) = lp_opt_str(shown, "state")
+  if !state_ok { return None }
+  let author = match base_codec::json_get(shown, "author") {
+    None | Some(base_codec::Json::Null) => None
+    Some(ao) => {
+      match ao {
+        base_codec::Json::Obj(_) => ()
+        _ => return None
+      }
+      let login = match fp_req_str(ao, "login") { Some(s) => s; None => return None }
+      let (av_ok, av_raw) = lp_opt_str(ao, "avatar")
+      if !av_ok { return None }
+      Some(core_bus::TypedLinkPerson::{ login, avatar: lp_hash_opt_pic(av_raw) })
+    }
+  }
+  let (add_ok, additions) = fp_opt_i64(shown, "additions")
+  if !add_ok { return None }
+  let (del_ok, deletions) = fp_opt_i64(shown, "deletions")
+  if !del_ok { return None }
+  let (cf_ok, changed_files) = fp_opt_i64(shown, "changedFiles")
+  if !cf_ok { return None }
+  let (cm_ok, comments) = fp_opt_i64(shown, "comments")
+  if !cm_ok { return None }
+  let labels = match base_codec::json_get(shown, "labels") {
+    None | Some(base_codec::Json::Null) => None
+    Some(lv) => match fp_req_str_rows(lv) { Some(rs) => Some(rs); None => return None }
+  }
+  let checks = match base_codec::json_get(shown, "checks") {
+    None | Some(base_codec::Json::Null) => None
+    Some(co) => {
+      match co {
+        base_codec::Json::Obj(_) => ()
+        _ => return None
+      }
+      let passed = match fp_req_i64(co, "passed") { Some(n) => n; None => return None }
+      let failed = match fp_req_i64(co, "failed") { Some(n) => n; None => return None }
+      let pending = match fp_req_i64(co, "pending") { Some(n) => n; None => return None }
+      Some(core_bus::TypedLinkChecks::{ passed, failed, pending })
+    }
+  }
+  let (wf_ok, workflow) = lp_opt_str(shown, "workflow")
+  if !wf_ok { return None }
+  let (br_ok, branch) = lp_opt_str(shown, "branch")
+  if !br_ok { return None }
+  let (co_ok, commit) = lp_opt_str(shown, "commit")
+  if !co_ok { return None }
+  let (st_ok, started_at) = fp_opt_i64(shown, "startedAt")
+  if !st_ok { return None }
+  let (fin_ok, finished_at) = fp_opt_i64(shown, "finishedAt")
+  if !fin_ok { return None }
+  let run_started = match started_at {
+    Some(s) => kind == "github_actions_run" && s > 0L
+    None => false
+  }
+  let elapsed = if run_started {
+    let started = started_at.unwrap_or(0L).to_double()
+    let finished = match finished_at {
+      None => c.now.to_double()
+      Some(n) => n.to_double()
+    }
+    let left = finished - started
+    Some(fmt_duration(if left > 0.0 { left } else { 0.0 }, c.lang))
+  } else {
+    let (el_ok, el) = lp_opt_str(shown, "elapsed")
+    if !el_ok { return None }
+    el
+  }
+  let counts = match base_codec::json_get(shown, "counts") {
+    None | Some(base_codec::Json::Null) => None
+    Some(cv) => match lp_parse_counts(cv) { Some(cs) => Some(cs); None => return None }
+  }
+  let jobs = match base_codec::json_get(shown, "jobs") {
+    None | Some(base_codec::Json::Null) => None
+    Some(jv) => match lp_parse_jobs(jv) { Some(js) => Some(js); None => return None }
+  }
+  let (up_ok, updated_at) = fp_opt_i64(shown, "updatedAt")
+  if !up_ok { return None }
+  let stamp_at = if !run_started {
+    match updated_at {
+      Some(u) => if u > 0L { u } else { 0L }
+      None => 0L
+    }
+  } else {
+    0L
+  }
+  let (time_ok, time) = fp_build_time_for(shown, "updatedAt", stamp_at, c)
+  if !time_ok { return None }
+  Some(core_bus::TypedLinkPreviewView::{
+    kind,
+    url,
+    title,
+    description,
+    site,
+    icon,
+    image,
+    repository,
+    number,
+    state,
+    author,
+    additions,
+    deletions,
+    changed_files,
+    comments,
+    labels,
+    checks,
+    workflow,
+    branch,
+    commit,
+    started_at,
+    finished_at,
+    elapsed,
+    counts,
+    jobs,
+    updated_at,
+    time,
+  })
+}

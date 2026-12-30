@@ -137,7 +137,7 @@ test "a page's tile with its picture: the picture in the card's top corners, the
 test "a pull request's card: its state's pill, where it is, its title and its facts; its state as it changes" {
   let state = signals::signal("open")
   let t = peek_rig(fn(card) {
-    peek_change_node(card, true, fn() { state.get() }, fn() { "state." + state.get() }, fn() { "AFK-surf/monoid #7279" }, fn() { "5 分钟前" }, fn() { "修好站点的几处问题" }, fn() { [.Person("zhou-yuan", ""), PeekFact::Size(12, 3), PeekFact::Chip("4 个文件"), .Checks("passed", "检查通过")] }, fn(_) { }, loc="src/sfbase/peek_cards_node_wbtest.mbt:134:5-144:6@stillfail")
+    peek_change_node(card, true, fn() { state.get() }, fn() { "state." + state.get() }, fn() { "AFK-surf/monoid #7279" }, fn() { "5 分钟前" }, fn() { "修好站点的几处问题" }, fn() { [.Person("zhou-yuan", ""), PeekFact::Size(12L, 3L), PeekFact::Chip("4 个文件"), .Checks("passed", "检查通过")] }, fn(_) { }, loc="src/sfbase/peek_cards_node_wbtest.mbt:134:5-144:6@stillfail")
   })
   for w in ["state.open", "AFK-surf/monoid #7279", "5 分钟前", "修好站点的几处问题", "zhou-yuan", "+12", "\u{2212}3", "4 个文件", "检查通过"] {
     if !(t.find(w) is Some(_)) { panic("assertion failed at peek_cards_node_wbtest.mbt:147: " + w) }
@@ -153,6 +153,24 @@ test "a pull request's card: its state's pill, where it is, its title and its fa
   if !(t.find("state.merged") is Some(_)) { panic("assertion failed at peek_cards_node_wbtest.mbt:157: expected true") }
   if !(t.find("state.open") is Option::None) { panic("assertion failed at peek_cards_node_wbtest.mbt:158: expected true") }
   if !(peek_faults(t) == []) { panic("assert_eq failed at peek_cards_node_wbtest.mbt:159") }
+}
+
+test "a pull request's card keeps exact Int64 additions and deletions past 2^32 and up to i64::MAX" {
+  let facts = signals::signal([
+    PeekFact::Size(4294967296L, 4294967297L),
+    PeekFact::Size(9223372036854775807L, 0L),
+  ])
+  let t = peek_rig(fn(card) {
+    peek_change_node(card, true, fn() { "open" }, fn() { "open" }, fn() { "acme/app #1" }, fn() { "now" }, fn() { "big diff" }, fn() { facts.get() }, fn(_) { }, loc="src/sfbase/peek_cards_node_wbtest.mbt:big-size")
+  })
+  for w in ["+4294967296", "\u{2212}4294967297", "+9223372036854775807", "\u{2212}0"] {
+    if !(t.find(w) is Some(_)) { panic("missing exact Int64 size label: " + w) }
+  }
+  facts.set([PeekFact::Size(0L, 4294967297L)])
+  t.draw()
+  for w in ["+0", "\u{2212}4294967297"] {
+    if !(t.find(w) is Some(_)) { panic("missing single-side exact Int64 size label: " + w) }
+  }
 }
 
 ///|

@@ -1022,3 +1022,41 @@ test "file_peek_view decodes wire JSON, native view_mark, extra keys, nulls, and
   }
   if file_peek_view(Option::None) is Some(_) || file_peek_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+test "link_preview_view decodes wire JSON, native view_mark, extra keys, nulls, and rejects invalid/overflow shapes" {
+  let raw = "{\"kind\":\"github_pull_request\",\"url\":\"https://github.com/acme/app/pull/42\",\"title\":\"Fix\",\"repository\":\"acme/app\",\"number\":42,\"state\":\"open\",\"author\":{\"login\":\"lin\",\"avatar\":\"tok-a\"},\"checks\":{\"passed\":3,\"failed\":0,\"pending\":1},\"extra\":true}"
+  guard link_preview_view(Some(tt_codec(raw))) is Some(v) else { panic("link_preview_view wire failed") }
+  if v.kind != "github_pull_request" || v.number != Some(42L) || v.repository != Some("acme/app") {
+    panic("link_preview_view fields mismatch")
+  }
+  guard v.author is Some(a) && a.login == "lin" && a.avatar == Some("tok-a") else {
+    panic("link_preview_view author mismatch")
+  }
+  guard v.checks is Some(ch) && ch.passed == 3L && ch.failed == 0L && ch.pending == 1L else {
+    panic("link_preview_view checks mismatch")
+  }
+  if core_bus::view_is_sensitive(core_bus::TypedView::LinkPreview(v)) { panic("linkPreview must not be sensitive") }
+  let mark = codec::Json::String("view lp-native")
+  let saved = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(x) {
+    if physical_equal(x, mark) { Some(core_bus::TypedView::LinkPreview(v)) } else { Option::None }
+  }
+  let got_native = link_preview_view(Some(mark))
+  chats_typed_lookup.v = saved
+  guard got_native is Some(nv) && physical_equal(nv, v) else { panic("native link_preview_view must return marked struct") }
+  let nulls = "{\"kind\":\"none\",\"url\":null,\"title\":null,\"number\":null,\"author\":null,\"labels\":null,\"checks\":null,\"counts\":null,\"jobs\":null,\"time\":null}"
+  guard link_preview_view(Some(tt_codec(nulls))) is Some(bv) && bv.kind == "none" && bv.url is None && bv.number is None && bv.author is None && bv.checks is None else {
+    panic("link_preview_view nulls failed")
+  }
+  for bad in [
+    "{}",
+    "{\"kind\":1}",
+    "{\"kind\":\"page\",\"number\":1.5}",
+    "{\"kind\":\"page\",\"number\":9223372036854775808}",
+    "{\"kind\":\"page\",\"checks\":{\"passed\":1,\"failed\":0}}",
+    "{\"kind\":\"page\",\"time\":[]}",
+  ] {
+    if link_preview_view(Some(tt_codec(bad))) is Some(_) { panic("invalid linkPreview accepted: " + bad) }
+  }
+  if link_preview_view(Option::None) is Some(_) || link_preview_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

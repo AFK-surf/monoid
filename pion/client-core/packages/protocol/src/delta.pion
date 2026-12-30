@@ -279,7 +279,14 @@ pub fn json_equal(a : base_codec::Json, b : base_codec::Json) -> Bool {
       _ => false
     }
     base_codec::Json::Num(x, _) => match b {
-      base_codec::Json::Num(y, _) => x == y
+      base_codec::Json::Num(y, _) =>
+      if x != y {
+        false
+      } else if x >= -9007199254740991.0 && x <= 9007199254740991.0 {
+        true
+      } else {
+        base_codec::json_eq(a, b)
+      }
       _ => false
     }
     base_codec::Json::Str(x) => match b {

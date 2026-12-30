@@ -1,0 +1,203 @@
+// Native typed-bus regression test for `linkPreview` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+
+fn rtlp_record(
+  frames : Array[core_bus::CoreBusFrame],
+  url : String,
+) -> (Array[String], Array[(Int64, core_bus::TypedLinkPreviewView)], Bool) {
+  let tags : Array[String] = []
+  let lps : Array[(Int64, core_bus::TypedLinkPreviewView)] = []
+  let mut bad = false
+  for f in frames {
+    let fid = core_bus::frame_id(f)
+    if fid != 201L && fid != 202L && fid != 203L { continue }
+    let prefix = fid.to_string() + ":"
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LinkPreview(v)) => {
+        lps.push((fid, v))
+        let is_v1 = v.kind == "github_actions_run" && v.url == Some(url) && v.workflow == Some("CI") && v.number == Some(77L) && v.state == Some("in_progress") && v.finished_at.is_none() && v.elapsed is Some(_)
+        let is_v2 = v.kind == "github_actions_run" && v.url == Some(url) && v.workflow == Some("CI") && v.number == Some(77L) && v.state == Some("completed") && v.finished_at == Some(1796082730000L)
+        if is_v2 {
+          tags.push(prefix + "v2")
+        } else if is_v1 {
+          tags.push(prefix + "v1")
+        } else {
+          tags.push(prefix + "lp?")
+          bad = true
+        }
+      }
+      core_bus::CoreFrameKind::Typed(_, _) => { tags.push(prefix + "t"); bad = true }
+      core_bus::CoreFrameKind::Value(_, _) => { tags.push(prefix + "v"); bad = true }
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => { tags.push(prefix + "d"); bad = true }
+      core_bus::CoreFrameKind::Same(_) => { tags.push(prefix + "s"); bad = true }
+      core_bus::CoreFrameKind::Waiting(_) => tags.push(prefix + "w")
+      core_bus::CoreFrameKind::Err(_, _) => tags.push(prefix + "e")
+      core_bus::CoreFrameKind::Ok(_, _) => { tags.push(prefix + "o"); bad = true }
+      core_bus::CoreFrameKind::Unsubscribed(_, _) => { tags.push(prefix + "u"); bad = true }
+      _ => { tags.push(prefix + "?"); bad = true }
+    }
+  }
+  (tags, lps, bad)
+}
+
+fn rtlp_id_tags(tags : Array[String], id : Int64) -> Array[String] {
+  let prefix = id.to_string() + ":"
+  let out : Array[String] = []
+  for tag in tags {
+    if tag.starts_with(prefix) {
+      out.push(tag.slice(prefix.length(), tag.length()))
+    }
+  }
+  out
+}
+
+fn rtlp_seq_is(got : Array[String], allowed : Array[Array[String]]) -> Bool {
+  for cand in allowed {
+    if got.length() == cand.length() {
+      let mut eq = true
+      for i in 0..<cand.length() {
+        if got[i] != cand[i] { eq = false }
+      }
+      if eq { return true }
+    }
+  }
+  false
+}
+
+test "runtime: linkPreview goes whole and typed on the native bus, stays quiet when unchanged, updates on clock/refresh, and intercepts unauthorized" {
+  // Snapshot simulated accounts state before `signed_in_session` so cleanup restores it identically.
+  let acct_dir = "d".to_bytes()
+  let prev_acct_st = unsafe { pion_core_accounts_read(bytes_data_ptr(acct_dir), acct_dir.length().to_int64()) }
+  let _ = acct_dir.length()
+  let prev_acct_raw = if prev_acct_st == 1 {
+    Some(unsafe { ptr_to_string(pion_core_accounts_data(), pion_core_accounts_len()) })
+  } else {
+    None
+  }
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let station = IT_WS1 + "/" + IT_ST1
+  let st = rlh_station()
+  sess.core.attach_station_transport(station, st.transport(), workspace=IT_WS1)
+  let base_ms = 1796082670000L
+  sess.core.set_choose_host(fn(addr : String) -> Bool { is_station_online(sess, addr) }, fn() -> Int64 { base_ms + h.rt.now() })
+  let _ = h.rt.run_ready()
+  let _ = core_bus::enable(typed=true)
+  let fail : Array[String] = []
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond { fail.push(msg) }
+  }
+  let check_no_raw = fn(phase : String) -> Unit {
+    for raw_id in [201, 202, 203] {
+      check(emitted("{\"id\":" + raw_id.to_string() + ",") == 0, phase + " id " + raw_id.to_string() + " must emit 0 raw JSON frames")
+    }
+  }
+  let url = "https://github.com/acme/app/actions/runs/77"
+  let lp_path = "/link-preview?url=https%3A%2F%2Fgithub.com%2Facme%2Fapp%2Factions%2Fruns%2F77"
+  let mut initial_elapsed = ""
+
+  // 1) Unauthorized station is intercepted with exact single Err on 201 (0 raw JSON frames, never Ok).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"linkPreview\",\"station\":\"OTHERWS/st9\",\"url\":\"" + url + "\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  check_no_raw("phase1")
+  let frames1 = rtc_frames()
+  let (tags1, lps1, bad1) = rtlp_record(frames1, url)
+  check(!bad1 && lps1.length() == 0 && rtlp_seq_is(tags1, [["201:e"]]), "phase1 expected [201:e], got [" + tags1.join(",") + "]")
+
+  // 2) Initial subscribe emits optional single Waiting followed by one Typed(LinkPreview v1) on 202; 201 stays silent.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":202,\"subscribe\":{\"topic\":\"linkPreview\",\"station\":\"" + station + "\",\"url\":\"" + url + "\"}}")
+  let _ = h.rt.run_ready()
+  if st.count(lp_path) >= 1 {
+    let body1 = "{\"kind\":\"github_actions_run\",\"url\":\"" + url + "\",\"workflow\":\"CI\",\"branch\":\"main\",\"state\":\"in_progress\",\"startedAt\":1796082610000,\"number\":77}"
+    st.answer(lp_path, 200, body1)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    check_no_raw("phase2")
+    let frames2 = rtc_frames()
+    let (tags2, lps2, bad2) = rtlp_record(frames2, url)
+    check(
+      !bad2 && rtlp_seq_is(tags2, [["202:v1"], ["202:w", "202:v1"]]) && lps2.length() == 1,
+      "phase2 expected [202:v1] or [202:w,202:v1], got [" + tags2.join(",") + "]",
+    )
+    if lps2.length() == 1 {
+      initial_elapsed = lps2[0].1.elapsed.unwrap_or("")
+      check(initial_elapsed.length() > 0, "phase2 initial elapsed must be non-empty")
+    }
+  } else {
+    check(false, "expected station GET " + lp_path)
+  }
+
+  // 3) Same-value refresh emits zero frames for 201, 202, and 203.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "linkPreview")
+  let _ = drain_and_emit(sess)
+  check_no_raw("phase3")
+  let frames3 = rtc_frames()
+  let (tags3, _, bad3) = rtlp_record(frames3, url)
+  check(!bad3 && tags3.length() == 0, "phase3 unchanged refresh must be silent, got [" + tags3.join(",") + "]")
+
+  // 4) Advancing clock past the minute boundary updates `elapsed` on 202 with a single Typed frame.
+  unsafe { pion_rt_test_emitted_clear() }
+  h.rt.advance(60000)
+  emit_topic_refresh(sess, "linkPreview")
+  let _ = drain_and_emit(sess)
+  check_no_raw("phase4")
+  let frames4 = rtc_frames()
+  let (tags4, lps4, bad4) = rtlp_record(frames4, url)
+  check(!bad4 && rtlp_seq_is(tags4, [["202:v1"]]) && lps4.length() == 1, "phase4 expected [202:v1], got [" + tags4.join(",") + "]")
+  if lps4.length() == 1 {
+    let next_elapsed = lps4[0].1.elapsed.unwrap_or("")
+    check(next_elapsed.length() > 0 && next_elapsed != initial_elapsed, "phase4 elapsed must change: before=" + initial_elapsed + " after=" + next_elapsed)
+  }
+
+  // 5) Re-subscribe 203 triggers v2 `completed`: 201 stays silent, 202 gets [v2], 203 gets optional single w then optional single v1 then v2.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":203,\"subscribe\":{\"topic\":\"linkPreview\",\"station\":\"" + station + "\",\"url\":\"" + url + "\"}}")
+  let _ = h.rt.run_ready()
+  if st.count(lp_path) >= 2 {
+    let body2 = "{\"kind\":\"github_actions_run\",\"url\":\"" + url + "\",\"workflow\":\"CI\",\"branch\":\"main\",\"state\":\"completed\",\"startedAt\":1796082610000,\"finishedAt\":1796082730000,\"number\":77}"
+    st.answer(lp_path, 200, body2)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    check_no_raw("phase5")
+    let frames5 = rtc_frames()
+    let (tags5, _, bad5) = rtlp_record(frames5, url)
+    let seq201 = rtlp_id_tags(tags5, 201L)
+    let seq202 = rtlp_id_tags(tags5, 202L)
+    let seq203 = rtlp_id_tags(tags5, 203L)
+    check(!bad5 && seq201.length() == 0, "phase5 id 201 must stay silent, got [" + tags5.join(",") + "]")
+    check(rtlp_seq_is(seq202, [["v2"]]), "phase5 id 202 expected [v2], got [" + seq202.join(",") + "]")
+    check(
+      rtlp_seq_is(seq203, [["v2"], ["w", "v2"], ["v1", "v2"], ["w", "v1", "v2"]]),
+      "phase5 id 203 unexpected sequence [" + seq203.join(",") + "] (all: [" + tags5.join(",") + "])",
+    )
+  } else {
+    check(false, "expected second station GET " + lp_path + ", count=" + st.count(lp_path).to_string())
+  }
+
+  // Always restore session, simulated accounts state, and global bus state unconditionally before exiting.
+  stop_runtime_session(sess)
+  match prev_acct_raw {
+    Some(raw) => set_accounts_file(raw)
+    None => {
+      let rm_dir = "d".to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(rm_dir), rm_dir.length().to_int64()) }
+      let _ = rm_dir.length()
+    }
+  }
+  core_bus::disable()
+  set_current_session(None)
+  unsafe { pion_rt_test_emitted_clear() }
+  if fail.length() > 0 {
+    panic("runtime typed linkPreview: " + fail.join(" | "))
+  }
+}

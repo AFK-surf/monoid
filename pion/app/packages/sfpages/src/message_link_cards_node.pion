@@ -90,7 +90,11 @@ fn web_link_card(l : sf::LinkOf, src : sfbase::Source, station : String, href : 
   peek_cards.v = peek_cards.v + 1
   let scope_ = "link-peek-node/" + peek_cards.v.to_string()
   let params = link_params(station, href)
-  link_card_reads(l, src, scope_, "linkPreview", params, warm=fn(v) { sfbase::link_pictures_ask(src, station, href, v) })
+  link_card_reads(l, src, scope_, "linkPreview", params, warm=fn(v) {
+    if sfbase::link_preview_view(v) is Some(lv) {
+      sfbase::link_pictures_typed_ask(src, station, href, lv)
+    }
+  })
   sf::LinkCard::{
     tile: peek == "" || peek == "run",
     body: fn(b) {

@@ -1,0 +1,200 @@
+test "link_preview_typed matches legacy card_value + as_shaped(LinkPreview) across all 5 kinds and edge cases" {
+  let c = PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let set_key = fn(obj : base_codec::Json, key : String, item : base_codec::Json) -> base_codec::Json {
+    match obj {
+      base_codec::Json::Obj(fs) => {
+        let out : Array[(String, base_codec::Json)] = []
+        let mut replaced = false
+        for f in fs {
+          if f.0 == key {
+            out.push((key, item))
+            replaced = true
+          } else {
+            out.push(f)
+          }
+        }
+        if !replaced { out.push((key, item)) }
+        base_codec::Json::Obj(out)
+      }
+      _ => obj
+    }
+  }
+  let is_data_url = fn(s : String) -> Bool {
+    if !s.starts_with("data:") { return false }
+    let comma = s.index_of(",")
+    let head = if comma < 0 { "" } else { s.slice(5, comma) }
+    head.ends_with(";base64")
+  }
+  let old_shape = fn(v : base_codec::Json) -> base_codec::Json {
+    let mut shown = v
+    match v {
+      base_codec::Json::Obj(_) => {
+        for field in ["icon", "image"] {
+          match base_codec::json_get(v, field) {
+            Some(base_codec::Json::Str(text)) if is_data_url(text) =>
+            shown = set_key(shown, field, base_codec::json_str(protocol::text_hash(text)))
+            _ => ()
+          }
+        }
+        match base_codec::json_get(v, "author") {
+          Some(base_codec::Json::Obj(afs)) =>
+          match base_codec::json_get(base_codec::Json::Obj(afs), "avatar") {
+            Some(base_codec::Json::Str(text)) if is_data_url(text) =>
+            shown = set_key(shown, "author", set_key(base_codec::Json::Obj(afs), "avatar", base_codec::json_str(protocol::text_hash(text))))
+            _ => ()
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+    let stamp_of = fn(obj : base_codec::Json, field : String) -> base_codec::Json {
+      match base_codec::json_get(obj, field) {
+        Some(base_codec::Json::Num(at, _)) if at > 0.0 && at.is_finite() =>
+        set_key(obj, "time", base_codec::json_obj([(field, present_stamp(at, c))]))
+        _ => obj
+      }
+    }
+    let run = match base_codec::json_get(shown, "kind") {
+      Some(base_codec::Json::Str(k)) => k == "github_actions_run"
+      _ => false
+    }
+    let value = match base_codec::json_get(shown, "startedAt") {
+      Some(base_codec::Json::Num(started, _)) if run && started > 0.0 => {
+        let finished = match base_codec::json_get(shown, "finishedAt") {
+          None | Some(base_codec::Json::Null) => c.now.to_double()
+          Some(base_codec::Json::Num(n, _)) => n
+          Some(_) => 0.0 / 0.0
+        }
+        let left = finished - started
+        set_key(shown, "elapsed", base_codec::json_str(fmt_duration(if left > 0.0 { left } else { 0.0 }, c.lang)))
+      }
+      _ => stamp_of(shown, "updatedAt")
+    }
+    as_shaped("LinkPreview", present_times(value, c))
+  }
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+    }
+  }
+  let samples = [
+    "{\"kind\":\"page\",\"url\":\"https://example.org\",\"title\":\"Title\",\"description\":\"Desc\",\"site\":\"Site\",\"icon\":\"data:image/png;base64,aGk=\",\"image\":\"data:image/jpeg;base64,b2s=\"}",
+    "{\"kind\":\"page\",\"url\":\"https://example.org\",\"icon\":\"data:image/svg+xml,<svg/>\",\"image\":\"https://cdn.example.org/a.png\"}",
+    "{\"kind\":\"github_pull_request\",\"url\":\"https://github.com/acme/app/pull/42\",\"repository\":\"acme/app\",\"number\":42,\"title\":\"Fix\",\"state\":\"open\",\"author\":{\"login\":\"lin\",\"avatar\":\"data:image/png;base64,YXY=\"},\"additions\":12,\"deletions\":3,\"changedFiles\":2,\"comments\":1,\"labels\":[\"bug\"],\"checks\":{\"passed\":4,\"failed\":1,\"pending\":2},\"updatedAt\":1791277140000}",
+    "{\"kind\":\"github_issue\",\"url\":\"https://github.com/acme/app/issues/7\",\"repository\":\"acme/app\",\"number\":7,\"title\":\"Issue\",\"state\":\"closed\",\"author\":{\"login\":\"mei\"},\"comments\":5,\"updatedAt\":0,\"time\":{\"updatedAt\":{\"at\":1000.0,\"ago\":\"kept\",\"full\":\"f\",\"until\":\"\",\"past\":true}}}",
+    "{\"kind\":\"github_actions_run\",\"url\":\"https://github.com/acme/app/actions/runs/9\",\"workflow\":\"CI\",\"branch\":\"main\",\"commit\":\"abc\",\"state\":\"in_progress\",\"startedAt\":1791277080000,\"counts\":{\"queued\":1,\"in_progress\":2},\"jobs\":[{\"name\":\"build\",\"step\":\"compile\",\"url\":\"https://github.com/acme/app/actions/runs/9/job/1\"}]}",
+    "{\"kind\":\"github_actions_run\",\"url\":\"https://github.com/acme/app/actions/runs/10\",\"workflow\":\"CI\",\"state\":\"completed\",\"startedAt\":1791277020000,\"finishedAt\":1791277140000,\"elapsed\":\"stale\",\"updatedAt\":1791277140000,\"time\":{\"updatedAt\":{\"at\":1000.0,\"ago\":\"kept\",\"full\":\"f\",\"until\":\"\",\"past\":true}}}",
+    "{\"kind\":\"github_actions_run\",\"workflow\":\"CI\",\"startedAt\":0,\"updatedAt\":1791277140000,\"time\":[]}",
+    "{\"kind\":\"github_actions_run\",\"workflow\":\"CI\",\"startedAt\":1791277260000,\"finishedAt\":1791277200000}",
+    "{\"kind\":\"github_actions_run\",\"workflow\":\"CI\",\"startedAt\":1791277080000,\"elapsed\":123}",
+    "{\"kind\":\"page\",\"updatedAt\":0,\"createdAt\":123}",
+    "{\"kind\":\"page\",\"counts\":{\"a\":1,\"b\":2,\"a\":9}}",
+    "{\"kind\":\"none\"}",
+    "{\"url\":\"missing kind\"}",
+  ]
+  for raw in samples {
+    let j = parse(raw)
+    let want_j = old_shape(j)
+    match link_preview_typed(j, c) {
+      Some(lv) => {
+        let (_, got_text) = core_bus::view_text(core_bus::TypedView::LinkPreview(lv))
+        let got_j = parse(got_text)
+        if !base_codec::json_eq(got_j, want_j) {
+          panic("mismatch for " + raw + "\ngot:  " + got_text + "\nwant: " + base_codec::json_stringify(want_j))
+        }
+      }
+      None =>
+      if !base_codec::json_eq(base_codec::json_null(), want_j) {
+        panic("returned None for " + raw + " but old_shape produced: " + base_codec::json_stringify(want_j))
+      }
+    }
+  }
+  // Verify base64 data URLs were hashed to tokens, not leaked raw.
+  guard link_preview_typed(parse(samples[0]), c) is Some(p0) else { panic("sample 0") }
+  if p0.icon == Some("data:image/png;base64,aGk=") || p0.icon is None { panic("icon must be hashed") }
+  if p0.image == Some("data:image/jpeg;base64,b2s=") || p0.image is None { panic("image must be hashed") }
+  // Invalid shapes return None.
+  for bad in [
+    "null",
+    "[]",
+    "\"s\"",
+    "{\"kind\":\"page\",\"time\":[]}",
+    "{\"kind\":\"page\",\"time\":{\"updatedAt\":{}}}",
+    "{\"kind\":\"page\",\"counts\":[]}",
+    "{\"kind\":\"github_actions_run\",\"startedAt\":1000,\"finishedAt\":\"bad\"}",
+    "{\"kind\":\"page\",\"number\":1.5}",
+    "{\"kind\":\"page\",\"number\":9223372036854775808}",
+    "{\"kind\":\"page\",\"checks\":{\"passed\":1,\"failed\":0}}",
+    "{\"kind\":\"page\",\"author\":{\"login\":1}}",
+    "{\"kind\":\"page\",\"jobs\":[{\"name\":\"a\"}]}",
+  ] {
+    if link_preview_typed(parse(bad), c) is Some(_) {
+      panic("invalid linkPreview must return None: " + bad)
+    }
+  }
+  // `base_codec::json_parse` deduplicates duplicate object keys (last value wins), while an un-deduplicated
+  // `Json::Obj` with an invalid earlier duplicate value is rejected by both `link_preview_typed` and `old_shape`.
+  let dup_parsed = parse("{\"kind\":\"page\",\"counts\":{\"a\":\"bad\",\"a\":1}}")
+  if !base_codec::json_eq(
+    match link_preview_typed(dup_parsed, c) { Some(lv) => parse(core_bus::view_text(core_bus::TypedView::LinkPreview(lv)).1); None => base_codec::json_null() },
+    old_shape(dup_parsed),
+  ) {
+    panic("deduplicated parsed counts mismatch")
+  }
+  let dup_raw_obj = base_codec::json_obj([
+    ("kind", base_codec::json_str("page")),
+    ("counts", base_codec::json_obj([("a", base_codec::json_str("bad")), ("a", base_codec::json_int(1))])),
+  ])
+  if link_preview_typed(dup_raw_obj, c) is Some(_) || !base_codec::json_eq(old_shape(dup_raw_obj), base_codec::json_null()) {
+    panic("raw duplicate counts with invalid earlier value must return None/null")
+  }
+  // Non-finite updatedAt/startedAt return None without crashing.
+  let nan_j = base_codec::json_obj([("kind", base_codec::json_str("page")), ("updatedAt", base_codec::Json::Num(0.0 / 0.0, ""))])
+  if link_preview_typed(nan_j, c) is Some(_) { panic("NaN updatedAt must return None") }
+  let inf_j = base_codec::json_obj([("kind", base_codec::json_str("github_actions_run")), ("startedAt", base_codec::Json::Num(1.0 / 0.0, ""))])
+  if link_preview_typed(inf_j, c) is Some(_) { panic("Inf startedAt must return None") }
+
+  // Exact Int64 timestamps beyond 2^53 must compare against `c.now` without Double rounding.
+  let c_big = PresentClock::{ now: 9007199254740992L, offset_min: 0, lang: "en", origin: "" }
+  guard link_preview_typed(parse("{\"kind\":\"page\",\"updatedAt\":9007199254740993}"), c_big) is Some(lp_big) else {
+    panic("updatedAt=9007199254740993 must succeed")
+  }
+  if lp_big.updated_at != Some(9007199254740993L) {
+    panic("updatedAt lost precision")
+  }
+  let mut big_past : Option[Bool] = None
+  match lp_big.time {
+    Some(fields) => { for e in fields.items { if e.key == "updatedAt" { big_past = Some(e.stamp.past) } } }
+    None => ()
+  }
+  if big_past != Some(false) {
+    panic("updatedAt=9007199254740993 with now=9007199254740992 must have past==false")
+  }
+  let c_max_prev = PresentClock::{ now: 9223372036854775806L, offset_min: 0, lang: "en", origin: "" }
+  guard link_preview_typed(parse("{\"kind\":\"page\",\"updatedAt\":9223372036854775807}"), c_max_prev) is Some(lp_i64max) else {
+    panic("updatedAt=i64::MAX must succeed")
+  }
+  let mut max_past : Option[Bool] = None
+  match lp_i64max.time {
+    Some(fields) => { for e in fields.items { if e.key == "updatedAt" { max_past = Some(e.stamp.past) } } }
+    None => ()
+  }
+  if max_past != Some(false) {
+    panic("updatedAt=i64::MAX with now=i64::MAX-1 must have past==false")
+  }
+
+  // Intentional compatibility improvement vs legacy `present_times`: a valid `counts` map key named `"createdAt"`
+  // stays an exact integer count instead of recursively triggering `counts.time` stamp injection.
+  guard link_preview_typed(parse("{\"kind\":\"page\",\"counts\":{\"createdAt\":1}}"), c) is Some(lp_cnt) else {
+    panic("counts.createdAt must succeed")
+  }
+  match lp_cnt.counts {
+    Some(cs) if cs.items.length() == 1 && cs.items[0].key == "createdAt" && cs.items[0].value == 1L => ()
+    _ => panic("counts.createdAt must be preserved as integer count 1")
+  }
+  if lp_cnt.time.is_some() {
+    panic("counts.createdAt must not inject top-level time")
+  }
+}

@@ -2260,3 +2260,132 @@ test "filePeek cache uses exact integer comparison (Int64 MAX vs MAX+1) and card
   }
   core.stop()
 }
+
+test "a link's preview as sent is LinkPreview across all 5 kinds, data URL token, card_link_words_until, and exact i64 cache invalidation" {
+  let c = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let sent = fn(raw : String, what : String, full : Bool) -> core_bus::TypedLinkPreviewView {
+    guard present::link_preview_typed(cst_parse(raw), c) is Some(lv) else { panic("expected LinkPreview for " + what) }
+    ans_is("LinkPreview", "linkPreview", core_bus::TypedView::LinkPreview(lv), what, full=full)
+    lv
+  }
+  let page = sent("{\"kind\":\"page\",\"url\":\"https://example.org\",\"title\":\"Post\",\"description\":\"Desc\",\"site\":\"Example\",\"icon\":\"data:image/png;base64,aGk=\",\"image\":\"data:image/jpeg;base64,b2s=\"}", "page", false)
+  guard page.icon is Some(itok) && itok != "" && itok != "data:image/png;base64,aGk=" && page.image is Some(mtok) && mtok != "" && mtok != "data:image/jpeg;base64,b2s=" else {
+    panic("page data URLs must become tokens")
+  }
+  let pr = sent("{\"kind\":\"github_pull_request\",\"url\":\"https://github.com/acme/app/pull/42\",\"repository\":\"acme/app\",\"number\":42,\"title\":\"Fix\",\"state\":\"open\",\"author\":{\"login\":\"lin\",\"avatar\":\"data:image/png;base64,YXY=\"},\"additions\":12,\"deletions\":3,\"changedFiles\":2,\"comments\":1,\"labels\":[\"bug\"],\"checks\":{\"passed\":4,\"failed\":1,\"pending\":2},\"updatedAt\":1791277140000}", "github_pull_request", false)
+  guard pr.author is Some(au) && au.avatar is Some(atok) && atok != "" && atok != "data:image/png;base64,YXY=" else {
+    panic("author.avatar data URL must become token")
+  }
+  if !(card_link_words_until(pr, c) is Some(pu) && pu == (c.now / 60000L + 1L) * 60000L) {
+    panic("PR updatedAt words until mismatch")
+  }
+  let _ = sent("{\"kind\":\"github_issue\",\"url\":\"https://github.com/acme/app/issues/7\",\"repository\":\"acme/app\",\"number\":7,\"title\":\"Bug\",\"state\":\"closed\",\"author\":{\"login\":\"mei\"},\"comments\":4}", "github_issue", false)
+  let run_live = sent("{\"kind\":\"github_actions_run\",\"url\":\"https://github.com/acme/app/actions/runs/9\",\"workflow\":\"CI\",\"branch\":\"main\",\"commit\":\"abc\",\"state\":\"in_progress\",\"startedAt\":1791277080000,\"counts\":{\"queued\":1,\"in_progress\":2},\"jobs\":[{\"name\":\"test\",\"step\":\"run\",\"url\":\"https://github.com/acme/app/actions/runs/9/job/1\"}]}", "github_actions_run running", false)
+  if !(card_link_words_until(run_live, c) is Some(ru) && ru == (c.now / 60000L + 1L) * 60000L) {
+    panic("running github_actions_run words until mismatch")
+  }
+  let run_done = sent("{\"kind\":\"github_actions_run\",\"url\":\"https://github.com/acme/app/actions/runs/10\",\"workflow\":\"CI\",\"state\":\"completed\",\"startedAt\":1791277020000,\"finishedAt\":1791277140000,\"updatedAt\":1791277140000}", "github_actions_run finished", false)
+  if run_done.elapsed is None || card_link_words_until(run_done, c).is_some() {
+    panic("finished github_actions_run must have elapsed and no running deadline")
+  }
+  let _ = sent("{\"kind\":\"none\"}", "none", false)
+  if present::link_preview_typed(cst_parse("{\"url\":\"no kind\"}"), c) is Some(_) { panic("incomplete linkPreview must return None") }
+  let max_updated = 9223372036854775807L
+  let two_days_ago = c.now - 2L * 86400000L
+  let full = core_bus::TypedLinkPreviewView::{
+    kind: "github_pull_request",
+    url: Some("https://github.com/acme/app/pull/42"),
+    title: Some("All fields"),
+    description: Some("Desc"),
+    site: Some("GitHub"),
+    icon: Some("tok-i"),
+    image: Some("tok-m"),
+    repository: Some("acme/app"),
+    number: Some(42L),
+    state: Some("open"),
+    author: Some(core_bus::TypedLinkPerson::{ login: "lin", avatar: Some("tok-a") }),
+    additions: Some(10L),
+    deletions: Some(2L),
+    changed_files: Some(3L),
+    comments: Some(4L),
+    labels: Some(core_bus::Rows::of(["perf"])),
+    checks: Some(core_bus::TypedLinkChecks::{ passed: 1L, failed: 0L, pending: 0L }),
+    workflow: Some("CI"),
+    branch: Some("main"),
+    commit: Some("deadbeef"),
+    started_at: Some(1000L),
+    finished_at: Some(2000L),
+    elapsed: Some("1s"),
+    counts: Some(core_bus::Fields::of([core_bus::TypedLinkCountEntry::{ key: "passed", value: 1L }])),
+    jobs: Some(core_bus::Rows::of([core_bus::TypedRunJobPreview::{ name: "j", step: "s", url: "https://example.org/j" }])),
+    updated_at: Some(max_updated),
+    time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{ key: "updatedAt", stamp: present::present_stamp_typed(two_days_ago.to_double(), c) }])),
+  }
+  ans_is("LinkPreview", "linkPreview", core_bus::TypedView::LinkPreview(full), "full", full=true)
+  let lp_max = core_bus::TypedLinkPreviewView::{ ..full, kind: "page", started_at: None, finished_at: None }
+  let wrong_midnight = stamp_words_until(two_days_ago, c)
+  let want_next_min = stamp_words_until(max_updated, c)
+  if want_next_min == wrong_midnight {
+    panic("test setup: next minute must differ from next local midnight")
+  }
+  if !(card_link_words_until(lp_max, c) is Some(got_u) && got_u == want_next_min && got_u != wrong_midnight) {
+    panic("card_link_words_until must use raw Int64 updated_at rather than stale Double stamp.at")
+  }
+  // End-to-end from raw JSON input for both 2-days-old timestamp and exact Int64::MAX / 2^53+1 timestamps.
+  guard present::link_preview_typed(cst_parse("{\"kind\":\"page\",\"updatedAt\":" + two_days_ago.to_string() + "}"), c) is Some(lp_old) else {
+    panic("two_days_ago linkPreview")
+  }
+  if card_link_words_until(lp_old, c) != Some(wrong_midnight) {
+    panic("two_days_ago linkPreview must expire at next local midnight")
+  }
+  guard present::link_preview_typed(cst_parse("{\"kind\":\"page\",\"updatedAt\":9223372036854775807}"), c) is Some(lp_gen_max) else {
+    panic("i64::MAX linkPreview")
+  }
+  if card_link_words_until(lp_gen_max, c) != Some(want_next_min) {
+    panic("generated i64::MAX linkPreview must expire at next minute")
+  }
+  let c_big = present::PresentClock::{ now: 9007199254740992L, offset_min: 0, lang: "en", origin: "" }
+  guard present::link_preview_typed(cst_parse("{\"kind\":\"page\",\"updatedAt\":9007199254740993}"), c_big) is Some(lp_gen_big) else {
+    panic("2^53+1 linkPreview")
+  }
+  let mut gen_big_past : Option[Bool] = None
+  match lp_gen_big.time {
+    Some(fs) => { for e in fs.items { if e.key == "updatedAt" { gen_big_past = Some(e.stamp.past) } } }
+    None => ()
+  }
+  if gen_big_past != Some(false) || card_link_words_until(lp_gen_big, c_big) != Some((c_big.now / 60000L + 1L) * 60000L) {
+    panic("generated 2^53+1 linkPreview must keep past==false and next-minute deadline")
+  }
+
+  // LinkCards::put must invalidate cached CardShown when number changes from Int64::MAX to Int64::MAX + 1.
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let (core, _) = sa_core(rt, st1)
+  let st = ch_st("st1")
+  let url = "https://github.com/acme/app/pull/big"
+  let topic_s = "{\"topic\":\"linkPreview\",\"station\":\"" + st + "\",\"url\":\"" + url + "\"}"
+  let _ = ch_topic(core, 1, topic_s)
+  let _ = rt.run_ready()
+  st1.answer("GET", "/link-preview?url=" + encode_uri_component(url), 200, "{\"kind\":\"github_pull_request\",\"url\":\"" + url + "\",\"number\":9223372036854775807}")
+  let _ = rt.run_ready()
+  let told1 = core.drain_pending_wire_events()
+  let last1 = if told1.length() > 0 { told1[told1.length() - 1].0 } else { "" }
+  if !last1.contains("\"number\":9223372036854775807") {
+    panic("expected typed LinkPreview with Int64::MAX number, got: " + last1)
+  }
+  let _ = ch_topic(core, 2, topic_s)
+  let _ = rt.run_ready()
+  let _ = core.drain_pending_wire_events()
+  st1.answer("GET", "/link-preview?url=" + encode_uri_component(url), 200, "{\"kind\":\"github_pull_request\",\"url\":\"" + url + "\",\"number\":9223372036854775808}")
+  let _ = rt.run_ready()
+  let held_s = match core.card_now(st, link_preview_key(url)) { Some(j) => bc_s(j); None => "NONE" }
+  if !held_s.contains("9223372036854775808") {
+    panic("expected held card updated to Int64::MAX + 1, got: " + held_s)
+  }
+  let told2 = core.drain_pending_wire_events()
+  let last2 = if told2.length() > 0 { told2[told2.length() - 1].0 } else { "" }
+  if last2.contains("9223372036854775807") || !last2.contains("\"value\":null") {
+    panic("expected value:null (cache invalidated) for Int64::MAX + 1 number, got: " + last2)
+  }
+  core.stop()
+}

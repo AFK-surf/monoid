@@ -84,6 +84,7 @@ pub enum TypedView {
   BoardDrafts(TypedBoardDraftsView)
   MessagePeek(TypedMessagePeekView)
   FilePeek(TypedFilePeekView)
+  LinkPreview(TypedLinkPreviewView)
   WorkspaceWays(TypedWorkspaceWaysView)
   Folders(TypedPersonalFoldersView)
   Folder(TypedPersonalFolderView)
@@ -629,6 +630,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::BoardDrafts(x), TypedView::BoardDrafts(y)) => x == y
     (TypedView::MessagePeek(x), TypedView::MessagePeek(y)) => x == y
     (TypedView::FilePeek(x), TypedView::FilePeek(y)) => x == y
+    (TypedView::LinkPreview(x), TypedView::LinkPreview(y)) => x == y
     (TypedView::WorkspaceWays(x), TypedView::WorkspaceWays(y)) => x == y
     (TypedView::Folders(x), TypedView::Folders(y)) => x == y
     (TypedView::Folder(x), TypedView::Folder(y)) => x == y

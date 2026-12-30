@@ -365,3 +365,72 @@ test "a file card refreshes its real subscription on re-entry and keeps showing 
   file_card_refresh_case(false)
   file_card_refresh_case(true)
 }
+
+test "peek_facts_of and change card render exact Int64 additions and deletions without Int narrowing" {
+  let make_pr = fn(add : Option[Int64], del : Option[Int64]) -> Option[core_bus::TypedLinkPreviewView] {
+    Some(core_bus::TypedLinkPreviewView::{
+      kind: "github_pull_request",
+      url: Some("https://github.com/acme/app/pull/1"),
+      title: Some("big diff"),
+      description: None,
+      site: None,
+      icon: None,
+      image: None,
+      repository: Some("acme/app"),
+      number: Some(1L),
+      state: Some("open"),
+      author: None,
+      additions: add,
+      deletions: del,
+      changed_files: None,
+      comments: None,
+      labels: None,
+      checks: None,
+      workflow: None,
+      branch: None,
+      commit: None,
+      started_at: None,
+      finished_at: None,
+      elapsed: None,
+      counts: None,
+      jobs: None,
+      updated_at: None,
+      time: None,
+    })
+  }
+  let cur = signals::signal(make_pr(Some(4294967296L), Some(4294967297L)))
+  let t = ui::Tester::new(fn(_c) { }, w=600.0, h=300.0, native=.Mouse, pointing=.Mouse, loc="src/sfpages/peek_read_wbtest_test.pion:big-size")
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(card) {
+      sfbase::peek_change_node(
+        card,
+        true,
+        fn() { "open" },
+        fn() { "open" },
+        fn() { "acme/app #1" },
+        fn() { "" },
+        fn() { "big diff" },
+        fn() { peek_facts_of(cur.get(), true, fn() { "" }) },
+        fn(_) { },
+        loc="src/sfpages/peek_read_wbtest_test.pion:big-size",
+      )
+    }, loc="src/sfpages/peek_read_wbtest_test.pion:big-size-box")
+    |> ignore
+  })
+  t.draw()
+  for want in ["+4294967296", "\u{2212}4294967297"] {
+    if t.find(want) is Option::None { panic("missing >2^32 PR size text: " + want) }
+  }
+  cur.set(make_pr(Some(9223372036854775807L), None))
+  t.draw()
+  for want in ["+9223372036854775807", "\u{2212}0"] {
+    if t.find(want) is Option::None { panic("missing i64::MAX / omitted-del PR size text: " + want) }
+  }
+  cur.set(make_pr(None, Some(4294967297L)))
+  t.draw()
+  for want in ["+0", "\u{2212}4294967297"] {
+    if t.find(want) is Option::None { panic("missing omitted-add / >2^32 del PR size text: " + want) }
+  }
+  ui::run_let_go()
+}

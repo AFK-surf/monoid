@@ -101,6 +101,10 @@ fn fp_json_pair_set(entries : Array[(String, base_codec::Json)], key : String, i
 }
 
 fn fp_build_time(shown : base_codec::Json, mtime : Int64, c : PresentClock) -> (Bool, Option[core_bus::Fields[core_bus::TypedStampEntry]]) {
+  fp_build_time_for(shown, "mtime", mtime, c)
+}
+
+fn fp_build_time_for(shown : base_codec::Json, field_key : String, stamp_at : Int64, c : PresentClock) -> (Bool, Option[core_bus::Fields[core_bus::TypedStampEntry]]) {
   let fs = match shown {
     base_codec::Json::Obj(fs) => fs
     _ => return (false, None)
@@ -113,23 +117,36 @@ fn fp_build_time(shown : base_codec::Json, mtime : Int64, c : PresentClock) -> (
       match f.1 {
         base_codec::Json::Num(num, _) =>
         if num > 0.0 && num.is_finite() {
-          let ms = if kind == 1 { num * 1000.0 } else { num }
-          if ms.is_finite() {
-            let st = present_stamp_typed(ms, c)
-            match generated {
-              Some(arr) => fp_stamp_set(arr, f.0, st)
-              None => generated = Some([core_bus::TypedStampEntry::{ key: f.0, stamp: st }])
+          let entry = if kind == 2 {
+            match fp_exact_i64(f.1) {
+              Some(ms_i) if ms_i > 0L => Some(stamp_entry_typed(f.0, ms_i, c))
+              _ => Some(core_bus::TypedStampEntry::{ key: f.0, stamp: present_stamp_typed(num, c) })
             }
+          } else {
+            let ms = num * 1000.0
+            if ms.is_finite() {
+              Some(core_bus::TypedStampEntry::{ key: f.0, stamp: present_stamp_typed(ms, c) })
+            } else {
+              None
+            }
+          }
+          match entry {
+            Some(e) =>
+            match generated {
+              Some(arr) => fp_stamp_set(arr, e.key, e.stamp)
+              None => generated = Some([e])
+            }
+            None => ()
           }
         }
         _ => ()
       }
     }
   }
-  // Match `stamp_of(shown, "mtime")` running before `present_times`:
-  // - If `mtime > 0`, `stamp_of` overwrites `shown.time` with `{"mtime": stamp(mtime)}`, then `present_times` merges `generated`.
-  if mtime > 0L {
-    let out : Array[core_bus::TypedStampEntry] = [core_bus::TypedStampEntry::{ key: "mtime", stamp: present_stamp_typed(mtime.to_double(), c) }]
+  // Match `stamp_of(shown, field_key)` running before `present_times`:
+  // - If `stamp_at > 0`, `stamp_of` overwrites `shown.time` with `{field_key: stamp(stamp_at)}`, then `present_times` merges `generated`.
+  if stamp_at > 0L {
+    let out : Array[core_bus::TypedStampEntry] = [stamp_entry_typed(field_key, stamp_at, c)]
     match generated {
       Some(gen_arr) => {
         for entry in gen_arr {
@@ -140,7 +157,7 @@ fn fp_build_time(shown : base_codec::Json, mtime : Int64, c : PresentClock) -> (
     }
     return (true, Some(core_bus::Fields::of(out)))
   }
-  // - Otherwise (`mtime <= 0`), inspect original `shown.time`.
+  // - Otherwise (`stamp_at <= 0`), inspect original `shown.time`.
   let had_time = base_codec::json_get(shown, "time")
   match generated {
     None =>
