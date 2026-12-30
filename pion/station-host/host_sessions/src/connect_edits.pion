@@ -117,17 +117,22 @@ fn edit_inbound_in_db(
     let body = fn() -> Result[Bool, sql_db::SqlError] {
       let stage_ws = if target_ws != "" { target_ws } else { home_ws }
       let cid_head = if ev.kind == "feishu" { connect_id_head(ev.connect_id) } else { "" }
-      let (tid, is_staged) = match find_workspace_thread_in_tx(t, ev.surface, ev.channel, ev.thread_ts, target_ws, home_ws, ev.connect_id)? {
-        (Some((id, _)), _) => {
-          let st = if data != "" && stage_ws != "" { find_staged_connect_session_in_tx(t, data, ev.connect_id, id, stage_ws, cid_head)?.is_some() } else { false }
-          (id, st)
-        }
+      let tid = match find_workspace_thread_in_tx(t, ev.surface, ev.channel, ev.thread_ts, target_ws, home_ws, ev.connect_id)? {
+        (Some((id, _)), _) => id
         _ => {
           if data == "" || stage_ws == "" { return Ok(false) }
           match find_staged_connect_thread_in_tx(t, data, ev.connect_id, ev.channel, ev.thread_ts, stage_ws, cid_head)? {
-            Some((id, _)) => (id, true)
+            Some((id, _)) => id
             None => return Ok(false)
           }
+        }
+      }
+      // During an unconfirmed preserved handoff window (`coming:<ws>` or self-activated without `historyConfirmed`),
+      // durably stash inbound edits so they replay right after origin's tail edits land inside `activate`.
+      if data != "" && stage_ws != "" {
+        if let Some((sk, hid)) = handoff_connect_unconfirmed_for_thread_in_tx(t, data, ev.connect_id, tid, stage_ws, cid_head)? {
+          handoff_connect_stash_edit_in_tx(t, hid, sk, tid, ev.message_ts, ev.author, ev.text, now)?
+          return Ok(true)
         }
       }
       let orig = match t.first(
@@ -135,10 +140,7 @@ fn edit_inbound_in_db(
         [sql_db::int64_to_json(tid), base_codec::json_str(ev.message_ts)],
       )? {
         Some(r) => r
-        None => {
-          if is_staged { return Err(sql_db::sql_error(0, "staged handoff thread missing edit target yet")) }
-          return Ok(false)
-        }
+        None => return Ok(false)
       }
       if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author)? { return Ok(false) }
       edited = tid

@@ -135,6 +135,7 @@ test "cross_station_handoff_connect_history: (r5-p0-1) real A->B->C composes thr
   let bad_res = handoff_handle_activate(db_c, owner_c, dir_c, "station-a", "ws-1", base_codec::json_obj([
     ("method", base_codec::json_str("session.handoff.activate")), ("workspace", base_codec::json_str("ws-1")),
     ("handoffId", base_codec::json_str(out_ab.handoff_id)), ("session", base_codec::json_str(key)),
+    ("preserveSession", base_codec::json_bool(true)), ("deltaWatermarks", base_codec::json_arr([])),
     ("deltaEntries", base_codec::json_arr([base_codec::json_obj([("sourceThreadId", base_codec::json_int(99999)), ("row", base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("text", base_codec::json_str("orphan"))]))])])),
   ]), later + 120L)
   chh_must(bad_res.is_err(), "P0 #1: missing dst_tid must fail closed")

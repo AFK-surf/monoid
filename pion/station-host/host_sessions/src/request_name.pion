@@ -28,7 +28,7 @@ fn request_name(req : Request) -> String {
     Request::CrossStationHandoffRecovered(_, _, _, _, _) => "CrossStationHandoffRecovered"
     Request::HandoffLocalRouteCas(_, _, _, _, _, _) => "HandoffLocalRouteCas"
     Request::HandoffPreparedVerified(_, _, _, _, _) => "HandoffPreparedVerified"
-    Request::HandoffActivateDone(_, _) => "HandoffActivateDone"
+    Request::HandoffActivateDone(_, _, _) => "HandoffActivateDone"
     Request::CommaRpc(_) => "CommaRpc"
     Request::GroupRpc(_) => "GroupRpc"
     Request::TarLockAcquired(_, _) => "TarLockAcquired"

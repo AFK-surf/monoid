@@ -186,6 +186,7 @@ struct FailoverState {
   handoff_stages : Map[String, HandoffStage]
   handoff_cancels : Map[String, (Int64, host_runtime::CancelToken)]
   handoff_active_jobs : Map[String, Bool]
+  handoff_activate_gen : Map[String, String]
   handoff_prepared : Map[String, Int64]
   handoff_verify_in_flight : Map[String, Bool]
   handoff_skip_preturn : Map[String, String]
@@ -357,6 +358,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     handoff_stages: Map::new(),
     handoff_cancels: Map::new(),
     handoff_active_jobs: Map::new(),
+    handoff_activate_gen: Map::new(),
     handoff_prepared: Map::new(),
     handoff_verify_in_flight: Map::new(),
     handoff_skip_preturn: Map::new(),

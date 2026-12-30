@@ -180,10 +180,18 @@ fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
     ("triggeringMessages", prop(rec, "triggeringMessages")),
   ])
   if prop(rec, "preserveSession") is Bool(true) {
+    let wms = match base_codec::json_get(rec, "deltaWatermarks") {
+      Some(Arr(xs)) => base_codec::json_arr(xs)
+      _ => base_codec::json_arr([])
+    }
     with_key(
       with_key(
         with_key(
-          with_key(base, "deltaEntries", prop(rec, "deltaEntries")),
+          with_key(
+            with_key(base, "preserveSession", base_codec::json_bool(true)),
+            "deltaEntries",
+            prop(rec, "deltaEntries"),
+          ),
           "deltaLetters",
           prop(rec, "deltaLetters"),
         ),
@@ -191,7 +199,7 @@ fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
         prop(rec, "threadMap"),
       ),
       "deltaWatermarks",
-      prop(rec, "deltaWatermarks"),
+      wms,
     )
   } else {
     base

@@ -735,15 +735,16 @@ fn execute_cross_station_handoff_with(
   fail_why(last_err, false, if contact_failed > 0 || (probe_failed > 0 && probed.length() == 0) { "target_unreachable" } else { "no_target" })
 }
 
-/// Phase 3 off-actor activation job (`session.handoff.activate`); always notifies actor with `HandoffActivateDone`.
+/// Phase 3 off-actor activation job (`session.handoff.activate`); notifies actor with `HandoffActivateDone(key, handoffId, ok)`.
+/// Never unlinks `out-*.json` directly off-actor so a stale completion cannot remove a newer handoff's record.
 fn run_handoff_activate_job(job : HandoffActivateJob) -> Unit {
   let rec = match base_codec::json_parse(job.record) { Ok(r) => r; Err(_) => base_codec::json_null() }
   let key = field(rec, "session")
+  let hid = field(rec, "handoffId")
   let ok = handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] {
     match job.plane.ask_cancel_reply(job.stop, Some(field(rec, "workspace")), field(rec, "to"), req, None).result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
   }, data=job.data, to_station=field(rec, "to")).is_ok()
-  if ok { let _ = station_sys::unlink(handoff_out_path(job.data, key)) }
-  if job.box.send(Request::HandoffActivateDone(key, ok)) { wake() }
+  if job.box.send(Request::HandoffActivateDone(key, hid, ok)) { wake() }
 }
 
 /// Non-blocking submission of a Cross-Station Handoff job from the sessions actor onto `connect_pool`.
@@ -848,6 +849,7 @@ fn try_submit_cross_station_handoff(
   }
   owner.failover.handoff_cancels.set(key, (token, cancel_tok))
   owner.failover.handoff_active_jobs.set(key, true)
+  let _ = owner.failover.handoff_activate_gen.remove(key)
   let target = handoff_target_settings(elig.row,change)
   let refused = refused_carry(owner, key, reason, now_ms)
   let job = CrossStationHandoffJob::{
@@ -943,9 +945,14 @@ fn handle_cross_station_handoff_done(
       engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str(if stopped { "other: stopped" } else { TURN_HANDED_OFF }), now_ms)
     }
     let asked = match (gone, owner.failover.handoff_pool, owner.failover.handoff_plane) {
-      (Ok(rec), Some(pool), Some(plane)) => pool.submit(Job::HandoffWork(HandoffPoolJob::Activate(HandoffActivateJob::{
-        data, record: base_codec::json_stringify(rec), stop: owner.stop, plane, box: owner.box,
-      })))
+      (Ok(rec), Some(pool), Some(plane)) => {
+        owner.failover.handoff_activate_gen.set(outcome.key, field(rec, "handoffId"))
+        let ok = pool.submit(Job::HandoffWork(HandoffPoolJob::Activate(HandoffActivateJob::{
+          data, record: base_codec::json_stringify(rec), stop: owner.stop, plane, box: owner.box,
+        })))
+        if !ok { let _ = owner.failover.handoff_activate_gen.remove(outcome.key) }
+        ok
+      }
       _ => false
     }
     if !asked {

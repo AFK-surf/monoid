@@ -164,7 +164,7 @@ fn handle_handoff_prepared_verified(
     let mut cleared_moved = false
     if preserved {
       let (_, cm) = match handoff_step(db, fn(t : sql_db::Db) -> Result[(Bool, Bool), String] {
-        handoff_connect_activate_ws_in_tx(t, session_key, ws)
+        handoff_connect_activate_ws_in_tx(t, session_key, ws, handoff_id=field(meta, "handoffId"), was_handed=prop(meta, "wasHanded") is Bool(true), rebound=values(prop(meta, "reboundThreads")))
       }) {
         Ok(pair) => pair
         Err(e) => { io_eprintln(w, "handoff: " + session_key + " could not begin here yet: " + handoff_outcome_log_err(e)); look_again(); return }
@@ -681,7 +681,11 @@ fn handoff_handle_activate(
   if !preserve_session && handoff_ws_of(db, session_key)? == Some("coming:" + ws) {
     return Err("unknown handoff session")
   }
+  if preserve_session && (!(prop(request, "preserveSession") is Bool(true)) || !(base_codec::json_get(request, "deltaWatermarks") is Some(Arr(_)))) {
+    return Err("connect handoff activate missing history watermarks")
+  }
   let tmap = if preserve_session { values(prop(rec, "threadMap")) } else { [] }
+  let req_wms = if preserve_session { values(prop(request, "deltaWatermarks")) } else { [] }
   let hop_opt = match at { Some(i) => Some(values(prop(rec, "chain"))[i]); None => None }
   let dst_e_map = if preserve_session { handoff_n_map_load(prop(rec, "entryNMap")) } else { Map::new() }
   let dst_l_map = if preserve_session { handoff_n_map_load(prop(rec, "letterNMap")) } else { Map::new() }
@@ -698,15 +702,19 @@ fn handoff_handle_activate(
       let e_map = handoff_n_map_clone(base_entry_map)
       let l_map = handoff_n_map_clone(base_letter_map)
       if !use_chain_lookup {
-        let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws)?
+        let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws, handoff_id=field(rec, "handoffId"), was_handed=prop(rec, "wasHanded") is Bool(true), rebound=values(prop(rec, "reboundThreads")))?
         was_coming = wc
         cleared_moved = cm
       }
       let (fe, fl) = handoff_connect_apply_deltas_in_tx(
         t, session_key, tmap, values(prop(request, "deltaEntries")), values(prop(request, "deltaLetters")),
-        touched, e_map, l_map, use_chain_lookup~, delta_wms=values(prop(request, "deltaWatermarks")),
+        touched, e_map, l_map, use_chain_lookup~, delta_wms=req_wms,
         hop_opt~, dst_e_map~, dst_l_map~,
       )?
+      handoff_connect_verify_watermarks_in_tx(t, session_key, req_wms, tmap, hop_opt, fe, fl)?
+      if (match record { Some(r) => handoff_connect_all_confirmed(r); None => false }) {
+        handoff_connect_replay_staged_edits_in_tx(t, field(rec, "handoffId"), touched)?
+      }
       final_entry_map = fe
       final_letter_map = fl
     }

@@ -1861,10 +1861,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(CrossStationHandoffRecovered(completed, aborted, went, back, remaining)) => handle_cross_station_handoff_recovered(w, s, engine, db, owner, completed, aborted, remaining, went~, back~, remoting=Some(remoting), passwords=passwords, devices=devices)
               Some(HandoffPreparedVerified(session_key, handoff_id, is_here, not_here, answer)) => handle_handoff_prepared_verified(w, s, engine, db, owner, data, session_key, handoff_id, is_here, not_here, answer=answer, remoting=Some(remoting))
-              Some(HandoffActivateDone(sk, ok)) => {
-                let _ = owner.failover.handoff_active_jobs.remove(sk)
-                if !ok { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
-              }
+              Some(HandoffActivateDone(sk, hid, ok)) => handle_handoff_activate_done(owner, data, sk, hid, ok)
               Some(CommaRpc(rpc)) => handle_comma_rpc(w, s, engine, db, data, owner, remoting, rpc, rpc_pool=Some(comma_rpc_pool))
               Some(GroupRpc(rpc)) => handle_group_rpc(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, rpc)
               Some(MessagePrepared(req_id, res)) => finish_message_prep(Some(s), req_id, res)

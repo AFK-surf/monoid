@@ -552,7 +552,14 @@ test "cross_station_handoff_connect_history: (p1) oversized deltas do not deadlo
   chh_must(chh_text(db_a, "SELECT station AS v FROM handed_over WHERE session=?1", [base_codec::json_str(key)]) == "station-b", "handed_over written despite oversized deltas")
   chh_must(chh_int(db_a, "SELECT thread AS c FROM handed_over WHERE session=?1", [base_codec::json_str(key)]) == ext_tid_a, "handed_over.thread points to external thread")
   chh_must(values(prop(going, "deltaEntries")).length() < rows_needed, "deltaEntries capped cleanly below overflow")
-  chh_must(handoff_handle_activate(db_b, owner_b, dir_b, "station-a", "ws-1", handoff_threads_request(going), now + 100L).is_ok(), "activate completes cleanly after capped deltas")
+  chh_must(handoff_threads_tell(going, fn(req) {
+    match field(req, "method") {
+      "describe" => Ok(chh_peer_desc(true))
+      "session.handoff.rows" => handoff_handle_connect_rows(db_b, owner_b, dir_b, "station-a", "ws-1", req, now + 90L)
+      "session.handoff.activate" => handoff_handle_activate(db_b, owner_b, dir_b, "station-a", "ws-1", req, now + 100L)
+      m => Err("unexpected " + m)
+    }
+  }, data=dir_a, to_station="station-b").is_ok(), "activate completes cleanly after capped deltas")
   chh_must(chh_text(db_b, "SELECT ws AS v FROM sessions WHERE key=?1", [base_codec::json_str(key)]) == "ws-1", "target session promoted live")
 
   // P1 #3: verify TOCTOU guard inside handoff_target_write_session_in_tx rejects concurrent staging/creation.

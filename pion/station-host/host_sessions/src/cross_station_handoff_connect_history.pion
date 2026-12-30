@@ -308,17 +308,6 @@ fn handoff_n_map_clone(src : Map[String, Int64]) -> Map[String, Int64] {
   out
 }
 
-fn handoff_connect_json_i64_list(obj : base_codec::Json, tid_s : String) -> Option[Array[Int64]] {
-  match base_codec::json_get(obj, tid_s) {
-    Some(Arr(vs)) => {
-      let out : Array[Int64] = []
-      for v in vs { match v { Num(n, _) => out.push(n.to_int64()); _ => () } }
-      Some(out)
-    }
-    _ => None
-  }
-}
-
 fn handoff_connect_prev_session_json(existing : Map[String, base_codec::Json]) -> base_codec::Json {
   base_codec::json_obj([
     ("ws", sql_db::row_val(existing, "ws")), ("connect", sql_db::row_val(existing, "connect")),
@@ -424,17 +413,22 @@ fn handoff_connect_insert_row_in_tx(
   link~ : String = "",
   ins_entries~ : Array[Int64] = [],
   ins_letters~ : Array[Int64] = [],
-  changed_reads~ : Array[(String, base_codec::Json, base_codec::Json)] = [],
-  changed_mentions~ : Array[(String, base_codec::Json, base_codec::Json)] = [],
+  changed_reads~ : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = [],
+  changed_mentions~ : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = [],
   track_viewers~ : Bool = false,
 ) -> Result[Unit, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let tid_s = tid.to_string()
   let floor_key = tid_s + ":_floor"
+  let src_max_key = tid_s + ":_src_max"
   let opt = fn(row : base_codec::Json, k : String) -> base_codec::Json { handoff_json_opt_val(row, k) }
+  let note_src_max = fn(m : Map[String, Int64], src_n : Int64) -> Unit {
+    if src_n > 0L && src_n > m.get(src_max_key).unwrap_or(0L) { m.set(src_max_key, src_n) }
+  }
   let note_dedup = fn(m : Map[String, Int64], src_n : Int64, ex_n : Int64) -> Unit {
     if src_n > 0L && src_n != ex_n { m.set(tid_s + ":" + src_n.to_string(), ex_n) }
     if src_n > 0L && ex_n > src_n && ex_n > m.get(floor_key).unwrap_or(0L) { m.set(floor_key, ex_n) }
+    note_src_max(m, src_n)
   }
   if table == "entries" {
     let src_n = handoff_json_i64(r, "n", -1L)
@@ -476,7 +470,7 @@ fn handoff_connect_insert_row_in_tx(
         for col in ["kind", "target", "ts", "author_kind", "author", "text", "attachments", "quotes", "notice", "card", "proposal", "change", "letter", "declared", "options", "agent_identity", "from_bot", "agy_text", "at"] {
           if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
         }
-        if same { return Ok(()) }
+        if same { note_src_max(entry_n_map, src_n); return Ok(()) }
         true
       }
       Err(e) => return Err(e.message)
@@ -497,6 +491,7 @@ fn handoff_connect_insert_row_in_tx(
         Err(e) => return Err(e.message)
       }
     }
+    note_src_max(entry_n_map, src_n)
     return Ok(())
   }
   if table == "letters" {
@@ -531,7 +526,7 @@ fn handoff_connect_insert_row_in_tx(
         for col in ["ts", "author_kind", "author", "text", "attachments", "letter", "at"] {
           if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(lrow, col)) { same = false; break }
         }
-        if same { return Ok(()) }
+        if same { note_src_max(letter_n_map, src_n); return Ok(()) }
         true
       }
       Err(e) => return Err(e.message)
@@ -552,6 +547,7 @@ fn handoff_connect_insert_row_in_tx(
         Err(e) => return Err(e.message)
       }
     }
+    note_src_max(letter_n_map, src_n)
     return Ok(())
   }
   if table == "deliveries" || table == "letter_deliveries" {
@@ -584,7 +580,7 @@ fn handoff_connect_insert_row_in_tx(
     }
     if changed {
       if let Some(a) = after_v {
-        if table == "reads" { changed_reads.push((viewer_name, a.0, a.1)) } else { changed_mentions.push((viewer_name, a.0, a.1)) }
+        if table == "reads" { changed_reads.push((viewer_name, before_v, a.0, a.1)) } else { changed_mentions.push((viewer_name, before_v, a.0, a.1)) }
       }
     }
   }
@@ -701,17 +697,23 @@ fn handoff_handle_connect_rows(
     let l_map = handoff_n_map_clone(base_letter_map)
     let ins_e : Array[Int64] = []
     let ins_l : Array[Int64] = []
-    let chg_r : Array[(String, base_codec::Json, base_codec::Json)] = []
-    let chg_m : Array[(String, base_codec::Json, base_codec::Json)] = []
+    let chg_r : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = []
+    let chg_m : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = []
+    let stashed_marks : Array[(String, String)] = []
     let track_v = st == "prepared" && handoff_connect_rebound_contains(meta, target_tid)
     for tb in tables {
       let tname = field(tb, "table")
+      if track_v && handoff_connect_is_visibility_mark_table(tname) {
+        for r in values(prop(tb, "rows")) { stashed_marks.push((tname, field(r, "viewer"))) }
+        continue
+      }
       for r in values(prop(tb, "rows")) {
         handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, ins_entries=ins_e, ins_letters=ins_l, changed_reads=chg_r, changed_mentions=chg_m, track_viewers=track_v)?
       }
     }
     if track_v {
       handoff_connect_undo_merge_in_tx(t, handoff_id, session_key, target_tid, ins_e, ins_l, changed_reads=chg_r, changed_mentions=chg_m)?
+      handoff_connect_stash_marks_in_tx(t, handoff_id, session_key, target_tid, stashed_marks)?
     }
     final_entry_map = e_map
     final_letter_map = l_map

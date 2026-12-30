@@ -352,13 +352,9 @@ test "cross_station_handoff_connect_history: (p1-1..7) n-collision FK remap, bou
   let joined_at = chh_int(db_a, "SELECT joined_at AS c FROM thread_sessions WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(ext_tid_a), base_codec::json_str(key)])
   chh_must(db_a.run("UPDATE deliveries SET delivered_at=?1 WHERE thread=?2 AND session=?3", [sql_db::int64_to_json(joined_at + 10L), sql_db::int64_to_json(ext_tid_a), base_codec::json_str(key)]).is_ok(), "mark answered")
   chh_must(db_a.run("UPDATE thread_sessions SET left_at=NULL WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(ext_tid_a), base_codec::json_str(key)]).is_ok(), "ensure bound")
+  let prev_in = match handoff_record(handoff_in_path(dir_a, key)) { Ok(Some(m)) => m; _ => panic("missing prev in-record") }
   let _ = station_sys::unlink(handoff_in_path(dir_a, key))
-  chh_must(handoff_write_json(handoff_in_path(dir_a, key), base_codec::json_obj([
-    ("handoffId", base_codec::json_str(out_ba.handoff_id)), ("session", base_codec::json_str(key)),
-    ("workspace", base_codec::json_str("ws-1")), ("state", base_codec::json_str("active")),
-    ("activatedByOrigin", base_codec::json_bool(false)), ("preserveSession", base_codec::json_bool(true)),
-    ("origin", base_codec::json_obj([("station", base_codec::json_str("station-b"))])),
-  ])), "reset activatedByOrigin for replay")
+  chh_must(handoff_write_json(handoff_in_path(dir_a, key), with_key(with_key(prev_in, "activatedByOrigin", base_codec::json_bool(false)), "historyConfirmed", base_codec::json_bool(false))), "reset activatedByOrigin for replay")
   chh_must(handoff_handle_activate(db_a, owner_a, dir_a, "station-b", "ws-1", act_req, now + 420L).is_ok(), "replay activate answered")
   chh_must(chh_int(db_a, "SELECT COUNT(*) AS c FROM deliveries WHERE thread=?1 AND session=?2 AND delivered_at IS NULL", [sql_db::int64_to_json(ext_tid_a), base_codec::json_str(key)]) == 0L, "answered delivery stays delivered on replay")
 
