@@ -16,6 +16,7 @@
 // (`drain_plugin_connects`, within `STOP_BUDGET_MS`): no frame taken after, the plugin's STOP run, its sockets closed.
 
 import "base_codec"
+import "crypto"
 import "host_connects"
 import "host_mesh"
 import "host_plugins"
@@ -30,6 +31,9 @@ import "station_store"
 struct PluginConnectRun {
   // (which run this is: one ending takes only itself out of `PLUGIN_CONNECTS`)
   serial : Int
+  plugin_id : String
+  instance_id : String
+  media_dir : String
   inbox : host_plugins::ConnectInbox
   stop : host_runtime::CancelToken
   hard : host_runtime::CancelToken
@@ -37,13 +41,48 @@ struct PluginConnectRun {
   ended : Channel[Bool]
 }
 
-// The connects running in this process, by `<ws>\n<plugin id>\n<what it runs as>` (a module upgraded, or granted
-// otherwise, runs anew).
+// Per-run v2 metadata (`is_v2`, declared `capabilities`), keyed by `PluginConnectRun.serial` so `PluginConnectRun` stays `Send`.
+let PLUGIN_CONNECT_META : Mutex[Map[Int, (Bool, ImmArray[String])]] = Mutex::new(Map::new())
+
+fn plugin_connect_meta_set(serial : Int, is_v2 : Bool, caps : Array[String]) -> Unit {
+  PLUGIN_CONNECT_META.with_lock(fn(m) {
+    m.set(serial, (is_v2, caps.to_imm()))
+  })
+}
+
+fn plugin_connect_meta_get(serial : Int) -> (Bool, Array[String]) {
+  PLUGIN_CONNECT_META.with_lock(fn(m) {
+    match m.get(serial) {
+      Some((v2, caps)) => (v2, caps.to_array())
+      None => (false, [])
+    }
+  })
+}
+
+fn plugin_connect_meta_clear(serial : Int) -> Unit {
+  PLUGIN_CONNECT_META.with_lock(fn(m) {
+    let _ = m.remove(serial)
+  })
+}
+
+// Target config for a running/desired plugin connect (singleton `origin: "plugin"` or explicit `config.json` `kind: "plugin"`).
+struct PluginConnectTarget {
+  ws : String
+  plugin_id : String
+  instance_id : String
+  sha : String
+  signals : Bool
+  config_json : String
+  secret_ref : String
+}
+
+// The connects running in this process, by `<ws>\n<plugin id>\n<instance id>\n<what it runs as>` (a module upgraded,
+// or granted/configured otherwise, runs anew).
 let PLUGIN_CONNECTS : Mutex[Map[String, PluginConnectRun]] = Mutex::new(Map::new())
 
 let PLUGIN_CONNECTS_STOP : host_runtime::CancelToken = host_runtime::CancelToken::new()
 
-// The connects being handed to another station (`<ws>\n<plugin id>\n`): not started here meanwhile.
+// The connects being handed to another station (`<ws>\n<plugin id>\n\n`): not started here meanwhile.
 let PLUGIN_CONNECTS_PAUSED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
 
 // (held while what runs is settled, and as one is paused: none is started from a look before its pause)
@@ -51,8 +90,20 @@ let PLUGIN_CONNECTS_SETTLING : Mutex[Bool] = Mutex::new(false)
 
 let PLUGIN_CONNECT_SERIAL : AtomicInt = AtomicInt::new(0)
 
-fn plugin_connect_key(ws : String, id : String, sha : String) -> String {
-  ws + "\n" + id + "\n" + sha
+fn plugin_connect_key(ws : String, id : String, sha : String, instance_id~ : String = "") -> String {
+  if instance_id == "" {
+    ws + "\n" + id + "\n" + sha
+  } else {
+    ws + "\n" + id + "\n@" + instance_id + "\n" + sha
+  }
+}
+
+fn plugin_connect_prefix(ws : String, id : String, instance_id : String) -> String {
+  if instance_id == "" {
+    ws + "\n" + id + "\n"
+  } else {
+    ws + "\n" + id + "\n@" + instance_id + "\n"
+  }
 }
 
 /// The message an external user wrote, as the sessions actor takes a connect's.
@@ -103,18 +154,61 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
     None => return
   }
   let found : Array[(String, String, String, Bool)] = []
+  let explicit_targets : Array[PluginConnectTarget] = []
+  let explicit_plugins : Map[String, Bool] = Map::new()
+  let cfg_connects = host_connects::read_connects_config_path(data)
+  for c in cfg_connects {
+    if c.kind == "plugin" && c.plugin_id != "" {
+      let c_ws = if c.workspace != "" { c.workspace } else { home }
+      explicit_plugins.set(c_ws + "\n" + c.plugin_id, true)
+    }
+  }
   if here != "" {
     for p in host_plugins::full_workspaces(w, data) {
       let (ws, policy) = p
+      let runnable : Map[String, (String, Bool)] = Map::new()
       for f in tools.connect_plugins(ws, policy) {
         let (id, sha, signals) = f
-        found.push((ws, id, sha, signals))
+        runnable.set(id, (sha, signals))
+        // Explicit `config.json` `kind: "plugin"` entries for `(ws, id)` suppress singleton auto-start.
+        if signals || !explicit_plugins.contains(ws + "\n" + id) {
+          found.push((ws, id, sha, signals))
+        }
+      }
+      for c in cfg_connects {
+        if c.kind != "plugin" || !c.enabled || c.plugin_id == "" || c.id == "" { continue }
+        let c_ws = if c.workspace != "" { c.workspace } else { home }
+        if c_ws != ws { continue }
+        match runnable.get(c.plugin_id) {
+          Some((base_sha, false)) => {
+            let cfg_json = if c.plugin_config_json != "" { c.plugin_config_json } else { "{}" }
+            let inst_sha = crypto::sha256_hex((base_sha + "\n" + c.id + "\n" + cfg_json + "\n" + c.plugin_secret_ref).to_bytes())
+            explicit_targets.push(PluginConnectTarget::{
+              ws,
+              plugin_id: c.plugin_id,
+              instance_id: c.id,
+              sha: inst_sha,
+              signals: false,
+              config_json: cfg_json,
+              secret_ref: c.plugin_secret_ref,
+            })
+          }
+          _ => ()
+        }
       }
     }
   }
-  let (want, asks) = match plugin_connects_local(data, here, found, plugin_connects_paused(), waits, plugin_claim_now(), plugin_connects_running()) {
+  let (singleton_want, asks) = match plugin_connects_local(data, here, found, plugin_connects_paused(), waits, plugin_claim_now(), plugin_connects_running()) {
     Some(x) => x
     None => return
+  }
+  let want : Map[String, PluginConnectTarget] = Map::new()
+  for k in singleton_want.keys() {
+    let (ws, id, signals) = singleton_want[k]
+    want.set(k, PluginConnectTarget::{ ws, plugin_id: id, instance_id: "", sha: "", signals, config_json: "{}", secret_ref: "" })
+  }
+  for t in explicit_targets {
+    want.set(plugin_connect_key(t.ws, t.plugin_id, t.sha, instance_id=t.instance_id), t)
   }
   plugin_connects_apply(w, s, data, tools, inbound, vault, here, want, true)
   if asks.length() == 0 { return }
@@ -127,7 +221,12 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
       Err(e) => io_eprintln(w, "plugins: the connect of " + id + " not claimed: " + e)
     }
   }
-  plugin_connects_apply(w, s, data, tools, inbound, vault, here, more, false)
+  let more_targets : Map[String, PluginConnectTarget] = Map::new()
+  for k in more.keys() {
+    let (ws, id, signals) = more[k]
+    more_targets.set(k, PluginConnectTarget::{ ws, plugin_id: id, instance_id: "", sha: "", signals, config_json: "{}", secret_ref: "" })
+  }
+  plugin_connects_apply(w, s, data, tools, inbound, vault, here, more_targets, false)
 }
 
 // What this station's directory settles at once of the connect plugins `found` here (`<ws, id, sha, signals>`): those
@@ -199,23 +298,29 @@ fn plugin_connects_paused() -> Array[String] {
   paused
 }
 
-// Whether plugin `id`'s connect of `ws` may run here now: a signal provider always, a connect only while not paused
-// and while this station's directory says it holds it.
-fn plugin_connect_may_run(data : String, here : String, ws : String, id : String, signals : Bool, paused : Array[String]) -> Bool {
-  signals || (here != "" && !paused.contains(plugin_connect_key(ws, id, "")) && host_upkeep::plugin_connect_holder(data, ws, id) == here)
+// Whether plugin `id`'s connect of `ws` may run here now: a signal provider always, an explicit `config.json`
+// `kind: "plugin"` instance while not paused (its ownership is governed by config.json/connect_directory), and a
+// singleton `origin: "plugin"` connect only while not paused and while this station's directory says it holds it.
+fn plugin_connect_may_run(data : String, here : String, ws : String, id : String, signals : Bool, paused : Array[String], instance_id~ : String = "") -> Bool {
+  if signals { return true }
+  if here == "" { return false }
+  if instance_id != "" {
+    return !paused.contains(plugin_connect_prefix(ws, id, instance_id))
+  }
+  !paused.contains(plugin_connect_key(ws, id, "")) && host_upkeep::plugin_connect_holder(data, ws, id) == here
 }
 
 // `want` brought to run, held while it is (as a pause is): each wanted one that may still run here (looked at again
 // now, so one let go or paused since it was decided is never started) started, and with `all`, each running one not
 // wanted or no longer allowed drained first.
-fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], here : String, want : Map[String, (String, String, Bool)], all : Bool) -> Unit {
+fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], here : String, want : Map[String, PluginConnectTarget], all : Bool) -> Unit {
   let _ = PLUGIN_CONNECTS_SETTLING.lock()
   let paused = plugin_connects_paused()
   // (the directory read before the runs are locked: a post waits on them, never on a file)
   let may : Map[String, Bool] = Map::new()
   for k in want.keys() {
-    let (ws, id, signals) = want[k]
-    may.set(k, plugin_connect_may_run(data, here, ws, id, signals, paused))
+    let t = want[k]
+    may.set(k, plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, paused, instance_id=t.instance_id))
   }
   let (gone, start) = PLUGIN_CONNECTS.with_lock(fn(running) {
     let gone : Array[PluginConnectRun] = []
@@ -232,29 +337,40 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
         }
       }
     }
-    let start : Array[(String, String, String, Bool, PluginConnectRun)] = []
+    let start : Array[(String, PluginConnectTarget, PluginConnectRun)] = []
     for k in want.keys() {
-      let (ws, id, signals) = want[k]
+      let t = want[k]
       // (one still draining under the same key is waited for: its end asks again)
       if running.contains(k) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || !may.get(k).unwrap_or(false) {
         continue
       }
-      let r = PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) }
+      let inst_key = if t.instance_id != "" { t.instance_id } else { t.plugin_id }
+      let media_dir = plugin_media_dir(data, t.ws, inst_key)
+      let r = PluginConnectRun::{
+        serial: PLUGIN_CONNECT_SERIAL.fetch_add(1),
+        plugin_id: t.plugin_id,
+        instance_id: t.instance_id,
+        media_dir,
+        inbox: host_plugins::ConnectInbox::new(),
+        stop: host_runtime::CancelToken::new(),
+        hard: host_runtime::CancelToken::new(),
+        ended: Channel::new(1),
+      }
       running.set(k, r)
-      start.push((k, ws, id, signals, r))
+      start.push((k, t, r))
     }
     (gone, start)
   })
   // (one let go is drained before any is started, so a plugin upgraded or yielded never runs twice at once)
   drained_within(w, gone)
   for x in start {
-    let (k, ws, id, signals, r) = x
+    let (k, t, r) = x
     // (the station began stopping meanwhile: none started, each said drained to whoever waits on it)
     if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
       plugin_connect_ended(k, r)
       continue
     }
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connect", fn(s : Scope) -> Unit { run_plugin_connect(w, tools, k, ws, id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, ws, id, signals, plugin_connects_paused()) }) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connect", fn(s : Scope) -> Unit { run_plugin_connect(w, tools, k, t.ws, t.plugin_id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, plugin_connects_paused(), instance_id=t.instance_id) }, instance_id=t.instance_id, config_json=t.config_json) }) })
   }
   PLUGIN_CONNECTS_SETTLING.unlock()
 }
@@ -300,8 +416,10 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
   for k in keys {
     if !k.starts_with(ws + "\n") { continue }
     let parts = k.split("\n")
-    if parts.length() < 2 { continue }
+    if parts.length() < 3 { continue }
     let id = parts[1]
+    // Multi-instance `kind: "plugin"` entries are owned via config.json/connect_claims, not singleton plugin_connect_holder.
+    if parts[2].starts_with("@") { continue }
     if host_upkeep::plugin_connect_known(data, ws, id) && host_upkeep::plugin_connect_holder(data, ws, id) != here { lost.push(k) }
   }
   if lost.length() == 0 { return Ok(()) }
@@ -321,6 +439,7 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
 // under the same key since), every waiter for its end told, and the connects looked at again.
 fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
   r.inbox.close()
+  plugin_connect_meta_clear(r.serial)
   PLUGIN_CONNECTS.with_lock(fn(running) {
     match running.get(key) {
       Some(x) if x.serial == r.serial => {
@@ -338,7 +457,7 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
 fn plugin_connect_end_wakes(r : PluginConnectRun) -> Bool { host_runtime::cancelled(r.stop) }
 
 // One connect's driver, on this thread until drained; each of its sockets read on a thread of its own.
-fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], may_run : () -> Bool) -> Unit {
+fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], may_run : () -> Bool, instance_id~ : String = "", config_json~ : String = "{}") -> Unit {
   let loaded = match tools.policy(w, ws) {
     Some(policy) => tools.connect_module(ws, policy, id)
     None => Err("this is no full station of the workspace now")
@@ -351,10 +470,22 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
       return
     }
   }
+  let is_v2 = proto::connect_v2(m)
+  let caps : Array[String] = match m.contributes.connect {
+    Some(cc) => cc.capabilities.copy()
+    None => []
+  }
+  plugin_connect_meta_set(r.serial, is_v2, caps)
   // (let go, paused or stopped since it was started, its module loading meanwhile: nothing dialed)
   if !may_run() || host_runtime::cancelled(r.stop) || host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
     plugin_connect_ended(key, r)
     return
+  }
+  let connect_id = plugin_connect_id(id, instance_id)
+  let trusted = m.contributes.connect is Some(cc) && cc.identity_mode == "workspace"
+  let cfg_proto = match proto::parse_json_limited(if config_json != "" { config_json } else { "{}" }, proto::JSON_MAX_NODES) {
+    Ok(j) => j
+    Err(_) => proto::obj([])
   }
   let wake = host_runtime::subscribe(r.hard)
   host_plugins::with_link_readers(w, host_plugins::LinkInbox::Connect(r.inbox), wake, fn(readers : host_plugins::LinkReaders) -> Unit {
@@ -362,10 +493,33 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
     let (wire, env) = plugin_driver_ways(w, tools, ws, id, vault, r.hard, wake, fn() { may_run() && !host_runtime::cancelled(r.stop) && !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) }, fn(conn : Int64, h : Int64, first : String) -> Unit {
       readers.hand(conn, h, first)
     })
-    let d = host_plugins::ConnectDriver::new(tools, ws, id, m, sha, wasm, wire, env, fn(msg) {
-      let trusted = m.contributes.connect is Some(cc) && cc.identity_mode == "workspace"
-      let _ = inbound.send(plugin_inbound_event(msg, trusted~))
-    })
+    let on_event : Option[(host_plugins::ConnectEvent) -> Unit] = if is_v2 {
+      Some(fn(ev) {
+        match plugin_event_to_inbound(ev, trusted~, media_dir=r.media_dir, connect_id~, now_ms=clock_now_ms(w)) {
+          Some(iev) => { let _ = inbound.send(iev) }
+          None => ()
+        }
+      })
+    } else {
+      None
+    }
+    let media : Option[host_plugins::ConnectMediaHooks] = if is_v2 {
+      Some(host_plugins::disk_media_hooks(r.media_dir))
+    } else {
+      None
+    }
+    let d = host_plugins::ConnectDriver::new(
+      tools, ws, id, m, sha, wasm, wire, env,
+      fn(msg) {
+        let _ = inbound.send(host_connects::ConnectInboundEvent::{ ..plugin_inbound_event(msg, trusted~), connect_id })
+      },
+      instance_id~,
+      config=cfg_proto,
+      on_event~,
+      media~,
+      async_wake=wake,
+      media_dir=if is_v2 { r.media_dir } else { "" },
+    )
     d.said = fn(words) { io_eprintln(w, "plugins: " + words) }
     let ended : Channel[String] = Channel::new(1)
     d.run(r.inbox, r.stop, ended)
@@ -423,7 +577,7 @@ fn pause_plugin_connect(w : World, ws : String, id : String) -> Unit {
   PLUGIN_CONNECTS.with_lock(fn(running) {
     for k in running.keys() {
       match running.get(k) {
-        Some(r) if k.starts_with(key) => gone.push(r)
+        Some(r) if k.starts_with(key) && r.instance_id == "" => gone.push(r)
         _ => ()
       }
     }
@@ -460,13 +614,14 @@ pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_
 }
 
 // What the driver of plugin `id`'s connect of `ws` running here is told through.
-fn plugin_connect_inbox(ws : String, id : String) -> Option[host_plugins::ConnectInbox] {
+fn plugin_connect_run(ws : String, id : String, instance_id~ : String = "") -> Option[PluginConnectRun] {
+  let prefix = plugin_connect_prefix(ws, id, instance_id)
   let found = PLUGIN_CONNECTS.with_lock(fn(running) {
-    let mut found : Option[host_plugins::ConnectInbox] = None
+    let mut found : Option[PluginConnectRun] = None
     for k in running.keys() {
       match running.get(k) {
         // (one told to stop takes nothing more)
-        Some(r) if k.starts_with(plugin_connect_key(ws, id, "")) && !host_runtime::cancelled(r.stop) => found = Some(r.inbox)
+        Some(r) if k.starts_with(prefix) && r.instance_id == instance_id && !host_runtime::cancelled(r.stop) => found = Some(r)
         _ => ()
       }
     }
@@ -475,19 +630,11 @@ fn plugin_connect_inbox(ws : String, id : String) -> Option[host_plugins::Connec
   found
 }
 
-/// A member's post in a connect plugin's thread (`connect_id` `plugin:<plugin id>`, `channel` the external one), sent
-/// out by the driver holding it here: its id (none), or why not.
+/// A member's post in a connect plugin's thread (`connect_id` `plugin:<plugin id>` or `plugin:<plugin id>@<instance id>`,
+/// `channel` the external one), sent out by the driver holding it here: its id (none), or why not.
 fn plugin_connect_post(ws : String, connect_id : String, channel : String, text : String, card : Option[String]) -> Result[String, String] {
-  let id = if connect_id.starts_with("plugin:") { connect_id.slice(7, connect_id.length()) } else { return Err("not a plugin's connect") }
-  match plugin_connect_inbox(ws, id) {
-    None => Err("the plugin " + id + "'s connect is not running on this station")
-    Some(inbox) => {
-      let reply : Channel[Result[String, String]] = Channel::new(1)
-      inbox.post(channel, text, card.unwrap_or(""), reply)
-      match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-        Ok(Some(res)) => res
-        _ => Err("the plugin " + id + "'s connect did not answer in time")
-      }
-    }
+  match plugin_connect_post_v2(ws, connect_id, channel, "", "", text, card, []) {
+    Ok((ts, _)) => Ok(ts)
+    Err(e) => Err(e)
   }
 }

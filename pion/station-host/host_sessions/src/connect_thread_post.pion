@@ -24,8 +24,7 @@ struct ThreadPosted {
 fn connect_post_open(job : ConnectPostJob, staged_files : Array[String]) -> Option[RemotePostStep] {
   // (through the driver holding it, on this station or another: plugin_connect_peer.pion)
   if job.is_plugin {
-    if staged_files.length() > 0 || job.edit_ts_opt.is_some() { return Some(RemotePosted(Err("a plugin's connect takes text and cards alone"))) }
-    return Some(plugin_post_open(job))
+    return Some(plugin_post_open(job, staged_files~))
   }
   let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
   let title = clean_title(field(parsed_args, "title"))

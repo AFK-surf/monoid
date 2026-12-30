@@ -1,0 +1,23 @@
+// Tests for `host_upkeep::fingerprint_of` on multi-instance `kind: "plugin"` connect entries.
+
+import "base_codec"
+
+test "connect directory fingerprint: kind plugin distinguishes botIds and matches same botId across stations" {
+  let mk = fn(id : String, pid : String, bot_id : String, sref : String) -> base_codec::Json {
+    let p : Array[(String, base_codec::Json)] = [("pluginId", base_codec::json_str(pid))]
+    if bot_id != "" { p.push(("botId", base_codec::json_str(bot_id))) }
+    if sref != "" { p.push(("secretRef", base_codec::json_str(sref))) }
+    base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("kind", base_codec::json_str("plugin")),
+      ("plugin", base_codec::json_obj(p)),
+    ])
+  }
+  let fp_a1 = fingerprint_of(mk("inst-1", "acme.echo", "bot-1", "s1"))
+  let fp_a2 = fingerprint_of(mk("inst-2", "acme.echo", "bot-1", "s2"))
+  let fp_b = fingerprint_of(mk("inst-3", "acme.echo", "bot-2", "s1"))
+  let fp_empty = fingerprint_of(mk("inst-4", "", "", ""))
+  debug_assert(fp_a1 != "" && fp_a1 == fp_a2, "same pluginId+botId matches across stations/instanceIds")
+  debug_assert(fp_a1 != fp_b, "different botIds produce distinct fingerprints")
+  debug_assert(fp_empty == "", "missing pluginId yields empty fingerprint")
+}

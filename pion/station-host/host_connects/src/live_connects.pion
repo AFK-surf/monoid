@@ -605,7 +605,7 @@ fn run_connects(
       connect_run_began(data, cfg.id, t)
     }
     if running.contains(cfg.id) || paused.contains(cfg.id) || away.contains(cfg.id) { continue }
-    if cfg.kind == "group" { continue }
+    if cfg.kind == "group" || cfg.kind == "plugin" { continue }
     if cfg.kind == "comma" && comma is None { continue }
     if cfg.enabled && (cfg.kind == "slack" || cfg.kind == "feishu") {
       match host_upkeep::connect_local_activation_blocked(data, here_id, home_ws, cfg.id) {

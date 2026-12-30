@@ -131,6 +131,10 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
       Ok(true) => {
         for wc in prev_weixin { host_connects::cleanup_weixin_state(data,wc) }
         for tc in prev_telegram { host_connects::cleanup_telegram_state(data,tc) }
+        if field(entry,"kind") == "plugin" {
+          let pws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
+          cleanup_plugin_media_dir(data, pws, id)
+        }
         any = true
         let holder = field(winner,"holder")
         if !said_true(winner,"removed") && holder != here {

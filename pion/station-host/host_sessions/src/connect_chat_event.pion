@@ -16,7 +16,7 @@ fn chat_event_of(
   quoted_text : String = "",
   quoted_files_json : String = "",
 ) -> base_codec::Json {
-  if ev.kind == "slack-edit" {
+  if ev.kind == "slack-edit" || ev.kind == "plugin-edit" {
     base_codec::json_obj([
       ("type", base_codec::json_str("changed")),
       ("channel", base_codec::json_str(ev.channel)),
@@ -112,7 +112,7 @@ fn chat_event_of(
 
 // Whether an event of kind `kind` is one a `ChatEvent` says (`chat_event_of`): a press, a pairing or a pause's end is not.
 fn is_chat_event_kind(kind : String) -> Bool {
-  kind == "slack" || kind == "feishu" || kind == "group" || kind == "telegram" || kind == "weixin" || kind == "slack-edit" || kind == "telegram-edit" || kind == "slack-stop" || kind == "group-stop" || kind == "slack-login-code" || kind == "cap-action" || kind == "slack-own-notice" || kind == "slack-bot-notice"
+  kind == "slack" || kind == "feishu" || kind == "group" || kind == "telegram" || kind == "weixin" || kind == "plugin" || kind == "plugin-edit" || kind == "slack-edit" || kind == "telegram-edit" || kind == "slack-stop" || kind == "group-stop" || kind == "slack-login-code" || kind == "cap-action" || kind == "slack-own-notice" || kind == "slack-bot-notice"
 }
 
 // A `ChatEvent` of connect `c` of this station's, as its platform would give it here (`chat_event_of` read back), or why
@@ -125,8 +125,13 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
   let ts = field(m, "ts")
   if channel == "" || ts == "" { return Err("a " + typ + " event names no channel or message") }
   let thread_ts = optional(field(m, "threadTs")).unwrap_or(ts)
+  let surface = if kind == "plugin" && c.plugin_id != "" {
+    "plugin:" + c.plugin_id
+  } else {
+    chat_event_surface(db, c, kind, channel, thread_ts)
+  }
   let base = host_connects::ConnectInboundEvent::{
-    kind, connect_id: c.id, workspace: c.workspace, surface: chat_event_surface(db, c, kind, channel, thread_ts),
+    kind, connect_id: c.id, workspace: c.workspace, surface,
     channel, thread_ts, message_ts: ts, author: "", text: "", attachments: None, is_mention: false,
     bind_runtime: c.bind_runtime, bind_profile: c.bind_profile, explicit_runtime: "", explicit_model: "", ack: None, files_json: "",
     quoted: "",
@@ -136,7 +141,7 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
   }
   if typ == "message" || typ == "ownNotice" {
     let files_json = match prop(m, "files") {
-      Arr(fs) if fs.length() > 0 => base_codec::json_stringify(base_codec::json_arr(fs))
+      Arr(fs) if fs.length() > 0 => if kind == "plugin" { sanitize_plugin_attachments("", base_codec::json_arr(fs)) } else { base_codec::json_stringify(base_codec::json_arr(fs)) }
       _ => ""
     }
     return Ok(host_connects::ConnectInboundEvent::{
@@ -149,7 +154,7 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
       message_position: station_connects::feishu_position_value(prop(m, "messagePosition")),
     })
   }
-  if typ == "changed" { return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: "slack-edit", text: field(event, "text") }) }
+  if typ == "changed" { return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: if kind == "plugin" { "plugin-edit" } else { "slack-edit" }, text: field(event, "text") }) }
   // (when it was stopped on the platform, as the station's own stop reads it: its text)
   if typ == "stop" {
     let at = match prop(event, "localAt") { Num(n, _) if n > 0.0 => n.to_int64().to_string(); _ => "" }

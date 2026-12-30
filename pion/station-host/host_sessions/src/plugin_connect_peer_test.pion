@@ -211,7 +211,7 @@ test "workspace channel: a refused chat gets a safe notice on the original plugi
   pcx_ck(pending.text == mark_station_notice(failed[0].text), "post boundary also drops raw errors")
   let key = plugin_connect_key("ws_a", PCP_ECHO, "refused")
   PLUGIN_CONNECTS.with_lock(fn(items) {
-    items.set(key, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+    items.set(key, PluginConnectRun::{ serial: 1, plugin_id: PCP_ECHO, instance_id: "", media_dir: "", inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
   })
   scope(w, fn(s : Scope) -> Unit {
     let (inbox, stop, data, thread) = (a.inbox, a.stop, a.data, ev.thread_ts)
@@ -319,7 +319,7 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
   }
   let key_run = plugin_connect_key("ws_a", PCP_ECHO, "r1")
   PLUGIN_CONNECTS.with_lock(fn(items) {
-    items.set(key_run, PluginConnectRun::{ serial: 1, inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+    items.set(key_run, PluginConnectRun::{ serial: 1, plugin_id: PCP_ECHO, instance_id: "", media_dir: "", inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
   })
   let told : Array[String] = []
   let tell = fn() { tell_plugin_cards(a.data, "st_a", fn(to, rq) { told.push(to + " " + base_codec::json_stringify(rq)) }) }

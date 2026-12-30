@@ -456,6 +456,13 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
     "group" => jstr(own,"key")
     "weixin" => jstr(own,"token")
     "telegram" => jstr(own,"botId")
+    "plugin" => {
+      let pid = jstr(own,"pluginId")
+      let bid = jstr(own,"botId")
+      let sref = jstr(own,"secretRef")
+      let iid = jstr(entry,"id")
+      if pid == "" { "" } else if bid != "" { pid + "\n" + bid } else if sref != "" { pid + "\n" + sref } else { pid + "\n" + iid }
+    }
     _ => jstr(own,"botToken")
   }
   if secret == "" { "" } else { host_shim::sha256_hex((kind + "\n" + secret).to_bytes()) }

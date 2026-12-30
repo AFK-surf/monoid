@@ -1,0 +1,521 @@
+// `contributes.connect` `v1alpha2` host-side helpers for `host_sessions`:
+// - multi-instance identity (`plugin:<id>` for singleton, `plugin:<id>@<instanceId>` for `config.json` `kind: "plugin"`)
+// - safe per-instance media directory paths, attachment sanitization, and outbound zero-copy staging via `disk_media_hooks`
+// - live per-instance connection status registry overlaid onto `ConnectOverview`
+// - structured `ConnectEvent` conversion (`message`, `message.edited`, `card.answered`, `status`, `reaction`)
+// - native card settlement (`plugin_card_pressed`) restricted strictly to `plugin_card_out`-approved cards
+// - host automatic card fallback to readable text (transport copy only; DB text and card stay untouched)
+// - capability-gated outbound wrappers (`post_v2`, `edit`, `delete`, `typing`, `card_v2`)
+
+import "base_codec"
+import "host_connects"
+import "host_plugins"
+import "nodepath"
+import "plugin_proto" as proto
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+/// Real-time status reported by a `v1alpha2` connect plugin (`type: "status"`).
+pub struct PluginConnectStatus {
+  pub state : String
+  pub bot_id : String
+  pub bot_name : String
+  pub detail : String
+  pub updated_at : Int64
+}
+
+let PLUGIN_CONNECT_STATUS : Mutex[Map[String, PluginConnectStatus]] = Mutex::new(Map::new())
+
+fn plugin_status_key(ws : String, inst_id : String) -> String {
+  ws + "\n" + inst_id
+}
+
+pub fn plugin_connect_status_set(ws : String, inst_id : String, st : PluginConnectStatus) -> Unit {
+  PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
+    m.set(plugin_status_key(ws, inst_id), st)
+  })
+}
+
+pub fn plugin_connect_status_get(ws : String, inst_id : String) -> Option[PluginConnectStatus] {
+  PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
+    m.get(plugin_status_key(ws, inst_id))
+  })
+}
+
+pub fn plugin_connect_status_clear(ws : String, inst_id : String) -> Unit {
+  PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
+    let _ = m.remove(plugin_status_key(ws, inst_id))
+  })
+}
+
+/// Overlays live plugin driver status onto a `build_connects_overview` object's fields.
+fn overlay_plugin_connect_status(fs : Array[(String, base_codec::Json)], entry : base_codec::Json, ws : String) -> Unit {
+  if field(entry, "kind") != "plugin" {
+    return
+  }
+  let inst_id = field(entry, "id")
+  let pid = field(prop(entry, "plugin"), "pluginId")
+  let st = match plugin_connect_status_get(ws, inst_id) {
+    Some(s) => Some(s)
+    None => if pid != "" && pid != inst_id { plugin_connect_status_get(ws, pid) } else { None }
+  }
+  match st {
+    None => ()
+    Some(s) => {
+      let connected = s.state == "connected"
+      base_codec::json_obj_set(fs, "status", base_codec::json_str(s.state))
+      base_codec::json_obj_set(fs, "connected", base_codec::json_bool(connected))
+      let conn_fs : Array[(String, base_codec::Json)] = [("state", base_codec::json_str(s.state))]
+      if s.detail != "" && (s.state == "error" || s.state == "stopped_auth" || s.state == "degraded") {
+        base_codec::json_obj_set(fs, "error", base_codec::json_str(s.detail))
+        conn_fs.push(("error", base_codec::json_str(s.detail)))
+      }
+      base_codec::json_obj_set(fs, "connection", base_codec::json_obj(conn_fs))
+      if s.bot_id != "" || s.bot_name != "" || s.detail != "" {
+        let prev = match base_codec::json_get(base_codec::json_obj(fs), "plugin") {
+          Some(Obj(pfs)) => pfs
+          _ => []
+        }
+        if s.bot_id != "" {
+          base_codec::json_obj_set(prev, "botId", base_codec::json_str(s.bot_id))
+        }
+        if s.bot_name != "" {
+          base_codec::json_obj_set(prev, "botName", base_codec::json_str(s.bot_name))
+        }
+        base_codec::json_obj_set(prev, "state", base_codec::json_str(s.state))
+        if s.detail != "" {
+          base_codec::json_obj_set(prev, "detail", base_codec::json_str(s.detail))
+        }
+        base_codec::json_obj_set(fs, "plugin", base_codec::json_obj(prev))
+      }
+    }
+  }
+}
+
+// ---- instance identity and media directory safety ----
+
+/// Builds the routing `connect_id`: `"plugin:<plugin_id>"` for singleton or `"plugin:<plugin_id>@<instance_id>"` for multi-instance.
+pub fn plugin_connect_id(plugin_id : String, instance_id : String) -> String {
+  if instance_id == "" || instance_id == plugin_id {
+    "plugin:" + plugin_id
+  } else {
+    "plugin:" + plugin_id + "@" + instance_id
+  }
+}
+
+/// Splits `"plugin:<plugin_id>"` or `"plugin:<plugin_id>@<instance_id>"` into `(plugin_id, instance_id)`.
+/// For singleton `"plugin:<plugin_id>"`, returns `(plugin_id, "")`.
+pub fn plugin_instance_of_connect(connect_id : String) -> Option[(String, String)] {
+  if !connect_id.starts_with("plugin:") {
+    return None
+  }
+  let rest = connect_id.slice(7, connect_id.length())
+  if rest == "" {
+    return None
+  }
+  let at = rest.index_of("@")
+  if at >= 0 {
+    let pid = rest.slice(0, at)
+    let iid = rest.slice(at + 1, rest.length())
+    if pid == "" { None } else { Some((pid, iid)) }
+  } else {
+    Some((rest, ""))
+  }
+}
+
+/// Sanitizes a single path segment strictly to `[a-zA-Z0-9._-]`, blocking empty, `.`, `..`, slashes, and `..` runs.
+pub fn sanitize_media_segment(s : String) -> String {
+  if s == "" || s == "." || s == ".." {
+    return "_"
+  }
+  let out : Array[String] = []
+  let mut prev_dot = false
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i)
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 95 || c == 46
+    if !ok {
+      out.push("_")
+      prev_dot = false
+    } else if c == 46 {
+      if prev_dot {
+        out.push("_")
+        prev_dot = false
+      } else {
+        out.push(".")
+        prev_dot = true
+      }
+    } else {
+      out.push(s.slice(i, i + 1))
+      prev_dot = false
+    }
+  }
+  let joined = out.join("")
+  if joined == "" || joined == "." || joined == ".." { "_" } else { joined }
+}
+
+pub fn plugin_media_dir(data : String, ws : String, inst_key : String) -> String {
+  data + "/plugin-media/" + sanitize_media_segment(ws) + "/" + sanitize_media_segment(inst_key)
+}
+
+/// Removes an instance's staged media directory and clears its live status entry.
+pub fn cleanup_plugin_media_dir(data : String, ws : String, inst_key : String) -> Unit {
+  if ws != "" && inst_key != "" {
+    plugin_connect_status_clear(ws, inst_key)
+  }
+  if data == "" || ws == "" || inst_key == "" {
+    return
+  }
+  let dir = plugin_media_dir(data, ws, inst_key)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+fn is_safe_path_under(base_dir : String, candidate : String) -> Bool {
+  if base_dir == "" || candidate == "" {
+    return false
+  }
+  if candidate.contains("..") || candidate.contains("\\") {
+    return false
+  }
+  for i in 0..<candidate.length() {
+    if (candidate.code_unit_at(i) & 0xFF) == 0 {
+      return false
+    }
+  }
+  let prefix = if base_dir.ends_with("/") { base_dir } else { base_dir + "/" }
+  candidate.starts_with(prefix) && candidate.length() > prefix.length()
+}
+
+/// Keeps only safe attachment metadata fields (`id`, `mediaHandle`, `name`, `ref`, `mime`, `contentType`, `size`, `sha256`)
+/// and drops any `path` not strictly inside `media_dir`.
+pub fn sanitize_plugin_attachments(media_dir : String, raw : base_codec::Json) -> String {
+  let xs = match raw {
+    Arr(items) => items
+    _ => return ""
+  }
+  if xs.length() == 0 {
+    return ""
+  }
+  let out : Array[base_codec::Json] = []
+  for item in xs {
+    if !(item is Obj(_)) {
+      continue
+    }
+    let fs : Array[(String, base_codec::Json)] = []
+    for k in ["id", "mediaHandle", "name", "ref", "mime", "contentType", "sha256"] {
+      match base_codec::json_get(item, k) {
+        Some(Str(v)) if v != "" => fs.push((k, base_codec::json_str(v)))
+        _ => ()
+      }
+    }
+    match base_codec::json_get(item, "size") {
+      Some(base_codec::Json::Num(n, r)) if n >= 0.0 => fs.push(("size", base_codec::Json::Num(n, r)))
+      _ => ()
+    }
+    match base_codec::json_get(item, "path") {
+      Some(Str(p)) if is_safe_path_under(media_dir, p) => fs.push(("path", base_codec::json_str(p)))
+      _ => ()
+    }
+    if fs.length() > 0 {
+      out.push(base_codec::json_obj(fs))
+    }
+  }
+  if out.length() == 0 { "" } else { base_codec::json_stringify(base_codec::json_arr(out)) }
+}
+
+fn guess_media_mime(path : String) -> String {
+  let low = proto::ascii_lower(path)
+  if low.ends_with(".png") {
+    "image/png"
+  } else if low.ends_with(".jpg") || low.ends_with(".jpeg") {
+    "image/jpeg"
+  } else if low.ends_with(".gif") {
+    "image/gif"
+  } else if low.ends_with(".webp") {
+    "image/webp"
+  } else if low.ends_with(".svg") {
+    "image/svg+xml"
+  } else if low.ends_with(".pdf") {
+    "application/pdf"
+  } else if low.ends_with(".json") {
+    "application/json"
+  } else if low.ends_with(".txt") || low.ends_with(".md") || low.ends_with(".log") {
+    "text/plain"
+  } else {
+    "application/octet-stream"
+  }
+}
+
+/// Stages outbound file paths into `media_dir` using `host_plugins::disk_media_hooks`, returning serialized JSON
+/// descriptors containing only `mediaHandle`/`name`/`mime`/`size`/`sha256` (zero raw host paths).
+pub fn stage_outbound_media(media_dir : String, staged_files : Array[String]) -> Result[Array[String], String] {
+  if staged_files.length() == 0 {
+    return Ok([])
+  }
+  let hooks = host_plugins::disk_media_hooks(media_dir)
+  let descs : Array[String] = []
+  for path in staged_files {
+    let bytes = match station_sys::read_file_strict_capped(path, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+      Ok(b) => b
+      Err(station_sys::StrictReadErr::TooLarge) => return Err("attachment exceeds maximum connect media size")
+      Err(_) => return Err("attachment cannot be read")
+    }
+    let ct = guess_media_mime(path)
+    let name = nodepath::basename(peer_path_sep(), path)
+    let writer = match (hooks.begin_stage)(ct) {
+      Ok(w) => w
+      Err(pe) => return Err(pe.message)
+    }
+    match (writer.write)(bytes) {
+      Ok(_) => ()
+      Err(pe) => {
+        (writer.abort)()
+        return Err(pe.message)
+      }
+    }
+    let (handle, size, sha256) = match (writer.finish)() {
+      Ok(x) => x
+      Err(pe) => {
+        (writer.abort)()
+        return Err(pe.message)
+      }
+    }
+    let desc = base_codec::json_obj([
+      ("mediaHandle", base_codec::json_str(handle)),
+      ("name", base_codec::json_str(name)),
+      ("mime", base_codec::json_str(ct)),
+      ("size", sql_db::int64_to_json(size)),
+      ("sha256", base_codec::json_str(sha256)),
+    ])
+    descs.push(base_codec::json_stringify(desc))
+  }
+  Ok(descs)
+}
+
+// ---- structured ConnectEvent -> ConnectInboundEvent ----
+
+fn proto_to_codec_json(j : proto::Json) -> base_codec::Json {
+  match base_codec::json_parse(proto::json_text(j)) {
+    Ok(v) => v
+    Err(_) => base_codec::json_null()
+  }
+}
+
+fn codec_to_proto_json(j : base_codec::Json) -> Result[proto::Json, String] {
+  proto::parse_json_limited(base_codec::json_stringify(j), proto::JSON_MAX_NODES)
+}
+
+fn safe_external_author(plugin_id : String, raw_author : String, payload : proto::Json) -> Option[String] {
+  let prefix = "plugin:" + plugin_id + ":"
+  if raw_author.starts_with(prefix) {
+    let uid = raw_author.slice(prefix.length(), raw_author.length())
+    if proto::is_valid_external_uid(uid) {
+      return Some(raw_author)
+    }
+    return None
+  }
+  match proto::jstr(payload, "externalUid") {
+    Some(uid) if uid != "" =>
+    match proto::connect_author(plugin_id, uid) {
+      Ok(a) => Some(a)
+      Err(_) => None
+    }
+    _ => None
+  }
+}
+
+/// Converts a `v1alpha2` `host_plugins::ConnectEvent` into a `ConnectInboundEvent` for the sessions actor.
+/// Updates `PLUGIN_CONNECT_STATUS` for `status` events and safely ignores `reaction` events.
+pub fn plugin_event_to_inbound(
+  ev : host_plugins::ConnectEvent,
+  trusted~ : Bool = false,
+  media_dir~ : String = "",
+  connect_id~ : String = "",
+  now_ms~ : Int64 = 0L,
+) -> Option[host_connects::ConnectInboundEvent] {
+  let cid = if connect_id != "" { connect_id } else { plugin_connect_id(ev.plugin, ev.instance_id) }
+  let surface = "plugin:" + ev.plugin
+  let inst_key = if ev.instance_id != "" { ev.instance_id } else { ev.plugin }
+  if ev.event_type == "status" {
+    plugin_connect_status_set(ev.ws, inst_key, PluginConnectStatus::{
+      state: proto::jstr_or(ev.payload, "state", ""),
+      bot_id: proto::jstr_or(ev.payload, "botId", ""),
+      bot_name: proto::jstr_or(ev.payload, "botName", ""),
+      detail: proto::jstr_or(ev.payload, "detail", ""),
+      updated_at: now_ms,
+    })
+    return None
+  }
+  if ev.event_type == "reaction" {
+    return None
+  }
+  let channel = proto::jstr_or(ev.payload, "channel", "")
+  if channel == "" || proto::connect_thread(ev.plugin, channel) is Err(_) {
+    return None
+  }
+  let raw_thread = proto::jstr_or(ev.payload, "threadId", "")
+  let msg_id = proto::jstr_or(ev.payload, "messageId", "")
+  let ts = if ev.ts != "" { ev.ts } else { msg_id }
+  if ts == "" {
+    return None
+  }
+  let thread_ts = if trusted {
+    station_store::WORKSPACE_THREAD
+  } else if raw_thread != "" {
+    raw_thread
+  } else if msg_id != "" && ev.event_type != "message" {
+    msg_id
+  } else if ev.event_type == "message" {
+    if raw_thread != "" { raw_thread } else if msg_id != "" { msg_id } else { channel }
+  } else {
+    channel
+  }
+  if ev.event_type == "message" {
+    let author = match safe_external_author(ev.plugin, ev.author, ev.payload) {
+      Some(a) => a
+      None => return None
+    }
+    let is_mention = match proto::jget(ev.payload, "addressed") {
+      Some(proto::Json::Bool(b)) => b
+      _ => true
+    }
+    let files_json = match proto::jget(ev.payload, "attachments") {
+      Some(att) => sanitize_plugin_attachments(media_dir, proto_to_codec_json(att))
+      None => ""
+    }
+    let quoted = proto::jstr_or(ev.payload, "replyTo", "")
+    return Some(host_connects::ConnectInboundEvent::{
+      kind: "plugin",
+      connect_id: cid,
+      workspace: ev.ws,
+      surface,
+      channel,
+      thread_ts,
+      message_ts: ts,
+      author,
+      text: proto::jstr_or(ev.payload, "text", ""),
+      attachments: None,
+      is_mention,
+      bind_runtime: if trusted { "" } else { "claude" },
+      bind_profile: "",
+      explicit_runtime: if trusted { "" } else { "claude" },
+      explicit_model: "",
+      ack: None,
+      files_json,
+      quoted,
+      from_bot: false,
+      open_thread_id: "",
+      message_position: "",
+    })
+  }
+  if ev.event_type == "message.edited" {
+    let author = safe_external_author(ev.plugin, ev.author, ev.payload).unwrap_or("")
+    let edit_ts = if msg_id != "" && ev.ts == "" { msg_id } else { ts }
+    return Some(host_connects::ConnectInboundEvent::{
+      kind: "plugin-edit",
+      connect_id: cid,
+      workspace: ev.ws,
+      surface,
+      channel,
+      thread_ts: if trusted { station_store::WORKSPACE_THREAD } else if raw_thread != "" { raw_thread } else { ts },
+      message_ts: edit_ts,
+      author,
+      text: proto::jstr_or(ev.payload, "text", ""),
+      attachments: None,
+      is_mention: false,
+      bind_runtime: "",
+      bind_profile: "",
+      explicit_runtime: "",
+      explicit_model: "",
+      ack: None,
+      files_json: "",
+      quoted: "",
+      from_bot: false,
+      open_thread_id: "",
+      message_position: "",
+    })
+  }
+  if ev.event_type == "card.answered" {
+    let author = match safe_external_author(ev.plugin, ev.author, ev.payload) {
+      Some(a) => a
+      None => return None
+    }
+    let card_ts = proto::jstr_or(ev.payload, "cardId", proto::jstr_or(ev.payload, "cardTs", msg_id))
+    let choice = match proto::jget(ev.payload, "choices") {
+      Some(proto::Json::Arr(xs)) if xs.length() > 0 =>
+      match xs[0] {
+        proto::Json::Str(s) => s
+        _ => proto::jstr_or(ev.payload, "text", "")
+      }
+      _ => proto::jstr_or(ev.payload, "text", "")
+    }
+    if card_ts == "" || choice.trim() == "" {
+      return None
+    }
+    return Some(host_connects::ConnectInboundEvent::{
+      kind: "plugin-card",
+      connect_id: cid,
+      workspace: ev.ws,
+      surface,
+      channel,
+      thread_ts: if trusted { station_store::WORKSPACE_THREAD } else if raw_thread != "" { raw_thread } else { channel },
+      message_ts: card_ts,
+      author,
+      text: choice,
+      attachments: None,
+      is_mention: false,
+      bind_runtime: "",
+      bind_profile: "",
+      explicit_runtime: "",
+      explicit_model: "",
+      ack: None,
+      files_json: "",
+      quoted: "",
+      from_bot: false,
+      open_thread_id: "",
+      message_position: "",
+    })
+  }
+  None
+}
+
+/// Settles a pending card when a `v1alpha2` plugin emits `card.answered` (`kind: "plugin-card"`).
+/// Refuses any card not approved by `plugin_card_out` (internal vault/login/move/etc. cards can never be closed).
+fn plugin_card_pressed(
+  db : sql_db::Db,
+  now_ms : Int64,
+  ev : host_connects::ConnectInboundEvent,
+  hooks~ : Option[HookFeed] = None,
+  told~ : Option[MemberEvents] = None,
+) -> Bool {
+  let pid = match plugin_of_connect(ev.connect_id) {
+    Some(id) => id
+    None => return false
+  }
+  if !ev.author.starts_with("plugin:" + pid + ":") {
+    return false
+  }
+  let uid = ev.author.slice(("plugin:" + pid + ":").length(), ev.author.length())
+  if !proto::is_valid_external_uid(uid) || ev.message_ts == "" || ev.text.trim() == "" {
+    return false
+  }
+  let surface = "plugin:" + pid
+  let row = match db.first(
+    "SELECT e.thread AS thread, e.n AS n, e.card AS card FROM entries e JOIN threads t ON t.id=e.thread WHERE t.surface=?1 AND t.channel=?2 AND e.ts=?3 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
+    [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts)],
+  ) {
+    Ok(Some(r)) => r
+    _ => return false
+  }
+  let card_raw = text_column(row, "card")
+  if plugin_card_out(card_raw).is_none() {
+    return false
+  }
+  let tid = match sql_db::row_val(row, "thread") { Num(v, _) => v.to_int64(); _ => return false }
+  let n = match sql_db::row_val(row, "n") { Num(v, _) => v.to_int64(); _ => return false }
+  match close_card_in_tx_db_matched(db, tid, n, ev.text.trim(), ev.author, now_ms, None, hooks=hooks, told=told) {
+    Ok((closed_by, _, _)) => closed_by != ""
+    Err(_) => false
+  }
+}

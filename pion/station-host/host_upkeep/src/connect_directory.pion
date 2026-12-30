@@ -549,7 +549,7 @@ pub fn claim_of_entry(e : base_codec::Json, id : String, origin : String, ws : S
       _ => ()
     }
   }
-  let name = if jstr(e,"name") != "" { jstr(e,"name") } else if jstr(own,"botName") != "" { jstr(own,"botName") } else { id }
+  let name = if jstr(e,"name") != "" { jstr(e,"name") } else if jstr(own,"botName") != "" { jstr(own,"botName") } else if kind == "plugin" && jstr(own,"pluginId") != "" { jstr(own,"pluginId") } else { id }
   let team = if jstr(jget(own,"team"),"name") != "" { jstr(jget(own,"team"),"name") } else { jstr(jget(own,"tenant"),"name") }
   let mode = if jstr(e,"mode") == "single-session" { "single-session" } else { "multi-session" }
   let enabled = !(jget(e,"enabled") is Bool(false))

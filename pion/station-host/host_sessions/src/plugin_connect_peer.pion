@@ -63,35 +63,63 @@ fn plugin_card_out(raw : String) -> Option[String] {
 }
 
 // A chat's post in a connect plugin's thread, sent out by the station holding the connect.
-fn plugin_post_open(job : ConnectPostJob) -> RemotePostStep {
+fn plugin_post_open(job : ConnectPostJob, staged_files~ : Array[String] = []) -> RemotePostStep {
   let refused = fn(e : String) -> RemotePostStep { RemotePosted(Err(e)) }
-  let id = match plugin_of_connect(job.connect_id) { Some(id) => id; None => return refused("not a plugin's connect") }
+  let (id, iid) = match plugin_instance_of_connect(job.connect_id) { Some(x) => x; None => return refused("not a plugin's connect") }
   let card = match job.card_raw {
     Some(raw) => match plugin_card_out(raw) { Some(c) => Some(c); None => return refused("a plugin's connect takes an options or text card alone") }
     None => None
   }
-  let holder = host_upkeep::plugin_connect_holder(job.data, job.want_ws, id)
-  if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
-  // Recheck after the wait in the post pool. Carry the scope to the holder for its own check.
   let shared = job.reply_ts_opt == Some(station_store::WORKSPACE_THREAD)
   if shared && !station_store::plugin_workspace_open(job.want_ws, id) { return refused("workspace channel not approved here") }
-  if holder == field(remote_connects_here(job.data), "station") {
-    return match plugin_connect_post(job.want_ws, job.connect_id, job.channel, job.text, card) { Ok(ts) => RemotePosted(Ok(remote_post_out_plain(ts))); Err(e) => refused(e) }
+  let here = field(remote_connects_here(job.data), "station")
+  // Explicit multi-instance `kind: "plugin"` entries run locally under their own `instance_id`.
+  if iid != "" {
+    if let Some(edit_ts) = job.edit_ts_opt {
+      return match plugin_connect_edit(job.want_ws, job.connect_id, job.channel, edit_ts, job.text) {
+        Ok(_) => RemotePosted(Ok(remote_post_out_plain(edit_ts)))
+        Err(e) => refused(e)
+      }
+    }
+    let thread_id = if shared { "" } else { job.reply_ts_opt.unwrap_or("") }
+    let reply_to = job.explicit_reply_to.unwrap_or("")
+    return match plugin_connect_post_v2(job.want_ws, job.connect_id, job.channel, thread_id, reply_to, job.text, card, staged_files) {
+      Ok((ts, _)) => RemotePosted(Ok(remote_post_out_plain(ts)))
+      Err(e) => refused(e)
+    }
   }
-  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, if shared { station_store::WORKSPACE_THREAD } else { job.channel }, job.text, card, [], held_by=holder) {
+  let holder = host_upkeep::plugin_connect_holder(job.data, job.want_ws, id)
+  if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
+  if holder == here {
+    if let Some(edit_ts) = job.edit_ts_opt {
+      return match plugin_connect_edit(job.want_ws, job.connect_id, job.channel, edit_ts, job.text) {
+        Ok(_) => RemotePosted(Ok(remote_post_out_plain(edit_ts)))
+        Err(e) => refused(e)
+      }
+    }
+    let thread_id = if shared { "" } else { job.reply_ts_opt.unwrap_or("") }
+    let reply_to = job.explicit_reply_to.unwrap_or("")
+    return match plugin_connect_post_v2(job.want_ws, job.connect_id, job.channel, thread_id, reply_to, job.text, card, staged_files) {
+      Ok((ts, _)) => RemotePosted(Ok(remote_post_out_plain(ts)))
+      Err(e) => refused(e)
+    }
+  }
+  if staged_files.length() > 0 { return refused("attachments cannot be forwarded to a remote plugin connect yet") }
+  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, if shared { station_store::WORKSPACE_THREAD } else { job.channel }, job.text, card, [], edit_ts=job.edit_ts_opt, reply_to=job.explicit_reply_to, held_by=holder) {
     Some(step) => step
     None => refused("the plugin " + id + "'s connect is not reached")
   }
 }
 
-/// Another station's `connect.call` on plugin `id`'s connect of `ws`, held here (`post` a chat's message, `card` a card
-/// answered): nothing else of it is another station's to ask.
+/// Another station's `connect.call` on plugin `id`'s connect of `ws`, held here (`post`, `edit`, `delete`, `typing`,
+/// `card`): nothing else of it is another station's to ask.
 fn plugin_connect_call(data : String, here : String, ws : String, id : String, request : base_codec::Json) -> Result[host_mesh::PeerAnswer, String] {
   if host_upkeep::plugin_connect_holder(data, ws, id) != here { return Err("that connect does not run on this station") }
   let args = values(prop(request, "args"))
   let arg = fn(i : Int) -> base_codec::Json { if i < args.length() { args[i] } else { base_codec::json_null() } }
-  let channel = field(arg(0), "channel")
-  if field(arg(0), "threadTs") == station_store::WORKSPACE_THREAD && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
+  let target = arg(0)
+  let channel = field(target, "channel")
+  if field(target, "threadTs") == station_store::WORKSPACE_THREAD && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
   match proto::connect_thread(id, channel) { Ok(_) => (); Err(e) => return Err(e.message) }
   let card = match arg(3) {
     Obj(_) => match plugin_card_out(base_codec::json_stringify(arg(3))) { Some(c) => Some(c); None => return Err("a plugin's connect takes an options or text card alone") }
@@ -100,11 +128,35 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
   let result = match field(request, "op") {
     "post" => {
       if values(arg(2)).length() > 0 { return Err("a plugin's connect takes text and cards alone") }
-      base_codec::json_str(plugin_connect_post(ws, "plugin:" + id, channel, field_or_str(arg(1)), card)?)
+      let thread_id = if field(target, "threadTs") == station_store::WORKSPACE_THREAD { "" } else { field(target, "threadId") }
+      let reply_to = field(target, "replyTo")
+      let (ts, _) = plugin_connect_post_v2(ws, "plugin:" + id, channel, thread_id, reply_to, field_or_str(arg(1)), card, [])?
+      base_codec::json_str(ts)
     }
-    "card" => match (plugin_connect_inbox(ws, id), card) {
-      (Some(inbox), Some(c)) if inbox.card(channel, c, field_or_str(arg(1))) => base_codec::json_bool(true)
-      _ => return Err("the plugin " + id + "'s connect is not running on this station")
+    "edit" => {
+      let msg_id = field(target, "ts")
+      if msg_id == "" { return Err("edit requires message ts") }
+      plugin_connect_edit(ws, "plugin:" + id, channel, msg_id, field_or_str(arg(1)))?
+      base_codec::json_bool(true)
+    }
+    "delete" => {
+      let msg_id = field(target, "ts")
+      if msg_id == "" { return Err("delete requires message ts") }
+      plugin_connect_delete(ws, "plugin:" + id, channel, msg_id)?
+      base_codec::json_bool(true)
+    }
+    "typing" => {
+      let status = optional(field(target, "status")).unwrap_or("typing")
+      plugin_connect_typing(ws, "plugin:" + id, channel, field(target, "threadId"), field(target, "ts"), status)?
+      base_codec::json_bool(true)
+    }
+    "card" => match card {
+      Some(c) => {
+        let action = optional(field(target, "action")).unwrap_or("answered")
+        plugin_connect_card_v2(ws, "plugin:" + id, channel, field(target, "threadId"), field(target, "ts"), action, c, field_or_str(arg(1)), reason=field(target, "reason"), by_name=field(target, "byName"))?
+        base_codec::json_bool(true)
+      }
+      None => return Err("the plugin " + id + "'s connect takes an options or text card alone")
     }
     _ => return Err("that connect has no such call")
   }
@@ -172,12 +224,12 @@ fn tell_plugin_cards(data : String, here : String, tell : (String, base_codec::J
   for a in all {
     let holder = host_upkeep::plugin_connect_holder(data, a.ws, a.id)
     if holder == here {
-      match plugin_connect_inbox(a.ws, a.id) { Some(inbox) => { let _ = inbox.card(a.channel, a.card, a.choice) }; None => () }
+      let _ = plugin_connect_card_v2(a.ws, "plugin:" + a.id, a.channel, "", "", "answered", a.card, a.choice)
     } else if holder != "" {
       let card = match base_codec::json_parse(a.card) { Ok(c) => c; Err(_) => continue }
       tell(holder, base_codec::json_obj([
         ("method", base_codec::json_str("connect.call")), ("workspace", base_codec::json_str(a.ws)), ("connect", plugin_known(a.id)), ("op", base_codec::json_str("card")),
-        ("args", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str(a.channel))]), base_codec::json_str(a.choice), base_codec::json_null(), card])),
+        ("args", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str(a.channel)), ("action", base_codec::json_str("answered"))]), base_codec::json_str(a.choice), base_codec::json_null(), card])),
       ]))
     }
   }
@@ -220,17 +272,54 @@ fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_co
 }
 
 /// Another station's `connect.event` of plugin `id`'s connect of `ws`, as this station takes one of its own: its author
-/// the host's name of an external user of that very plugin, its thread the channel's, whatever was sent.
+/// the host's name of an external user of that very plugin, its surface always `plugin:<id>`, any raw host paths stripped.
 fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> Result[host_connects::ConnectInboundEvent, String] {
-  let m = prop(prop(request, "event"), "message")
+  let ev_json = prop(request, "event")
+  let typ = field(ev_json, "type")
+  if typ == "changed" {
+    let channel = field(ev_json, "channel")
+    let ts = field(ev_json, "ts")
+    if channel == "" || ts == "" { return Err("not a plugin's edit") }
+    match proto::connect_thread(id, channel) { Ok(_) => (); Err(e) => return Err(e.message) }
+    let raw_thread = field(ev_json, "threadTs")
+    let trusted = raw_thread == station_store::WORKSPACE_THREAD
+    if trusted && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
+    let thread_ts = if trusted {
+      station_store::WORKSPACE_THREAD
+    } else if raw_thread != "" && proto::connect_thread(id, raw_thread) is Ok(_) {
+      raw_thread
+    } else {
+      ts
+    }
+    return Ok(host_connects::ConnectInboundEvent::{
+      kind: "plugin-edit", connect_id: "plugin:" + id, workspace: ws, surface: "plugin:" + id,
+      channel, thread_ts, message_ts: ts, author: "", text: field(ev_json, "text"),
+      attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
+      explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
+      from_bot: false, open_thread_id: "", message_position: "",
+    })
+  }
+  let m = prop(ev_json, "message")
   let prefix = "plugin:" + id + ":"
   let author = field(m, "user")
   let uid = if author.starts_with(prefix) { author.slice(prefix.length(), author.length()) } else { return Err("not an external user of that plugin") }
-  if !proto::is_valid_external_uid(uid) || field(prop(request, "event"), "type") != "message" || field(m, "ts") == "" { return Err("not a plugin's message") }
+  if !proto::is_valid_external_uid(uid) || typ != "message" || field(m, "ts") == "" { return Err("not a plugin's message") }
   match proto::connect_thread(id, field(m, "channel")) { Ok(_) => (); Err(e) => return Err(e.message) }
-  let trusted = field(m, "threadTs") == station_store::WORKSPACE_THREAD
+  let raw_thread = field(m, "threadTs")
+  let trusted = raw_thread == station_store::WORKSPACE_THREAD
   if trusted && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
-  Ok(plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: id, ws, author, channel: field(m, "channel"), text: field(m, "text"), ts: field(m, "ts") }, trusted~))
+  let base = plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: id, ws, author, channel: field(m, "channel"), text: field(m, "text"), ts: field(m, "ts") }, trusted~)
+  let thread_ts = if trusted {
+    station_store::WORKSPACE_THREAD
+  } else if raw_thread != "" && raw_thread != field(m, "channel") && proto::connect_thread(id, raw_thread) is Ok(_) {
+    raw_thread
+  } else {
+    base.thread_ts
+  }
+  let is_mention = match prop(m, "addressed") { Bool(b) => b; _ => base.is_mention }
+  let files_json = sanitize_plugin_attachments("", prop(m, "files"))
+  let quoted = field(m, "quoted")
+  Ok(host_connects::ConnectInboundEvent::{ ..base, thread_ts, is_mention, files_json, quoted })
 }
 
 /// The threads the station holding plugin `id`'s connect of `ws` hands on with it, kept before its claim comes (`peer` is

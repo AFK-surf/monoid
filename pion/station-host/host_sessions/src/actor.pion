@@ -469,7 +469,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       if view is Ready(_) { remoting.events.overviews.emails = batch.emails.after_view(viewer.is_none()) }
       view
     }
-    let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone())
+    let connects_door = ConnectsDoor::new(data,stop,box,connect_pool,plane,group_bridge.clone(),plugins~,vault~)
     // (what a stall within an overview, the accounts' round or the share actor's words was on: actor_watch.pion)
     let phase = fn(p : Int) -> Unit { watch.at_phase(p) }
     let publish = profiles.publisher(db,owner,fn() -> Unit { publish_overview(w, db, data, connects, owner, admin, events, member_events=Some(remoting.events), profile_logins=Some(profile_logins), machine_logins=machine_logins, elevation=ops.elevation, phase~) }, phase~)
@@ -1825,6 +1825,11 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(ConnectInbound(ev)) if keep_for_awaited(data, ev) => ()
               Some(ConnectInbound(ev)) if ev.kind == "slack-stop" => take_slack_stop(w, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
               Some(ConnectInbound(ev)) if ev.kind == "cap-action" => handle_feishu_cap_action_inbound(w, s, engine, db, owner, remoting, connects, plane, connect_pool, waits, stop, ev)
+              Some(ConnectInbound(ev)) if ev.kind == "plugin-card" => {
+                if plugin_card_pressed(db, clock_now_ms(w), ev, told=Some(remoting.events)) {
+                  match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
+                }
+              }
               Some(ConnectInbound(ev)) if ev.kind == "slack-press" => {
                 if slack_pressed(w, s, engine, db, data, owner, remoting, connects, plane, connect_pool, waits, stop, slack_answered, ev, owner_box=Some(owner.box), groups=Some(owner.group_bridge)) {
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }

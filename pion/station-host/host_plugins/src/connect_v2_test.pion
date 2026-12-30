@@ -740,7 +740,6 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   ck(kv_effect(lock, data, WS, full_m, proto::Effect::KvGet(5L, "k")) is proto::AsyncResult::KvValue(5L, None), "default store unaffected")
   // Stateless connect_verify with url_path ConnectHttp (and no wsConns).
   set_station_alpha_for_test(Some(true))
-  set_connect_v2_for_test(Some(true))
   let vdata = temp_data("cv2-verify")
   cv2_install_plugin(vdata, cv2_manifest_json(sha), wasm)
   let vtools = cv2_tools_with_heard(vdata)
@@ -767,7 +766,6 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
   cv2_install_plugin(nvdata, cv2_manifest_json(sha, connect_caps="[]"), wasm)
   let nvtools = PluginTools::new(nvdata, SyncBox::new())
   ck(nvtools.connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([]), "en", cv2_env(vnet, c, host_runtime::CancelToken::new())) is Err(e) && e.contains("capability_missing"), "verify rejected without capability")
-  set_connect_v2_for_test(None)
   set_station_alpha_for_test(None)
 }
 
@@ -775,8 +773,8 @@ test "connect v2 (6): capability gating, multi-instance KV/config isolation, and
 //    single-trap generation bump + restart, and async_transport try_send backpressure.
 test "connect v2 (7): R2 no double-exec, sync RPC timeoutMs, trap reset, and async queue cap" (w : World) {
   station_sys::set_world(w)
-  // (a) api_supports_of("connect") stays at [v1alpha1] until C3 wires host_sessions.
-  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1", "connect stays v1alpha1 until C3")
+  // (a) api_supports_of("connect") advertises both v1alpha1 and v1alpha2.
+  ck(proto::api_supports_text(proto::api_supports_of("connect")) == "v1alpha1, v1alpha2", "connect advertises v1alpha1 and v1alpha2")
   // (b) Mixed batch: EmitConnectEvent + invalid long-poll (disallowed host) must emit event EXACTLY ONCE.
   let ev_eff = "{\"id\":1,\"kind\":\"connect_event\",\"event\":{\"type\":\"message\",\"channel\":\"room-1\",\"externalUid\":\"alice\",\"messageId\":\"once-1\",\"text\":\"hi\"}}"
   let bad_poll = "{\"id\":2,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://evil.example.com/poll\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
@@ -1037,12 +1035,10 @@ test "connect v2 (8): R2 stop budget, media caps/dotfile, init config/KV/ts, sto
   let vkv_data = temp_data("cv2-r2-vkv")
   cv2_install_plugin(vkv_data, cv2_manifest_json(vkv_sha), vkv_wasm)
   set_station_alpha_for_test(Some(true))
-  set_connect_v2_for_test(Some(true))
   let vkv_tools = PluginTools::new(vkv_data, SyncBox::new())
   let _ = vkv_tools.connect_verify(WS, reg::SafeModePolicy::Open, CV2_ID, proto::obj([("k", proto::js("v"))]), "en", cv2_env(FakeNet::new().net(), TestClock::{ now: 1000L }, host_runtime::CancelToken::new()))
   let lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
   ck(kv_effect(lock, vkv_data, WS, cv2_parse_manifest(cv2_manifest_json(vkv_sha)), proto::Effect::KvGet(1L, "bad")) is proto::AsyncResult::KvValue(1L, None), "connect_verify did not write default KV")
-  set_connect_v2_for_test(None)
   set_station_alpha_for_test(None)
 }
 

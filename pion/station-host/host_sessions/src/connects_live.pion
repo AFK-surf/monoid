@@ -435,7 +435,7 @@ fn handle_connect_inbound_in_db(
   let home_ws_str = home_ws.unwrap_or("")
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-  if ev.kind == "slack-edit" {
+  if ev.kind == "slack-edit" || ev.kind == "plugin-edit" {
     let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~)?
     return Ok(false)
   }
@@ -809,7 +809,7 @@ fn handle_connect_inbound_in_db(
 
 fn resolve_inbound_auto(cfg : base_codec::Json, ev : host_connects::ConnectInboundEvent) -> Option[AutoRun] {
   let has_explicit = ev.explicit_runtime != "" || ev.explicit_model != ""
-  if ev.kind == "slack-edit" || has_explicit { None } else { connect_auto(cfg, ev.connect_id, false) }
+  if ev.kind == "slack-edit" || ev.kind == "plugin-edit" || has_explicit { None } else { connect_auto(cfg, ev.connect_id, false) }
 }
 
 // The run the actor picks for a new session of `ev`, none where it is made on its connect's usual one (`inbound_run`):
@@ -963,7 +963,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
         }
       }
       // (each new session asked of its first message: its tier, its listing: model_tiers.pion `ask_new`)
-      let visibility = if ev.kind == "slack-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
+      let visibility = if ev.kind == "slack-edit" || ev.kind == "plugin-edit" { "show" } else { connect_visibility(cfg, ev.connect_id, false) }
       // (a chat already there that a new session joined keeps its listing: only one this message began is asked of)
       let thread = if begun.length() > 0 { begun[0] } else { 0L }
       match w {

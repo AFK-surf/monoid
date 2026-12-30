@@ -1,0 +1,337 @@
+// `contributes.connect` `v1alpha2` outbound helpers for `host_sessions`:
+// - host automatic card fallback to readable text (transport copy only; DB text and card stay untouched)
+// - capability-gated outbound wrappers (`post_v2`, `edit`, `delete`, `typing`, `card_v2`)
+// - wait-pool handler for `POST /connects/plugin/verify`
+
+import "base_codec"
+import "host_plugins"
+import "host_runtime"
+import "plugin_proto" as proto
+
+// ---- host automatic card fallback (transport copy only) ----
+
+/// Formats an already-sanitized `options` or `text` card JSON into readable numbered text appended to `text`.
+pub fn format_plugin_card_fallback(text : String, card_json : String) -> String {
+  let card = match base_codec::json_parse(card_json) {
+    Ok(c) => c
+    Err(_) => return text
+  }
+  let kind = field(card, "type")
+  let lines : Array[String] = []
+  if kind == "options" {
+    let opts = values(prop(card, "options"))
+    for i in 0..<opts.length() {
+      let o = opts[i]
+      let label = field(o, "label").trim()
+      if label == "" {
+        continue
+      }
+      let detail = field(o, "detail").trim()
+      let rec = if prop(o, "recommended") is Bool(true) { " (recommended)" } else { "" }
+      let suffix = if detail != "" { " — " + detail } else { "" }
+      lines.push((i + 1).to_string() + ". " + label + rec + suffix)
+    }
+  } else if kind == "text" {
+    let ph = field(card, "placeholder").trim()
+    if ph != "" {
+      lines.push(ph)
+    } else {
+      lines.push("(Reply with text)")
+    }
+  }
+  if lines.length() == 0 {
+    return text
+  }
+  let block = lines.join("\n")
+  if text.trim() == "" { block } else { text + "\n\n" + block }
+}
+
+/// Applies host automatic card fallback on a sanitized (`plugin_card_out`) card for `v1alpha2` plugins lacking
+/// `cards.options` / `cards.text`. Returns `(transport_text, transport_card_opt)`.
+pub fn apply_plugin_card_fallback(text : String, sanitized_card : Option[String], is_v2 : Bool, caps : Array[String]) -> (String, Option[String]) {
+  let raw = match sanitized_card {
+    Some(r) if is_v2 => r
+    other => return (text, other)
+  }
+  let card = match base_codec::json_parse(raw) {
+    Ok(c) => c
+    Err(_) => return (text, None)
+  }
+  let kind = field(card, "type")
+  let supported = (kind == "options" && caps.contains("cards.options")) || (kind == "text" && caps.contains("cards.text"))
+  if supported {
+    (text, Some(raw))
+  } else {
+    (format_plugin_card_fallback(text, raw), None)
+  }
+}
+
+/// Returns whether a card JSON type is supported natively by a plugin's capabilities (so downgraded cards skip `card_v2`).
+pub fn plugin_card_supported(card_json : String, is_v2 : Bool, caps : Array[String]) -> Bool {
+  if !is_v2 {
+    return true
+  }
+  let card = match base_codec::json_parse(card_json) {
+    Ok(c) => c
+    Err(_) => return false
+  }
+  let kind = field(card, "type")
+  (kind == "options" && caps.contains("cards.options")) || (kind == "text" && caps.contains("cards.text"))
+}
+
+// ---- v1alpha2 outbound wrappers ----
+
+/// Dispatches an outbound post through a running plugin driver (v2 when `is_v2`, else v1alpha1 `inbox.post`).
+/// Returns `(message_id, thread_id)`.
+fn plugin_connect_post_v2(
+  ws : String,
+  connect_id : String,
+  channel : String,
+  thread_id : String,
+  reply_to : String,
+  text : String,
+  card : Option[String],
+  staged_files : Array[String],
+) -> Result[(String, String), String] {
+  let (pid, iid) = match plugin_instance_of_connect(connect_id) {
+    Some(x) => x
+    None => return Err("not a plugin's connect")
+  }
+  let run = match plugin_connect_run(ws, pid, instance_id=iid) {
+    Some(r) => r
+    None => return Err("the plugin " + pid + "'s connect is not running on this station")
+  }
+  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  let (send_text, send_card) = apply_plugin_card_fallback(text, card, is_v2, caps)
+  if !is_v2 {
+    if staged_files.length() > 0 {
+      return Err("a plugin's connect takes text and cards alone")
+    }
+    let reply : Channel[Result[String, String]] = Channel::new(1)
+    run.inbox.post(channel, send_text, send_card.unwrap_or(""), reply)
+    return match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
+      Ok(Some(Ok(ts))) => Ok((ts, ""))
+      Ok(Some(Err(e))) => Err(e)
+      _ => Err("the plugin " + pid + "'s connect did not answer in time")
+    }
+  }
+  let send_thread = if caps.contains("threads") { thread_id } else { "" }
+  let send_reply = if caps.contains("reply_to") { reply_to } else { "" }
+  let attachments : Array[String] = if staged_files.length() > 0 {
+    if !caps.contains("attachments_out") {
+      return Err("capability_missing: connect does not declare `attachments_out`")
+    }
+    stage_outbound_media(run.media_dir, staged_files)?
+  } else {
+    []
+  }
+  let req = host_plugins::ConnectPostReq::{
+    channel,
+    thread_id: send_thread,
+    reply_to: send_reply,
+    text: send_text,
+    card: send_card.unwrap_or(""),
+    attachments: attachments.to_imm(),
+  }
+  let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
+  run.inbox.post_v2(req, reply)
+  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
+    Ok(Some(Ok(res))) => Ok((res.message_id, res.thread_id))
+    Ok(Some(Err(e))) => Err(e)
+    _ => Err("the plugin " + pid + "'s connect did not answer in time")
+  }
+}
+
+fn plugin_connect_edit(ws : String, connect_id : String, channel : String, message_id : String, text : String) -> Result[Unit, String] {
+  let (pid, iid) = match plugin_instance_of_connect(connect_id) {
+    Some(x) => x
+    None => return Err("not a plugin's connect")
+  }
+  let run = match plugin_connect_run(ws, pid, instance_id=iid) {
+    Some(r) => r
+    None => return Err("the plugin " + pid + "'s connect is not running on this station")
+  }
+  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  if !is_v2 || !caps.contains("edit") {
+    return Err("capability_missing: connect does not declare `edit`")
+  }
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  run.inbox.edit(channel, message_id, text, reply)
+  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
+    Ok(Some(r)) => r
+    _ => Err("the plugin " + pid + "'s connect did not answer in time")
+  }
+}
+
+fn plugin_connect_delete(ws : String, connect_id : String, channel : String, message_id : String) -> Result[Unit, String] {
+  let (pid, iid) = match plugin_instance_of_connect(connect_id) {
+    Some(x) => x
+    None => return Err("not a plugin's connect")
+  }
+  let run = match plugin_connect_run(ws, pid, instance_id=iid) {
+    Some(r) => r
+    None => return Err("the plugin " + pid + "'s connect is not running on this station")
+  }
+  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  if !is_v2 || !caps.contains("delete") {
+    return Err("capability_missing: connect does not declare `delete`")
+  }
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  run.inbox.delete(channel, message_id, reply)
+  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
+    Ok(Some(r)) => r
+    _ => Err("the plugin " + pid + "'s connect did not answer in time")
+  }
+}
+
+fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thread_id : String, message_id : String, status : String) -> Result[Unit, String] {
+  let (pid, iid) = match plugin_instance_of_connect(connect_id) {
+    Some(x) => x
+    None => return Err("not a plugin's connect")
+  }
+  let run = match plugin_connect_run(ws, pid, instance_id=iid) {
+    Some(r) => r
+    None => return Ok(())
+  }
+  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  if !is_v2 || !caps.contains("typing") {
+    return Ok(())
+  }
+  let req = host_plugins::ConnectTypingReq::{ channel, thread_id, message_id, status }
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  run.inbox.typing(req, reply)
+  match reply.recv_timeout(5000L) {
+    Ok(Some(r)) => r
+    _ => Ok(())
+  }
+}
+
+fn plugin_connect_card_v2(
+  ws : String,
+  connect_id : String,
+  channel : String,
+  thread_id : String,
+  message_id : String,
+  action : String,
+  card : String,
+  choice : String,
+  reason~ : String = "",
+  by_name~ : String = "",
+) -> Result[Unit, String] {
+  let (pid, iid) = match plugin_instance_of_connect(connect_id) {
+    Some(x) => x
+    None => return Err("not a plugin's connect")
+  }
+  let run = match plugin_connect_run(ws, pid, instance_id=iid) {
+    Some(r) => r
+    None => return Err("the plugin " + pid + "'s connect is not running on this station")
+  }
+  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  if !plugin_card_supported(card, is_v2, caps) {
+    return Ok(())
+  }
+  if !is_v2 {
+    if run.inbox.card(channel, card, choice) { return Ok(()) }
+    return Err("the plugin " + pid + "'s connect is not running on this station")
+  }
+  if action == "ended" && !caps.contains("cards.close") {
+    return Ok(())
+  }
+  let req = host_plugins::ConnectCardReq::{ channel, thread_id, message_id, action, card, choice, reason, by_name }
+  let reply : Channel[Result[Unit, String]] = Channel::new(1)
+  run.inbox.card_v2(req, reply)
+  match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
+    Ok(Some(r)) => r
+    _ => Err("the plugin " + pid + "'s connect did not answer in time")
+  }
+}
+
+// ---- POST /connects/plugin/verify ----
+
+/// Wait-pool handler for `POST /connects/plugin/verify`. Never blocks the sessions actor.
+fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_codec::Json) -> Result[Answered, Refusal] {
+  if !asker.viewer.manages() {
+    return Err(refusal(403, "Only workspace owners and admins can verify plugin connects"))
+  }
+  let plugin_id = trimmed(input, "pluginId")
+  if plugin_id == "" {
+    return Err(refusal(400, "pluginId is required"))
+  }
+  let tools = match job.plugins {
+    Some(t) => t
+    None => return Err(refusal(503, "plugin runtime is unavailable on this station"))
+  }
+  let ws = if asker.viewer.workspace != "" { asker.viewer.workspace } else { asker.home }
+  let policy = match tools.policy(w, ws) {
+    Some(p) => p
+    None => return Err(refusal(403, "this station is not a full station of the workspace"))
+  }
+  let mut exists = false
+  for f in tools.connect_plugins(ws, policy) {
+    if f.0 == plugin_id {
+      exists = true
+      break
+    }
+  }
+  if !exists {
+    return Err(refusal(404, "unknown connect plugin " + plugin_id))
+  }
+  let cfg_json = match prop(input, "config") {
+    Obj(fs) => base_codec::json_obj(fs)
+    Null => base_codec::json_obj([])
+    _ => return Err(refusal(400, "config must be an object"))
+  }
+  let sref = trimmed(input, "secretRef")
+  let cfg_with_ref = if sref != "" && base_codec::json_get(cfg_json, "secretRef") is None {
+    match cfg_json {
+      Obj(fs) => {
+        let next = fs.copy()
+        next.push(("secretRef", base_codec::json_str(sref)))
+        base_codec::json_obj(next)
+      }
+      other => other
+    }
+  } else {
+    cfg_json
+  }
+  let proto_cfg = match codec_to_proto_json(cfg_with_ref) {
+    Ok(j) => j
+    Err(e) => return Err(refusal(400, "invalid config: " + e))
+  }
+  let locale = if trimmed(input, "locale") != "" { trimmed(input, "locale") } else { job.call.lang }
+  let hard = host_runtime::CancelToken::new()
+  let wake = host_runtime::subscribe(hard)
+  let (wire_unused, env) = plugin_driver_ways(w, tools, ws, plugin_id, job.vault, hard, wake, fn() { false }, fn(_c, _h, _f) { () })
+  let _ = wire_unused
+  let out = tools.connect_verify(ws, policy, plugin_id, proto_cfg, locale, env)
+  if wake >= 0 {
+    host_runtime::unsubscribe(w, hard, wake)
+  }
+  match out {
+    Ok(j) => {
+      let ok = match proto::jget(j, "ok") {
+        Some(proto::Json::Bool(b)) => b
+        _ => true
+      }
+      Ok(route_answer(base_codec::json_obj([
+        ("ok", base_codec::json_bool(ok)),
+        ("botId", base_codec::json_str(proto::jstr_or(j, "botId", ""))),
+        ("botName", base_codec::json_str(proto::jstr_or(j, "botName", ""))),
+        ("team", base_codec::json_str(proto::jstr_or(j, "team", ""))),
+        ("detail", base_codec::json_str(proto::jstr_or(j, "detail", ""))),
+      ]), "", false))
+    }
+    Err(e) =>
+    if e.starts_with("capability_missing:") || e.starts_with("unsupported_surface:") {
+      Err(refusal(400, e))
+    } else {
+      Ok(route_answer(base_codec::json_obj([
+        ("ok", base_codec::json_bool(false)),
+        ("botId", base_codec::json_str("")),
+        ("botName", base_codec::json_str("")),
+        ("team", base_codec::json_str("")),
+        ("detail", base_codec::json_str(e)),
+      ]), "", false))
+    }
+  }
+}
