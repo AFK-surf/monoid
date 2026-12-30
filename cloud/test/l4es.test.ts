@@ -22,7 +22,7 @@ async function enrollStation(h: Harness, token: string) {
   const id = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
   const signature = hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(`stillfail-station-enroll-v1:${h.origin}:${token}:${id}`)));
   return h.fetch("/v1/stations/enroll", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ token, station: id, signature, version: "0.5.0" }) })
-    .then(async (r) => ({ status: r.status, id }));
+    .then(async (r) => ({ status: r.status, id, sign: async (text: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(text))) }));
 }
 
 /** Whether `authorization` is this cloud's client by client_secret_basic (RFC 6749 §2.3.1: id and secret each
@@ -383,6 +383,17 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   l4es.state.stop = { status: 409, body: JSON.stringify({ error: "sessions open" }) };
   await failure(await wake(station.id, hubKey, {}, 3), 409, "station_not_connecting");
   l4es.state.stop = undefined;
+  // One whose station is connected here works, and only Hub does not reach it: said so, and left running.
+  const ts = h.now();
+  const connected = await h.fetch("/v1/stations/connect", { headers: {
+    upgrade: "websocket", "x-stillfail-station": station.id, "x-stillfail-ts": String(ts), "x-stillfail-version": "0.5.0",
+    "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`),
+  } });
+  assert.equal(connected.status, 101);
+  connected.webSocket!.accept();
+  await failure(await wake(station.id, hubKey, {}, 3), 409, "station_not_connecting");
+  assert.deepEqual(l4es.calls.at(-1), { method: "GET", path: sandboxRead, auth: `Bearer ${ACCESS}`, body: "" });
+  connected.webSocket!.close(1000);
   const long = "y".repeat(400);
   l4es.state.sandbox = { status: 200, body: JSON.stringify({ state: "starting", failure: null, last_stop_diagnostics: [long, long, long, "z"] }) };
   wakeAnswer(l4es, 202, { status: "waking" });

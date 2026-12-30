@@ -15,7 +15,7 @@ import { serveRelease, upstreamRelease } from "./releases.ts";
 import type { Directory } from "./directory";
 import type { L4esAccess, ManagedSize, ManagedSystem, Unstarted } from "./directory/l4es";
 import { MANAGED_SIZES, MANAGED_SYSTEMS } from "./directory/l4es";
-import { DirectoryError } from "./directory/types";
+import { DirectoryError, sockets } from "./directory/types";
 import { cloudEnterprise } from "./enterprise";
 import type { Env } from "./env";
 import { validKeyHex } from "./grants";
@@ -606,6 +606,17 @@ const refuse = (status: number, code: string, error: string) => reply({ status: 
 const unauthorized = () => refuse(401, "unauthorized", "Hub wake credential is invalid");
 const upstreamError = () => reply({ status: "retry", code: "upstream_error", retry_after_ms: 10_000 }, 502);
 
+/** Whether the station holds its connection to this cloud. One that cannot be asked about counts as connected. */
+const stationConnected = async (env: Env, station: string): Promise<boolean> => {
+  try {
+    return sockets.where(env) === "primary"
+      ? await env.DIRECTORY.getByName("primary").isStationOnline(station)
+      : await env.STATIONS.getByName(station).isOnline();
+  } catch {
+    return true;
+  }
+};
+
 /**
  * `POST /v1/hub/wake` from a Hub pod: the station's managed record names its sandbox (what the station advertises
  * is not asked), woken at L4ES with the workspace's token.
@@ -672,7 +683,9 @@ export async function receiveHubWake(request: Request, env: Env): Promise<Respon
       // station connecting: a wake does nothing to a sandbox that runs, so one whose system or volume hangs would
       // stay so until someone stopped it by hand. Stopped here, after the read that says why, the next wake starts it
       // anew. (One that began to run only as the deadline came is stopped as it boots: the next wake starts it again.)
-      if (state === "running") await stopSandbox(found, found.managed, "serverless station not connecting", SANDBOX_STOP_MS);
+      // Not one whose station is connected here: it works, and it is Hub it does not reach. One that hangs falls
+      // silent, and its connection is dropped (station.ts `sweep`).
+      if (state === "running" && !(await stationConnected(env, station))) await stopSandbox(found, found.managed, "serverless station not connecting", SANDBOX_STOP_MS);
       if (why) return refuse(409, state === "running" ? "station_not_connecting" : "wake_timeout", why);
     }
     return reply({
