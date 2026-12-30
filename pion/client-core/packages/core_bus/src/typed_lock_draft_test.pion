@@ -1,0 +1,117 @@
+// Round-trip, boundary, duplicate-key, and sensitivity tests for `TypedLockDraftView` (`lockDraft`) and `TypedView::LockLive` (`lockLive`).
+
+test "lockDraft: round-trip, key order, sensitivity, optional omission/null, last_seen I54 bounds, time dedup, and rejection" {
+  if !is_view_topic("lockDraft") { panic("lockDraft must be a view topic") }
+  let stamp = TypedStamp::{ at: 1791278100.0, ago: "5m ago", full: "10/6 12:00", until: "now", past: true }
+  let full = TypedLockDraftView::{
+    available: true,
+    loading: false,
+    can_sign: true,
+    owner: true,
+    ready: true,
+    members: Rows::of([
+      TypedLockDraftMember::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", name_text: "Lin", role_text: "Owner" },
+    ]),
+    devices: Rows::of([
+      TypedLockDraftDevice::{
+        id: "d1", person: "Lin", kind: "app", label: "Mac", older: false, current: true,
+        last_seen: 9007199254740991L, on: true, fixed: true, name_text: "Lin · This device", how_text: "App · Signs",
+        time: Some(Fields::of([TypedStampEntry::{ key: "last_seen", stamp }])),
+      },
+      TypedLockDraftDevice::{
+        id: "d2", person: "Lin", kind: "web", label: "", older: true, current: false,
+        last_seen: -9007199254740991L, on: false, fixed: false, name_text: "Lin · Older", how_text: "Web",
+        time: None,
+      },
+    ]),
+    stations: Rows::of([
+      TypedLockDraftStation::{ id: "st1", name: "Willow", version: Some("0.1.9"), state: "ok", on: true, fixed: false, state_text: None },
+      TypedLockDraftStation::{ id: "st2", name: "Maple", version: None, state: "offline", on: false, fixed: true, state_text: Some("Offline") },
+    ]),
+  }
+  if !view_is_sensitive(TypedView::LockDraft(full)) { panic("lockDraft must be sensitive") }
+  let want = "{\"available\":true,\"loading\":false,\"canSign\":true,\"owner\":true,\"ready\":true," +
+  "\"members\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"owner\",\"nameText\":\"Lin\",\"roleText\":\"Owner\"}]," +
+  "\"devices\":[" +
+  "{\"id\":\"d1\",\"person\":\"Lin\",\"kind\":\"app\",\"label\":\"Mac\",\"older\":false,\"current\":true,\"last_seen\":9007199254740991,\"on\":true,\"fixed\":true,\"nameText\":\"Lin · This device\",\"howText\":\"App · Signs\",\"time\":{\"last_seen\":{\"at\":1791278100.0,\"ago\":\"5m ago\",\"full\":\"10/6 12:00\",\"until\":\"now\",\"past\":true}}}," +
+  "{\"id\":\"d2\",\"person\":\"Lin\",\"kind\":\"web\",\"label\":\"\",\"older\":true,\"current\":false,\"last_seen\":-9007199254740991,\"on\":false,\"fixed\":false,\"nameText\":\"Lin · Older\",\"howText\":\"Web\"}" +
+  "]," +
+  "\"stations\":[" +
+  "{\"id\":\"st1\",\"name\":\"Willow\",\"version\":\"0.1.9\",\"state\":\"ok\",\"on\":true,\"fixed\":false}," +
+  "{\"id\":\"st2\",\"name\":\"Maple\",\"state\":\"offline\",\"on\":false,\"fixed\":true,\"stateText\":\"Offline\"}" +
+  "]}"
+  let (nm, text) = view_text(TypedView::LockDraft(full))
+  if nm != "lockDraft" || text != want { panic("lockDraft wire mismatch: " + text) }
+  guard view_read("lockDraft", text) is Some(TypedView::LockDraft(back)) else { panic("lockDraft decode failed") }
+  if !same_view(Some(TypedView::LockDraft(full)), Some(TypedView::LockDraft(back))) { panic("lockDraft same_view failed") }
+
+  // Explicit null for optional fields (`time`, `version`, `stateText`) decodes to None and omits on write.
+  let nulls = "{\"available\":true,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[]," +
+  "\"devices\":[{\"id\":\"d\",\"person\":\"P\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":-0.0,\"on\":true,\"fixed\":false,\"nameText\":\"n\",\"howText\":\"h\",\"time\":null}]," +
+  "\"stations\":[{\"id\":\"s\",\"name\":\"S\",\"version\":null,\"state\":\"ok\",\"on\":true,\"fixed\":false,\"stateText\":null}]}"
+  guard view_read("lockDraft", nulls) is Some(TypedView::LockDraft(nv)) else { panic("explicit nulls rejected") }
+  if nv.devices.items[0].last_seen != 0L || nv.devices.items[0].time.is_some() { panic("device null/last_seen mismatch") }
+  if nv.stations.items[0].version.is_some() || nv.stations.items[0].state_text.is_some() { panic("station nulls mismatch") }
+  let nw = view_text(TypedView::LockDraft(nv)).1
+  if nw.contains("\"time\"") || nw.contains("\"version\"") || nw.contains("\"stateText\"") {
+    panic("None optionals leaked: " + nw)
+  }
+
+  // Exact integer forms accepted for `last_seen`.
+  for num in ["0", "-0.0", "42.0", "1e2", "9007199254740991", "-9007199254740991"] {
+    let raw = "{\"available\":false,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[]," +
+    "\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":" + num + ",\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"}],\"stations\":[]}"
+    if view_read("lockDraft", raw) is None { panic("valid last_seen rejected: " + num) }
+  }
+
+  // Duplicate keys in `time` keep first-seen key order and last value.
+  let dup_time = "{\"available\":true,\"loading\":false,\"canSign\":true,\"owner\":true,\"ready\":true,\"members\":[]," +
+  "\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":10,\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"," +
+  "\"time\":{\"a\":{\"at\":1,\"ago\":\"1\",\"full\":\"1\",\"until\":\"1\",\"past\":true}," +
+  "\"b\":{\"at\":2,\"ago\":\"2\",\"full\":\"2\",\"until\":\"2\",\"past\":false}," +
+  "\"a\":{\"at\":3,\"ago\":\"3\",\"full\":\"3\",\"until\":\"3\",\"past\":false}}}],\"stations\":[]}"
+  guard view_read("lockDraft", dup_time) is Some(TypedView::LockDraft(dv)) else { panic("dup time rejected") }
+  guard dv.devices.items[0].time is Some(tf) else { panic("missing dup time") }
+  if tf.length() != 2 || tf.items[0].key != "a" || tf.items[0].stamp.ago != "3" || tf.items[0].stamp.past || tf.items[1].key != "b" || tf.items[1].stamp.ago != "2" {
+    panic("dup time order/value mismatch")
+  }
+  // Later `"time": null` clears earlier `"time": {...}`.
+  let dup_null = "{\"available\":true,\"loading\":false,\"canSign\":true,\"owner\":true,\"ready\":true,\"members\":[]," +
+  "\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":10,\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"," +
+  "\"time\":{\"a\":{\"at\":1,\"ago\":\"1\",\"full\":\"1\",\"until\":\"1\",\"past\":true}},\"time\":null}],\"stations\":[]}"
+  guard view_read("lockDraft", dup_null) is Some(TypedView::LockDraft(dnv)) && dnv.devices.items[0].time.is_none() else {
+    panic("later time:null must clear earlier time")
+  }
+
+  // Reject invalid `last_seen`, missing required fields, and bad shapes.
+  for bad in [
+    "{}",
+    "{\"available\":true,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[],\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":1.5,\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"}],\"stations\":[]}",
+    "{\"available\":true,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[],\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":9007199254740992,\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"}],\"stations\":[]}",
+    "{\"available\":true,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[],\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":-9007199254740992,\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"}],\"stations\":[]}",
+    "{\"available\":true,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[],\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":9007199254740991.5,\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"}],\"stations\":[]}",
+    "{\"available\":true,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[],\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"last_seen\":\"1\",\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"}],\"stations\":[]}",
+    "{\"available\":true,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[],\"devices\":[{\"id\":\"d\",\"person\":\"\",\"kind\":\"app\",\"label\":\"\",\"older\":false,\"current\":false,\"on\":true,\"fixed\":false,\"nameText\":\"\",\"howText\":\"\"}],\"stations\":[]}",
+    "{\"available\":true,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[],\"devices\":[],\"stations\":[{\"id\":\"s\",\"name\":\"S\",\"version\":1,\"state\":\"ok\",\"on\":true,\"fixed\":false}]}",
+    "{\"available\":true,\"loading\":false,\"canSign\":false,\"owner\":false,\"ready\":false,\"members\":[{\"sub\":\"u\"}],\"devices\":[],\"stations\":[]}",
+  ] {
+    if view_read("lockDraft", bad) is Some(_) { panic("invalid lockDraft accepted: " + bad) }
+  }
+  if same_view(Some(TypedView::LockDraft(full)), Some(TypedView::LockLive(true))) {
+    panic("different TypedView variants equated")
+  }
+}
+
+test "lockLive: strict bool round-trip, not sensitive, and rejects non-booleans" {
+  if !is_view_topic("lockLive") { panic("lockLive must be a view topic") }
+  if view_is_sensitive(TypedView::LockLive(true)) { panic("lockLive must not be sensitive") }
+  if view_text(TypedView::LockLive(true)) != ("lockLive", "true") { panic("lockLive true wire") }
+  if view_text(TypedView::LockLive(false)) != ("lockLive", "false") { panic("lockLive false wire") }
+  guard view_read("lockLive", "true") is Some(TypedView::LockLive(true)) else { panic("lockLive true decode") }
+  guard view_read("lockLive", "false") is Some(TypedView::LockLive(false)) else { panic("lockLive false decode") }
+  if !same_view(Some(TypedView::LockLive(true)), Some(TypedView::LockLive(true))) { panic("lockLive eq") }
+  if same_view(Some(TypedView::LockLive(true)), Some(TypedView::LockLive(false))) { panic("lockLive neq") }
+  for bad in ["", "null", "1", "0", "\"true\"", "{}", "[]", "true false", "tru"] {
+    if view_read("lockLive", bad) is Some(_) { panic("invalid lockLive accepted: " + bad) }
+  }
+}

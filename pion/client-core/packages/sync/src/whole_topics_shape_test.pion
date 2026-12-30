@@ -2395,3 +2395,47 @@ test "driveBrowse as sent is DriveBrowseView: empty, columns with JS-ordered num
     }
   }
 }
+
+test "lockDraft and lockLive as sent match LockDraftView and bool shapes" {
+  ans_is("LockDraftView", "lockDraft", core_bus::TypedView::LockDraft(lock_no_draft_typed()), "no draft")
+  let clock = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let stamp = present::present_stamp_typed(1791278100000.0, clock)
+  let full = core_bus::TypedLockDraftView::{
+    available: true,
+    loading: false,
+    can_sign: true,
+    owner: true,
+    ready: true,
+    members: core_bus::Rows::of([
+      core_bus::TypedLockDraftMember::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", name_text: "Lin", role_text: "Owner" },
+    ]),
+    devices: core_bus::Rows::of([
+      core_bus::TypedLockDraftDevice::{
+        id: "d1", person: "Lin", kind: "app", label: "Mac", older: false, current: true,
+        last_seen: 1791278100L, on: true, fixed: true, name_text: "Lin · This device", how_text: "App · Signs",
+        time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{ key: "last_seen", stamp }])),
+      },
+    ]),
+    stations: core_bus::Rows::of([
+      core_bus::TypedLockDraftStation::{ id: "st1", name: "Willow", version: Some("0.1.9"), state: "ok", on: true, fixed: false, state_text: None },
+      core_bus::TypedLockDraftStation::{ id: "st2", name: "Maple", version: None, state: "offline", on: false, fixed: true, state_text: Some("Offline") },
+    ]),
+  }
+  ans_is("LockDraftView", "lockDraft", core_bus::TypedView::LockDraft(full), "full draft with stamp", full=true)
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  match core.evaluate_lock_draft_topic(10L, protocol::Topic::{ name: "lockDraft", params: [("workspace", base_codec::json_str("ws1"))] }) {
+    Some(protocol::CoreEvent::View(10L, core_bus::TypedView::LockDraft(v))) => {
+      ans_is("LockDraftView", "lockDraft", core_bus::TypedView::LockDraft(v), "evaluate_lock_draft_topic")
+    }
+    _ => panic("evaluate_lock_draft_topic must emit CoreEvent::View(TypedView::LockDraft)")
+  }
+  match core.evaluate_view_topic(11L, protocol::Topic::{ name: "lockLive", params: [("workspace", base_codec::json_str("ws1"))] }) {
+    Some(protocol::CoreEvent::View(11L, core_bus::TypedView::LockLive(true))) => {
+      if core_bus::view_text(core_bus::TypedView::LockLive(true)) != ("lockLive", "true") {
+        panic("lockLive wire text mismatch")
+      }
+    }
+    _ => panic("lockLive must emit CoreEvent::View(TypedView::LockLive(true))")
+  }
+}

@@ -1058,3 +1058,17 @@ test "drive_browse_view is live non-lasting, decodes native mark and wire JSON w
   }
   if drive_browse_view(Option::None) is Some(_) || drive_browse_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+test "lock_draft_view and lock_live_view decode typed values and enforce sensitivity" {
+  let raw = "{\"available\":true,\"loading\":false,\"canSign\":true,\"owner\":true,\"ready\":true,\"members\":[{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"role\":\"owner\",\"nameText\":\"Lin\",\"roleText\":\"Owner\"}],\"devices\":[{\"id\":\"d1\",\"person\":\"Lin\",\"kind\":\"app\",\"label\":\"Mac\",\"older\":false,\"current\":true,\"last_seen\":42,\"on\":true,\"fixed\":true,\"nameText\":\"Lin · This\",\"howText\":\"App\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Willow\",\"version\":\"0.1.9\",\"state\":\"ok\",\"on\":true,\"fixed\":false}]}"
+  guard lock_draft_view(Some(tt_codec(raw))) is Some(d) else { panic("lock_draft_view failed") }
+  if !d.available || d.loading || !d.ready || d.devices.items[0].last_seen != 42L || !core_bus::view_is_sensitive(core_bus::TypedView::LockDraft(d)) {
+    panic("lock_draft_view mismatch")
+  }
+  if lock_draft_view(Option::None).is_some() || lock_draft_view(Some(codec::Json::Null)).is_some() { panic("empty lockDraft accepted") }
+  if lock_live_view(Some(codec::Json::True)) != Some(true) || lock_live_view(Some(codec::Json::False)) != Some(false) { panic("lock_live_view bool mismatch") }
+  if lock_live_view(Option::None).is_some() || lock_live_view(Some(codec::Json::Null)).is_some() || lock_live_view(Some(codec::Json::String("true"))).is_some() {
+    panic("invalid lockLive accepted")
+  }
+  if core_bus::view_is_sensitive(core_bus::TypedView::LockLive(true)) { panic("lockLive must not be sensitive") }
+}
