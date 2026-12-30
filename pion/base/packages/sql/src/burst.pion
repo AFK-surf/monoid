@@ -347,12 +347,18 @@ pub fn Burst::in_soon_tx[T](
           self.db.savepoint_owners.clear()
           self.db.savepoint_depth = 0
           self.db.savepoint_undo.clear()
-          let _ = self.db.exec_now("ROLLBACK")
+          let _ = self.db.exec_now("ROLLBACK", force_tx_close=true)
         }
       }
       SqlResult::Err(e)
     }
-    SqlResult::Ok(out) => SqlResult::Ok(out)
+    SqlResult::Ok(out) =>
+    if self.db.read_only && self.db.soon_open && self.db.in_soon_depth == 0 && !self.db.in_savepoint() {
+      self.db.rollback_soon()
+      SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back on read-only transition" })
+    } else {
+      SqlResult::Ok(out)
+    }
   }
 }
 

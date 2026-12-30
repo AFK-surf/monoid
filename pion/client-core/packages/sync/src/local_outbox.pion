@@ -1329,6 +1329,56 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   })
 }
 
+/// Re-arm transient `unreached` failed messages only when persistence succeeds (never `final_failed` or answered failures).
+fn LocalOutbox::rearm_unreached(self : LocalOutbox, messages : Array[OutboxMessage]) -> Unit {
+  if self.keep_refused().is_some() {
+    return
+  }
+  let snaps : Array[(OutboxMessage, String, base_codec::Json, Bool, Option[String])] = []
+  let threads : Array[(String, Int)] = []
+  let seen : Map[String, Bool] = Map::new()
+  for m in messages {
+    if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
+      snaps.push((m, m.state, m.raw_json, m.unreached, m.error))
+      self.set_message_state(m, "sending")
+      m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
+      m.unreached = false
+      m.error = None
+      let fk = thread_flight_key(m.station, m.thread)
+      if seen.get(fk).is_none() {
+        seen.set(fk, true)
+        threads.push((m.station, m.thread))
+      }
+    }
+  }
+  if threads.length() == 0 {
+    return
+  }
+  let burst = sql::Burst::new(self.db)
+  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<threads.length() {
+      match self.write_thread_outbox_in_burst(b, threads[i].0, threads[i].1) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => {
+      for s in snaps {
+        let (m, prev_state, prev_raw, prev_unreached, prev_err) = s
+        self.set_message_state(m, prev_state)
+        m.raw_json = prev_raw
+        m.unreached = prev_unreached
+        m.error = prev_err
+      }
+      let cb = self.on_error
+      cb("sql_error", e.to_string())
+    }
+  }
+}
+
 /// Flush all queued offline messages (strictly FIFO single-flight per `(station, thread)`),
 /// pending chats, and overlays upon reconnect. Also retries transient `unreached` failed messages
 /// (matching `views/calls.ts:360-367` `stationBack`) while NEVER auto-resending `final: true` items.
@@ -1336,35 +1386,8 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
   if !self.online {
     return
   }
-  // Re-arm transient `unreached` failed messages (never `final_failed` or non-unreached failed!).
-  let rearmed : Array[(String, Int)] = []
-  let rearmed_seen : Map[String, Bool] = Map::new()
   let messages = self.queued_messages.values()
-  for m in messages {
-    if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
-      self.set_message_state(m, "sending")
-      m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
-      m.unreached = false
-      m.error = None
-      let fk = thread_flight_key(m.station, m.thread)
-      if rearmed_seen.get(fk).is_none() {
-        rearmed_seen.set(fk, true)
-        rearmed.push((m.station, m.thread))
-      }
-    }
-  }
-  if rearmed.length() > 0 {
-    let burst = sql::Burst::new(self.db)
-    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      for i in 0..<rearmed.length() {
-        match self.write_thread_outbox_in_burst(b, rearmed[i].0, rearmed[i].1) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-      }
-      sql::SqlResult::Ok(())
-    })
-  }
+  self.rearm_unreached(messages)
   let seen_threads : Map[String, Bool] = Map::new()
   let targets : Array[(String, Int)] = []
   for m in messages {
@@ -1398,40 +1421,8 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
     return
   }
   self.online = true
-  let rearmed : Array[Int] = []
-  let rearmed_seen : Map[Int, Bool] = Map::new()
   let messages = self.messages_at.values(station)
-  for m in messages {
-    if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
-      self.set_message_state(m, "sending")
-      m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
-      m.unreached = false
-      m.error = None
-      if rearmed_seen.get(m.thread).is_none() {
-        rearmed_seen.set(m.thread, true)
-        rearmed.push(m.thread)
-      }
-    }
-  }
-  if rearmed.length() > 0 {
-    let burst = sql::Burst::new(self.db)
-    match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      for i in 0..<rearmed.length() {
-        match self.write_thread_outbox_in_burst(b, station, rearmed[i]) {
-          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-          sql::SqlResult::Ok(_) => ()
-        }
-      }
-      sql::SqlResult::Ok(())
-    }) {
-      sql::SqlResult::Err(e) => {
-        let cb = self.on_error
-        cb("sql_error", e.to_string())
-        return
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
-  }
+  self.rearm_unreached(messages)
   let seen_threads : Map[Int, Bool] = Map::new()
   let targets : Array[Int] = []
   for m in messages {

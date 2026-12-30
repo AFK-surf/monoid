@@ -1,0 +1,389 @@
+// Regression tests for:
+// - P1-A: Sql::flush_soon() / set_read_only(true) inside active in_soon_tx or savepoint (including 64/65 thread_digest batch)
+// - P1-B: LocalOutbox::flush_offline / flush_station_offline preserving failed+unreached state on read-only or write failure
+
+let FSOR_WS : String = "ws-fsor"
+let FSOR_ST : String = "ws-fsor/st1"
+
+fn fsor_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("fsor: " + msg)
+  }
+}
+
+fn fsor_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("fsor " + what + ": " + e.message)
+  }
+}
+
+fn fsor_arg_sql(args : base_codec::Json) -> String {
+  match base_codec::json_get(args, "sql") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn fsor_open_stood_in(
+  rt : effect::Runtime,
+  name : String,
+  before_hook : Array[Option[(String, base_codec::Json) -> Option[shell::AskResult]]],
+  after_hook : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]],
+) -> (sqlite_shell::SqliteShell, sql::Sql) {
+  let backing = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(backing, name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      match before_hook[0] {
+        Some(f) =>
+        match f(op, args) {
+          Some(override_res) => return override_res
+          None => ()
+        }
+        None => ()
+      }
+      let res = backing.answer(op, args)
+      match after_hook[0] {
+        Some(f) => f(backing, op, args)
+        None => ()
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = fsor_ok(store::open_account_db(sh, name), "open " + name).db
+  (backing, db)
+}
+
+fn fsor_ensure_digest_table(db : sql::Sql) -> Unit {
+  if fsor_ok(db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'thread_digest'", params=[]), "check thread_digest").length() == 0 {
+    fsor_ok(db.exec(store::sql_ensure_thread_digest()), "ensure thread_digest")
+  }
+}
+
+fn fsor_count_digests(db : sql::Sql, st : String) -> Int64 {
+  let rows = fsor_ok(db.all("SELECT count(*) FROM thread_digest WHERE station = ?", params=[base_codec::json_str(st)]), "count digests")
+  sql::col_int64(rows[0], 0)
+}
+
+fn fsor_pausing_transport(posts : Array[String]) -> StationTransport {
+  StationTransport::{
+    request_k: fn(method : String, path : String, _hdrs : Array[(String, String)], _body : Bytes, _k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if method == "POST" { posts.push(path) }
+    },
+    stream_k: fn(_path : String, _hdrs : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {},
+  }
+}
+
+fn fsor_core(rt : effect::Runtime, db : sql::Sql, tr : StationTransport) -> ClientCore {
+  let core = ClientCore::new(FSOR_WS, FSOR_ST, rt, db, tr, fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-lin")
+  core.membership.account_sub = "u-lin"
+  core.attach_station_transport(FSOR_ST, tr, workspace=FSOR_WS)
+  let ws_json = "{\"id\":\"" + FSOR_WS + "\",\"name\":\"FSOR\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"ST1\",\"online\":true}]}"
+  let _ = fsor_ok(store::upsert_workspace(db, FSOR_WS, ws_json, confirmed=Some(1000L)), "seed workspace")
+  let _ = fsor_ok(db.flush_soon(), "flush core seed")
+  core
+}
+
+fn fsor_read_outbox_raw(db : sql::Sql, st : String, th : Int) -> Option[String] {
+  let rows = fsor_ok(db.all(store::sql_outbox_one(), params=[base_codec::json_str(st), base_codec::json_int(th)]), "read outbox")
+  if rows.length() == 0 { None } else { Some(sql::col_text(rows[0], 2)) }
+}
+
+fn fsor_insert_n_digests(b : sql::Burst, st : String, start : Int, n : Int) -> Unit {
+  for i in 0..<n {
+    let id = start + i
+    let _ = fsor_ok(b.run(
+      "INSERT OR REPLACE INTO thread_digest (station, id, digest) VALUES (?, ?, ?)",
+      params=[base_codec::json_str(st), base_codec::json_int(id), base_codec::json_str("d" + id.to_string())],
+    ), "insert digest " + id.to_string())
+  }
+}
+
+test "p1a real sqlite: flush_soon and set_read_only inside in_soon_tx/savepoint never commit dirty rows" {
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(sh, "fsor_p1a_real")
+  let db = fsor_ok(store::open_account_db(sh.sh, "fsor_p1a_real"), "open db").db
+  fsor_ensure_digest_table(db)
+  let _ = fsor_ok(db.flush_soon(), "flush schema")
+
+  // (a) Direct flush_soon() inside in_soon_tx with 11 rows + savepoint undo.
+  let undo_a = [0]
+  let flush_err_a = [false]
+  let losses_a0 = db.soon_rollback_count()
+  let commits_a0 = db.soon_commit_count()
+  let res_a = db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    fsor_insert_n_digests(b, FSOR_ST, 1, 11)
+    let inner = sql::Burst::new(db)
+    fsor_ok(inner.begin(), "inner begin a")
+    db.on_savepoint_rollback(fn() -> Unit { undo_a[0] += 1 })
+    match db.flush_soon() {
+      sql::SqlResult::Err(_) => flush_err_a[0] = true
+      sql::SqlResult::Ok(_) => panic("flush_soon inside in_soon_tx must return Err")
+    }
+    fsor_must(db.has_soon_open() && db.in_savepoint() && db.soon_commit_count() == commits_a0, "rejected flush_soon keeps tx and savepoint open")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort after flush_soon" })
+  })
+  fsor_must(res_a is sql::SqlResult::Err(_) && flush_err_a[0], "case a returned Err")
+  fsor_must(undo_a[0] == 1 && db.soon_rollback_count() == losses_a0 + 1L && db.soon_commit_count() == commits_a0, "case a undo and counters")
+  fsor_must(fsor_count_digests(db, FSOR_ST) == 0L, "case a 0 dirty rows persisted in SQLite")
+  fsor_must(!fsor_ok(db.in_transaction(), "case a in_tx"), "case a no leaked tx")
+
+  // (b) flush_soon() inside nested Burst savepoint (outside in_soon_tx).
+  let _ = fsor_ok(db.run_soon(
+    "INSERT OR REPLACE INTO thread_digest (station, id, digest) VALUES (?, 101, 's1')",
+    [base_codec::json_str(FSOR_ST)],
+    schedule,
+  ), "seed outer soon")
+  let undo_b = [0]
+  let b_inner = sql::Burst::new(db)
+  fsor_ok(b_inner.begin(), "begin nested sp")
+  db.on_savepoint_rollback(fn() -> Unit { undo_b[0] += 1 })
+  let flush_err_b = match db.flush_soon() {
+    sql::SqlResult::Err(_) => true
+    sql::SqlResult::Ok(_) => false
+  }
+  fsor_must(flush_err_b && db.has_soon_open() && db.in_savepoint(), "case b savepoint preserved")
+  b_inner.rollback()
+  fsor_must(undo_b[0] == 1 && db.has_soon_open(), "case b inner rollback ran undo")
+  db.rollback_soon()
+  fsor_must(fsor_count_digests(db, FSOR_ST) == 0L && !fsor_ok(db.in_transaction(), "case b in_tx"), "case b 0 dirty rows")
+
+  // (c) set_read_only(true) inside in_soon_tx on both outer Err and outer Ok exits.
+  for exit_mode in ["err", "ok"] {
+    let undo_c = [0]
+    let losses_c0 = db.soon_rollback_count()
+    let commits_c0 = db.soon_commit_count()
+    let res_c = db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+      fsor_insert_n_digests(b, FSOR_ST, 200, 11)
+      let inner = sql::Burst::new(db)
+      fsor_ok(inner.begin(), "inner begin c")
+      db.on_savepoint_rollback(fn() -> Unit { undo_c[0] += 1 })
+      db.set_read_only(true)
+      fsor_must(db.has_soon_open() && db.soon_commit_count() == commits_c0, "case c " + exit_mode + " must not commit")
+      if exit_mode == "err" {
+        sql::SqlResult::Err(shell::ShellError::{ message: "outer err" })
+      } else {
+        let _ = inner.commit()
+        sql::SqlResult::Ok(11)
+      }
+    })
+    fsor_must(res_c is sql::SqlResult::Err(_), "case c " + exit_mode + " must return Err")
+    let want_undo = if exit_mode == "err" { 1 } else { 0 }
+    fsor_must(undo_c[0] == want_undo && db.soon_rollback_count() == losses_c0 + 1L && db.soon_commit_count() == commits_c0, "case c " + exit_mode + " counters")
+    fsor_must(!db.has_soon_open() && !fsor_ok(db.in_transaction(), "case c in_tx " + exit_mode), "case c " + exit_mode + " no leaked tx")
+    db.set_read_only(false)
+    fsor_must(fsor_count_digests(db, FSOR_ST) == 0L, "case c " + exit_mode + " 0 rows persisted in SQLite")
+  }
+
+  // (d) Outside tx, flush_soon() and set_read_only(true) still commit normally.
+  let commits_d0 = db.soon_commit_count()
+  let _ = fsor_ok(db.run_soon(
+    "INSERT OR REPLACE INTO thread_digest (station, id, digest) VALUES (?, 301, 'ok1')",
+    [base_codec::json_str(FSOR_ST)],
+    schedule,
+  ), "insert d1")
+  fsor_ok(db.flush_soon(), "flush d1")
+  let _ = fsor_ok(db.run_soon(
+    "INSERT OR REPLACE INTO thread_digest (station, id, digest) VALUES (?, 302, 'ok2')",
+    [base_codec::json_str(FSOR_ST)],
+    schedule,
+  ), "insert d2")
+  db.set_read_only(true)
+  fsor_must(db.soon_commit_count() == commits_d0 + 2L && !fsor_ok(db.in_transaction(), "case d in_tx"), "case d both committed")
+  fsor_must(fsor_count_digests(db, FSOR_ST) == 2L, "case d 2 rows persisted")
+  db.set_read_only(false)
+  db.close()
+  sh.dispose()
+}
+
+test "p1a cc_thread_list: set_read_only between 64-row and 65th thread_digest batch commits zero rows" {
+  let rt = effect::Runtime::new()
+  let before_hook : Array[Option[(String, base_codec::Json) -> Option[shell::AskResult]]] = [None]
+  let after_hook : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (backing, db) = fsor_open_stood_in(rt, "fsor_digest_64_65", before_hook, after_hook)
+  let fs = FileStation::new()
+  let core = fsor_core(rt, db, fs.transport())
+  let ans = tl_read_at(core, FSOR_ST, fs, "af.1", "GET /threads?archived=0&page=")
+  fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(tl_rows(2, false))).to_bytes())
+  let _ = rt.run_ready()
+  fsor_ok(db.flush_soon(), "flush digest setup")
+  fsor_must(ans == [true], "seed thread list")
+  guard core.history_link(FSOR_ST).thread_held is Some(held) else { panic("fsor: missing thread_held") }
+  let _ = fsor_ok(db.run("DELETE FROM thread_digest WHERE station = ?", params=[base_codec::json_str(FSOR_ST)]), "clear seeded digests")
+  fsor_ok(db.flush_soon(), "flush cleared digests")
+  fsor_must(core.thread_held_valid(FSOR_ST, held), "held valid before persist_thread_digests")
+  fsor_must(store::thread_since(db, FSOR_ST, held.guard_.gen_at(0)).is_some(), "thread_since available")
+
+  let sums65 : Array[(Int, String)] = []
+  for i in 1..<66 {
+    sums65.push((i, "dig-" + i.to_string()))
+  }
+  let armed = [true]
+  let commits0 = db.soon_commit_count()
+  let losses0 = db.soon_rollback_count()
+  after_hook[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if armed[0] && op == "sql.run" && fsor_arg_sql(args).contains("INSERT INTO thread_digest") {
+      armed[0] = false
+      db.set_read_only(true)
+    }
+  })
+  core.persist_thread_digests(FSOR_ST, held, sums65, fn() -> Bool { true })
+  after_hook[0] = None
+
+  fsor_must(!armed[0], "inter-batch read-only hook fired after first 64-row batch")
+  fsor_must(db.is_read_only() && !db.has_soon_open(), "handle read-only and no open deferred batch")
+  fsor_must(db.soon_commit_count() == commits0 && db.soon_rollback_count() == losses0 + 1L, "no premature commit; rolled back once")
+  fsor_must(!fsor_ok(db.in_transaction(), "in_tx after 64/65"), "no leaked SQLite transaction")
+  db.set_read_only(false)
+  fsor_must(fsor_count_digests(db, FSOR_ST) == 0L, "0 of 65 rows persisted after inter-batch read-only switch")
+
+  // Old held guard was invalidated by the read-only transition; a fresh list recovers all 65 rows.
+  fsor_must(!core.thread_held_valid(FSOR_ST, held), "old thread_held invalidated across read-only transition")
+  let ans2 = tl_read_at(core, FSOR_ST, fs, "af.2", "GET /threads?archived=0&page=")
+  fs.reply(200, [], base_codec::json_stringify(base_codec::json_arr(tl_rows(2, false))).to_bytes())
+  let _ = rt.run_ready()
+  fsor_ok(db.flush_soon(), "flush recovery seed list")
+  fsor_must(ans2 == [true], "recovery seed thread list")
+  guard core.history_link(FSOR_ST).thread_held is Some(held2) else { panic("fsor: missing recovery thread_held") }
+  let _ = fsor_ok(db.run("DELETE FROM thread_digest WHERE station = ?", params=[base_codec::json_str(FSOR_ST)]), "clear recovery seed digests")
+  fsor_ok(db.flush_soon(), "flush cleared recovery digests")
+  core.persist_thread_digests(FSOR_ST, held2, sums65, fn() -> Bool { true })
+  fsor_ok(db.flush_soon(), "flush recovery digests")
+  fsor_must(fsor_count_digests(db, FSOR_ST) == 65L, "all 65 rows persisted after recovery")
+
+  core.stop()
+  db.close()
+  backing.dispose()
+}
+
+test "p1b outbox: read-only flush_station_offline and flush_offline preserve failed unreached messages and recover" {
+  for fn_name in ["flush_station_offline", "flush_offline"] {
+    let rt = effect::Runtime::new()
+    let before_hook : Array[Option[(String, base_codec::Json) -> Option[shell::AskResult]]] = [None]
+    let after_hook : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+    let (backing, db) = fsor_open_stood_in(rt, "fsor_ro_" + fn_name, before_hook, after_hook)
+    let posts : Array[String] = []
+    let core = fsor_core(rt, db, fsor_pausing_transport(posts))
+    let errs : Array[(String, String)] = []
+    core.local_outbox.on_error = fn(code : String, msg : String) -> Unit { errs.push((code, msg)) }
+
+    let seeded = "[{\"id\":\"u1\",\"idem\":\"u1\",\"clientKey\":\"u1\",\"text\":\"retry me\",\"queued\":false,\"after\":0,\"createdAt\":1,\"state\":\"failed\",\"unreached\":true,\"error\":\"down\",\"errorCode\":\"STATION_DOWN\"},{\"id\":\"f1\",\"idem\":\"f1\",\"clientKey\":\"f1\",\"text\":\"final\",\"queued\":false,\"after\":0,\"createdAt\":2,\"state\":\"failed\",\"final\":true,\"unreached\":false,\"error\":\"refused\"}]"
+    let _ = fsor_ok(db.run(sql_outbox_put(), params=[base_codec::json_str(FSOR_ST), base_codec::json_int(7), base_codec::json_str(seeded)]), "seed outbox")
+    let pend_raw = "{\"station\":\"" + FSOR_ST + "\",\"ask\":{\"runtime\":\"claude\"},\"createdAt\":1,\"queue\":[],\"failed\":\"down\",\"made\":null,\"listed\":false,\"making\":false,\"unsent\":true}"
+    let _ = fsor_ok(db.run(sql_pending_put(), params=[base_codec::json_str("new:p-ro"), base_codec::json_str(FSOR_ST), base_codec::json_str(pend_raw)]), "seed unsent pending")
+    let _ = fsor_ok(db.flush_soon(), "flush outbox seed")
+    let _ = fsor_ok(core.local_outbox.load_from_db(), "load outbox")
+    core.local_outbox.set_online(true)
+    let failed0 = core.local_outbox.failed_message_count
+
+    db.set_read_only(true)
+    if fn_name == "flush_station_offline" {
+      core.local_outbox.flush_station_offline(rt, FSOR_ST)
+    } else {
+      core.local_outbox.flush_offline(rt)
+    }
+    let _ = rt.run_ready()
+
+    fsor_must(errs.length() == 0, fn_name + " read-only must not emit spurious sql_error")
+    guard core.local_outbox.outbox_entry(FSOR_ST, 7, "u1") is Some(m_ro) else { panic("missing u1") }
+    fsor_must(m_ro.state == "failed" && m_ro.unreached && m_ro.error == Some("down"), fn_name + " read-only preserved failed+unreached+error")
+    fsor_must(j_opt_str(m_ro.raw_json, "errorCode") == Some("STATION_DOWN"), fn_name + " read-only preserved errorCode")
+    fsor_must(core.local_outbox.failed_message_count == failed0, fn_name + " read-only preserved failed_message_count")
+    fsor_must(posts.length() == 0, fn_name + " read-only pumped 0 messages")
+    fsor_must(fsor_read_outbox_raw(db, FSOR_ST, 7) == Some(seeded), fn_name + " read-only left SQLite outbox intact")
+    guard core.local_outbox.pending_of("new:p-ro") is Some(p_ro) else { panic("missing pending") }
+    fsor_must(p_ro.unsent && !p_ro.making, fn_name + " read-only follow-up pending_back stayed safe")
+
+    // Re-enable writes and confirm recovery transitions u1 to sending and pumps it.
+    db.set_read_only(false)
+    if fn_name == "flush_station_offline" {
+      core.local_outbox.flush_station_offline(rt, FSOR_ST)
+    } else {
+      core.local_outbox.flush_offline(rt)
+    }
+    let _ = rt.run_ready()
+    fsor_must(errs.length() == 0, fn_name + " recovery had no sql_error")
+    guard core.local_outbox.outbox_entry(FSOR_ST, 7, "u1") is Some(m_rw) else { panic("missing u1 after recovery") }
+    fsor_must(m_rw.state == "sending" && !m_rw.unreached && m_rw.error.is_none() && j_opt_str(m_rw.raw_json, "errorCode").is_none(), fn_name + " recovery rearmed u1")
+    guard core.local_outbox.outbox_entry(FSOR_ST, 7, "f1") is Some(m_fin) else { panic("missing f1") }
+    fsor_must(m_fin.state == "failed" && m_fin.final_failed, fn_name + " recovery never rearmed final_failed")
+    guard core.local_outbox.pending_of("new:p-ro") is Some(p_rw) else { panic("missing pending after recovery") }
+    fsor_must(p_rw.making && !p_rw.unsent, fn_name + " recovery retried pending_back")
+    fsor_must(posts.length() == 2 && posts[0].contains("/threads/7/messages") && posts[1] == "/sessions", fn_name + " recovery pumped u1 and pending chat: " + posts.join(","))
+
+    core.stop()
+    db.close()
+    backing.dispose()
+  }
+}
+
+test "p1b outbox: mid-write failure rolls back rearm state atomically without pumping" {
+  for fn_name in ["flush_station_offline", "flush_offline"] {
+    for mode in ["sql_err", "mid_readonly"] {
+      let rt = effect::Runtime::new()
+      let before_hook : Array[Option[(String, base_codec::Json) -> Option[shell::AskResult]]] = [None]
+      let after_hook : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+      let (backing, db) = fsor_open_stood_in(rt, "fsor_mw_" + fn_name + "_" + mode, before_hook, after_hook)
+      let posts : Array[String] = []
+      let core = fsor_core(rt, db, fsor_pausing_transport(posts))
+      let errs : Array[(String, String)] = []
+      core.local_outbox.on_error = fn(code : String, msg : String) -> Unit { errs.push((code, msg)) }
+
+      let seeded = "[{\"id\":\"u1\",\"idem\":\"u1\",\"clientKey\":\"u1\",\"text\":\"keep me\",\"queued\":false,\"after\":0,\"createdAt\":1,\"state\":\"failed\",\"unreached\":true,\"error\":\"down\",\"errorCode\":\"STATION_DOWN\"}]"
+      let _ = fsor_ok(db.run(sql_outbox_put(), params=[base_codec::json_str(FSOR_ST), base_codec::json_int(9), base_codec::json_str(seeded)]), "seed outbox")
+      let _ = fsor_ok(db.flush_soon(), "flush outbox seed")
+      let _ = fsor_ok(core.local_outbox.load_from_db(), "load outbox")
+      core.local_outbox.set_online(true)
+      let failed0 = core.local_outbox.failed_message_count
+
+      let armed = [true]
+      if mode == "sql_err" {
+        before_hook[0] = Some(fn(op : String, args : base_codec::Json) -> Option[shell::AskResult] {
+          if armed[0] && op == "sql.run" && fsor_arg_sql(args).contains("outbox") {
+            armed[0] = false
+            return Some(shell::AskResult::Err(shell::ShellError::{ message: "simulated outbox write failure" }))
+          }
+          None
+        })
+      } else {
+        after_hook[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+          if armed[0] && op == "sql.run" && fsor_arg_sql(args).contains("outbox") {
+            armed[0] = false
+            db.set_read_only(true)
+          }
+        })
+      }
+
+      if fn_name == "flush_station_offline" {
+        core.local_outbox.flush_station_offline(rt, FSOR_ST)
+      } else {
+        core.local_outbox.flush_offline(rt)
+      }
+      let _ = rt.run_ready()
+      before_hook[0] = None
+      after_hook[0] = None
+      if mode == "mid_readonly" { db.set_read_only(false) }
+
+      let tag = fn_name + "/" + mode
+      fsor_must(!armed[0], tag + " write hook fired")
+      fsor_must(errs.length() == 1 && errs[0].0 == "sql_error", tag + " emitted sql_error once")
+      guard core.local_outbox.outbox_entry(FSOR_ST, 9, "u1") is Some(m_after) else { panic(tag + " missing u1") }
+      fsor_must(m_after.state == "failed" && m_after.unreached && m_after.error == Some("down"), tag + " rolled back state/unreached/error")
+      fsor_must(j_opt_str(m_after.raw_json, "errorCode") == Some("STATION_DOWN"), tag + " rolled back errorCode")
+      fsor_must(core.local_outbox.failed_message_count == failed0, tag + " rolled back failed_message_count")
+      fsor_must(posts.length() == 0, tag + " pumped 0 messages after failed write")
+      fsor_must(fsor_read_outbox_raw(db, FSOR_ST, 9) == Some(seeded), tag + " SQLite row unchanged after rollback")
+
+      core.stop()
+      db.close()
+      backing.dispose()
+    }
+  }
+}

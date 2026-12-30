@@ -53,6 +53,9 @@ pub fn Sql::in_soon_tx[T](
       if self.soon_losses != losses_before {
         if self.soon_open { self.rollback_soon() }
         SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+      } else if self.read_only && self.soon_open && self.in_soon_depth == 0 && !self.in_savepoint() {
+        self.rollback_soon()
+        SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back on read-only transition" })
       } else {
         if self.soon_open { self.arm_soon_timer(schedule, deadline_ms, opened) }
         SqlResult::Ok(n)
@@ -107,7 +110,7 @@ fn Sql::do_rollback_soon(self : Sql) -> Unit {
   self.savepoint_depth = 0
   self.stop_soon_timer()
   self.soon_losses += 1L
-  let _ = self.exec_now("ROLLBACK")
+  let _ = self.exec_now("ROLLBACK", force_tx_close=true)
   self.run_savepoint_undo(1)
 }
 
@@ -252,6 +255,9 @@ fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
 pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
   if !self.soon_open {
     return SqlResult::Ok(())
+  }
+  if self.in_soon_depth > 0 || self.in_savepoint() {
+    return SqlResult::Err(shell::ShellError::{ message: "cannot flush_soon inside an active transaction or savepoint" })
   }
   match self.run_soon_before_commit() {
     SqlResult::Err(e) => {

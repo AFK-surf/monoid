@@ -2527,3 +2527,150 @@ test "on_soon_flush_due rejects idle/closed/read_only and hardens predicate muta
   db.on_soon_flush_due("closed", test_soon_flush_due_true)
   if db.soon_flush_checks.length() != 0 { panic("closed on_soon_flush_due must be rejected") }
 }
+
+test "flush_soon and set_read_only respect active in_soon_tx and savepoint boundaries" {
+  let schedule = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // 1) flush_soon() inside in_soon_tx returns Err, never emits COMMIT, and outer Err rolls back with undo.
+  let stand1 = Stand::new()
+  let db1 = unwrap_sql(Sql::open(stand1.shell, "p1a_in_soon"))
+  let undo1 = [0]
+  let flush_err1 = [false]
+  let res1 = db1.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(1)]))
+    let inner = Burst::new(db1)
+    let _ = unwrap_sql(inner.begin())
+    db1.on_savepoint_rollback(fn() -> Unit { undo1[0] += 1 })
+    match db1.flush_soon() {
+      SqlResult::Err(_) => flush_err1[0] = true
+      SqlResult::Ok(_) => panic("flush_soon inside in_soon_tx must return Err")
+    }
+    if !db1.has_soon_open() || !db1.in_savepoint() || db1.soon_commit_count() != 0L {
+      panic("rejected flush_soon must preserve open batch and savepoint")
+    }
+    SqlResult::Err(shell::ShellError::{ message: "abort after flush_soon" })
+  })
+  if !(res1 is SqlResult::Err(_)) || !flush_err1[0] || undo1[0] != 1 || db1.soon_commit_count() != 0L || db1.soon_rollback_count() != 1L || unwrap_sql(db1.in_transaction()) {
+    panic("case 1 failed: expected Err, undo=1, commits=0, losses=1, not in tx")
+  }
+  if !sql_strs_eq(stand1.statements(), [
+    "BEGIN IMMEDIATE",
+    "INSERT INTO items (k) VALUES (?)",
+    "SAVEPOINT burst_1",
+    "ROLLBACK",
+  ]) {
+    panic("case 1 unexpected statements: " + stand1.statements().join(" | "))
+  }
+
+  // 2) flush_soon() inside nested Burst savepoint (outside in_soon_tx) returns Err and preserves savepoint.
+  let stand2 = Stand::new()
+  let db2 = unwrap_sql(Sql::open(stand2.shell, "p1a_savepoint"))
+  let _ = unwrap_sql(db2.run_soon("INSERT INTO items (k) VALUES (1)", [], schedule))
+  let undo2 = [0]
+  let flush_err2 = [false]
+  let b2 = Burst::new(db2)
+  let _ = unwrap_sql(b2.begin())
+  db2.on_savepoint_rollback(fn() -> Unit { undo2[0] += 1 })
+  match db2.flush_soon() {
+    SqlResult::Err(_) => flush_err2[0] = true
+    SqlResult::Ok(_) => panic("flush_soon inside savepoint must return Err")
+  }
+  if !flush_err2[0] || !db2.has_soon_open() || !db2.in_savepoint() || db2.soon_commit_count() != 0L {
+    panic("case 2 must keep batch and savepoint intact")
+  }
+  b2.rollback()
+  if undo2[0] != 1 || !db2.has_soon_open() || db2.soon_commit_count() != 0L {
+    panic("case 2 rollback must run savepoint undo without committing outer batch")
+  }
+  db2.rollback_soon()
+  if db2.soon_rollback_count() != 1L || unwrap_sql(db2.in_transaction()) {
+    panic("case 2 outer rollback_soon must close transaction cleanly")
+  }
+
+  // 3a) set_read_only(true) inside Sql::in_soon_tx with outer Err rolls back in SQLite even while read_only.
+  let stand3a = Stand::new()
+  let db3a = unwrap_sql(Sql::open(stand3a.shell, "p1a_ro_err"))
+  let undo3a = [0]
+  let res3a = db3a.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(1)]))
+    let inner = Burst::new(db3a)
+    let _ = unwrap_sql(inner.begin())
+    db3a.on_savepoint_rollback(fn() -> Unit { undo3a[0] += 1 })
+    db3a.set_read_only(true)
+    if !db3a.is_read_only() || !db3a.has_soon_open() || db3a.soon_commit_count() != 0L {
+      panic("case 3a set_read_only(true) must not commit inside in_soon_tx")
+    }
+    SqlResult::Err(shell::ShellError::{ message: "outer err after readonly" })
+  })
+  if !(res3a is SqlResult::Err(_)) || undo3a[0] != 1 || db3a.soon_commit_count() != 0L || db3a.soon_rollback_count() != 1L || db3a.has_soon_open() || unwrap_sql(db3a.in_transaction()) {
+    panic("case 3a must roll back transaction and run undo even while read_only")
+  }
+  if !sql_strs_eq(stand3a.statements(), [
+    "BEGIN IMMEDIATE",
+    "INSERT INTO items (k) VALUES (?)",
+    "SAVEPOINT burst_1",
+    "ROLLBACK",
+  ]) {
+    panic("case 3a unexpected statements: " + stand3a.statements().join(" | "))
+  }
+
+  // 3b) set_read_only(true) inside Sql::in_soon_tx with outer Ok auto-rolls back instead of leaking tx.
+  let stand3b = Stand::new()
+  let db3b = unwrap_sql(Sql::open(stand3b.shell, "p1a_ro_ok"))
+  let undo3b = [0]
+  let res3b = db3b.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(2)]))
+    let inner = Burst::new(db3b)
+    let _ = unwrap_sql(inner.begin())
+    db3b.on_savepoint_rollback(fn() -> Unit { undo3b[0] += 1 })
+    db3b.set_read_only(true)
+    let _ = inner.commit()
+    SqlResult::Ok(2)
+  })
+  // `inner.commit()` released `SAVEPOINT burst_1` before exit (`promote_savepoint_undo(1)` clears savepoint undo).
+  if !(res3b is SqlResult::Err(_)) || undo3b[0] != 0 || db3b.soon_commit_count() != 0L || db3b.soon_rollback_count() != 1L || db3b.has_soon_open() || unwrap_sql(db3b.in_transaction()) {
+    panic("case 3b outer Ok after readonly transition must rollback_soon and return Err")
+  }
+  if !sql_strs_eq(stand3b.statements(), [
+    "BEGIN IMMEDIATE",
+    "INSERT INTO items (k) VALUES (?)",
+    "SAVEPOINT burst_1",
+    "RELEASE SAVEPOINT burst_1",
+    "ROLLBACK",
+  ]) {
+    panic("case 3b unexpected statements: " + stand3b.statements().join(" | "))
+  }
+
+  // 3c) Burst::in_soon_tx Ok and first-opener Err paths both emit ROLLBACK when read_only flips inside.
+  let stand3c = Stand::new()
+  let db3c = unwrap_sql(Sql::open(stand3c.shell, "p1a_burst_ro_ok"))
+  let res3c = Burst::new(db3c).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(3)]))
+    db3c.set_read_only(true)
+    SqlResult::Ok(3)
+  })
+  if !(res3c is SqlResult::Err(_)) || db3c.soon_commit_count() != 0L || db3c.soon_rollback_count() != 1L || db3c.has_soon_open() || unwrap_sql(db3c.in_transaction()) {
+    panic("case 3c Burst::in_soon_tx Ok after readonly must rollback_soon and return Err")
+  }
+  let stand3d = Stand::new()
+  let db3d = unwrap_sql(Sql::open(stand3d.shell, "p1a_burst_ro_err"))
+  let res3d = Burst::new(db3d).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(4)]))
+    db3d.set_read_only(true)
+    SqlResult::Err(shell::ShellError::{ message: "burst err after readonly" })
+  })
+  if !(res3d is SqlResult::Err(_)) || db3d.soon_commit_count() != 0L || db3d.has_soon_open() || unwrap_sql(db3d.in_transaction()) {
+    panic("case 3d Burst::in_soon_tx Err after readonly must emit ROLLBACK and close tx")
+  }
+
+  // 4) Outside tx/savepoint, flush_soon() and set_read_only(true) both still commit normally.
+  let stand4 = Stand::new()
+  let db4 = unwrap_sql(Sql::open(stand4.shell, "p1a_outside"))
+  let _ = unwrap_sql(db4.run_soon("INSERT INTO items (k) VALUES (10)", [], schedule))
+  let _ = unwrap_sql(db4.flush_soon())
+  let _ = unwrap_sql(db4.run_soon("INSERT INTO items (k) VALUES (11)", [], schedule))
+  db4.set_read_only(true)
+  if db4.soon_commit_count() != 2L || db4.soon_rollback_count() != 0L || db4.has_soon_open() || unwrap_sql(db4.in_transaction()) {
+    panic("case 4 outside-tx flush_soon and set_read_only(true) must both commit normally")
+  }
+}

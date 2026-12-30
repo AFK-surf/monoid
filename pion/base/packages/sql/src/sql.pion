@@ -798,8 +798,8 @@ fn Sql::exec_post_write_guard(self : Sql, sql : String) -> Option[SqlResult[Unit
 
 /// `seen`: whether what is read on this handle may change by it (a deferred batch's own commit changes nothing its
 /// writes did not already say, so the reads made since stand).
-fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true, settle_soon : Bool = false, new_table : String = "") -> SqlResult[Unit] {
-  if self.read_only && !(sql_tx_close_control(sql) && (self.tx_open || self.savepoint_depth > 0)) {
+fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool = true, settle_soon : Bool = false, new_table : String = "", force_tx_close : Bool = false) -> SqlResult[Unit] {
+  if self.read_only && !(force_tx_close && sql_tx_close_control(sql)) && !(sql_tx_close_control(sql) && (self.tx_open || self.soon_open || self.savepoint_depth > 0)) {
     return SqlResult::Ok(())
   }
   if self.closed {
