@@ -3774,12 +3774,10 @@
             "a turn its background work woke that only waits on keeps asking what the turn before it asked"
           ],
           "pion_refs": [
-            "pion/station/packages/sessions_actors/src/handover_undeclared_end_parity_test.pion::parity(handover-undeclared-end): warm keeps running across nudges and clears after maxNudges and all_done; declare returns false when idle or closed",
             "pion/station-host/host_sessions/src/nudge_test.pion::a nudge turn is in the thread of the turn it follows, and past the last its chat is told there with its last words",
             "pion/station-host/tests/hub_rig/src/main.pion::turn-ends-told-nobody",
             "pion/station-host/tests/hub_rig/src/main.pion::turn-ends-posted-no-state",
-            "pion/station-host/tests/hub_rig/src/main.pion::turn-ends-keep-ask",
-            "pion/station/packages/sessions_actors/src/actor_notice_test.pion::notice codes: the agent's last words follow the station's at restAt (noResultSaid)"
+            "pion/station-host/tests/hub_rig/src/main.pion::turn-ends-keep-ask"
           ]
         },
         {
@@ -3868,7 +3866,6 @@
             "pion/station-host/host_sessions/src/open_stuck_runner_parity_test.pion::parity(open-stuck): stop aborts opening runner on 1st stop, cancels stuck warm, keeps failed A alone, and drops A+B when B arrives",
             "pion/station-host/host_sessions/src/kimi_launch_test.pion::a Kimi token good, due, run out or signed out: what a start finds, and when it may be given the file",
             "pion/station-host/tests/hub_rig/src/main.pion::turn-ends-account-came",
-            "pion/station/packages/sessions_actors/src/profile_reuse_test.pion::warm profile reuse leaves new input pending and records a failed start when selection fails",
             "pion/station-host/host_sessions/src/runtime_missing_test.pion::runtime missing: launch, notice, repeat, retry and changed failure",
             "pion/station-host/host_sessions/src/runtime_missing_test.pion::runtime missing: member reads and status socket, store isolation and targeted restart",
             "pion/station-host/host_main/src/updates_missing_test.pion::runtime missing: only probe installed idle runtimes, reject stale probes, report install and replacement",
@@ -3938,12 +3935,10 @@
             "pion/station-host/tests/hub_rig/src/main.pion::fb44-auth-failover",
             "pion/station-host/host_sessions/src/failover_auth_parity_test.pion::parity(fb39 & fb68): auth_failure_outcome short-circuits on dead/pinned, skips passive turns, and fails over unpinned + restricted",
             "pion/station-host/host_sessions/src/pool_repick_parity_test.pion::parity(pool-repick): auth failure enters AuthAwaitCheck, recheck fails, and settle_auth_recheck_failed_switch moves to healthy subscription restoring trigger_ts",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::trailing auth failure requeues unread steered message (including apart letter) and skips already-read steered message",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::apart: true letter steered after waiting clears stale declaration on requesting so mid-work 401 enters auth_retry",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::r3 coverage: FB-39 passive turn does not auto-retry on auth failure",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::agy passive turn with real auth failure (lentExpired=false) still does not auto-retry",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::d123: on_turn_ended auth_retry stops after one force-recheck on same profile even if canAuthRetry stays true",
-            "pion/station-host/host_sessions/src/fb44_revoked_failover_parity_test.pion::parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRefused, ShareNotLent failover/stop, borrow handoff, all-dead, force recheck, and repick"
+            "pion/station-host/host_sessions/src/fb44_revoked_failover_parity_test.pion::parity(fb44-auth-failover): multi-hop open/turn ProfileLoginOver & RenewRefused, ShareNotLent failover/stop, borrow handoff, all-dead, force recheck, and repick",
+            "pion/station-host/host_sessions/src/failover_recheck_test.pion::failover_recheck: 1st refusal logical gen + AwaitCheck, 2nd refusal no CheckAny, API key check-only, and bg ok/signedOut/HostSaid preserve restricted",
+            "pion/station-host/host_sessions/src/handoff_owed_test.pion::handoff_owed: what a turn declared goes with the write that notes what its agent read since, and stays where that was not read yet",
+            "pion/station-host/tests/hub_rig/src/main.pion::turn-ends-unread-overloaded"
           ]
         },
         {
@@ -4090,7 +4085,6 @@
           ],
           "pion_refs": [
             "pion/station-host/host_sessions/src/stale_notice_test.pion::stale notice: neither cancels a retry nor starts a turn; the last turn's own cancels it",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::cancelRetry cancels a rate_limit refill wait, calls stopWait with refill=true, keeps jobs, and ignores stale notices",
             "pion/station-host/host_sessions/src/codex_patience_test.pion::patience: 重试 of a notice's own turn has what the turn before it may have read given again, once"
           ]
         },
@@ -4274,8 +4268,7 @@
             "pion/station-host/host_sessions/src/limit_words_test.pion::a model's limit names the model in the chat, with when it resets",
             "pion/station-host/host_sessions/src/limit_words_test.pion::an API key out of credits waits a moment on its own account before the chat leaves it",
             "pion/station-host/tests/hub_rig/src/main.pion::turn-ends-limit-shown",
-            "pion/station-host/host_sessions/src/turn_ends_test.pion::a failure that names no limit waits for its account's allowance, asked once, for a minute at most and not past a stop",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::reassign_k reassignNone enforces refill backoff on past refillsAt and allowanceReset clears refill_failures"
+            "pion/station-host/host_sessions/src/turn_ends_test.pion::a failure that names no limit waits for its account's allowance, asked once, for a minute at most and not past a stop"
           ]
         },
         {
@@ -4290,11 +4283,9 @@
           "pion_refs": [
             "pion/station-host/host_sessions/src/multi_account_workspace_unit_test.pion::refill backoff enforces 60s min, doubles to 1h cap, never drops ready refills, resets on success, and skips compact/5xx",
             "pion/station-host/host_sessions/src/waiting_timers_test.pion::P1-R2: resolve_due_refill resumes elapsed single-profile rate_limit with GO_ON_AFTER_REFILL and anchors recent ended_at to ended_at + SPENT_FOR_MS",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::await_refill_after_failure: enforces 60s floor with exponential backoff on 0ms/past refillsAt and resets on recovery",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::quotaRead ends a refill wait early, no sooner than its backoff, and never later",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::a refill wait taken over from another process ends no sooner than the least backoff by a reading",
-            "pion/station/packages/sessions_actors/src/actor_run_test.pion::a refill wait handed over keeps what is left of its backoff",
-            "pion/station-host/tests/hub_rig/src/main.pion::turn-ends-after-refill"
+            "pion/station-host/tests/hub_rig/src/main.pion::turn-ends-after-refill",
+            "pion/station-host/host_sessions/src/waiting_timers_test.pion::an allowance read with room again wakes a waiting chat, no sooner than its backoff",
+            "pion/station-host/host_sessions/src/profiles_lifecycle_parity_fix_test.pion::B5 F-29: apply_quota_reset_done resumes just-failed pinned Codex session, schedules cap_queue head, and enforces goesOnWith scope"
           ]
         },
         {

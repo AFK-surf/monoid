@@ -1,5 +1,5 @@
 // Standalone native SQLite + real-shell regression test harness for `pion/station`
-// (`readops_*`, `reader_data`, `reader_serve`, `sessions_actors::actor_store`, `parse_codex` C-shim).
+// (`readops_*`, `reader_data`, `reader_serve`, `parse_codex` C-shim).
 // Never shipped in release bundles; built and run in `pion-station.yml` CI and local verification.
 
 import "base_codec"
@@ -91,16 +91,6 @@ fn run_smoke_readops(world : World, temp_dir : String) -> Unit {
   )
 }
 
-fn run_smoke_sessions_actors_store(world : World, db_path : String) -> Unit {
-  match run_sessions_actors_store_selftest(db_path) {
-    Ok(_) => io_println(world, "{\"ok\":true,\"smoke\":\"sessions-actors-store\"}")
-    Err(msg) => {
-      let _ = host_shim::write_stderr_line("smoke-sessions-actors-store failed: " + msg)
-      host_shim::exit_process(1)
-    }
-  }
-}
-
 fn run_smoke_parse_codex_num(world : World) -> Unit {
   let live = parse_codex::Live::new()
   let params = match js_json::parse("{\"item\":{\"id\":0.00001,\"type\":\"commandExecution\",\"command\":\"echo hi\"}}") {
@@ -184,7 +174,7 @@ fn main(world : World) -> Unit {
   let argv = host_shim::args()
   if argv.length() < 2 {
     let _ = host_shim::write_stderr_line(
-      "usage: station-readops-harness [--smoke-readops <dir> | --smoke-sql-db <db> | --smoke-sessions-actors-store <db> | --smoke-parse-codex-num]",
+      "usage: station-readops-harness [--smoke-readops <dir> | --smoke-sql-db <db> | --smoke-parse-codex-num]",
     )
     host_shim::exit_process(2)
   }
@@ -197,11 +187,6 @@ fn main(world : World) -> Unit {
   } else if cmd == "--smoke-sql-db" {
     let db_path = if argv.length() >= 3 { argv[2] } else { "/tmp/stillfail-pion-smoke-sql-db.db" }
     run_smoke_sql_db(world, db_path)
-  } else if cmd == "--smoke-sessions-actors-store" {
-    if argv.length() < 3 || argv[2] == "" {
-      host_shim::exit_process(2)
-    }
-    run_smoke_sessions_actors_store(world, argv[2])
   } else if cmd == "--bench-readops" {
     if argv.length() < 4 { host_shim::exit_process(2) }
     let runs = match base_codec::parse_int64_str(argv[3]) { Some(n) => n.to_int(); None => 10 }

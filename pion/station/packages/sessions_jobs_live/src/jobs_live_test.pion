@@ -53,21 +53,10 @@ fn FakeNode::dispatch(self : FakeNode) -> sessions_core::SessionDispatch {
   let base = sessions_core::SessionDispatch::stub()
   let pushed = self.remote_pushed
   sessions_core::SessionDispatch::{
-    mirror_actor: base.mirror_actor,
-    live_event: base.live_event,
-    live_end: base.live_end,
-    live_called: base.live_called,
-    jobs_called_k: base.jobs_called_k,
-    jstore_get_job_k: base.jstore_get_job_k,
-    remote_called_k: base.remote_called_k,
+    ..base,
     remote_changed_k: fn(task_id : String, status : String) -> Unit {
       pushed.push((task_id, status))
     },
-    queue_of_locked_k: base.queue_of_locked_k,
-    agents_told: base.agents_told,
-    agents_take: base.agents_take,
-    handle_due: base.handle_due,
-    is_stub: false,
   }
 }
 
@@ -170,19 +159,13 @@ fn FakeNode::advance_and_fire_due(
       Some(due_at) => {
         if due_at <= self.gen.counters.now {
           let _ = self.timers.remove(tid)
-          let mut handled = false
-          match jctx {
-            Some(jc) => if jc.handle_due(tid) { handled = true }
-            None => ()
+          let of_jobs = match jctx {
+            Some(jc) => jc.handle_due(tid)
+            None => false
           }
-          if !handled {
-            match lctx {
-              Some(lc) => if lc.handle_due(tid) { handled = true }
-              None => ()
-            }
-          }
-          if !handled {
-            self.gen.handle_due(self.host, tid)
+          match lctx {
+            Some(lc) if !of_jobs => { let _ = lc.handle_due(tid) }
+            _ => ()
           }
           fired = fired + 1
         }
@@ -378,7 +361,6 @@ test "sessions_jobs_live: #jobs startId validation, spawn, queue_of_locked_k, no
   assert(q_place == 1)
   assert(q_why == "memory")
   assert(n.gen.counters.active == 0)
-  assert(n.host.hub_timers.length() == 0)
 }
 
 // ── Test 2: #jobs stop, exited (service restart backoff via value timer), relaunch ──
@@ -417,8 +399,6 @@ test "sessions_jobs_live: #jobs stop, exited service restart timer, and relaunch
   assert(!jstate.running.contains("svc1"))
   assert(n.timers.length() == 1)
   assert(jstate.timer_actions.length() == 1)
-  // Zero closure stored in host.hub_timers!
-  assert(n.host.hub_timers.length() == 0)
 
   let fired = n.advance_and_fire_due(1000.0, Some(jctx), None)
   assert(fired == 1)
@@ -572,7 +552,6 @@ test "sessions_jobs_live: LRate.quiet survives real unwatch and resets to 0 on v
   assert(lstate.rates.contains("k1"))
   assert(must(lstate.rates.get("k1")).told > 0)
   let quiet_tid = must(must(lstate.rates.get("k1")).quiet_timer_id)
-  assert(n.host.hub_timers.length() == 0)
 
   // Last subscriber unsubscribes -> real unwatch removes k1 from watched, emits watching:false + disarm,
   // and MUST NOT cancel quiet_tid!
@@ -1494,7 +1473,6 @@ test "sessions_jobs_live: 100 rounds of natural completion and mid-flight rotati
       assert(lstate.timer_actions.length() == 0)
       assert(jstate.timer_actions.length() == 0)
       assert(n.host.hub_asked.length() == 0)
-      assert(n.host.hub_timers.length() == 0)
     } else {
       // Odd rounds: mid-flight RPC + in-flight timer + production `rotate_hub_gen` -> `reset()`
       lctx.live_called(5.0, "subscribe", [
@@ -1523,7 +1501,6 @@ test "sessions_jobs_live: 100 rounds of natural completion and mid-flight rotati
       assert(lstate.read_turns.length() == 0)
       assert(n.gen.counters.active == 0)
       assert(n.host.hub_asked.length() == 0)
-      assert(n.host.hub_timers.length() == 0)
       for i in 0..<n.rpcs.length() {
         let (rpc_id, _, _, _) = n.rpcs[i]
         stale_rpcs.push(rpc_id)
@@ -1567,7 +1544,6 @@ test "sessions_jobs_live: 100 rounds of natural completion and mid-flight rotati
   n.gen.fibers.close_now()
   n.host.tick()
   assert(n.host.hub_asked.length() == 0)
-  assert(n.host.hub_timers.length() == 0)
   assert(n.host.shell_waiters.length() == 0)
   let (live_tasks, ready_len, live_timers, root_children, root_finalizers, frame_waiters) = n.host.rt.holding()
   assert(live_tasks == 0)

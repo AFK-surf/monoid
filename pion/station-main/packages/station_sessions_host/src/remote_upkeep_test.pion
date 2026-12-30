@@ -12,14 +12,13 @@ fn rup_expect(cond : Bool, msg : String) -> Unit {
 
 test "RemoteHost::upkeep asks #remote to expire, then to hold the rooms to the disk's budget" {
   let posted : Array[base_codec::Json] = []
-  let frames : Array[(SaidFrame) -> Unit] = []
+  let frames : Array[(base_codec::Json) -> Unit] = []
   let tr = WorkerTransport::{
     post_actor: fn(m : base_codec::Json) -> Bool {
       posted.push(m)
       true
     },
-    post_agent: fn(_m : base_codec::Json) -> Bool { true },
-    set_on_frame: fn(cb : (SaidFrame) -> Unit) -> Unit { frames.push(cb) },
+    set_on_frame: fn(cb : (base_codec::Json) -> Unit) -> Unit { frames.push(cb) },
     set_on_exit: fn(_cb : (Int) -> Unit) -> Unit { () },
     is_closed: fn() -> Bool { false },
     close: fn() -> Unit { () },
@@ -30,10 +29,7 @@ test "RemoteHost::upkeep asks #remote to expire, then to hold the rooms to the d
   let remote = RemoteHost::new(actors, RemoteHostPorts::noop(), PlacesPort::noop(), RemoteBulkQueue::new(), os="linux")
   let answer = fn(call : base_codec::Json, value : base_codec::Json) -> Unit {
     let id = match base_codec::json_get(call, "call") { Some(v) => v; None => panic("posted message has no call id") }
-    (frames[frames.length() - 1])(SaidFrame::{
-      head: base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", id), ("value", value)]),
-      body: None,
-    })
+    (frames[frames.length() - 1])(base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", id), ("value", value)]))
   }
   let method_of = fn(m : base_codec::Json) -> String {
     match base_codec::json_get(m, "method") { Some(base_codec::Json::Str(s)) => s; _ => "" }
@@ -60,10 +56,7 @@ test "RemoteHost::upkeep asks #remote to expire, then to hold the rooms to the d
     match r { Ok(_) => failed.push("ok"); Err(e) => failed.push(e) }
   })
   let id = base_codec::json_get(posted[before2], "call").unwrap_or(base_codec::json_null())
-  (frames[frames.length() - 1])(SaidFrame::{
-    head: base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", id), ("error", base_codec::json_str("disk gone"))]),
-    body: None,
-  })
+  (frames[frames.length() - 1])(base_codec::json_obj([("active", base_codec::json_int(0)), ("returned", id), ("error", base_codec::json_str("disk gone"))]))
   rup_expect(posted.length() == before2 + 1, "no budget after a failed expire")
   rup_expect(failed.length() == 1 && failed[0] != "ok", "the failure is said")
   let before3 = posted.length()

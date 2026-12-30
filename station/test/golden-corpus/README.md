@@ -13,7 +13,7 @@
 When comparing actual parser/actor output against expected golden events:
 
 1. **Allowed normalizations** (via `normalizeEvents` in `schema.ts`):
-   - Adjacent `live` `delta` events for the same `(id, field)` with no `tokens` field may be coalesced into one delta (matching `DELTAS_MS` batching in `sessions_agents`).
+   - Adjacent `live` `delta` events for the same `(id, field)` with no `tokens` field may be coalesced into one delta (as `LiveDeltaCoalescer` of `pion/station-host/host_sessions/src/live_coalesce.pion` joins them).
    - Ephemeral runtime timestamps (`startedAt`, `ts`, `at`) and synthetic turn/request IDs (`turn`, `requestId`) may be normalized to canonical placeholders when marked volatile.
 2. **Strict assertions** (never relaxed):
    - Exact causal ordering of `turnStarted`, `live` step `start`/`end`/`phase`/`plan`, `toolsLost`, `compacted`, `kept`, and `turnEnded`.

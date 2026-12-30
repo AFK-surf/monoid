@@ -530,7 +530,7 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
   for c in gc_load_jsonl("station/test/golden-corpus/cursor-copilot.jsonl") {
     let id = gc_jstr(c, "id")
     let exp = gc_jobj_val(c, "expected")
-    let s = parse_cursor::Session::new(parse_cursor::Turn::of_json(js_json::JValue::Null), parse_cursor::Live::new())
+    let s = parse_cursor::Session::new(parse_cursor::Turn::{ busy: false, aborting: false }, parse_cursor::Live::new())
     let events : Array[js_json::JValue] = []
     for step in gc_jarr(gc_jobj_val(c, "input"), "steps") {
       if gc_at(step, "$prompt").is_some() {
@@ -556,7 +556,7 @@ test "parity(golden-corpus): delta coalescing normalization gate and full 11-run
   for c in gc_load_jsonl("station/test/golden-corpus/dsh.jsonl") {
     let id = gc_jstr(c, "id")
     let exp = gc_jobj_val(c, "expected")
-    let s = parse_dsh::Session::new(parse_dsh::Turn::of_json(js_json::JValue::Null), parse_dsh::Live::new())
+    let s = parse_dsh::Session::new(parse_dsh::Turn::{ busy: false, prompted: false, aborting: false }, parse_dsh::Live::new())
     let events : Array[js_json::JValue] = []
     for step in gc_jarr(gc_jobj_val(c, "input"), "steps") {
       if gc_at(step, "$prompt").is_some() {

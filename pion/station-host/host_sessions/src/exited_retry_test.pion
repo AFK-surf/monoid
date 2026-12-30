@@ -5,7 +5,6 @@ import "host_http"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
-import "sessions_actors"
 import "sql_db"
 import "station_drivers"
 import "station_store"
@@ -106,7 +105,7 @@ test "exited retry: tiered retries, ExitedRetries persistence across restart, no
   // 1) CageDisconnected with zero output retries up to EXITED_RETRY_MOST then emits exitedCage
   fo_seed_session(db, "s-cage", "claude", "cc1", 0, "NULL", "opus")
   let cage_err = "claude exited (code 127; launch-socket: control socket disconnected) during the turn"
-  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+  for i in 0..<EXITED_RETRY_MOST {
     let tid = "t-cage-" + i.to_string()
     r2_seed_turn(db, "s-cage", tid, "cc1", "message", now + i.to_int64() * 100_000L)
     owner.active.set("s-cage", Running::{ ..r2_make_run("cc1", tid, ["cc1"]), opening: true })
@@ -121,7 +120,7 @@ test "exited retry: tiered retries, ExitedRetries persistence across restart, no
   let restarted = wt_test_owner(dir)
   restarted.waiting.set("s-cage", WaitingTimer::{ due_mono_ms: mono + 500_000L, seconds: 60L })
   net_waits_taken(db, restarted, ["s-cage"])
-  debug_assert(restarted.retries.count_of(RetryCountKind::ExitedRetries, "s-cage") == sessions_actors::EXITED_RETRY_MOST, "restored exited_retries count")
+  debug_assert(restarted.retries.count_of(RetryCountKind::ExitedRetries, "s-cage") == EXITED_RETRY_MOST, "restored exited_retries count")
   debug_assert(net_try_of(restarted, "s-cage").is_some(), "exited_waits_taken registers net_wait after restart")
   r2_seed_turn(db, "s-cage", "t-cage-final", "cc1", "message", now + 300_000L)
   restarted.active.set("s-cage", Running::{ ..r2_make_run("cc1", "t-cage-final", ["cc1"]), opening: true })
@@ -181,7 +180,7 @@ test "exited retry: tiered retries, ExitedRetries persistence across restart, no
   // 5b) Real Claude launch failure with written_id_for + opening:false retries EXITED_RETRY_MOST times and marks WORDS_UNREAD
   fo_seed_session(db, "s-cc-126", "claude", "cc1", 0, "NULL", "opus")
   let p_mark = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000.001", deferred_marks: [] }
-  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+  for i in 0..<EXITED_RETRY_MOST {
     let tid = "t-cc126-" + i.to_string()
     r2_seed_turn(db, "s-cc-126", tid, "cc1", "message", now + i.to_int64() * 100_000L)
     let _ = written_id_for(db, "s-cc-126", tid, p_mark, now + i.to_int64() * 100_000L)
@@ -368,7 +367,7 @@ test "exited retry: launch_socket unavailable retries twice, keeps KeptStart, th
 
   // Unavailable retries EXITED_RETRY_MOST times; kept start updates its turn id.
   let mut prev_turn = "t-kept-0"
-  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+  for i in 0..<EXITED_RETRY_MOST {
     let tid = "t-unavail-" + i.to_string()
     r2_seed_turn(db, "s-unavail", tid, "cc1", "message", now + i.to_int64() * 100_000L)
     let k_opt = Some(KeptStart::{ turn: prev_turn, kind: "resume", prompt: "kept prompt" })
@@ -444,22 +443,22 @@ test "exited retry: handover JSON and SQLite fallback preserve ExitedRetries cou
   let mono : Int64 = 50_000L
   let cage_err = "claude exited (code 127; launch-socket: control socket disconnected) during the turn"
   fo_seed_session(db, "s-ho", "claude", "cc1", 0, "NULL", "opus")
-  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+  for i in 0..<EXITED_RETRY_MOST {
     let tid = "t-ho-" + i.to_string()
     r2_seed_turn(db, "s-ho", tid, "cc1", "message", now + i.to_int64() * 100_000L)
     owner.active.set("s-ho", Running::{ ..r2_make_run("cc1", tid, ["cc1"]), opening: true })
     debug_assert(actor_handle_ended_with(Some(w), None, engine, db, owner, "s-ho", tid, Some(cage_err), dir, now + i.to_int64() * 100_000L + 10L, mono + i.to_int64() * 100_000L + 10L, fail_kind=TurnFailKind::Exited), "ho retry #" + i.to_string())
   }
   let snap = retry_handover_snapshot(owner)
-  debug_assert(snap.exited_retries.get("s-ho") == Some(sessions_actors::EXITED_RETRY_MOST), "handover_snapshot includes exited_retries=2")
+  debug_assert(snap.exited_retries.get("s-ho") == Some(EXITED_RETRY_MOST), "handover_snapshot includes exited_retries=2")
   let snaps = left_running(db, dir, now + 200_000L, [], Map::new(), now_mono=mono + 200_000L, waiting=Some(owner.waiting), exited_retries=snap.exited_retries)
   let ef = handed_exited_failures(snaps)
-  debug_assert(ef.get("s-ho") == Some(sessions_actors::EXITED_RETRY_MOST), "left_running emits exitedFailures=2")
+  debug_assert(ef.get("s-ho") == Some(EXITED_RETRY_MOST), "left_running emits exitedFailures=2")
   let (_, nw, _) = handed_silent_state(snaps)
   let ho_owner = wt_test_owner(dir)
   let handed = ClaimedHandover::{ ..ClaimedHandover::none(dir), has_snapshot: true, exited_failures: ef, net_waiting: nw }
   restore_silent_retry_state(ho_owner, handed)
-  debug_assert(ho_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-ho") == sessions_actors::EXITED_RETRY_MOST, "restore_silent_retry_state restores ExitedRetries=2")
+  debug_assert(ho_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-ho") == EXITED_RETRY_MOST, "restore_silent_retry_state restores ExitedRetries=2")
   r2_seed_turn(db, "s-ho", "t-ho-final", "cc1", "message", now + 300_000L)
   ho_owner.active.set("s-ho", Running::{ ..r2_make_run("cc1", "t-ho-final", ["cc1"]), opening: true })
   debug_assert(!actor_handle_ended_with(Some(w), None, engine, db, ho_owner, "s-ho", "t-ho-final", Some(cage_err), dir, now + 300_010L, mono + 300_010L, fail_kind=TurnFailKind::Exited), "no 3rd retry after handover")
@@ -467,7 +466,7 @@ test "exited retry: handover JSON and SQLite fallback preserve ExitedRetries cou
 
   // SQLite fallback in restore_handed when handed.exited_failures is empty (older station)
   fo_seed_session(db, "s-ho-sql", "claude", "cc1", 0, "NULL", "opus")
-  for i in 0..<sessions_actors::EXITED_RETRY_MOST {
+  for i in 0..<EXITED_RETRY_MOST {
     let tid = "t-hosql-" + i.to_string()
     r2_seed_turn(db, "s-ho-sql", tid, "cc1", "message", now + i.to_int64() * 100_000L)
     owner.active.set("s-ho-sql", Running::{ ..r2_make_run("cc1", tid, ["cc1"]), opening: true })
@@ -478,7 +477,7 @@ test "exited retry: handover JSON and SQLite fallback preserve ExitedRetries cou
   turns_map.set("s-ho-sql", "t-hosql-run")
   let handed_old = ClaimedHandover::{ ..ClaimedHandover::none(dir), has_snapshot: true, turns: turns_map }
   restore_handed(db, sql_owner, handed_old, now + 200_000L, mono + 200_000L)
-  debug_assert(sql_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-ho-sql") == sessions_actors::EXITED_RETRY_MOST, "restore_handed falls back to exited_tries_told")
+  debug_assert(sql_owner.retries.count_of(RetryCountKind::ExitedRetries, "s-ho-sql") == EXITED_RETRY_MOST, "restore_handed falls back to exited_tries_told")
 
   engine.close()
   db.close()
@@ -623,7 +622,7 @@ test "exited retry: stale handover rebind drops old exited_failures" (w : World)
   let turns : Map[String, String] = Map::new()
   turns.set("s-rb", "t-rb-1")
   let ef : Map[String, Int] = Map::new()
-  ef.set("s-rb", sessions_actors::EXITED_RETRY_MOST)
+  ef.set("s-rb", EXITED_RETRY_MOST)
   let handed = ClaimedHandover::{ ..ClaimedHandover::none(dir), has_snapshot: true, turns, exited_failures: ef }
   reconcile_claimed_handover(db, handed)
   debug_assert(handed.turns.get("s-rb") == Some("t-rb-2"), "rebound to t-rb-2")

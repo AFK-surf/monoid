@@ -1,7 +1,7 @@
-// Live OS `stillfail-runner` socket roundtrip + crash-replay parity tests for:
-// - `station/test/mb-acp.test.ts` (parse_acp::Session + parse_acp::Replay over real stillfail-runner)
-// - `station/test/mb-cursor.test.ts` (parse_cursor::Session + parse_cursor::Replay over real stillfail-runner)
-// - `station/test/mb-dsh.test.ts` (parse_dsh::Session + parse_dsh::Replay over real stillfail-runner)
+// Live OS `stillfail-runner` socket roundtrip parity tests for:
+// - `station/test/mb-acp.test.ts` (parse_acp::Session over real stillfail-runner)
+// - `station/test/mb-cursor.test.ts` (parse_cursor::Session over real stillfail-runner)
+// - `station/test/mb-dsh.test.ts` (parse_dsh::Session over real stillfail-runner)
 
 import "base_codec"
 import "host_shim"
@@ -78,7 +78,7 @@ fn mbr_collect_runner_lines(ready : RunnerReady) -> Array[String] {
   got
 }
 
-test "parity(mb-acp): live stillfail-runner socket roundtrip and crash replay through parse_acp" (w : World) {
+test "parity(mb-acp): live stillfail-runner socket roundtrip through parse_acp" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" || rl_runner_bin().is_none() { return }
   let data = rl_temp_dir("mb-acp-runner")
@@ -115,20 +115,10 @@ test "parity(mb-acp): live stillfail-runner socket roundtrip and crash replay th
   }
   debug_assert(saw_live, "live ACP events emitted")
   debug_assert(saw_ended, "ACP turnEnded emitted on prompt result")
-
-  // Crash replay: feed session open + all lines except the final prompt result into parse_acp::Replay.
-  let replay = parse_acp::Replay::new("grok", false, js_json::utf16_units("s-grok"))
-  replay.line(match js_json::parse("{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"s-grok\"}}") { Ok(j) => j; Err(e) => panic(e) })
-  for i in 0..<(got.length() - 1) {
-    let v = match js_json::parse(got[i]) { Ok(j) => j; Err(e) => panic(e) }
-    replay.line(v)
-  }
-  let _ = replay.finish(fn() -> Double { 2000.0 })
-  debug_assert(replay.opened().is_some() && replay.session().turn.busy, "parse_acp::Replay reconstructs in-flight turn")
   rl_rm_tree(data)
 }
 
-test "parity(mb-cursor): live stillfail-runner socket roundtrip and crash replay through parse_cursor" (w : World) {
+test "parity(mb-cursor): live stillfail-runner socket roundtrip through parse_cursor" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" || rl_runner_bin().is_none() { return }
   let data = rl_temp_dir("mb-cursor-runner")
@@ -141,7 +131,7 @@ test "parity(mb-cursor): live stillfail-runner socket roundtrip and crash replay
   let got = mbr_collect_runner_lines(ready)
   debug_assert(got.length() == lines.length(), "all Cursor lines arrived intact over runner socket")
 
-  let sess = parse_cursor::Session::new(parse_cursor::Turn::of_json(js_json::JValue::Null), parse_cursor::Live::new())
+  let sess = parse_cursor::Session::new(parse_cursor::Turn::{ busy: false, aborting: false }, parse_cursor::Live::new())
   let _ = sess.prompted()
   let mut saw_live = false
   let mut saw_ended = false
@@ -160,18 +150,10 @@ test "parity(mb-cursor): live stillfail-runner socket roundtrip and crash replay
     }
   }
   debug_assert(saw_live && saw_ended, "Cursor live events and turnEnded emitted")
-
-  // Crash replay: feed partial turn (without end) into parse_cursor::Replay.
-  let replay = parse_cursor::Replay::new()
-  for i in 0..<(got.length() - 1) {
-    let v = match js_json::parse(got[i]) { Ok(j) => j; Err(e) => panic(e) }
-    replay.line(v)
-  }
-  debug_assert(replay.turn.busy, "parse_cursor::Replay marks in-flight turn busy")
   rl_rm_tree(data)
 }
 
-test "parity(mb-dsh): live stillfail-runner socket roundtrip and crash replay through parse_dsh" (w : World) {
+test "parity(mb-dsh): live stillfail-runner socket roundtrip through parse_dsh" (w : World) {
   station_sys::set_world(w)
   if station_sys::os_name() == "win32" || rl_runner_bin().is_none() { return }
   let data = rl_temp_dir("mb-dsh-runner")
@@ -205,33 +187,5 @@ test "parity(mb-dsh): live stillfail-runner socket roundtrip and crash replay th
     }
   }
   debug_assert(saw_live && saw_ended, "DSH live events and turnEnded emitted")
-
-  // Crash replay from real `.out` file on disk (with sparse zero-byte hole + truncated tail).
-  let hole_buf = StringBuilder::new()
-  hole_buf.write_string(lines[0] + "\n" + lines[1] + "\n")
-  let hole_path = data + "/dsh-sparse.out"
-  let p1 = hole_buf.to_string().to_bytes()
-  let p2 = (lines[2] + "\n" + "{\"ev\":\"stream\",\"trunc").to_bytes()
-  let combined = Bytes::new(p1.length() + 16 + p2.length())
-  for i in 0..<p1.length() { combined[i] = p1[i] }
-  for i in 0..<16 { combined[p1.length() + i] = 0 as Byte }
-  for i in 0..<p2.length() { combined[p1.length() + 16 + i] = p2[i] }
-  debug_assert(station_sys::write_file_mode(hole_path, combined, 420, false), "write sparse dsh out")
-  let disk_bytes = match station_sys::read_file_strict(hole_path) { Ok(b) => b; Err(_) => panic("failed to read " + hole_path) }
-  let replay = parse_dsh::Replay::new()
-  let rp = pieces::Pieces::new()
-  for line in rp.lines(disk_bytes) {
-    let s = line.to_string()
-    let start = s.index_of("{")
-    if start >= 0 {
-      match js_json::parse(s.slice(start, s.length())) {
-        Ok(v) => replay.line(v)
-        Err(_) => ()
-      }
-    }
-  }
-  let live_state = js_json::stringify(replay.live.state())
-  debug_assert(replay.turn.busy && !replay.turn.aborting, "parse_dsh::Replay restores busy turn state across sparse zero hole + truncated tail")
-  debug_assert(live_state.contains("\"a1#1\"") && live_state.contains("\"phase\":\"responding\""), "parse_dsh::Replay preserves open streaming block a1#1 and responding phase across sparse hole + truncated tail: " + live_state)
   rl_rm_tree(data)
 }

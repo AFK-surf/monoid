@@ -168,8 +168,7 @@ pub enum Request {
   Usage(String,String,String,String)
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)
-  Notice(String,String,String)
-  // As `Notice`, one of the station's own words by its key (`station.notice.…`, none of its places filled): (key, turn, word).
+  // One of the station's own words in a turn's chat, by its key (`station.notice.…`, none of its places filled): (key, turn, word).
   CodedNotice(String,String,String)
   // One-time deduplicated notice that the upstream model is overloaded and retrying (FB-192): (key, turn).
   OverloadNotice(String,String)

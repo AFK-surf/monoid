@@ -23,10 +23,11 @@ fn post_tier(db : sql_db::Db, tier : Int) -> Unit {
   }
 }
 
-// The actor passes the transaction's callbacks. Record the SQL it actually runs for EXPLAIN.
+// The statements on `db`, the plan of each post query it runs kept in `plans`.
 fn post_tx(db : sql_db::Db, plans : Array[String]) -> job_runs::RunsDb {
-  job_runs::RunsDb::with_schemas(
-    fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
+  job_runs::RunsDb::{
+    ..job_runs::RunsDb::of(db),
+    all: fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
       if sql.contains("CROSS JOIN entries") {
         let mut plan = ""
         for r in db.all("EXPLAIN QUERY PLAN " + sql, args)? {
@@ -39,9 +40,7 @@ fn post_tx(db : sql_db::Db, plans : Array[String]) -> job_runs::RunsDb {
       }
       db.all(sql, args)
     },
-    fn(sql : String, args : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(sql, args) },
-    Some(fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) }),
-  )
+  }
 }
 
 fn settle_post(db : sql_db::Db, runs : job_runs::RunsDb, summary : String, seq : Int64) -> Unit {

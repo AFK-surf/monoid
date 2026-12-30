@@ -2807,7 +2807,7 @@ test("station_host_macos excluded pion/station/packages stay outside station-hos
     });
   }
 
-  for (const pkg of ["admit", "front", "front_wire", "packed", "reader_cli", "sessions_agents"]) {
+  for (const pkg of ["admit", "front", "front_wire", "packed", "reader_cli", "sessions_remote"]) {
     assert.ok(visited.has(join(root, "pion/station/packages", pkg)), `${pkg} is in station-host transitive closure`);
     checkPlan(`pion/station/packages/${pkg}/src/lib.pion`, {}, (out) => {
       assert.equal(out.station_host_macos, "true", `${pkg} triggers station_host_macos`);

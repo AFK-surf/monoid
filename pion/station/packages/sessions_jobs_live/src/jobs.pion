@@ -25,7 +25,7 @@ pub struct PendingExit {
   pub ran_at : Option[Int64]
 }
 
-/// Pure-value timer actions for `#jobs` (ZERO closures, ZERO `host.hub_timers` cycles).
+/// Pure-value timer actions for `#jobs` (ZERO closures).
 pub enum JobsTimerAction {
   LookLater
   RestartService(String)
@@ -360,7 +360,7 @@ pub fn JobsCtx::jstore_k(
   args : Array[base_codec::Json],
   async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  self.gen.rpc_k(self.host, jobs_key, "store." + f, args, self.dispatch.mirror_actor, k)
+  self.gen.rpc_k(self.host, jobs_key, "store." + f, args, k)
 }
 
 pub fn JobsCtx::jnode_k(
@@ -369,7 +369,7 @@ pub fn JobsCtx::jnode_k(
   args : Array[base_codec::Json],
   async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  self.gen.rpc_k(self.host, jobs_key, "node." + f, args, self.dispatch.mirror_actor, k)
+  self.gen.rpc_k(self.host, jobs_key, "node." + f, args, k)
 }
 
 fn JobsCtx::tell(
@@ -381,7 +381,6 @@ fn JobsCtx::tell(
   if self.gen.counters.sealed {
     return
   }
-  (self.dispatch.mirror_actor)(key)
   self.gen.say_node([
     ("tell", sessions_core::jstr(f)),
     ("actor", sessions_core::jstr(key)),
