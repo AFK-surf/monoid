@@ -203,6 +203,9 @@ fn sync_shadow_subs(sess : RuntimeSession) -> Unit {
 fn refresh_shadow_readers(dev : RuntimeSession, name : String, sliced : Bool = false) -> Unit {
   if name == "usageRecap" {
     for s in all_slots(dev) {
+      if s.core.router.active_subs_named(name).is_empty() && s.runtime_subs.named(name).is_empty() {
+        continue
+      }
       if sliced {
         refresh_later(s, name, only=Some(fn(t) { t.param("scope").is_some() }))
       } else {
