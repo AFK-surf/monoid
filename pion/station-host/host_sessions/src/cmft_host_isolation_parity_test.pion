@@ -304,14 +304,14 @@ test "parity(comma-cmft-v2): cmft_pick/cmft_converge account pool fallback, re-p
   let _ = db.run("INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,effort,workspace,token,runtime_session_id,created_at,last_active_at,ws) VALUES(?1,'channel','all','Conv','alice','claude','p-claude-1',1,'claude-sonnet-4-6','high',?2,'tok-c','rs-old-1',100,100,'ws-1')", [base_codec::json_str(key), base_codec::json_str(dir)])
   let row1 = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("missing session") }
   let target_repin = CmftTarget::{ runtime: "claude", model: Some("claude-sonnet-4-6"), effort: "", profiles: Some(["p-claude-2"]), from_bind: false }
-  let (changed1, landed1) = cmft_converge_with(db, dir, cfg, accounts, key, row1, target_repin, 200L, first_choose)
+  let (changed1, landed1) = cmft_converge_with(db, dir, cfg, accounts, key, row1, target_repin, 200L, fn(rt : String, m : Option[String], listed : Array[String], _level : String) -> String { first_choose(rt, m, listed) })
   debug_assert(changed1 && landed1, "re-pinning to p-claude-2 converges")
   let row2 = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("missing session after repin") }
   debug_assert(text_column(row2, "profile") == "p-claude-2", "profile switched to p-claude-2")
   debug_assert(text_column(row2, "effort") == "high", "effort retained across non-bind re-pin")
 
   let target_codex = CmftTarget::{ runtime: "codex", model: None, effort: "medium", profiles: None, from_bind: true }
-  let (changed2, landed2) = cmft_converge_with(db, dir, cfg, accounts, key, row2, target_codex, 300L, first_choose)
+  let (changed2, landed2) = cmft_converge_with(db, dir, cfg, accounts, key, row2, target_codex, 300L, fn(rt : String, m : Option[String], listed : Array[String], _level : String) -> String { first_choose(rt, m, listed) })
   debug_assert(changed2 && landed2, "runtime switch to codex converges")
   let saved_rs = db.first("SELECT id, profile, runtime FROM runtime_sessions WHERE session_key=?1 AND id='rs-old-1'", [base_codec::json_str(key)]).unwrap_or(None)
   debug_assert(saved_rs.is_some(), "previous runtime_session_id preserved in runtime_sessions on runtime switch")

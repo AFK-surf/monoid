@@ -419,15 +419,22 @@ fn cmft_pick_with(db : sql_db::Db, cfg : base_codec::Json, data : String, accoun
   Err("no enabled agent profile is available in this workspace for cmft.dispatch")
 }
 
-/// `pickRuntimeAndProfile`: delegates to `cmft_pick_with` using `select_profile` to choose among candidate accounts.
+/// `pickRuntimeAndProfile`: delegates to `cmft_pick_with` using `cmft_choose` to choose among candidate accounts.
 /// Fails closed when an explicit `runtime` or non-empty `bound` profile pool has no enabled matching account in scope,
 /// and only falls back to the first non-ACP account's first runtime when both `runtime` and `bound` are unspecified.
 fn cmft_pick(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, ws : Option[String], accounts : Array[CmftAccount], runtime : String, model : Option[String], bound : Option[Array[String]], new_chat~ : Bool = true, effort~ : String = "") -> Result[CmftPick, String] {
-  cmft_pick_with(db, cfg, owner.data, accounts, runtime, model, bound, fn(rt : String, m : Option[String], listed : Array[String]) -> String {
-    match pick_at_effort(rt, effort, fn(effort : String) -> Result[station_drivers::Profile, String] {
+  let choose = cmft_choose(w, db, owner, ws, new_chat~)
+  cmft_pick_with(db, cfg, owner.data, accounts, runtime, model, bound, fn(rt : String, m : Option[String], listed : Array[String]) -> String { choose(rt, m, listed, effort) })
+}
+
+/// How a CMFT chat's account is chosen, new or put elsewhere: of those `listed`, one that takes the level asked, spelled
+/// as it may be, where one can run it now.
+fn cmft_choose(w : World, db : sql_db::Db, owner : TurnOwner, ws : Option[String], new_chat~ : Bool = false) -> (String, Option[String], Array[String], String) -> String {
+  fn(rt : String, m : Option[String], listed : Array[String], effort : String) -> String {
+    match pick_at_effort(rt, cmft_normalize_effort(effort).unwrap_or(""), fn(effort : String) -> Result[station_drivers::Profile, String] {
       select_profile(w, db, owner, rt, m, ws, listed, [], false, new_chat~, effort~)
     }) { Ok(p) => p.id; Err(_) => listed[0] }
-  })
+  }
 }
 
 /// pool.ts `fallbackEfforts`: a runtime's usual reasoning levels.

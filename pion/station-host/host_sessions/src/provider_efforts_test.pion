@@ -164,6 +164,12 @@ test "provider efforts: another key or address forgets what the one before offer
   let ask = fn() -> Option[host_http::Reply] { door.edit_profile(w, db, owner, "one", ar_ask("PUT", "/profiles/one", "{\"access\":{\"kind\":\"api-provider\",\"key\":\"new3\"}}", "admin"), b5_overview_stub()) }
   debug_assert(ask() is Some(r) && r.status == 500 && config() == was, "the store refused the write, so the edit is not made")
   debug_assert(!(prop(stored_check_json(db, "one"), "modelEfforts") is Null) && !door.tokens.status_writes.rows.contains("one") && ajq_drain_pool_jobs(pool).length() == 0, "nothing of it waits")
+  // (nor where the store cannot be read for them)
+  debug_assert(db.exec("ALTER TABLE profile_status RENAME TO unreadable").is_ok(), "refuse reads")
+  let unread = ask()
+  debug_assert(db.exec("ALTER TABLE unreadable RENAME TO profile_status").is_ok(), "read again")
+  debug_assert(unread is Some(r) && r.status == 500 && config() == was, "the store was not read, so the edit is not made")
+  debug_assert(!(prop(stored_check_json(db, "one"), "modelEfforts") is Null) && !door.tokens.status_writes.rows.contains("one") && ajq_drain_pool_jobs(pool).length() == 0, "nothing of that waits either")
   debug_assert(db.exec("DROP TRIGGER refuse").is_ok() && ask() is None && config() != was, "made again")
   gone(stored_check_json(db, "one"), "as soon as it is answered")
   debug_assert(db.first("SELECT CAST(checked_at AS TEXT) AS at FROM profile_status WHERE profile='one'", []) is Ok(Some(row)) && text_column(row, "at") == "3", "no new check was made")
@@ -292,7 +298,7 @@ test "provider efforts: a CMFT chat keeps a level only where the model it runs t
   for rt in ["mar", "pi"] {
     for model in ["", ",\"model\":\"a\""] {
       for from_frame in [false, true] {
-        for of in [("", "max", "two max"), (",\"profiles\":[\"one\",\"two\"]", "max", "two max"), (",\"profiles\":[\"one\"]", "max", "one "), ("", "high", "one high")] {
+        for of in [("", "max", "two max"), (",\"profiles\":[\"one\",\"two\"]", "max", "two max"), (",\"profiles\":[\"one\"]", "max", "one "), ("", "MAX", "two max"), ("", "high", "one high")] {
           let (bound, asked, want) = of
           let why = rt + (if from_frame { " frame" } else { " bind" }) + model + bound + " asks " + asked
           ds_write(dir + "/config.json", pe_config("{\"runtime\":\"" + rt + "\"" + model + bound + (if from_frame { "" } else { ",\"effort\":\"" + asked + "\"" }) + "}"))
@@ -302,6 +308,41 @@ test "provider efforts: a CMFT chat keeps a level only where the model it runs t
           let on = text_column(htsc_first(db, "SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str("channel:c:comma-1:" + thread)]), "profile")
           ds_must(on + " " + kept == want, why + ": " + on + " " + kept)
         }
+      }
+    }
+  }
+  // (and so does each later pick, for a level spelled either way: another level or runtime asked, more accounts bound,
+  // or its account's check changed)
+  let one = ",\"profiles\":[\"one\"]"
+  let both = ",\"profiles\":[\"one\",\"two\"]"
+  let bind = fn(rt : String, bound : String, effort : String) -> Unit { ds_write(dir + "/config.json", pe_config("{\"runtime\":\"" + rt + "\",\"model\":\"a\"" + bound + (if effort == "" { "" } else { ",\"effort\":\"" + effort + "\"" }) + "}")) }
+  for rt in ["mar", "pi"] {
+    for asked in ["max", "MAX"] {
+      for way in ["level", "frame", "runtime", "bound", "check"] {
+        let why = rt + " asks " + asked + ", " + way
+        n = n + 1
+        let thread = "cmft:router:p" + n.to_string()
+        let dispatched = fn(id : String, said : String) -> String {
+          let kept = pe_dispatched(w, db, dir, thread, id + "-" + n.to_string(), said, why)
+          text_column(htsc_first(db, "SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str("channel:c:comma-1:" + thread)]), "profile") + " " + kept
+        }
+        pe_reported(w, db, "one", if way == "check" { some } else { "{\"a\":[\"high\"]}" })
+        pe_reported(w, db, "two", some)
+        let before = match way {
+          "runtime" => { bind(if rt == "mar" { "pi" } else { "mar" }, one, ""); dispatched("first", "") }
+          "bound" => { bind(rt, one, asked); dispatched("first", "") }
+          "check" => { bind(rt, "", asked); dispatched("first", "") }
+          _ => { bind(rt, "", "high"); dispatched("first", "") }
+        }
+        ds_must(before == (match way { "runtime" | "bound" => "one "; "check" => "one max"; _ => "one high" }), why + ", first: " + before)
+        match way {
+          "level" | "runtime" => bind(rt, "", asked)
+          "bound" => bind(rt, both, asked)
+          "check" => pe_reported(w, db, "one", "{\"a\":[\"high\"]}")
+          _ => ()
+        }
+        let after = dispatched("then", if way == "frame" { asked } else { "" })
+        ds_must(after == "two max", why + ": " + after)
       }
     }
   }
@@ -326,7 +367,7 @@ test "provider efforts: a CMFT chat put on another model or account leaves behin
       ds_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,model,effort,workspace,token,created_at,last_active_at,ws) VALUES(?1,'channel','all',?2,'one','a','max',?3,?1,1,1,'ws1')", [base_codec::json_str(key), base_codec::json_str(rt), base_codec::json_str(dir)]).is_ok(), "a chat")
       let row = htsc_first(db, "SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)])
       let target = CmftTarget::{ runtime: rt, model, effort: asked, profiles, from_bind: false }
-      match cmft_converge_checked_with(db, dir, cfg, accounts, key, row, target, 1L, fn(_rt : String, _m : Option[String], listed : Array[String]) -> String { listed[0] }) { Ok(_) => (); Err(e) => panic(key + ": " + e) }
+      match cmft_converge_checked_with(db, dir, cfg, accounts, key, row, target, 1L, fn(_rt : String, _m : Option[String], listed : Array[String], _level : String) -> String { listed[0] }) { Ok(_) => (); Err(e) => panic(key + ": " + e) }
       pe_kept(w, db, dir, key, key)
     }
     ds_must(moved(Some("b"), None, "") == "", rt + ": b takes no max")

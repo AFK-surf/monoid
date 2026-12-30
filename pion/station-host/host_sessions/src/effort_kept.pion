@@ -33,26 +33,44 @@ fn account_keeps_level(db : sql_db::Db, cfg : base_codec::Json, runtime : String
 /// Whether a chat of `runtime` is held to `effort` at its launch: MAR's and Pi's alone are.
 fn holds_level(runtime : String, effort : String) -> Bool { effort != "" && (runtime == "mar" || runtime == "pi") }
 
-/// Which accounts of other runtimes a chat at level `effort` that is to leave account `own` may be taken to by itself now,
-/// each given with its allowance and whether its sessions are capped. All of them, but where that level alone keeps it off
-/// the others of its own runtime, judged by the failover's own picks there: none then
-/// (`select_profile_across_with_config`), or for a chat on a key only the subscriptions it would go back to
-/// (`maybe_return_across`). So nothing says a chat can go on where no failover takes it. `any_room`, `only_paid`: what
-/// those picks are asked with.
-fn level_lets_go(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], now_ms : Int64, runtime : String, own : String, model : Option[String], ws : Option[String], effort : String, snap : ProfileStatusSnapshot, speed~ : String = "", any_room~ : Bool = false, only_paid~ : () -> Bool) -> (station_drivers::Profile, Option[station_drivers::ProfileQuota], Bool) -> Bool {
-  let all = fn(_ : station_drivers::Profile, _ : Option[station_drivers::ProfileQuota], _ : Bool) -> Bool { true }
-  if !holds_level(runtime, effort) { return all }
+/// What of other runtimes a chat that keeps a level may be taken to by itself, once its own runtime's pick gave no
+/// account: Some(whether subscriptions alone), None for nothing. `held`: that pick's word that the level alone is why.
+/// Another runtime may drop the level, so the chat then waits here rather than go to a key billed per use; and rather
+/// than to a subscription only where one of its own runtime is so out (`paid`, the same pick among them): a key that
+/// does not take the level is no reason to leave a subscription elsewhere alone. The one rule for each way off an
+/// account and for when a chat at its limit can go on (`level_lets_go`), so none says it can where none takes it.
+fn level_crossing(held : Array[String], only_paid : Bool, paid : (Array[String]) -> Result[station_drivers::Profile, String]) -> Option[Bool] {
+  if held.length() == 0 { return Some(only_paid) }
+  if only_paid || held_at(paid) { None } else { Some(true) }
+}
+
+/// Whether a chat of `runtime` that leaves `left` leaves a key billed per use. It goes back to no subscription with little
+/// left (`returning`), so there such a one holds it from none elsewhere, whichever way it leaves.
+fn leaves_key(w_opt : Option[World], cfg : base_codec::Json, data : String, runtime : String, left : Array[String]) -> Bool {
+  for id in left { match failover_profile_config(w_opt, cfg, data, id, runtime) { Ok(p) if station_drivers::billed_per_use(p) => return true; _ => () } }
+  false
+}
+
+/// Whether the level alone is why `pick`, given where to say so, gives no account.
+fn held_at(pick : (Array[String]) -> Result[station_drivers::Profile, String]) -> Bool {
+  let held : Array[String] = []
+  pick(held).is_err() && held.length() > 0
+}
+
+/// Which accounts of other runtimes a chat at level `effort` that is to leave account `own` can go to now, by
+/// `level_crossing`. Asked for subscriptions first or not, it ends on the same ones: a key is then the last resort
+/// (`rate_limit_paid_fallback`), by the same rule.
+fn level_lets_go(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : Option[String], now_ms : Int64, runtime : String, own : String, model : Option[String], ws : Option[String], effort : String, snap : ProfileStatusSnapshot, speed~ : String = "", any_room~ : Bool = false) -> (station_drivers::Profile) -> Bool {
+  if !holds_level(runtime, effort) { return fn(_ : station_drivers::Profile) -> Bool { true } }
   let (_, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, runtime, model, [], ws, home, snap=Some(snap), console_only=is_console_only_mode(owner.borrow.share))
-  let held_among = fn(paid : Bool, returning : Bool) -> Bool {
-    let held : Array[String] = []
-    select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [own], strict, only_paid=paid, returning~, moving=returning || !any_room, snap=Some(snap), speed~, effort~, held~).is_err() && held.length() > 0
+  let pick = fn(only_paid : Bool, held : Array[String]) -> Result[station_drivers::Profile, String] {
+    select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, ws, [], [own], strict, only_paid~, returning=only_paid && leaves_key(w_opt, cfg, owner.data, runtime, [own]), moving=!any_room, snap=Some(snap), speed~, effort~, held~)
   }
-  let own_paid = is_profile_paid_in_cfg(w_opt, cfg, owner.data, own, runtime)
-  if !held_among(only_paid() || (own_paid && owner.failover.tools.is_tools_out(own, runtime, now_ms)), false) { return all }
-  let returns = !own_paid && failover_profile_config(w_opt, cfg, owner.data, own, runtime).is_ok() && !held_among(true, true)
-  fn(p : station_drivers::Profile, quota : Option[station_drivers::ProfileQuota], capped : Bool) -> Bool {
-    // (one used up is waited for: judged again as it is back)
-    returns && !station_drivers::billed_per_use(p) && (station_drivers::quota_used_max(quota, now_ms) >= 100 || !too_little_to_return(quota, capped, now_ms))
+  let held : Array[String] = []
+  let _ = pick(false, held)
+  match level_crossing(held, false, fn(held : Array[String]) -> Result[station_drivers::Profile, String] { pick(true, held) }) {
+    Some(only_paid) => fn(p : station_drivers::Profile) -> Bool { !only_paid || !station_drivers::billed_per_use(p) }
+    None => fn(_ : station_drivers::Profile) -> Bool { false }
   }
 }
 

@@ -389,7 +389,7 @@ test "session metadata refreshes search filters and just the changed member's ch
   let accounts = cmft_accounts_with(cfg, Some("w1"), Some("w1"), fn(_id : String) -> Bool { true })
   let row = pli_ok(db.all("SELECT * FROM sessions WHERE key='member-1'", []), "row")[0]
   let target = CmftTarget::{ runtime: "claude", model: None, effort: "", profiles: None, from_bind: true }
-  let (changed, landed) = cmft_converge_with(db, dir, cfg, accounts, key, row, target, AW_NOW, fn(_rt : String, _m : Option[String], listed : Array[String]) -> String { listed[0] })
+  let (changed, landed) = cmft_converge_with(db, dir, cfg, accounts, key, row, target, AW_NOW, fn(_rt : String, _m : Option[String], listed : Array[String], _level : String) -> String { listed[0] })
   ot_check(changed && landed && pli_ok(db.first("SELECT 1 FROM sessions WHERE key='member-1' AND model IS NULL", []), "cleared").is_some(), "cmft cleared model")
   check(model, "cmft")
   let _ = surgical_read(db, dir, 2, 1, "cmft")

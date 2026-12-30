@@ -65,7 +65,9 @@ fn with_provider_efforts(check : base_codec::Json, levels : Array[(String, base_
 // what puts them back, for an edit config.json refuses after.
 fn ProfileDoor::forget_model_efforts(self : ProfileDoor, db : sql_db::Db, id : String, now_mono : Int64) -> Result[() -> Unit, String] {
   let nothing = fn() -> Unit { () }
-  let check = match self.status_of_with_pending(db, id).0 { Some(c) => c; None => return Ok(nothing) }
+  let failed = fn(e : sql_db::SqlError) -> String { "could not save the account's new key or address: " + e.message + ". Try again" }
+  let stored = match profile_status_load_one(db, id) { Ok(Some((check, _))) => status_object(check); Ok(None) => None; Err(e) => return Err(failed(e)) }
+  let check = match self.overlay_status(id, (stored, None)).0 { Some(c) => c; None => return Ok(nothing) }
   let cleared = fn(said : base_codec::Json) -> base_codec::Json {
     let mut kept = said
     for k in ["modelEfforts", "modelEffortDefaults", "modelEffortErrors", "codexUltrafastModels"] { kept = without_key(kept, k) }
@@ -73,8 +75,8 @@ fn ProfileDoor::forget_model_efforts(self : ProfileDoor, db : sql_db::Db, id : S
   }
   let offers = fn(said : base_codec::Json) -> Bool { json_fields(cleared(said)).length() != json_fields(said).length() }
   // (a check still queued may offer none where the one in the store, which is what is read until then, does)
-  let stored = match status_of(db, id).0 { Some(c) => offers(c); None => false }
-  if !stored && !offers(check) { return Ok(nothing) }
+  let in_store = match stored { Some(c) => offers(c); None => false }
+  if !in_store && !offers(check) { return Ok(nothing) }
   let kept = cleared(check)
   let writes = self.tokens.status_writes
   let waiting = writes.rows.get(id)
@@ -87,7 +89,7 @@ fn ProfileDoor::forget_model_efforts(self : ProfileDoor, db : sql_db::Db, id : S
     Ok(_) => Ok(fn() -> Unit { let _ = put(check); () })
     Err(e) => {
       match waiting { Some(row) => writes.rows.set(id, row); None => writes.drop(id) }
-      Err("could not save the account's new key or address: " + e.message + ". Try again")
+      Err(failed(e))
     }
   }
 }
