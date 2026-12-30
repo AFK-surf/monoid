@@ -394,8 +394,10 @@ fn handle_connect_inbound_in_db(
   hub_relay_key : Option[station_store::HubRelayDedupKey] = None,
   hub_dup~ : Array[Bool] = [],
   console_only~ : Option[Bool] = None,
-  // (what it is refused with should its thread just have gone on from here: `THREAD_WENT`. "": it came by no route)
+  // (what it is refused with should its thread just have gone on from here: `THREAD_WENT`. "": it came by no route. `since`: since when it is on
+  // its way here; 0: it just came)
   went~ : String = "",
+  since~ : Int64 = 0L,
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
@@ -693,7 +695,7 @@ fn handle_connect_inbound_in_db(
                 }
               }
               None => {
-                refuse_thread_gone(t, went, data, target_ws_str, tid, ev.connect_id, cid_head, now)?
+                refuse_thread_gone(t, went, data, target_ws_str, tid, ev.connect_id, cid_head, if since > 0L { since } else { now })?
                 if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
                 if !ensure_session_in_tx()? { return Ok(false) }
                 if hidden_by == "manual" { let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)? }

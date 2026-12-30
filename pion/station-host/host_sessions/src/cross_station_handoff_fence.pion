@@ -72,6 +72,7 @@ fn handle_connect_route_cas_or_read_db(
 let THREAD_WENT : String = "the thread went on to another station while this was on its way"
 
 // The longest that one may be on its way: twice what a station waits for another's answer. After that a thread is looked at as any other here.
+// (one that the Hub kept for this station while it was away counts as of then, however late it comes)
 let THREAD_WENT_MS : Int64 = 60000L
 
 /// The station that refusal `e` says the thread went on to ("": it does not say). None: refused for another reason.
@@ -84,14 +85,14 @@ fn thread_went_of(e : String) -> Option[String] {
 /// that did, as a thread is one station's. A chat that went with its files is where this station handed it, however long ago: the routes
 /// at other stations follow it last, and they may have been away. One that went alone followed its routes, so only what was on its way
 /// by then still comes. (`said` "": it came by no route, or as its thread was placed here anew. `head`: a Feishu connect's id without the
-/// station that it was first added on, as that of its threads may name another one.)
-fn refuse_thread_gone(t : sql_db::Db, said : String, data : String, ws : String, tid : Int64, connect : String, head : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+/// station that it was first added on, as that of its threads may name another one. `sent_ms`: since when it is on its way here.)
+fn refuse_thread_gone(t : sql_db::Db, said : String, data : String, ws : String, tid : Int64, connect : String, head : String, sent_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   if said == "" { return Ok(()) }
   let went = "SELECT CASE WHEN m.left_at IS NULL THEN h.station END AS at, COALESCE(m.left_at,h.at) AS since FROM thread_sessions m JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE m.thread=?1 AND (m.connect=?2 OR (?3<>'' AND (m.connect=?3 OR m.connect LIKE ?3 || '@%'))) AND s.ws LIKE 'handed:%' ORDER BY since DESC LIMIT 1"
   let its = [sql_db::int64_to_json(tid), base_codec::json_str(connect), base_codec::json_str(head)]
   let row = match t.first(went, its)? { Some(r) => r; None => return Ok(()) }
   let at = text_column(row, "at")
-  if at == "" { return if int_column(row, "since") > now_ms - THREAD_WENT_MS { Err(reject(said)) } else { Ok(()) } }
+  if at == "" { return if int_column(row, "since") > sent_ms - THREAD_WENT_MS { Err(reject(said)) } else { Ok(()) } }
   if station_left(read_inbound_json_opt(None, data + "/mesh/cloud.json").unwrap_or(base_codec::json_null()), ws, at) { return Ok(()) }
   Err(reject(said + ": " + at))
 }
