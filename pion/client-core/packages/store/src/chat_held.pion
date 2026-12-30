@@ -1439,6 +1439,16 @@ pub fn agy_entries_in_thread(db : sql::Sql, station : String, thread : Int) -> s
   held_pairs(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)])
 }
 
+/// The messages of one thread whose latest text a station's code says (`noticeCode`), oldest first: each one's seq and
+/// JSON, and the number and JSON of the edit that text is of ("" where it is its own).
+pub fn coded_entries_in_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[(Int, String, Int, String)]] {
+  let q = "SELECT s.seq, m.json, s.n, CASE WHEN s.n = s.seq THEN '' ELSE e.json END FROM said s " +
+  "JOIN entry e ON e.station = s.station AND e.thread = s.thread AND e.n = s.n " +
+  "JOIN entry m ON m.station = s.station AND m.thread = s.thread AND m.n = s.seq " +
+  "WHERE s.station = ? AND s.thread = ? AND instr(e.json, '\"noticeCode\"') > 0 ORDER BY s.seq"
+  rows_typed(db, q, [sql::SqlParam::Text(station), sql::SqlParam::Int(thread)], fn(r : sql::SqlRow) -> (Int, String, Int, String) { (r.col_int(0), r.col_text(1), r.col_int(2), r.col_text(3)) })
+}
+
 /// The number of a held message whose timestamp a quote names (`logs.ts` `messageAt`).
 pub fn message_at(db : sql::Sql, station : String, thread : Int, ts : String) -> Option[Int] {
   let params = [sql::SqlParam::Text(station), sql::SqlParam::Int(thread), sql::SqlParam::Text(ts)]

@@ -244,23 +244,14 @@ fn code_arg_said(v : base_codec::Json, lang : String, origin : String, own : Boo
   }
 }
 
-/// An account as a chat's notice names it: by what stands before the `@` of its address, which is what tells one from
-/// another; one called otherwise by its whole name.
-pub fn account_short(name : String) -> String {
-  let at = name.index_of("@")
-  if at > 0 && !name.contains(" ") { name.slice(0, at) } else { name }
-}
-
 /// A valid code's values in `lang`'s words (`notice-code.ts` `argsOf`): a code in the station's words (a client's own where
-/// `own` and it has any, an account's name short in those), a list joined as `lang` joins one, a number as JavaScript
-/// says it.
+/// `own` and it has any), a list joined as `lang` joins one, a number as JavaScript says it.
 pub fn code_args_said(code : base_codec::Json, lang : String, origin : String, own : Bool = false) -> Array[(String, String)] {
   let args : Array[(String, String)] = []
   match base_codec::json_get(code, "args") {
     Some(base_codec::Json::Obj(given)) => {
       for g in given {
-        let said = code_arg_said(g.1, lang, origin, own)
-        args.push((g.0, if own && g.0 == "profile" { account_short(said) } else { said }))
+        args.push((g.0, code_arg_said(g.1, lang, origin, own)))
       }
     }
     _ => ()

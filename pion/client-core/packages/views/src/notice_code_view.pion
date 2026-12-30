@@ -121,13 +121,6 @@ pub fn notice_code_passes(code : base_codec::Json) -> Bool {
   i18n::code_valid(code) && nc_entry_of(code).0.passing
 }
 
-/// A move to another account as a chat says it: the one gone to (`i18n::account_short`), whole where the one left is
-/// named the same so.
-pub fn account_now_said(was : String, now : String, lang : String) -> String {
-  let short = i18n::account_short(now)
-  i18n::tr(lang, "core-views.notice.accountNow", [("now", if i18n::account_short(was) == short { now } else { short })])
-}
-
 /// `said`, a sentence of the station's or more, with no stop at its end, as every note is.
 fn nc_unstopped(said : String) -> String {
   let whole = g_nv_end_stop.replace(nv_trim(said), "")
@@ -252,14 +245,7 @@ pub fn notice_from_code(
   // of them)
   let under = entry.quotes || gap.contains("\n")
   let said = if entry.quotes { nv_trim(g_nc_quoted.replace_all(rest, "")) } else if under { nv_trim(rest) } else { "" }
-  let plain = if entry.words == "core-views.notice.accountNow" {
-    let named = fn(which : String) -> String { j_str(base_codec::json_get(of, "args").unwrap_or(base_codec::Json::Null), which) }
-    account_now_said(named("was"), named("now"), lang)
-  } else if entry.words != "" {
-    i18n::code_said(of, lang, origin, own=true)
-  } else {
-    i18n::code_said(code, lang, origin)
-  }
+  let plain = if entry.words != "" { i18n::code_said(of, lang, origin, own=true) } else { i18n::code_said(code, lang, origin) }
   let mut words = g_nv_end_stop.replace(entry.mark + plain + (if under { "" } else { gap + rest }), "")
   let failed = match base_codec::json_get(code, "failed") {
     Some(base_codec::Json::Bool(true)) => true
@@ -273,7 +259,7 @@ pub fn notice_from_code(
     match entry.profile_action {
       "auth" => {
         match profile_name {
-          Some(n) if n != "" => words = i18n::tr_branded(lang, "core-views.notice.authNamed", origin, [("name", i18n::account_short(n))])
+          Some(n) if n != "" => words = i18n::tr_branded(lang, "core-views.notice.authNamed", origin, [("name", n)])
           _ => ()
         }
         action = i18n::tr_branded(lang, "core-views.notice.signInAgain", origin)

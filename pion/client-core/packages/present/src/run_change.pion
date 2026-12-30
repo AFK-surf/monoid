@@ -104,7 +104,7 @@ pub fn run_change_fields(change : base_codec::Json, lang : String) -> Array[(Str
   // (another account alone is said as a move to one is, whoever asked for it: the run is the same)
   if differs.length() == 1 {
     match differs[0] {
-      (Account, was, now) => return [("words", base_codec::json_str(views::account_now_said(was, now, lang)))]
+      (Account, _, now) => return [("words", base_codec::json_str(i18n::tr(lang, "core-views.notice.accountNow", [("now", now)])))]
       _ => ()
     }
   }

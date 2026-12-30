@@ -449,7 +449,9 @@ test "a fact says when it was by the reader's clock, its day too where that is n
     (nt_today - 3.0 * hour, "11:13 | 已压缩上下文"),
     (nt_today - 14.0 * hour, "00:13 | 已压缩上下文"),
     (nt_today - 15.0 * hour, "09/20 23:13 | 已压缩上下文"),
-    (nt_today - 365.0 * 24.0 * hour, "09/21 14:13 | 已压缩上下文"),
+    // (its month and day have not come again; then they have, so it says which year's it is)
+    (nt_today - 364.0 * 24.0 * hour, "09/22 14:13 | 已压缩上下文"),
+    (nt_today - 365.0 * 24.0 * hour, "2025/09/21 14:13 | 已压缩上下文"),
     (0.0, "已压缩上下文"),
   ] {
     if when(c.0) != c.1 { panic("at \{c.0}: " + when(c.0)) }
@@ -1000,6 +1002,57 @@ test "facts in a row all say their day where the first of them is not today's, f
     }
     let today = nt_run(390.0, fn() { nt_group(n, from=nt_today) }, platform=2, now=fn() { nt_today })
     if nt_says(today, "09/21 14:14") || nt_says(today, "09/21 14:18") { panic("today's say their day: " + nt_drawn(today)) }
+  }
+}
+
+///|
+test "facts in a row all say their year where the first of them is of a day that has come again since" {
+  let year = 365.0 * 24.0 * 3600000.0
+  let g = nt_group(2, from=nt_today - 60000.0 - year)
+  let now = nt_msg(words="第 2 件事", seq=2, ts="run2", made=nt_today)
+  let t = nt_run(390.0, fn() { sfbase::NoticeGroupInfo::{ ..g, items: [g.items[0], now] } }, platform=2, now=fn() { nt_today })
+  if nt_drawn(t) != "2025/09/21 14:13 | 第 1 件事 | 2026/09/21 14:13 | 第 2 件事" { panic(nt_drawn(t)) }
+}
+
+///|
+/// The facts `from` to `to` of a run (`nt_group`), as the page has them.
+fn nt_part(from : Int, to : Int) -> sfbase::NoticeGroupInfo {
+  let items = collections::array_slice_clamp(nt_group(to).items, from - 1, to)
+  let count = items.length()
+  sfbase::NoticeGroupInfo::{ ..nt_group(to), first_ts: items[0].ts, first_seq: items[0].seq, total: count, count, items }
+}
+
+///|
+test "a run stays as its press left it while more of the chat is read before it, and as one more comes after it" {
+  let g = signals::signal(nt_part(3, 7))
+  let t = nt_run(390.0, fn() { g.get() }, platform=2)
+  let has = fn(part : sfbase::NoticeGroupInfo, open : Bool, what : String) {
+    g.set(part)
+    t.run_for(ui::move_most_ms)
+    let earlier = "更早的 " + (part.count - 1).to_string() + " 条"
+    if !nt_says(t, earlier) || nt_says(t, "第 4 件事") != open || nt_says(t, "第 1 件事") != (open && part.first_seq == 1.0) { panic(what + ": " + nt_drawn(t)) }
+    earlier
+  }
+  nt_click(t, has(nt_part(3, 7), false, "folded"))
+  let _ = has(nt_part(3, 8), true, "one more after it")
+  let _ = has(nt_part(1, 8), true, "the two before it read")
+  nt_click(t, has(nt_part(1, 9), true, "one more after it again"))
+  // (folded in now, and whatever of it the page has after)
+  for part in [nt_part(1, 9), nt_part(3, 9), nt_part(3, 10)] { let _ = has(part, false, "folded in, from " + part.first_ts + " to " + part.last_seq.to_int().to_string()) }
+}
+
+///|
+test "a find counts its words in what a notice's row says, never in what its station wrote" {
+  let of = fn(m : sfbase::Message, text : String, words : String) -> Int { find_times_drawn(sfbase::Message::{ ..m, text }, [words]) }
+  let moved = nt_msg(words="换到账号 lin@example.com")
+  let wrote = "已切换账号：ana@example.com → lin@example.com"
+  for c in [("换到账号", 1), ("lin@", 1), ("账号", 1), ("已切换", 0), ("ana@", 0)] {
+    if of(moved, wrote, c.0) != c.1 { panic(c.0 + ": " + of(moved, wrote, c.0).to_string()) }
+  }
+  // (one its agent stands at says more: what there is to know, what the agent wrote last)
+  let stands = nt_msg(words="这轮出错了", note="再发一条消息就会接着做", said="查完了，再确认一下", state="stopped")
+  for c in [("出错", 1), ("再", 2), ("查完", 1), ("failed", 0)] {
+    if of(stands, "⚠️ failed", c.0) != c.1 { panic(c.0 + ": " + of(stands, "⚠️ failed", c.0).to_string()) }
   }
 }
 

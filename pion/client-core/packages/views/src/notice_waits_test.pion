@@ -1,0 +1,113 @@
+// A notice of a wait says what holds only while it lasts: one of a place in a queue goes once that is had (`without_passed`),
+// one of an account out of quota says until then when it comes back (`settle_notices`). That it is over only the chat's
+// agents say (`waits_over`): never that somebody spoke since, nor that more of the chat comes after the page.
+
+import "base_codec"
+
+/// An agent's last turn, `about` the notice at that seq (0: it names none, as one of a station from before does not).
+fn nw_turn(outcome : String, detail : String, about : Int, started : Int) -> String {
+  let at = about.to_string()
+  let named = if about == 0 { "" } else { ",\"about\":{\"thread\":42,\"seq\":" + at + ",\"ts\":\"t" + at + "\"}" }
+  "{\"kind\":\"input\",\"outcome\":\"" + outcome + "\",\"detail\":\"" + detail + "\"" + named + ",\"startedAt\":" + started.to_string() + ",\"endedAt\":" + (started + 100).to_string() + "}"
+}
+
+/// The chat's agents: of each its last turn, and what else is said of it.
+fn nw_agents(each : Array[(String, String)]) -> String {
+  let out : Array[String] = []
+  for i in 0..<each.length() { out.push("{\"key\":\"k" + i.to_string() + "\"" + each[i].1 + ",\"lastTurn\":" + each[i].0 + "}") }
+  "[" + out.join(",") + "]"
+}
+
+let NW_RUNNING : String = ",\"process\":\"running\""
+
+test "a notice of a place in a queue is there while an agent may wait for it, and gone once it has it" {
+  let cap = "{\"profile\":\"Work\",\"active\":8,\"cap\":8}"
+  let restarted = fn(n : Int) -> (Int, String) { nc_msg(n, "restarted", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.resumedRestart", failed=false)) }
+  let failed = nc_msg(3, "⚠️ failed", 3000, extra=",\"noticeCode\":" + nc_code("station.notice.failed"))
+  let did_it = (nw_turn("completed", "", 9, 2500), "")
+  let before = (nw_turn("completed", "", 9, 1000), "")
+  let calls = "other: rate_cap"
+  // (each notice of a queue, and what its turn ended with)
+  for q in [
+    ("accountCapPaused", cap, "other: session_cap"), ("accountCapProtectionPaused", cap, "other: session_cap"),
+    ("accountCapChoice", cap, "other: session_cap"), ("accountCapProtectionChoice", cap, "other: session_cap"),
+    ("accountCapChoiceUnavailable", "", "other: session_cap"),
+    ("accountRateCapPaused", cap, calls), ("accountRateCapUnavailable", "{\"profile\":\"Work\",\"why\":\"no count yet\"}", "other: rate_cap_unavailable"),
+  ] {
+    let (key, args, waits) = q
+    let queued = nc_msg(2, "queued", 2000, extra=",\"noticeCode\":" + nc_code("station.notice." + key, args~, failed=false))
+    let at_it = nw_turn("failed", waits, 2, 1900)
+    // (it began to wait again since, and its station does not say at which notice)
+    let unnamed = nw_turn("failed", waits, 0, 2500)
+    // (how the chat stands, whether more of it comes after the page, what the page has after the notice, its agents, what is shown)
+    for c in [
+      ("its agent waits at it", false, [], [(at_it, "")], "1 2"),
+      ("somebody spoke while it waits", false, [nc_said(3)], [(at_it, ",\"pending\":1")], "1 2 3"),
+      ("another is at work while it waits", false, [], [(at_it, ""), (did_it.0, NW_RUNNING)], "1 2"),
+      ("it does not say at which notice it waits", false, [nc_said(3)], [(unnamed, ",\"pending\":1")], "1 2 3"),
+      ("nor does it with another at work", false, [], [(did_it.0, NW_RUNNING), (unnamed, "")], "1 2"),
+      ("no agent is known yet", false, [nc_said(3)], [], "1 2 3"),
+      ("none is known of an earlier page", true, [], [], "1 2"),
+      ("its agent waits at it, on an earlier page", true, [], [(at_it, "")], "1 2"),
+      ("nothing went on since", false, [], [before], "1 2"),
+      ("somebody spoke, and nothing went on since", false, [nc_said(3)], [before], "1 2 3"),
+      ("its agent is at work", false, [], [(at_it, NW_RUNNING)], "1"),
+      ("its agent did it", false, [], [did_it], "1"),
+      ("its agent did it, on an earlier page", true, [], [did_it], "1"),
+      ("its agent began, and failed", false, [failed], [(nw_turn("failed", "other: boom", 3, 2500), "")], "1 3"),
+    ] {
+      let (what, newer, after, agents, want) = c
+      let entries = [restarted(1), queued]
+      for e in after { entries.push(e) }
+      let got = nc_seqs(nc_chat(entries, nw_agents(agents), "{}", newer~))
+      nc_must(got == want, key + ", " + what + ": " + got)
+    }
+  }
+  // What came before it and what came after are beside each other now, and said as one.
+  let queued = nc_msg(2, "queued", 2000, extra=",\"noticeCode\":" + nc_code("station.notice.accountCapPaused", args=cap, failed=false))
+  let one = nc_messages(nc_chat([restarted(1), queued, restarted(3)], nw_agents([(nw_turn("completed", "", 9, 3500), "")]), "{}"))
+  nc_must(one.length() == 1 && j_opt_int(nc_notice(one[0]), "count") == Some(2) && j_opt_int(nc_notice(one[0]), "lastSeq") == Some(3), "one line of both: " + one.length().to_string())
+  // A turn the hour's calls stopped is a failure of it, and what a station said in no code is only its text.
+  let stopped = nc_msg(2, "⚠️ stopped", 2000, extra=",\"noticeCode\":" + nc_code("station.notice.accountRateCapStopped", args=cap))
+  for kept in [stopped, nc_msg(2, "queued", 2000)] {
+    let got = nc_seqs(nc_chat([restarted(1), kept], nw_agents([did_it]), "{}"))
+    nc_must(got == "1 2", "kept: " + got)
+  }
+}
+
+test "when an account's quota comes back is said while an agent may wait for it, and not once it went on" {
+  let when = "\"when\":{\"key\":\"station.rateLimit.when.retryOnly\",\"args\":{\"retry\":\"10:00 UTC\"}}"
+  let quota = "rate_limit: used up"
+  let at_it = (nw_turn("failed", quota, 2, 1900), "")
+  let unnamed = (nw_turn("failed", quota, 0, 2500), "")
+  let did_it = (nw_turn("completed", "", 9, 2500), "")
+  let why = "\"why\":{\"key\":\"station.rateLimit.why.singleStation\"},"
+  for q in [("rateLimitWhen", "{" + when + "}", ""), ("rateLimitWithWhy", "{" + why + when + "}", "当前对话固定在本站，未自动换站。")] { // non-ui: the catalog's zh words, expected
+    let (key, args, reason) = q
+    let out = fn(n : Int) -> (Int, String) { nc_msg(n, "⚠️ out of quota", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice." + key, args~)) }
+    // (how the chat stands, whether more of it comes after the page, what the page has after the notice, its agents, whether it is said)
+    for c in [
+      ("its agent waits at it", false, [], [at_it], true),
+      ("it does not say at which notice it waits", false, [nc_said(3)], [unnamed], true),
+      ("nor does it with another at work", false, [], [(did_it.0, NW_RUNNING), unnamed], true),
+      ("no agent is known yet", false, [nc_said(3)], [], true),
+      ("none is known of an earlier page", true, [], [], true),
+      ("its agent went on", false, [nc_said(3)], [did_it], false),
+      ("its agent went on, on an earlier page", true, [], [did_it], false),
+    ] {
+      let (what, newer, after, agents, want) = c
+      // (said twice, it is one line, which waits as the later does)
+      for before in [[], [out(1)]] {
+        let entries : Array[(Int, String)] = []
+        for e in before { entries.push(e) }
+        entries.push(out(2))
+        for e in after { entries.push(e) }
+        let n = nc_notice(nc_messages(nc_chat(entries, nw_agents(agents), "{}", newer~))[0])
+        let said = key + ", " + what + ": " + base_codec::json_stringify(n)
+        nc_must(j_str(n, "words") == "额度用完了" && j_opt_int(n, "count").unwrap_or(1) == before.length() + 1, said) // non-ui: the catalog's zh words, expected
+        let note = j_str(n, "note")
+        nc_must(if want { note.starts_with(reason + "恢复时间暂时未知，") && note.contains("10:00") } else { note == "" }, said) // non-ui: the catalog's zh words, expected
+      }
+    }
+  }
+}

@@ -272,3 +272,32 @@ test "said_put/said_drop index $.agyText and agy_entries_in_thread skips non-per
   db2.close()
   s.dispose()
 }
+
+test "coded_entries_in_thread: a thread's messages whose latest text a code says, oldest first, each with the edit it is of" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("sd-coded")
+  let db = sdr_ok(store::open_account_db(s.sh, "sd-coded")).db
+  let said = fn(more : String) -> String { "{\"kind\":\"message\",\"at\":100,\"text\":\"was\"" + more + "}" }
+  let edit = fn(target : Int, more : String) -> String { "{\"kind\":\"edit\",\"target\":" + target.to_string() + ",\"text\":\"now\"" + more + "}" }
+  let code = ",\"noticeCode\":{\"key\":\"station.notice.failed\"}"
+  sdr_put(db, 7, 1, said(code))
+  sdr_put(db, 7, 2, said(""))
+  sdr_put(db, 7, 3, said(code))
+  sdr_put(db, 7, 4, said(code))
+  // (coded by its edit alone; coded no more; coded anew, by the later of two)
+  sdr_put(db, 7, 5, edit(2, code))
+  sdr_put(db, 7, 6, edit(3, ""))
+  sdr_put(db, 7, 7, edit(4, ""))
+  sdr_put(db, 7, 8, edit(4, code))
+  // (words that only name it, another thread's)
+  sdr_put(db, 7, 9, "{\"kind\":\"message\",\"at\":100,\"text\":\"\\\"noticeCode\\\":1\"}")
+  sdr_put(db, 8, 1, said(code))
+  let out : Array[String] = []
+  for r in sdr_ok(store::coded_entries_in_thread(db, "ws/a", 7)) {
+    sdr_must(r.1.starts_with("{\"kind\":\"message\""), "the message's own: " + r.1)
+    out.push(r.0.to_string() + " " + r.2.to_string() + " " + r.3)
+  }
+  sdr_must(out.join("|") == "1 1 |2 5 " + edit(2, code) + "|4 8 " + edit(4, code), out.join("|"))
+  db.close()
+  s.dispose()
+}

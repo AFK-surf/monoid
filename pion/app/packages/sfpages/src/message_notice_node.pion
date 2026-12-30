@@ -87,6 +87,37 @@ fn notice_group_state_key(chat : String, first_ts : String, opened_chats : Bool)
   chat + "\u{1}" + (if opened_chats { "ngo:" } else { "ng:" }) + first_ts
 }
 
+///|
+/// Whether run `g` of `chat`, shown in `v`, is folded out: as a press or a jump last left it (`notice_run_put`). It is
+/// told by both its ends, and one that moves is told as the other: more of the chat read before it gives it another first
+/// notice, one come after it another last.
+fn notice_run_open(v : view::View, opened : sf::LiveMap[String, Bool], chat : String, g : () -> sfbase::NoticeGroupInfo) -> () -> Bool {
+  v.reacts(fn() { (g().first_ts, g().last_seq) }, fn(_) {
+    let run = signals::untracked(g)
+    if signals::untracked(fn() { notice_run_left(opened, chat, run) }) is Some(on) { notice_run_put(opened, chat, run, on) }
+  })
+  fn() { notice_run_left(opened, chat, g()).unwrap_or(false) }
+}
+
+///|
+fn notice_run_left(opened : sf::LiveMap[String, Bool], chat : String, g : sfbase::NoticeGroupInfo) -> Option[Bool] {
+  match opened.get(notice_run_last_key(chat, g)) {
+    Some(on) => Some(on)
+    None => opened.get(notice_group_state_key(chat, g.first_ts, g.opened_chats))
+  }
+}
+
+///|
+fn notice_run_put(opened : sf::LiveMap[String, Bool], chat : String, g : sfbase::NoticeGroupInfo, on : Bool) -> Unit {
+  opened.put(notice_group_state_key(chat, g.first_ts, g.opened_chats), on)
+  opened.put(notice_run_last_key(chat, g), on)
+}
+
+///|
+fn notice_run_last_key(chat : String, g : sfbase::NoticeGroupInfo) -> String {
+  notice_group_state_key(chat, "to " + g.last_seq.to_int().to_string(), g.opened_chats)
+}
+
 fn opened_card_style() -> ui::Style {
   let base = ui::css("w=Full p=S1 border=B0_5 border_color=Line clip").then(ui::style(radius=.Exact(opened_card_radius)))
   if sf::comma_look_now() {
@@ -534,7 +565,7 @@ fn opened_chat_run_node(
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let chat = here.station + "\u{1}" + here.session
   let run_key = fn() { notice_group_state_key(chat, g().first_ts, true) }
-  let open = fn() { opened.get(run_key()).unwrap_or(false) }
+  let open = notice_run_open(v, opened, chat, g)
   let range = fn(lo : Int, hi : Int) { notice_group_range_of(g, loader, lo, hi) }
   let head_title = fn() { sf::t("common.notices.opened_many", args=[("n", g().count.to_string())]) }
   let is_sought = fn(one : sfbase::Message) -> Bool {
@@ -583,7 +614,7 @@ fn opened_chat_run_node(
         let hidden = g().count - notice_run_whole
         if open() { sf::t("web-main.fold") } else { sf::t("common.notices.opened_more", args=[("n", (if hidden > 0 { hidden } else { 0 }).to_string())]) }
       }
-      sf::action_box_node(hdr_slot, fn() { head_title() + " " + more_label() }, fn(_) { notice_run_turned(opened, run_key) }, fn(hdr) {
+      sf::action_box_node(hdr_slot, fn() { head_title() + " " + more_label() }, fn(_) { notice_run_turned(opened, chat, g) }, fn(hdr) {
         sf::style_node(hdr, fn() { ui::css("w=Full px=S2 py=S1_5 justify=JCenter").then(ui::style(radius=.Exact(opened_row_radius))) }, loc=loc)
         hdr.min_height(.By(fn() { if ui::pointing() is .Finger { Some(44.0) } else { Option::None } }), loc=loc) |> ignore
         sf::hover_ground_node(hdr)
@@ -647,16 +678,17 @@ let notice_group_page : Int = 20
 let notice_run_whole : Int = 3
 
 ///|
-/// The press that folds run `run_key`'s earlier notices out, or back in: which of them it showed
+/// The press that folds the earlier notices of run `g` of `chat` out, or back in: which of them it showed
 /// (`notice_group_windows`) and the one gone to (`notice_group_sought`) let go of then.
-fn notice_run_turned(opened : sf::LiveMap[String, Bool], run_key : () -> String) -> Unit {
-  let k = signals::untracked(run_key)
-  let next = !opened.get(k).unwrap_or(false)
+fn notice_run_turned(opened : sf::LiveMap[String, Bool], chat : String, g : () -> sfbase::NoticeGroupInfo) -> Unit {
+  let run = signals::untracked(g)
+  let next = !signals::untracked(fn() { notice_run_left(opened, chat, run) }).unwrap_or(false)
   if !next {
+    let k = notice_group_state_key(chat, run.first_ts, run.opened_chats)
     notice_group_windows.put(k, (-1, -1))
     notice_group_sought.put(k, "")
   }
-  opened.put(k, next)
+  notice_run_put(opened, chat, run, next)
 }
 
 ///|
@@ -722,17 +754,17 @@ fn notice_earlier_node(
 
 ///|
 /// Facts in a row, a line each: up to notice_run_whole all of them; of more the newest, under how many there were before
-/// it, pressed, those too. Each says its day where the first of them is not today's: their words start at one place.
+/// it, pressed, those too. Each says as much of its day as the first of them has to: their words start at one place.
 fn notice_run_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, g : () -> sfbase::NoticeGroupInfo, loader : () -> Option[NoticeGroupLoader], opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double]) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let chat = here.station + "\u{1}" + here.session
   let run_key = fn() { notice_group_state_key(chat, g().first_ts, false) }
-  let open = fn() { opened.get(run_key()).unwrap_or(false) }
+  let open = notice_run_open(v, opened, chat, g)
   let count = fn() { g().count }
   let range = fn(lo : Int, hi : Int) -> Array[sfbase::Message] { notice_group_range_of(g, loader, lo, hi) }
   let dated = signals::computed(fn(_) {
     let first = range(0, 1)
-    first.length() > 0 && notice_dated(src, first[0].created_at)
+    if first.length() > 0 { notice_dated(src, first[0].created_at) } else { NoticeDay::Today }
   }, same=fn(a, b) { a == b }, loc=loc)
   let row = fn(slot : view::View, one : () -> sfbase::Message) {
     notice_fact_node(slot, src, here, one, fn() { dated.get() }, opened, copied, sought=fn() {
@@ -748,7 +780,7 @@ fn notice_run_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
     }
     sf::style_node(b, fn() { notice_facts_folding() }, loc=loc)
     let earlier = fn() { sf::t("common.notices.earlier", args=[("n", (count() - 1).to_string())]) }
-    sf::action_box_node(b, earlier, fn(_) { notice_run_turned(opened, run_key) }, fn(line) {
+    sf::action_box_node(b, earlier, fn(_) { notice_run_turned(opened, chat, g) }, fn(line) {
       sf::style_node(line, fn() { notice_line() }, loc=loc)
       sf::words_node(line, earlier, fn() { notice_words_one.then(ui::text_style(color=if sf::lit_in_node(line) { .Fg } else { .Muted })) }, loc=loc) |> ignore
       notice_chevron_node(line, open)
@@ -769,25 +801,44 @@ fn notice_run_node(v : view::View, src : sfbase::Source, here : MessageNodeHere,
 }
 
 ///|
-/// Whether a moment is said with its day: it is not today's, by the reader's clock.
-fn notice_dated(src : sfbase::Source, at : Double) -> Bool {
-  let (year, month, day, _, _) = settings::local_clock(at)
-  let (this_year, this_month, today, _, _) = settings::local_clock((src.now)())
-  year != this_year || month != this_month || day != today
+/// How much of its day a moment is said with, by the reader's clock: none of today's; the month and day of one since;
+/// its year too of one from before that, whose month and day have come again.
+#derive(Eq)
+enum NoticeDay {
+  Today
+  Day
+  Year
 }
 
 ///|
-/// When a fact was, by the reader's clock, as wide for every fact: 09:01, or with its day (`dated`) 12/30 09:01.
-fn notice_when(at : Double, dated : Bool) -> String {
-  let (_, month, day, hour, minute) = settings::local_clock(at)
+fn notice_dated(src : sfbase::Source, at : Double) -> NoticeDay {
+  let day = fn(t : Double) -> Int {
+    let (year, month, day, _, _) = settings::local_clock(t)
+    year * 10000 + month * 100 + day
+  }
+  let since = day((src.now)()) - day(at)
+  if since == 0 { .Today } else if since < 10000 { .Day } else { .Year }
+}
+
+///|
+/// When a fact was, by the reader's clock, as wide for every fact said with as much of its day (`dated`): 09:01,
+/// 12/30 09:01, 2026/12/30 09:01.
+fn notice_when(at : Double, dated : NoticeDay) -> String {
+  let (year, month, day, hour, minute) = settings::local_clock(at)
   let time = settings::two_figures(hour) + ":" + settings::two_figures(minute)
-  if dated { settings::two_figures(month) + "/" + settings::two_figures(day) + " " + time } else { time }
+  let on = settings::two_figures(month) + "/" + settings::two_figures(day) + " " + time
+  match dated {
+    .Today => time
+    .Day => on
+    .Year => year.to_string() + "/" + on
+  }
 }
 
 ///|
-/// A fact of the chat's in `v`: when it was (its day too where `dated`), then its words from one place whatever they
-/// are, `⌄` after them where more is known of it; pressed, that under them. `sought`: whether it is the one gone to.
-fn notice_fact_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, dated : () -> Bool, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], sought? : () -> Bool) -> Unit {
+/// A fact of the chat's in `v`: when it was (with as much of its day as `dated` says), then its words from one place
+/// whatever they are, `⌄` after them where more is known of it; pressed, that under them. `sought`: whether it is the
+/// one gone to.
+fn notice_fact_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, m : () -> sfbase::Message, dated : () -> NoticeDay, opened : sf::LiveMap[String, Bool], copied : sf::LiveMap[String, Double], sought? : () -> Bool) -> Unit {
   let loc = "src/sfpages/message_notice_node.pion@stillfail"
   let open = fn() { opened.get(m().ts).unwrap_or(false) }
   let behind = fn() {

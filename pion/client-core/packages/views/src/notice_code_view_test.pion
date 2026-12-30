@@ -201,11 +201,11 @@ test "what happened to an agent, its context, its account or its Codex, says no 
     ("station.notice.afreshRefused", "", "已换新上下文"), ("station.notice.afreshWaiting", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
     ("station.notice.cleared", "", "已清空上下文"), ("station.notice.codexUpdating", "", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
     ("station.notice.resumedRestart", "", "station 重启过"), // non-ui: the catalog's zh words, expected
-    // (an account by what tells it from the one before)
-    ("station.notice.runAccountChanged", moved("ana@example.com", "lin.team@example.com"), "换到账号 lin.team"), // non-ui: the catalog's zh words, expected
+    // (an account by its whole name: another may be the same before its @)
+    ("station.notice.runAccountChanged", moved("ana@example.com", "lin.team@example.com"), "换到账号 lin.team@example.com"), // non-ui: the catalog's zh words, expected
     ("station.notice.runAccountChanged", moved("lin@example.com", "lin@example.net"), "换到账号 lin@example.net"), // non-ui: the catalog's zh words, expected
     ("station.notice.runAccountChanged", moved("ana@example.com", "Work"), "换到账号 Work"), // non-ui: the catalog's zh words, expected
-    ("station.notice.overageCreditsUnlimited", "{\"profile\":\"lin.team@example.com\"}", "lin.team 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
+    ("station.notice.overageCreditsUnlimited", "{\"profile\":\"lin.team@example.com\"}", "lin.team@example.com 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
     ("station.notice.overageCreditsUnlimited", "{\"profile\":\"Work @ home\"}", "Work @ home 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
   ] {
     let code = "{\"key\":\"" + c.0 + "\"" + (if c.1 == "" { "" } else { ",\"args\":" + c.1 }) + "}"
