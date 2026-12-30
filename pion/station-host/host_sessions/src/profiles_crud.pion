@@ -387,6 +387,18 @@ fn ProfileDoor::edit_profile_with(
       Some(_) => return Some(said_json(400, flag + " must be a boolean"))
     }
   }
+  match patch.get("claudeArtifacts") {
+    Some(Bool(true)) => {
+      let cloud = cloud_of(self.data)
+      let req_ws = if ask.viewer.workspace != "" { ask.viewer.workspace } else { field(cloud, "workspace") }
+      if ws_no_claude_artifacts(cloud, req_ws) {
+        let lang = machine_lang(ask)
+        let said = if lang == "" { words } else { host_upkeep::Words::{ ..words, lang: station_ops::lang_of(Some(lang)) } }
+        return Some(coded(403, said.tr("station.refused.profile.orgArtifactsDisabled", []), "station.refused.profile.orgArtifactsDisabled"))
+      }
+    }
+    _ => ()
+  }
   match patch.get("backgroundOnMessage") {
     None | Some(Bool(_)) => ()
     Some(_) => { patch.remove("backgroundOnMessage"); () }

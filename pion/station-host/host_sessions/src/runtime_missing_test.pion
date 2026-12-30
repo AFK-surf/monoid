@@ -103,7 +103,7 @@ test "runtime missing: member reads and status socket, store isolation and targe
   let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  owner.warm.set("s1", WarmRunner::{ id: "r", stamp: "t", signature: "sig", box, stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
+  owner.warm.set("s1", WarmRunner::{ id: "r", stamp: "t", signature: "sig", box, stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None, claude_artifacts: true, recycle_on_end: false, is_takeover: false })
   sync_owner_read_procs(owner)
   let _ = sp.sync(owner.active, owner.warm)
   debug_assert(sp.snapshot()[0].1 == "warm" && sp.read_snapshot()[0].1 == "warmFailed", "warm failure")

@@ -32,7 +32,7 @@ test "read process snapshot clears running immediately when a turn ends or warm 
   let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
   let stop = host_runtime::CancelToken::new()
-  owner.warm.set("s1", WarmRunner::{ id: "r1", stamp: "st1", signature: "sig", box, stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None })
+  owner.warm.set("s1", WarmRunner::{ id: "r1", stamp: "st1", signature: "sig", box, stop, leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None, claude_artifacts: true, recycle_on_end: false, is_takeover: false })
 
   // 1. Warm session finishes a declared all_done turn: read_inner must already be "warm" (never stale "running")
   //    during on_finished and immediately after actor_handle_ended_with before any main-loop tick runs.

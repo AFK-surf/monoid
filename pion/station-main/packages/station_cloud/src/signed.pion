@@ -36,7 +36,25 @@ pub let STATION_CAP_ORG_ONEWAY : String = "org-oneway"
 pub let STATION_CAP_ORG_RPC : String = "org-rpc"
 pub let STATION_CAP_ORG_ONEWAY_CTRL : String = "org-oneway-ctrl"
 pub let STATION_CAP_ORG_AGENT_LIMITS : String = "org-agent-limits"
+pub let STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS : String = "org-no-claude-artifacts"
 pub let STATION_CAP_ORG_DEVICE_POLICY : String = "org-device-policy"
+
+/// Single source of truth for capabilities advertised by this station across WS connect, enroll, and join.
+pub fn station_current_caps() -> Array[String] {
+  [
+    STATION_CAP_ORG_ONEWAY,
+    STATION_CAP_ORG_RPC,
+    STATION_CAP_ORG_ONEWAY_CTRL,
+    "schedule-due",
+    STATION_CAP_ORG_AGENT_LIMITS,
+    STATION_CAP_ORG_NO_CLAUDE_ARTIFACTS,
+    STATION_CAP_ORG_DEVICE_POLICY,
+  ]
+}
+
+pub fn station_current_caps_csv() -> String {
+  station_current_caps().join(",")
+}
 
 /// Headers for opening the presence WebSocket (`station/src/cloud/presence.ts`).
 pub fn connect_ws_headers(
@@ -54,7 +72,7 @@ pub fn connect_ws_headers(
     fn(prefix : String) -> Result[String, String] {
       key.sign(prefix + "-station-connect-v1:" + origin + ":" + station + ":" + ts.to_string())
     },
-    extra=if spec.connect_path == "/v1/stations/connect" { [("version", version), ("caps", STATION_CAP_ORG_ONEWAY + "," + STATION_CAP_ORG_RPC + "," + STATION_CAP_ORG_ONEWAY_CTRL + ",schedule-due," + STATION_CAP_ORG_AGENT_LIMITS + "," + STATION_CAP_ORG_DEVICE_POLICY)] } else { [("version", version)] },
+    extra=if spec.connect_path == "/v1/stations/connect" { [("version", version), ("caps", station_current_caps_csv())] } else { [("version", version)] },
   )
 }
 

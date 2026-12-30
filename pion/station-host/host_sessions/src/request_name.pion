@@ -48,6 +48,7 @@ fn request_name(req : Request) -> String {
     Request::RuntimeChanged(_, _, _) => "RuntimeChanged"
     Request::PublishOverview => "PublishOverview"
     Request::PersonChangedOverview => "PersonChangedOverview"
+    Request::OrgArtifactsChanged(_) => "OrgArtifactsChanged"
     Request::ProfilesConfigChanged => "ProfilesConfigChanged"
     Request::CatalogRepriced(_) => "CatalogRepriced"
     Request::CatalogNewModels(_) => "CatalogNewModels"
