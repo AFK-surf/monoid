@@ -22,6 +22,7 @@ extern "C" fn hc_sock_shutdown_write(fd : Int) -> Unit
 
 let POOL_EGRESS_HEADER_MOST : Int = 16384
 let POOL_EGRESS_HEADER_TIMEOUT_MS : Int = 5000
+let POOL_EGRESS_UPSTREAM_CONNECT_TIMEOUT_MS : Int = 15000
 let POOL_EGRESS_DNS_TIMEOUT_MS : Int = 2500
 let POOL_EGRESS_HALF_CLOSE_DRAIN_MS : Int64 = 15000L
 let POOL_EGRESS_DRAIN_SLICE_MS : Int64 = 100L
@@ -80,14 +81,39 @@ fn pool_egress_parse_upstream_proxy(raw : String) -> Option[UpstreamProxyTarget]
   Some(UpstreamProxyTarget::{ host, port, auth_header })
 }
 
-fn pool_egress_dial_upstream_connect(
+fn pool_egress_log_upstream_fail(
+  up : UpstreamProxyTarget,
+  target_host : String,
+  target_port : Int,
+  reason : String,
+) -> Unit {
+  host_runtime::log_out(
+    "WARN pool_egress: upstream CONNECT failed target=" +
+    target_host +
+    ":" +
+    target_port.to_string() +
+    " upstream=" +
+    up.host +
+    ":" +
+    up.port.to_string() +
+    " reason=" +
+    reason +
+    "\n",
+  )
+}
+
+fn pool_egress_dial_upstream_connect_timeout(
   up : UpstreamProxyTarget,
   target_host : String,
   target_port : Int,
   wake : Int,
+  timeout_ms : Int,
 ) -> Option[(Int, Bytes)] {
-  let fd = unsafe { hc_tcp_dial_bound("".as_cstr(), up.host.as_cstr(), up.port, wake, 5000) }
-  if fd < 0 { return None }
+  let fd = unsafe { hc_tcp_dial_bound("".as_cstr(), up.host.as_cstr(), up.port, wake, timeout_ms) }
+  if fd < 0 {
+    pool_egress_log_upstream_fail(up, target_host, target_port, "dial_failed")
+    return None
+  }
   let authority = if target_host.contains(":") {
     "[" + target_host + "]:" + target_port.to_string()
   } else {
@@ -101,12 +127,14 @@ fn pool_egress_dial_upstream_connect(
   }
   req.write_string("\r\n")
   if !pool_egress_write_str(fd, wake, req.to_string()) {
+    pool_egress_log_upstream_fail(up, target_host, target_port, "write_failed")
     unsafe { hc_unix_close(fd) }
     return None
   }
-  let (raw_head, trailing) = match pool_egress_read_head(fd, wake) {
+  let (raw_head, trailing) = match pool_egress_read_head_timeout(fd, wake, timeout_ms) {
     Ok(pair) => pair
-    Err(_) => {
+    Err(err) => {
+      pool_egress_log_upstream_fail(up, target_host, target_port, "read_failed: " + err)
       unsafe { hc_unix_close(fd) }
       return None
     }
@@ -114,10 +142,25 @@ fn pool_egress_dial_upstream_connect(
   let lines = raw_head.split("\r\n")
   let parts = if lines.length() > 0 { lines[0].split(" ") } else { [] }
   if parts.length() < 2 || (parts[0] != "HTTP/1.1" && parts[0] != "HTTP/1.0") || parts[1] != "200" {
+    let status_reason = if parts.length() >= 2 && (parts[0] == "HTTP/1.1" || parts[0] == "HTTP/1.0") && parts[1].length() > 0 && parts[1].length() <= 16 {
+      "status=" + parts[1]
+    } else {
+      "invalid_status"
+    }
+    pool_egress_log_upstream_fail(up, target_host, target_port, status_reason)
     unsafe { hc_unix_close(fd) }
     return None
   }
   Some((fd, trailing))
+}
+
+fn pool_egress_dial_upstream_connect(
+  up : UpstreamProxyTarget,
+  target_host : String,
+  target_port : Int,
+  wake : Int,
+) -> Option[(Int, Bytes)] {
+  pool_egress_dial_upstream_connect_timeout(up, target_host, target_port, wake, POOL_EGRESS_UPSTREAM_CONNECT_TIMEOUT_MS)
 }
 
 fn pool_egress_strip_host(raw : String) -> String {
@@ -280,8 +323,8 @@ fn pool_egress_reply_close(fd : Int, wake : Int, status : String) -> Unit {
   unsafe { hc_unix_close(fd) }
 }
 
-fn pool_egress_read_head(fd : Int, wake : Int) -> Result[(String, Bytes), String] {
-  let deadline = clock_monotonic_us() + POOL_EGRESS_HEADER_TIMEOUT_MS.to_int64() * 1000L
+fn pool_egress_read_head_timeout(fd : Int, wake : Int, timeout_ms : Int) -> Result[(String, Bytes), String] {
+  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
   let mut buf = Bytes::new(0)
   let tmp = unsafe { ptr_alloc(4096L) }
   while true {
@@ -312,6 +355,10 @@ fn pool_egress_read_head(fd : Int, wake : Int) -> Result[(String, Bytes), String
   }
   unsafe { ptr_free(tmp) }
   Err("400 Bad Request")
+}
+
+fn pool_egress_read_head(fd : Int, wake : Int) -> Result[(String, Bytes), String] {
+  pool_egress_read_head_timeout(fd, wake, POOL_EGRESS_HEADER_TIMEOUT_MS)
 }
 
 fn pool_egress_join_worker(

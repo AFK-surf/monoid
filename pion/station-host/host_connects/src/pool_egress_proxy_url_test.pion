@@ -27,8 +27,22 @@ fn pepu_listen_fake_upstream(
             let _ = c_seen.with_lock(fn(xs) { xs.push(head); 0 })
             if c_mode == "407" {
               let _ = pool_egress_write_str(cfd, -1, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            } else if c_mode == "502" {
+              let _ = pool_egress_write_str(cfd, -1, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             } else if c_mode == "drop" {
               ()
+            } else if c_mode == "slow_200" {
+              let delay : Channel[Bool] = Channel::new(1)
+              let _ = delay.recv_timeout(120L)
+              if pool_egress_write_str(cfd, -1, "HTTP/1.1 200 Connection Established\r\n\r\n") {
+                let buf = unsafe { ptr_alloc(1024L) }
+                let n = unsafe { hc_unix_read_wait(cfd, -1, 2000, buf, 1024) }
+                if n > 0 {
+                  let got = unsafe { bytes_from_ptr(buf, n) }.to_string()
+                  let _ = pool_egress_write_str(cfd, -1, "SLOW:" + got)
+                }
+                unsafe { ptr_free(buf) }
+              }
             } else {
               let _ = pool_egress_write_str(cfd, -1, "HTTP/1.1 200 Connection Established\r\n\r\n")
               let buf = unsafe { ptr_alloc(1024L) }
@@ -139,6 +153,54 @@ test "PoolEgressTcpProxy upstream proxy_url mode: CONNECT passthrough, 403 priva
     debug_assert(st_drop.contains(" 502 "), "upstream drop must yield 502, got: " + st_drop)
     proxyd.close()
     host_runtime::cancel(stop_drop)
+  })
+}
+
+test "pool_egress_dial_upstream_connect_timeout enforces upstream timeout and rejects non-200" (w : World) {
+  station_sys::set_world(w)
+  debug_assert(POOL_EGRESS_HEADER_TIMEOUT_MS == 5000, "local header timeout remains 5000ms")
+  debug_assert(POOL_EGRESS_UPSTREAM_CONNECT_TIMEOUT_MS == 15000, "upstream connect timeout is 15000ms")
+  scope(w, fn(sc : Scope) -> Unit {
+    // 1. Slow upstream (~120ms): 50ms timeout fails, 1000ms timeout succeeds and relays data.
+    let stop_slow = host_runtime::CancelToken::new()
+    let seen_slow : Mutex[Array[String]] = Mutex::new([])
+    let (_, slow_port, _) = pepu_listen_fake_upstream(sc, stop_slow, "slow_200", seen_slow)
+    let up_slow = UpstreamProxyTarget::{
+      host: "127.0.0.1",
+      port: slow_port,
+      auth_header: Some("Basic " + base_codec::base64_encode("user:test-secret".to_bytes())),
+    }
+    let timed_out = pool_egress_dial_upstream_connect_timeout(up_slow, "api.example.com", 443, -1, 50)
+    debug_assert(timed_out.is_none(), "expected None when upstream response exceeds 50ms timeout")
+
+    let (fd, trailing) = match pool_egress_dial_upstream_connect_timeout(up_slow, "api.example.com", 443, -1, 1000) {
+      Some(pair) => pair
+      None => panic("expected Some when upstream response finishes within 1000ms timeout")
+    }
+    debug_assert(pool_egress_write_str(fd, -1, "ping"), "write payload through upstream tunnel")
+    let buf = unsafe { ptr_alloc(1024L) }
+    let n = unsafe { hc_unix_read_wait(fd, -1, 2000, buf, 1024) }
+    let mut got = trailing.to_string()
+    if n > 0 {
+      got = got + unsafe { bytes_from_ptr(buf, n) }.to_string()
+    }
+    unsafe { ptr_free(buf) }
+    unsafe { hc_unix_close(fd) }
+    debug_assert(got == "SLOW:ping", "expected tunneled payload SLOW:ping, got: " + got)
+    host_runtime::cancel(stop_slow)
+
+    // 2. Upstream 502 Bad Gateway returns None.
+    let stop_502 = host_runtime::CancelToken::new()
+    let seen_502 : Mutex[Array[String]] = Mutex::new([])
+    let (_, port_502, _) = pepu_listen_fake_upstream(sc, stop_502, "502", seen_502)
+    let up_502 = UpstreamProxyTarget::{
+      host: "127.0.0.1",
+      port: port_502,
+      auth_header: Some("Basic " + base_codec::base64_encode("user:test-secret".to_bytes())),
+    }
+    let res_502 = pool_egress_dial_upstream_connect_timeout(up_502, "api.example.com", 443, -1, 1000)
+    debug_assert(res_502.is_none(), "expected None on upstream 502 Bad Gateway")
+    host_runtime::cancel(stop_502)
   })
 }
 
