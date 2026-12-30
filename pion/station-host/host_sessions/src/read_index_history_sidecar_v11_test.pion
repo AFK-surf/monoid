@@ -246,9 +246,8 @@ test "history_sidecar_v11: uncommitted wal spill on sealed db serves concurrent 
   let post_snap = match wr.meta_snapshot() { Ok(s) => s; Err(e) => panic(e) }
   debug_assert(post_snap.sealed_max_chunk >= 0L, "chunk 0 must be sealed after trigger")
   debug_assert(sql_db::file_stat_of(dir + "/history-v2-1.seal").is_none(), ".seal unlinked during write")
-  debug_assert(wal_after > 4194304L, "expected -wal > 4 MiB after chunk 0 seal, got " + wal_after.to_string())
-  // Non-blocking PASSIVE checkpoint may leave nBackfill == 0 while a concurrent frame-0 reader is open;
-  // deterministic PASSIVE -> nBackfill > 0 is verified in Test 3 after readers exit.
+  // Non-blocking TRUNCATE after PASSIVE checkpoint may legally shrink -wal back to 0 B when no
+  // reader holds a snapshot at that instant; saw_spill proves the spill was observed during write.
   debug_assert(saw_spill.load() > 0, "expected reader to observe uncommitted -wal > 1 MiB with szPage==0/mxFrame==0; wal_after=" + wal_after.to_string() + " ok=" + ok_reads.load().to_string() + " shm=" + so_a.to_string() + "," + ii_a.to_string() + "," + sp_a.to_string() + "," + mx_a.to_string())
   debug_assert(not_verified_cnt.load() == 0, "expected 0 not_verified during uncommitted spill + commit, got " + not_verified_cnt.load().to_string() + " first=" + err_msg)
   debug_assert(other_err_cnt.load() == 0, "expected 0 reader errors, got " + other_err_cnt.load().to_string() + " first=" + err_msg)
@@ -483,7 +482,7 @@ test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without sea
   let mut wal_after_f1 = 0L
   let mut backfill_after_f1 = 0L
   let mut wal_final = 0L
-  let mut backfill_final = 0L
+  let mut pin_opt : Option[sql_db::Db] = None
   let files = [f1, f2, f3]
   scope(w, fn(s) {
     spawn(s, fn() -> Unit {
@@ -526,29 +525,47 @@ test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without sea
         wal_after_f1 = rhsv11_wal_size(hp)
         let (_, _, _, _, bf1) = rhsv11_shm_header(hp)
         backfill_after_f1 = bf1
+        // Pin an isolated reader snapshot on f1 so crossing 32 MiB deterministically
+        // keeps non-blocking TRUNCATE from shrinking -wal before the drain step.
+        let pin_rd = match sql_db::Db::attach_isolated(hp, wait_ms=1000) {
+          Ok(d) => d
+          Err(e) => panic("attach pin_rd failed: " + e.message)
+        }
+        debug_assert(pin_rd.exec("BEGIN").is_ok(), "pin_rd begin")
+        let mut pin_gen = ""
+        debug_assert(
+          pin_rd.each_row_args("SELECT value FROM meta WHERE key = 'commit_gen'", [], fn(c : sql_db::RowCursor) -> Unit {
+            pin_gen = c.str(0)
+          }).is_ok(),
+          "pin_rd read commit_gen",
+        )
+        debug_assert(pin_gen != "", "pin_rd commit_gen populated")
+        pin_opt = Some(pin_rd)
       }
     }
     wal_final = rhsv11_wal_size(hp)
-    let (_, _, _, _, bf_end) = rhsv11_shm_header(hp)
-    backfill_final = bf_end
     writer_done.store(1)
     debug_assert(done_ch.recv_timeout(30000L) is Ok(Some(true)), "reader finished")
   })
-  // A concurrent frame-0 reader may legitimately hold non-blocking PASSIVE at nBackfill == 0.
-  // With all readers closed, index one small file f4 (total blocks still < 512, -wal >= 32 MiB)
-  // to deterministically verify the explicit PASSIVE checkpoint advances nBackfill > 0.
-  debug_assert(wal_final >= 33554432L, "expected final -wal >= 32 MiB, got " + wal_final.to_string())
-  if backfill_final == 0L {
-    let f4 = dir + "/w4.jsonl"
-    rhs_write(f4, rhs_make_line("2026-10-18T08:00:00Z", "wal32 f4 V11_W32_F4"))
-    match wr.index_file(f4, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
+  if let Some(pin_rd) = pin_opt {
+    let _ = pin_rd.exec("ROLLBACK")
+    let _ = pin_rd.close()
+  }
+  debug_assert(wal_final >= 33554432L, "expected held -wal >= 32 MiB while pin_rd holds f1 snapshot, got " + wal_final.to_string())
+  // With pin_rd and all concurrent readers closed, drain the backoff window (up to 17 small
+  // commits, total blocks still < 512) and assert -wal truncates cleanly to 0 B.
+  for j in 0..<17 {
+    let fj = dir + "/w_drain_" + j.to_string() + ".jsonl"
+    rhs_write(fj, rhs_make_line("2026-10-18T08:00:00Z", "wal32 drain V11_W32_DRAIN_" + j.to_string()))
+    match wr.index_file(fj, "claude", now_ms=wall, world=Some(w), trust_append_only=true, wall_ms=wall) {
       Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
-      Ok(_) => panic("expected IndexedFull for w4")
-      Err(e) => panic("index_file w4 failed: " + e)
+      Ok(_) => panic("expected IndexedFull for w_drain_" + j.to_string())
+      Err(e) => panic("index_file w_drain_" + j.to_string() + " failed: " + e)
     }
     wal_final = rhsv11_wal_size(hp)
-    let (_, _, _, _, bf_post) = rhsv11_shm_header(hp)
-    backfill_final = bf_post
+    if wal_final == 0L {
+      break
+    }
   }
   let nvp = nv_by_phase.with_lock(fn(a) { a.copy() })
   let okp = ok_by_phase.with_lock(fn(a) { a.copy() })
@@ -561,8 +578,7 @@ test "history_sidecar_v11: wal >= 32 MiB triggers passive checkpoint without sea
   debug_assert(snap.sealed_max_chunk < 0L, "expected sealed_any == false (<512 blocks)")
   debug_assert(wal_after_f1 > 4194304L && wal_after_f1 < 33554432L, "expected 4 MiB < f1 wal < 32 MiB, got " + wal_after_f1.to_string())
   debug_assert(backfill_after_f1 == 0L, "expected nBackfill == 0 after f1 (wal_autocheckpoint=0), got " + backfill_after_f1.to_string())
-  debug_assert(wal_final >= 33554432L, "expected final -wal >= 32 MiB, got " + wal_final.to_string())
-  debug_assert(backfill_final > 0L, "expected passive checkpoint nBackfill > 0 at -wal >= 32 MiB, got " + backfill_final.to_string())
+  debug_assert(wal_final == 0L, "expected final -wal == 0 B after non-blocking PASSIVE + TRUNCATE, got " + wal_final.to_string())
   debug_assert(not_verified_cnt.load() == 0, "expected 0 not_verified, got " + not_verified_cnt.load().to_string() + " " + phase_diag + " first=" + err_msg)
   debug_assert(other_err_cnt.load() == 0, "expected 0 reader errors, got " + other_err_cnt.load().to_string() + " first=" + err_msg)
   debug_assert(ok_reads.load() >= 2, "expected concurrent reads >= 2")

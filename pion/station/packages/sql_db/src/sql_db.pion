@@ -1213,6 +1213,40 @@ pub fn Db::wal_checkpoint_truncate(self : Db) -> (Int, Int, Int) {
   (res.rc, res.log_frames, res.checkpointed_frames)
 }
 
+/// Checkpoints and truncates the WAL file without waiting for busy locks (`busy_timeout = 0`).
+/// Bracketed with handle-bound stamp reads so a solo pure truncate preserves `ext_gen`.
+/// Switches `busy_timeout` directly on `self.raw` because `stq_wal_checkpoint_hard` clamps
+/// non-positive timeouts to `1000` ms, without mutating `self.brief` or notifying `observer`.
+pub fn Db::wal_checkpoint_truncate_nowait(self : Db) -> (Int, Int, Int) {
+  if self.closed {
+    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
+  }
+  if self.sticky || self.stop_said() {
+    return (sqlite_ffi::SQLITE_INTERRUPT, -1, -1)
+  }
+  if self.armed || self.strict_armed || !self.autocommit() {
+    return (sqlite_ffi::SQLITE_MISUSE, -1, -1)
+  }
+  let prev_ms = self.busy_ms
+  let saved_stop = self.stop_word
+  let need_switch = prev_ms != 0 || saved_stop.is_some()
+  if need_switch && self.raw.exec(busy_pragma(0)).is_err() {
+    return (sqlite_ffi::SQLITE_BUSY, -1, -1)
+  }
+  let res = self.with_tracked_wal_truncate(fn() -> sqlite_ffi::CheckpointResult {
+    self.raw.wal_checkpoint(sqlite_ffi::CKPT_TRUNCATE)
+  })
+  if need_switch {
+    if prev_ms != 0 {
+      let _ = self.raw.exec(busy_pragma(self.lock_most(prev_ms)))
+    }
+    if let Some(w) = saved_stop {
+      let _ = unsafe { self.raw.stop_on(w) }
+    }
+  }
+  (res.rc, res.log_frames, res.checkpointed_frames)
+}
+
 /// Brackets `body` with handle-bound stamp reads for a tracked WAL truncate on this open handle.
 pub fn Db::with_tracked_wal_truncate[T](self : Db, body : () -> T) -> T {
   let key = match self.opened_file_key {
