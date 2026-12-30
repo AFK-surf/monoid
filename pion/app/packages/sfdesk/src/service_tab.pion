@@ -300,7 +300,7 @@ fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
   }, fn(top) {
     match top {
       Some((.History(r, key, entry), _, now, _)) => {
-        sfbase::app.nav.replace(sfbase::Page::Chat(r))
+        let r = chat_on_top(r)
         match entry {
           Some(e) => sfpages::history_focus(sfbase::chat_live_station(src, r), key, e)
           Option::None => ()
@@ -339,18 +339,26 @@ fn beside_follow(v : view::View, src : sfbase::Source) -> Unit {
 }
 
 ///|
-/// Tab `tab` opened in front beside chat `session` on `station` (its tabs as they are `now`), the page the chat's in
-/// place of the one on top that asked: the chat under it where it was asked from there (as it mostly is: a chat's link,
-/// its jobs), else that chat; over the whole window where `full` asks it (sfbase's tab_full.mbt).
-fn tab_beside(src : sfbase::Source, station : String, session : String, tab : String, now : (Array[String], String), full~ : Bool) -> Unit {
-  let (r, under) = match sfbase::app.nav.pages() {
-    xs => if xs.length() >= 2 { let n = xs.length(); let el = xs[n - 2]; let item = xs[n - 1]; match (match (el, item) { (.Chat(u), _) => if (u.station == station && u.session == session) { Option::Some((u, true)) } else { Option::None }, _ => Option::None }) { Option::Some(v) => v, Option::None => match xs { _ => ({ station: station, session: session, title: "", station_name: "" }, false) } } } else { match xs { _ => ({ station: station, session: session, title: "", station_name: "" }, false) } }
-  }
-  if under {
+/// Chat `r`'s page on top, in place of the page on top that asked for something beside it: the one under that page where it
+/// was asked from there (as it mostly is: a chat's link, its jobs, its agent's card), never a second page of the chat over
+/// it (the message being written would lose its cursor, back would stop at the chat again, and a service beside it would
+/// have its address's one Field in both); else one of `r`. Its chat.
+fn chat_on_top(r : sfbase::ChatRef) -> sfbase::ChatRef {
+  let pages = sfbase::app.nav.pages()
+  let n = pages.length()
+  if n >= 2 && pages[n - 2] is .Chat(under) && under.station == r.station && under.session == r.session {
     sfbase::app.nav.pop() |> ignore
-  } else {
-    sfbase::app.nav.replace(sfbase::Page::Chat(r))
+    return under
   }
+  sfbase::app.nav.replace(sfbase::Page::Chat(r))
+  r
+}
+
+///|
+/// Tab `tab` opened in front beside chat `session` on `station` (its tabs as they are `now`), its page on top
+/// (chat_on_top); over the whole window where `full` asks it (sfbase's tab_full.mbt).
+fn tab_beside(src : sfbase::Source, station : String, session : String, tab : String, now : (Array[String], String), full~ : Bool) -> Unit {
+  let r = chat_on_top(sfbase::ChatRef::{ station: station, session: session, title: "", station_name: "" })
   // (in a window of its own: that window to the front instead, sfbase's tab_window_front)
   if sfbase::tab_window_front(r, tab) is Some(_) {
     return
