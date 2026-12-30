@@ -30,7 +30,7 @@ test "move_single_vault rejects old destination lacking vault-priors before send
         match plane.input.recv() {
           None => break
           Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
-            if field(mcr_json(raw), "method") == "move.vault.put" {
+            if field(mcr_json(raw), "method") == "move.vault.batch.put" {
               let _ = sent.send(raw)
               // Old destination reply: no `"serves":["vault-priors"]`.
               to.tell(ok("{\"ok\":true,\"serves\":[\"vault-reset\"]}"))
@@ -100,7 +100,7 @@ test "move_single_vault sends plain first, paginates priors over 200 rows, sends
         match plane.input.recv() {
           None => break
           Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
-            if field(mcr_json(raw), "method") == "move.vault.put" {
+            if field(mcr_json(raw), "method") == "move.vault.batch.put" {
               let _ = sent.send(raw)
               to.tell(ok("{\"ok\":true,\"serves\":[\"vault-reset\",\"vault-priors\"]}"))
             } else {
@@ -175,7 +175,7 @@ test "move_single_vault commits same-epoch priors atomically with each item page
           None => break
           Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
             let j = mcr_json(raw)
-            if field(j, "method") == "move.vault.put" {
+            if field(j, "method") == "move.vault.batch.put" {
               let _ = sent.send(raw)
               let has_items = match prop(j, "items") { Arr(_) => true; _ => false }
               let has_e99 = raw.contains("sig_e99")
@@ -272,7 +272,7 @@ test "move_single_vault repeats same-epoch prior on later page when earlier losi
           None => break
           Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
             let j = mcr_json(raw)
-            if field(j, "method") == "move.vault.put" {
+            if field(j, "method") == "move.vault.batch.put" {
               let has_items = match prop(j, "items") { Arr(xs) => xs.length() > 0; _ => false }
               match host_vault::move_vault_put_local(dst_dir, "ws1", j) {
                 Ok(ans) => {

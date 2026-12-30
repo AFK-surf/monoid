@@ -1,0 +1,476 @@
+import "base_codec"
+import "crypto"
+import "sql_db"
+import "station_sys"
+import "station_vault"
+
+// Two-phase commit staging for `<data>/move/vaults.json` so SQLite and the rollback ledger stay
+// consistent across crashes, SIGKILL, and atomic-rename fsync errors:
+// - `vault_move_tx` holds committed transaction ids in `stillfail.db` (private to `host_vault`).
+// - `<data>/move/vaults.json.staging` holds `{"tx":"<id>","entries":{...}}` written inside `db.tx`
+//   after `INSERT INTO vault_move_tx`.
+// - Before reading `move/vaults.json` on `put` or `back`, `resolve_move_vaults_staging` promotes
+//   staging if `tx` committed in SQLite, or deletes staging untouched if SQLite rolled back.
+
+pub enum MoveVaultBackMode {
+  LegacyOrBatch
+  BatchOnly
+  LegacyFilter
+}
+
+fn move_vaults_staging_path(data : String) -> String {
+  data + "/move/vaults.json.staging"
+}
+
+fn ensure_vault_move_tx_table(db : sql_db::Db) -> Result[Unit, String] {
+  match db.exec("CREATE TABLE IF NOT EXISTS vault_move_tx (id TEXT PRIMARY KEY)") {
+    Ok(_) => Ok(())
+    Err(e) => Err(e.message)
+  }
+}
+
+fn new_move_tx_id() -> Result[String, String] {
+  let bs = entropy(12)?
+  Ok("mtx_" + crypto::bytes_to_hex(bs))
+}
+
+fn save_move_vaults_staging(data : String, tx_id : String, entries : Array[(String, base_codec::Json)]) -> Result[Unit, String] {
+  if !station_sys::mkdir_p(data + "/move") {
+    return Err("cannot create move directory")
+  }
+  let payload = base_codec::json_obj([
+    ("tx", base_codec::json_str(tx_id)),
+    ("entries", base_codec::json_obj(entries)),
+  ])
+  if station_sys::write_file_atomic(move_vaults_staging_path(data), (base_codec::json_stringify(payload) + "\n").to_bytes()) {
+    Ok(())
+  } else {
+    Err("cannot write move/vaults.json.staging")
+  }
+}
+
+fn remove_move_vaults_staging(data : String) -> Unit {
+  let _ = station_sys::unlink(move_vaults_staging_path(data))
+}
+
+fn stage_move_vaults_in_tx(
+  t : sql_db::Db,
+  data : String,
+  entries : Array[(String, base_codec::Json)],
+) -> Result[String, sql_db::SqlError] {
+  let tx_id = match new_move_tx_id() {
+    Ok(id) => id
+    Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e })
+  }
+  let _ = t.run("INSERT INTO vault_move_tx(id) VALUES(?1)", [text(tx_id)])?
+  match save_move_vaults_staging(data, tx_id, entries) {
+    Ok(_) => Ok(tx_id)
+    Err(e) => Err(sql_db::SqlError::{ code: 1, message: e })
+  }
+}
+
+fn finish_move_vaults_tx(
+  data : String,
+  db : sql_db::Db,
+  tx_id : String,
+  entries : Array[(String, base_codec::Json)],
+) -> Result[Unit, String] {
+  save_move_vaults(data, entries)?
+  remove_move_vaults_staging(data)
+  let _ = db.run("DELETE FROM vault_move_tx WHERE id=?1", [text(tx_id)])
+  Ok(())
+}
+
+fn resolve_move_vaults_staging(data : String, db : sql_db::Db) -> Result[Unit, String] {
+  let path = move_vaults_staging_path(data)
+  let raw = match station_sys::read_file_strict(path) {
+    Ok(b) => b.to_string()
+    Err(NotFound) => return Ok(())
+    Err(PermissionDenied) => return Err("cannot read move/vaults.json.staging: permission denied")
+    Err(TooLarge) => return Err("cannot read move/vaults.json.staging: file too large")
+    Err(Other) => return Err("cannot read move/vaults.json.staging: I/O error")
+  }
+  let (tx_id, entries) = match base_codec::json_parse(raw) {
+    Ok(Obj(fs)) => {
+      let tid = match base_codec::json_obj_get(fs, "tx") {
+        Some(Str(s)) if s.trim() != "" => s
+        _ => return Err("corrupt move/vaults.json.staging: invalid tx id")
+      }
+      let es = match base_codec::json_obj_get(fs, "entries") {
+        Some(Obj(xs)) => {
+          let out : Array[(String, base_codec::Json)] = []
+          for kv in xs { out.push(kv) }
+          out
+        }
+        _ => return Err("corrupt move/vaults.json.staging: invalid entries")
+      }
+      (tid, es)
+    }
+    Ok(_) => return Err("corrupt move/vaults.json.staging: root is not an object")
+    Err(e) => return Err("corrupt move/vaults.json.staging: " + e)
+  }
+  let committed = match db.first("SELECT 1 FROM vault_move_tx WHERE id=?1 LIMIT 1", [text(tx_id)]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e.message)
+  }
+  if committed {
+    save_move_vaults(data, entries)?
+    remove_move_vaults_staging(data)
+    let _ = db.run("DELETE FROM vault_move_tx WHERE id=?1", [text(tx_id)])
+  } else {
+    remove_move_vaults_staging(data)
+  }
+  Ok(())
+}
+
+fn move_vault_back_locked(
+  data : String,
+  eff_ws : String,
+  owner : String,
+  eff_peer : String,
+  batch : String,
+  legacy_filter : Option[LegacyFilter],
+  mode : MoveVaultBackMode,
+  final_page : Bool,
+) -> Result[String, String] {
+  let ok_reply = "{\"ok\":true}"
+  let is_batch_only = mode is BatchOnly
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  match station_vault::VaultStore::new_with_port(station_vault::sql_db_vault_port(db)) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  if let Err(e) = ensure_vault_move_tx_table(db) { db.close(); return Err(e) }
+  if let Err(e) = resolve_move_vaults_staging(data, db) { db.close(); return Err(e) }
+  // Single rollback ledger: strictly read `move/vaults.json`. Missing file or missing target key is a no-op.
+  let entries = match load_move_vaults_strict(data) {
+    Ok(Some(es)) => es
+    Ok(None) => { db.close(); return Ok(ok_reply) }
+    Err(e) => { db.close(); return Err(e) }
+  }
+  if let Err(e) = check_ws_entries_valid(entries, eff_ws) { db.close(); return Err(e) }
+  let legacy_key = move_vault_key(eff_ws, owner)
+  let put_plain : Array[(String, Int64, String)] = []
+  let put_vaults : Array[(String, String)] = []
+  let put_items : Array[(String, String, String)] = []
+  let put_priors : Array[(String, String)] = []
+  let legacy_plain : Array[String] = []
+  let legacy_vaults : Array[String] = []
+  let legacy_items : Array[(String, String)] = []
+  let remaining_entries : Array[(String, base_codec::Json)] = []
+  let mut target_key = ""
+  let mut keep_empty_guard = false
+  let mut removed_legacy = false
+  let mut ledger_changed = false
+  let mut hit_anything = false
+  let mut legacy_kept = 0
+  match legacy_filter {
+    Some(_) => ()
+    None => {
+      target_key = match resolve_back_target_key(entries, eff_ws, owner, eff_peer, batch) {
+        Ok(Some(k)) => k
+        Ok(None) => { db.close(); return Ok(ok_reply) }
+        Err(e) => { db.close(); return Err(e) }
+      }
+      let rec = match find_entry_value(entries, target_key) {
+        Some(v) => v
+        None => { db.close(); return Ok(ok_reply) }
+      }
+      let has_legacy = has_entry_key(entries, legacy_key)
+      keep_empty_guard = batch == "" && eff_peer != "" && target_key != legacy_key && has_legacy
+      removed_legacy = target_key == legacy_key
+      merge_record_into_working(rec, put_plain, put_vaults, put_items, put_priors, legacy_plain, legacy_vaults, legacy_items)
+      let empty_rec = empty_put_record()
+      let empty_raw = base_codec::json_stringify(empty_rec)
+      for kv in entries {
+        if kv.0 == target_key {
+          if keep_empty_guard {
+            if base_codec::json_stringify(kv.1) != empty_raw { ledger_changed = true }
+            remaining_entries.push((kv.0, empty_rec))
+          } else {
+            ledger_changed = true
+          }
+        } else {
+          remaining_entries.push(kv)
+        }
+      }
+      hit_anything = true
+    }
+  }
+  let dead_keys : Array[String] = []
+  let mut tx_id = ""
+  let mut next_entries : Array[(String, base_codec::Json)] = []
+  let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    match legacy_filter {
+      Some(lf) => {
+        let scoped_key = move_vault_batch_key(eff_ws, owner, eff_peer, batch)
+        let batch_plain_for_split : Array[(String, Int64, String)] = []
+        let rest_after_scoped : Array[(String, base_codec::Json)] = []
+        // Always read `scoped_key` before splitting `legacy_key` so every page has exact `batch_plain`;
+        // only consume/remove `scoped_key` on `final_page == true`.
+        for kv in entries {
+          if kv.0 == scoped_key {
+            if final_page {
+              merge_record_into_working(kv.1, put_plain, put_vaults, put_items, put_priors, legacy_plain, legacy_vaults, legacy_items)
+              for p in put_plain { if !has_plain_tuple_full(batch_plain_for_split, p.0, p.1, p.2) { batch_plain_for_split.push(p) } }
+              ledger_changed = true
+              hit_anything = true
+            } else {
+              let tmp_v : Array[(String, String)] = []
+              let tmp_i : Array[(String, String, String)] = []
+              let tmp_pr : Array[(String, String)] = []
+              let tmp_lp : Array[String] = []
+              let tmp_lv : Array[String] = []
+              let tmp_li : Array[(String, String)] = []
+              merge_record_into_working(kv.1, batch_plain_for_split, tmp_v, tmp_i, tmp_pr, tmp_lp, tmp_lv, tmp_li)
+              rest_after_scoped.push(kv)
+            }
+          } else {
+            rest_after_scoped.push(kv)
+          }
+        }
+        for kv in rest_after_scoped {
+          if kv.0 == legacy_key {
+            let split = split_legacy_record(t, eff_ws, kv.1, lf, batch_plain=batch_plain_for_split)?
+            if split.matched {
+              hit_anything = true
+              ledger_changed = true
+              for p in split.plain { if !has_plain_tuple_full(put_plain, p.0, p.1, p.2) { put_plain.push(p) } }
+              for p in split.vaults { if !has_pair(put_vaults, p.0, p.1) { put_vaults.push(p) } }
+              for p in split.items { if !has_triple(put_items, p.0, p.1, p.2) { put_items.push(p) } }
+              for p in split.priors { if !has_pair(put_priors, p.0, p.1) { put_priors.push(p) } }
+              if is_json_record_empty(split.kept_json) {
+                removed_legacy = true
+              } else {
+                remaining_entries.push((kv.0, split.kept_json))
+              }
+            } else {
+              remaining_entries.push(kv)
+            }
+          } else {
+            remaining_entries.push(kv)
+          }
+        }
+        if !hit_anything { return Ok(()) }
+      }
+      None => ()
+    }
+    let rem_idx = build_vault_ledger_index(remaining_entries, eff_ws)
+    let rem_no_legacy : Array[(String, base_codec::Json)] = []
+    if is_batch_only {
+      for kv in remaining_entries {
+        if kv.0 != legacy_key { rem_no_legacy.push(kv) }
+      }
+    }
+    let rem_batch_idx = build_vault_ledger_index(rem_no_legacy, eff_ws)
+    let retained_plain : Array[(String, Int64, String)] = []
+    let retained_vaults : Array[(String, String)] = []
+    let retained_items : Array[(String, String, String)] = []
+    let retained_priors : Array[(String, String)] = []
+    let retained_legacy_plain : Array[String] = []
+    let retained_legacy_vaults : Array[String] = []
+    let retained_legacy_items : Array[(String, String)] = []
+    for p in put_plain {
+      if rem_idx.tracks_plain_id(p.0) {
+        if is_batch_only && !rem_batch_idx.tracks_plain_id(p.0) {
+          match t.first("SELECT version, body FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(p.0)])? {
+            Some(r) => {
+              let cv = match r.get("version") { Some(v) => exact_int64_of(v).unwrap_or(-1L); None => -1L }
+              if cv == p.1 && (p.2 == "" || plain_content_digest(eff_ws, p.0, p.1, row_text(r, "body")) == p.2) {
+                legacy_kept += 1
+                retained_plain.push(p)
+              }
+            }
+            None => ()
+          }
+        }
+        continue
+      }
+      if p.2 != "" {
+        let cur = t.first("SELECT version, body FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(p.0)])?
+        match cur {
+          Some(r) => {
+            let cv = match r.get("version") { Some(v) => exact_int64_of(v).unwrap_or(-1L); None => -1L }
+            if cv == p.1 && plain_content_digest(eff_ws, p.0, p.1, row_text(r, "body")) == p.2 {
+              let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2 AND version=?3", [text(eff_ws), text(p.0), base_codec::json_int64(p.1)])?
+            }
+          }
+          None => ()
+        }
+      } else {
+        let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2 AND version=?3", [text(eff_ws), text(p.0), base_codec::json_int64(p.1)])?
+      }
+    }
+    for id in legacy_plain {
+      if rem_idx.tracks_plain_id(id) {
+        if is_batch_only && !rem_batch_idx.tracks_plain_id(id) && t.first("SELECT 1 FROM vault_plain WHERE ws=?1 AND id=?2 LIMIT 1", [text(eff_ws), text(id)])? is Some(_) {
+          legacy_kept += 1
+          retained_legacy_plain.push(id)
+        }
+        continue
+      }
+      let _ = t.run("DELETE FROM vault_plain WHERE ws=?1 AND id=?2", [text(eff_ws), text(id)])?
+    }
+    for it in put_items {
+      if rem_idx.tracks_item(it.0, it.1, it.2) {
+        if is_batch_only && !rem_batch_idx.tracks_item(it.0, it.1, it.2) {
+          match t.first("SELECT body FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(it.0), text(it.1)])? {
+            Some(r) if vault_body_digest(row_text(r, "body")) == it.2 => {
+              legacy_kept += 1
+              retained_items.push(it)
+            }
+            _ => ()
+          }
+        }
+        continue
+      }
+      let cur = t.first("SELECT body FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(it.0), text(it.1)])?
+      match cur {
+        Some(r) => {
+          let hb = row_text(r, "body")
+          if vault_body_digest(hb) == it.2 {
+            let _ = t.run("DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3 AND body=?4", [text(eff_ws), text(it.0), text(it.1), text(hb)])?
+          }
+        }
+        None => ()
+      }
+    }
+    for it in legacy_items {
+      let cur = t.first("SELECT body FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(it.0), text(it.1)])?
+      match cur {
+        Some(r) => {
+          let dig = vault_body_digest(row_text(r, "body"))
+          if rem_idx.tracks_item(it.0, it.1, dig) {
+            if is_batch_only && !rem_batch_idx.tracks_item(it.0, it.1, dig) {
+              legacy_kept += 1
+              retained_legacy_items.push(it)
+            }
+            continue
+          }
+          let _ = t.run("DELETE FROM vault_items WHERE ws=?1 AND vault=?2 AND id=?3", [text(eff_ws), text(it.0), text(it.1)])?
+        }
+        None => ()
+      }
+    }
+    for p in put_priors {
+      if rem_idx.tracks_prior(p.0, p.1) {
+        if is_batch_only && !rem_batch_idx.tracks_prior(p.0, p.1) && t.first("SELECT 1 FROM vault_priors WHERE ws=?1 AND vault=?2 AND sig=?3 LIMIT 1", [text(eff_ws), text(p.0), text(p.1)])? is Some(_) {
+          legacy_kept += 1
+          retained_priors.push(p)
+        }
+        continue
+      }
+      let _ = t.run(
+        "DELETE FROM vault_priors WHERE ws=?1 AND vault=?2 AND sig=?3 AND NOT EXISTS (SELECT 1 FROM vault_items i WHERE i.ws=vault_priors.ws AND i.vault=vault_priors.vault AND json_valid(i.body) AND json_type(i.body,'$.deleted') IS NOT 'true' AND CAST(json_extract(i.body,'$.epoch') AS INTEGER)=vault_priors.epoch)",
+        [text(eff_ws), text(p.0), text(p.1)],
+      )?
+    }
+    if put_vaults.length() > 0 || legacy_vaults.length() > 0 {
+      let vstore = match station_vault::VaultStore::new_with_port(in_tx_vault_port(t)) {
+        Ok(s) => s
+        Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e })
+      }
+      for pv in put_vaults {
+        if rem_idx.tracks_vault(pv.0, pv.1) {
+          if is_batch_only && !rem_batch_idx.tracks_vault(pv.0, pv.1) {
+            match t.first("SELECT body FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(pv.0)])? {
+              Some(r) if vault_body_digest(row_text(r, "body")) == pv.1 => {
+                legacy_kept += 1
+                retained_vaults.push(pv)
+              }
+              _ => ()
+            }
+          }
+          continue
+        }
+        let cur = t.first("SELECT body FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(pv.0)])?
+        match cur {
+          Some(r) if vault_body_digest(row_text(r, "body")) == pv.1 => {
+            if t.first("SELECT 1 FROM vault_items WHERE ws=?1 AND vault=?2 LIMIT 1", [text(eff_ws), text(pv.0)])? is None && t.first("SELECT 1 FROM vault_priors WHERE ws=?1 AND vault=?2 LIMIT 1", [text(eff_ws), text(pv.0)])? is None {
+              match vstore.forget_vault(eff_ws, pv.0) { Ok(_) => (); Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e }) }
+            }
+          }
+          _ => ()
+        }
+      }
+      for vid in legacy_vaults {
+        let cur = t.first("SELECT body FROM vaults WHERE ws=?1 AND id=?2", [text(eff_ws), text(vid)])?
+        match cur {
+          Some(r) => {
+            let dig = vault_body_digest(row_text(r, "body"))
+            if rem_idx.tracks_vault(vid, dig) {
+              if is_batch_only && !rem_batch_idx.tracks_vault(vid, dig) {
+                legacy_kept += 1
+                retained_legacy_vaults.push(vid)
+              }
+              continue
+            }
+            if t.first("SELECT 1 FROM vault_items WHERE ws=?1 AND vault=?2 LIMIT 1", [text(eff_ws), text(vid)])? is None && t.first("SELECT 1 FROM vault_priors WHERE ws=?1 AND vault=?2 LIMIT 1", [text(eff_ws), text(vid)])? is None {
+              match vstore.forget_vault(eff_ws, vid) { Ok(_) => (); Err(e) => return Err(sql_db::SqlError::{ code: 1, message: e }) }
+            }
+          }
+          None => ()
+        }
+      }
+    }
+    if is_batch_only && legacy_kept > 0 {
+      let slim = encode_put_record(retained_plain, retained_vaults, retained_items, retained_priors, retained_legacy_plain, retained_legacy_vaults, retained_legacy_items)
+      remaining_entries.push((target_key, slim))
+      ledger_changed = true
+    }
+    for kv in remaining_entries {
+      match parse_move_vault_key(kv.0) {
+        Some((k_ws, k_owner, _, k_batch, true)) if k_ws == eff_ws && k_owner == owner && k_batch != "" => {
+          if is_batch_record_dead(t, eff_ws, kv.1)? { dead_keys.push(kv.0) }
+        }
+        _ => ()
+      }
+    }
+    let drop_empty_placeholders = removed_legacy || !has_entry_key(remaining_entries, legacy_key)
+    for kv in remaining_entries {
+      if dead_keys.contains(kv.0) { ledger_changed = true; continue }
+      if drop_empty_placeholders {
+        match parse_move_vault_key(kv.0) {
+          Some((k_ws, k_owner, _, k_batch, true)) if k_ws == eff_ws && k_owner == owner && k_batch == "" && is_json_record_empty(kv.1) => { ledger_changed = true; continue }
+          _ => ()
+        }
+      }
+      next_entries.push(kv)
+    }
+    if ledger_changed {
+      tx_id = stage_move_vaults_in_tx(t, data, next_entries)?
+    }
+    Ok(())
+  })
+  match res {
+    Err(e) => {
+      if tx_id != "" {
+        let _ = resolve_move_vaults_staging(data, db)
+      } else {
+        remove_move_vaults_staging(data)
+      }
+      db.close()
+      return Err(e.message)
+    }
+    Ok(_) => ()
+  }
+  if hit_anything && tx_id != "" {
+    if let Err(e) = finish_move_vaults_tx(data, db, tx_id, next_entries) {
+      db.close()
+      return Err(e)
+    }
+  }
+  db.close()
+  if is_batch_only && legacy_kept > 0 {
+    Ok(base_codec::json_stringify(base_codec::json_obj([
+      ("ok", base_codec::json_bool(true)),
+      ("legacyKept", base_codec::json_int(legacy_kept)),
+    ])))
+  } else {
+    Ok(ok_reply)
+  }
+}

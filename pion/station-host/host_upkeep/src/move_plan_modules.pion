@@ -278,9 +278,10 @@ fn repo_items_from(data : String, ws : String, to : String, entries : Array[(Str
   out
 }
 
-pub fn vault_items(data : String, db : sql_db::Db, ws : String) -> Result[Array[base_codec::Json], String] {
+pub fn vault_items(data : String, db : sql_db::Db, ws : String, to~ : String = "") -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
-  let moved = move_vault_moved_load(data)
+  let moved = if to == "" { move_vault_moved_load(data) } else { [] }
+  let moved_state = if to != "" { Some(move_vault_moved_state_load(data)?) } else { None }
   let mut after = ""
   let has_resets_table = match db.has_schema("table", "vault_resets") {
     Ok(b) => b
@@ -301,13 +302,22 @@ pub fn vault_items(data : String, db : sql_db::Db, ws : String) -> Result[Array[
         Str(o) if o != "" => {
           after = o
           let id = "vault:" + o + "@" + ws
-          let st = if moved.contains(id) { "there" } else { "here" }
-          out.push(base_codec::json_obj([
+          let (is_there, is_partial) = match moved_state {
+            Some(st) => {
+              let sub = vault_owner_sub(db, ws, o)?
+              (move_vault_state_is_moved_to(st, ws, to, o, id, sub=sub), move_vault_state_is_partial_to(st, ws, to, o, sub=sub))
+            }
+            None => (moved.contains(id), false)
+          }
+          let st = if is_there { "there" } else { "here" }
+          let fs : Array[(String, base_codec::Json)] = [
             ("id", base_codec::json_str(id)),
             ("label", base_codec::json_str(o + "'s secrets")),
             ("state", base_codec::json_str(st)),
             ("needs", base_codec::json_arr([])),
-          ]))
+          ]
+          if is_partial { fs.push(("partial", base_codec::json_bool(true))) }
+          out.push(base_codec::json_obj(fs))
         }
         _ => ()
       }

@@ -4,6 +4,7 @@ import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
+import "host_vault"
 import "sql_db"
 import "station_replica"
 
@@ -73,14 +74,247 @@ fn MoveHandle::back_account(
   Ok(())
 }
 
+fn empty_legacy_filter() -> base_codec::Json {
+  base_codec::json_obj([
+    ("plain", base_codec::json_arr([])),
+    ("vaults", base_codec::json_arr([])),
+    ("items", base_codec::json_arr([])),
+    ("priors", base_codec::json_arr([])),
+  ])
+}
+
+fn load_source_legacy_filter_pages(data : String, ws : String, owner : String, page_limit : Int = 500) -> Result[Array[base_codec::Json], String] {
+  match station_sys::read_file_strict_capped(data + "/stillfail.db", 1L) {
+    Err(NotFound) => return Ok([empty_legacy_filter()])
+    _ => ()
+  }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let plain_rows : Array[(String, Int64, String)] = []
+  let vault_rows : Array[(String, String)] = []
+  let item_rows : Array[(String, String, String)] = []
+  let prior_pairs : Array[(String, String)] = []
+  let read_res = db.read_snapshot_err(fn(e : sql_db::SqlError) -> String { e.message }, fn() -> Result[Unit, String] {
+    match db.all("SELECT id, version, body FROM vault_plain WHERE ws=?1 AND owner=?2 ORDER BY id ASC", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
+      Ok(rows) => {
+        for r in rows {
+          let pid = text_column(r, "id")
+          if pid != "" {
+            let ver = match sql_db::row_val(r, "version") { Num(d, _) => d.to_int64(); _ => 1L }
+            let body = text_column(r, "body")
+            plain_rows.push((pid, ver, host_vault::plain_content_digest(ws, pid, ver, body)))
+          }
+        }
+      }
+      Err(e) if jscase::lower(e.message).contains("no such table") => ()
+      Err(e) => return Err("failed reading vault_plain: " + e.message)
+    }
+    let prior_seen : Map[String, Bool] = Map::new()
+    match db.all("SELECT id, body FROM vaults WHERE ws=?1 AND json_extract(body,'$.owner')=?2 ORDER BY id ASC", [base_codec::json_str(ws), base_codec::json_str(owner)]) {
+      Ok(rows) => {
+        for r in rows {
+          let vid = text_column(r, "id")
+          if vid != "" {
+            let vbody = text_column(r, "body")
+            vault_rows.push((vid, host_vault::vault_body_digest(vbody)))
+            let vsig = host_vault::vault_sig_of(vbody)
+            if vsig != "" && !prior_seen.contains(vid + "\u{0}" + vsig) {
+              prior_seen.set(vid + "\u{0}" + vsig, true)
+              prior_pairs.push((vid, vsig))
+            }
+          }
+        }
+      }
+      Err(e) if jscase::lower(e.message).contains("no such table") => ()
+      Err(e) => return Err("failed reading vaults: " + e.message)
+    }
+    for vr in vault_rows {
+      let vid = vr.0
+      match db.all("SELECT id, body FROM vault_items WHERE ws=?1 AND vault=?2 ORDER BY id ASC", [base_codec::json_str(ws), base_codec::json_str(vid)]) {
+        Ok(rows) => {
+          for r in rows {
+            let iid = text_column(r, "id")
+            if iid != "" {
+              item_rows.push((vid, iid, host_vault::vault_body_digest(text_column(r, "body"))))
+            }
+          }
+        }
+        Err(e) if jscase::lower(e.message).contains("no such table") => ()
+        Err(e) => return Err("failed reading vault_items: " + e.message)
+      }
+      match db.all("SELECT sig FROM vault_priors WHERE ws=?1 AND vault=?2 ORDER BY sig ASC", [base_codec::json_str(ws), base_codec::json_str(vid)]) {
+        Ok(rows) => {
+          for r in rows {
+            let psig = text_column(r, "sig")
+            if psig != "" && !prior_seen.contains(vid + "\u{0}" + psig) {
+              prior_seen.set(vid + "\u{0}" + psig, true)
+              prior_pairs.push((vid, psig))
+            }
+          }
+        }
+        Err(e) if jscase::lower(e.message).contains("no such table") => ()
+        Err(e) => return Err("failed reading vault_priors: " + e.message)
+      }
+    }
+    Ok(())
+  })
+  db.close()
+  read_res?
+  let pages : Array[base_codec::Json] = []
+  let mut p_i = 0
+  let mut v_i = 0
+  let mut it_i = 0
+  let mut pr_i = 0
+  while p_i < plain_rows.length() || v_i < vault_rows.length() || it_i < item_rows.length() || pr_i < prior_pairs.length() || pages.length() == 0 {
+    let mut left = if page_limit > 0 { page_limit } else { 500 }
+    let ps : Array[base_codec::Json] = []
+    let vs : Array[base_codec::Json] = []
+    let its : Array[base_codec::Json] = []
+    let prs : Array[base_codec::Json] = []
+    while p_i < plain_rows.length() && left > 0 {
+      let row = plain_rows[p_i]
+      ps.push(base_codec::json_arr([base_codec::json_str(row.0), base_codec::json_int64(row.1), base_codec::json_str(row.2)]))
+      p_i += 1
+      left -= 1
+    }
+    // Emit items and priors before vaults so forget_vault never runs before dependent rows are rolled back across pages.
+    while it_i < item_rows.length() && left > 0 {
+      let row = item_rows[it_i]
+      its.push(base_codec::json_arr([base_codec::json_str(row.0), base_codec::json_str(row.1), base_codec::json_str(row.2)]))
+      it_i += 1
+      left -= 1
+    }
+    while pr_i < prior_pairs.length() && left > 0 {
+      prs.push(base_codec::json_arr([base_codec::json_str(prior_pairs[pr_i].0), base_codec::json_str(prior_pairs[pr_i].1)]))
+      pr_i += 1
+      left -= 1
+    }
+    while v_i < vault_rows.length() && left > 0 {
+      let row = vault_rows[v_i]
+      vs.push(base_codec::json_arr([base_codec::json_str(row.0), base_codec::json_str(row.1)]))
+      v_i += 1
+      left -= 1
+    }
+    pages.push(base_codec::json_obj([
+      ("plain", base_codec::json_arr(ps)),
+      ("vaults", base_codec::json_arr(vs)),
+      ("items", base_codec::json_arr(its)),
+      ("priors", base_codec::json_arr(prs)),
+    ]))
+  }
+  Ok(pages)
+}
+
+fn load_vault_owner_sub(data : String, ws : String, owner : String) -> Result[String, String] {
+  match station_sys::read_file_strict_capped(data + "/stillfail.db", 1L) {
+    Err(NotFound) => return Ok("")
+    Err(PermissionDenied) => return Err("cannot read stillfail.db: permission denied")
+    Err(TooLarge) => ()
+    Err(Other) => return Err("cannot read stillfail.db: I/O error")
+    Ok(_) => ()
+  }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  let sub = host_upkeep::vault_owner_sub(db, ws, owner)
+  db.close()
+  sub
+}
+
+fn vault_back_rpc_err(lang : host_upkeep::Words, e : String) -> String {
+  if host_mesh::peer_sync_unavailable(e) {
+    host_upkeep::move_vault_old_dest_err(lang)
+  } else {
+    e
+  }
+}
+
 // The vault step itself knows nothing of the other chats. Selecting dependents belongs
 // to a requested move back, never to the undo of a failed forward move.
-fn back_vault(data : String, lang : host_upkeep::Words, plane : host_mesh::PlaneInbox, ws : String, from : String, id : String) -> Result[Unit, String] {
+// Dedicated RPC routing without `move.open` handshake races:
+// - pure new batches (`entry is Some(e) && !e.had_legacy`) send a single `move.vault.batch.back`
+//   (never touching any pre-upgrade 2-segment ledger entry); if the target reports `legacyKept > 0`,
+//   keep local state, mark `had_legacy: true`, and append a localized note for follow-up rollback;
+// - legacy-origin sources (`entry is None` or `e.had_legacy`) send chunked exact-digest
+//   `move.vault.legacy.back` pages (`plain -> items -> priors -> vaults`), attaching `batch`
+//   (when present) on every page and `finalPage: true` on the final page only so earlier pages never consume the batch key early.
+fn back_vault(
+  data : String,
+  lang : host_upkeep::Words,
+  plane : host_mesh::PlaneInbox,
+  ws : String,
+  from : String,
+  id : String,
+  notes : Array[base_codec::Json],
+) -> Result[Unit, String] {
   let (owner, item_ws) = match parse_vault_item(id) { Some(p) => p; None => return Err("invalid vault item " + id) }
   if item_ws != ws { return Err("vault item belongs to another workspace") }
-  let req = base_codec::json_obj([("method", base_codec::json_str("move.vault.back")), ("workspace", base_codec::json_str(ws)), ("ws", base_codec::json_str(ws)), ("owner", base_codec::json_str(owner))])
-  let _ = ask_station(lang, plane, ws, from, req, None)?
-  host_upkeep::move_vault_moved_set(data, id, false)
+  let owner_sub = load_vault_owner_sub(data, ws, owner)?
+  let entry = host_upkeep::move_vault_batch_entry_get(data, ws, from, owner, sub=owner_sub)?
+  if entry is None && host_upkeep::move_vault_has_other_batch(data, ws, owner, from, sub=owner_sub)? {
+    return Ok(())
+  }
+  let remote_owner = match entry {
+    Some(e) if e.remote_owner != "" => e.remote_owner
+    _ => owner
+  }
+  match entry {
+    Some(e) if !e.had_legacy => {
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str("move.vault.batch.back")),
+        ("workspace", base_codec::json_str(ws)),
+        ("ws", base_codec::json_str(ws)),
+        ("owner", base_codec::json_str(remote_owner)),
+        ("batch", base_codec::json_str(e.batch)),
+      ])
+      let ans = match ask_station(lang, plane, ws, from, req, None) {
+        Ok(a) => a
+        Err(err) => return Err(vault_back_rpc_err(lang, err))
+      }
+      let kept = match prop(ans, "legacyKept") { Num(d, _) => d.to_int(); _ => 0 }
+      if kept > 0 {
+        host_upkeep::move_vault_batch_mark_had_legacy(data, ws, from, owner, sub=owner_sub)?
+        notes.push(move_note("vault", id, host_upkeep::move_vault_legacy_kept_note(lang, kept)))
+        return Ok(())
+      }
+    }
+    _ => {
+      let pages = load_source_legacy_filter_pages(data, ws, owner)?
+      let last_idx = pages.length() - 1
+      for idx in 0..<pages.length() {
+        let fields : Array[(String, base_codec::Json)] = [
+          ("method", base_codec::json_str("move.vault.legacy.back")),
+          ("workspace", base_codec::json_str(ws)),
+          ("ws", base_codec::json_str(ws)),
+          ("owner", base_codec::json_str(remote_owner)),
+          ("legacyFilter", pages[idx]),
+        ]
+        match entry {
+          Some(e) => fields.push(("batch", base_codec::json_str(e.batch)))
+          None => ()
+        }
+        if idx == last_idx {
+          fields.push(("finalPage", base_codec::json_bool(true)))
+        }
+        match ask_station(lang, plane, ws, from, base_codec::json_obj(fields), None) {
+          Ok(_) => ()
+          Err(err) => return Err(vault_back_rpc_err(lang, err))
+        }
+      }
+    }
+  }
+  // Clear `vault-moved.json` BEFORE `vault-batches.json` so a crash between steps never drops the batch id.
+  if !host_upkeep::move_vault_has_other_moved(data, ws, owner, from, sub=owner_sub)? {
+    host_upkeep::move_vault_moved_set(data, id, false)?
+    if remote_owner != owner && !host_upkeep::move_vault_owner_taken_by_other_sub(data, ws, remote_owner, owner_sub)? {
+      host_upkeep::move_vault_moved_set(data, "vault:" + remote_owner + "@" + ws, false)?
+    }
+  }
+  host_upkeep::move_vault_batch_clear(data, ws, from, owner, sub=owner_sub)?
+  Ok(())
 }
 
 fn MoveHandle::back_one(
@@ -96,7 +330,7 @@ fn MoveHandle::back_one(
     "repos" => return self.back_single_repo(w, data, plane, from, ws, id, repo_dir)
     "settings" => return self.back_single_setting(w, data, plane, from, ws, id)
     "jobs" => return self.back_single_job(w, data, plane, box, from, ws, id)
-    "vault" => return back_vault(data, lang, plane, ws, from, id)
+    "vault" => return back_vault(data, lang, plane, ws, from, id, notes)
     "chats" | "connects" => ()
     _ => return Err("unknown move module " + module)
   }
@@ -194,7 +428,8 @@ fn back_scheduler(
         let need = back_need(n)
         if m.id != "connects" || need.module_id != "chats" { needs.push(need) }
       }
-      if field(entry, "state") == "there" && field(entry, "at") == "" {
+      let is_backable = field(entry, "state") == "there" || (m.id == "vault" && match prop(entry, "partial") { Bool(true) => true; _ => false })
+      if is_backable && field(entry, "at") == "" {
         // The same login can exist independently at both stations. The page shows
         // it there, but only a local move record entitles us to bring it back.
         if m.id != "accounts" || given.contains(id) {

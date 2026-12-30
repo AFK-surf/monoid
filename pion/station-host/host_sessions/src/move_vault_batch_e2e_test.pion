@@ -1,0 +1,316 @@
+// End-to-end tests for Issue #18591: `MoveHandle::move_single_vault` + `back_vault` across two sources,
+// retry batch reuse after mid-move failure, and `move_vault_has_other_moved` retention of `vault-moved.json`.
+
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "host_vault"
+import "sql_db"
+import "station_sys"
+import "station_vault"
+
+fn mvbe_init_db(dir : String) -> sql_db::Db {
+  let db = match sql_db::Db::attach(dir + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic(e.message)
+  }
+  match station_vault::VaultStore::new_with_port(station_vault::sql_db_vault_port(db)) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT NOT NULL, id TEXT NOT NULL, owner TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(ws, id))").is_ok(), "create vault_plain")
+  db
+}
+
+fn mvbe_plain_row(ws : String, owner : String, id : String, ver : Int64, name : String) -> String {
+  base_codec::json_stringify(base_codec::json_obj([
+    ("ws", base_codec::json_str(ws)),
+    ("id", base_codec::json_str(id)),
+    ("owner", base_codec::json_str(owner)),
+    ("version", base_codec::json_int64(ver)),
+    ("kind", base_codec::json_str("api")),
+    ("name", base_codec::json_str(name)),
+    ("fields", base_codec::json_obj([("token", base_codec::json_str("tok-" + name))])),
+    ("notes", base_codec::json_str("")),
+    ("at", base_codec::json_int64(ver * 10L)),
+  ]))
+}
+
+fn mvbe_cnt(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Int {
+  match db.first(sql, params) {
+    Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(d, _) => d.to_int(); _ => panic("non-numeric count") }
+    Ok(None) => 0
+    Err(e) => panic("query count failed: " + e.message)
+  }
+}
+
+fn mvbe_ver(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> Int64 {
+  match db.first(sql, params) {
+    Ok(Some(r)) => match sql_db::row_val(r, "version") { Num(d, _) => d.to_int64(); _ => panic("non-numeric version") }
+    Ok(None) => -1L
+    Err(e) => panic("query version failed: " + e.message)
+  }
+}
+
+fn mvbe_body(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  match db.first(sql, params) {
+    Ok(Some(r)) => match sql_db::row_val(r, "body") { Str(s) => s; _ => panic("non-string body") }
+    Ok(None) => ""
+    Err(e) => panic("query body failed: " + e.message)
+  }
+}
+
+fn mvbe_route_to_target(
+  w : World,
+  s : Scope,
+  src_dir : String,
+  dst_dir : String,
+  src_peer : String,
+  dst_peer : String,
+  ws : String,
+  sent : Channel[String],
+  fail_page_idx : Int = -1,
+) -> host_mesh::PlaneInbox {
+  let _ = (w, src_dir)
+  let plane = host_mesh::PlaneInbox::new()
+  spawn(s, fn() -> Unit {
+    let mut call_idx = 0
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Ask(_, peer, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, peer, raw, _, _, to)) => {
+          let j = mcr_json(raw)
+          let method = field(j, "method")
+          if peer != dst_peer {
+            to.tell(Ok(host_mesh::PeerAnswer::of(mcr_json("{\"ok\":true}"), None)))
+            continue
+          }
+          if method == "move.vault.batch.put" {
+            let cur_idx = call_idx
+            call_idx = call_idx + 1
+            let _ = sent.send(raw)
+            if fail_page_idx >= 0 && cur_idx == fail_page_idx {
+              to.tell(Err("simulated transport failure"))
+              continue
+            }
+            match host_vault::move_vault_put_local(dst_dir, ws, j, peer=src_peer, require_batch=true) {
+              Ok(ans) => to.tell(Ok(host_mesh::PeerAnswer::of(mcr_json(ans), None)))
+              Err(e) => to.tell(Err(e))
+            }
+          } else if method == "move.vault.batch.back" {
+            let _ = sent.send(raw)
+            match host_vault::move_vault_back_local(dst_dir, ws, j, peer=src_peer, mode=host_vault::MoveVaultBackMode::BatchOnly) {
+              Ok(ans) => to.tell(Ok(host_mesh::PeerAnswer::of(mcr_json(ans), None)))
+              Err(e) => to.tell(Err(e))
+            }
+          } else if method == "move.vault.legacy.back" {
+            let _ = sent.send(raw)
+            match host_vault::move_vault_back_local(dst_dir, ws, j, peer=src_peer, mode=host_vault::MoveVaultBackMode::LegacyFilter) {
+              Ok(ans) => to.tell(Ok(host_mesh::PeerAnswer::of(mcr_json(ans), None)))
+              Err(e) => to.tell(Err(e))
+            }
+          } else if method == "move.open" {
+            let _ = sent.send(raw)
+            to.tell(Err("unexpected move.open"))
+          } else {
+            to.tell(Ok(host_mesh::PeerAnswer::of(mcr_json("{\"ok\":true}"), None)))
+          }
+        }
+        _ => ()
+      }
+    }
+  })
+  plane
+}
+
+test "move_single_vault and back_vault isolate two sources A and B on target T and track other moved targets" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws1"
+  let owner = "lin@example.com"
+  let item = "vault:" + owner + "@" + ws
+  let dir_a = mcr_station("mvbe-src-a", [])
+  let dir_b = mcr_station("mvbe-src-b", [])
+  let dir_t = mcr_station("mvbe-dst-t", [])
+  let dir_u = mcr_station("mvbe-dst-u", [])
+  let vid_a = "v_01J0000000000000000000E2EA"
+  let vid_b = "v_01J0000000000000000000E2EB"
+  let v_a = "{\"id\":\"" + vid_a + "\",\"ws\":\"ws1\",\"owner\":\"" + owner + "\",\"seq\":1,\"epoch\":1,\"members\":[\"" + owner + "\"],\"keys\":[{\"cert\":{\"box\":\"ba\"},\"wrapped\":\"wa\"}],\"sig\":{\"sig\":\"sig_va\"}}"
+  let v_b = "{\"id\":\"" + vid_b + "\",\"ws\":\"ws1\",\"owner\":\"" + owner + "\",\"seq\":1,\"epoch\":1,\"members\":[\"" + owner + "\"],\"keys\":[{\"cert\":{\"box\":\"bb\"},\"wrapped\":\"wb\"}],\"sig\":{\"sig\":\"sig_vb\"}}"
+  let p_a = "{\"id\":\"" + vid_a + "\",\"ws\":\"ws1\",\"owner\":\"" + owner + "\",\"seq\":0,\"epoch\":0,\"members\":[\"" + owner + "\"],\"keys\":[{\"cert\":{\"box\":\"ba0\"},\"wrapped\":\"wa0\"}],\"sig\":{\"sig\":\"sig_pa\"}}"
+  let p_b = "{\"id\":\"" + vid_a + "\",\"ws\":\"ws1\",\"owner\":\"" + owner + "\",\"seq\":0,\"epoch\":2,\"members\":[\"" + owner + "\"],\"keys\":[{\"cert\":{\"box\":\"bb2\"},\"wrapped\":\"wb2\"}],\"sig\":{\"sig\":\"sig_pb_in_va\"}}"
+  let i_a = "{\"id\":\"i_a\",\"ws\":\"ws1\",\"vault\":\"" + vid_a + "\",\"version\":1,\"epoch\":1,\"ct\":\"cta\",\"sig\":{\"sig\":\"sig_ia\"}}"
+  let i_s1 = "{\"id\":\"i_s\",\"ws\":\"ws1\",\"vault\":\"" + vid_a + "\",\"version\":1,\"epoch\":1,\"ct\":\"cts1\",\"sig\":{\"sig\":\"sig_is1\"}}"
+  let i_s2 = "{\"id\":\"i_s\",\"ws\":\"ws1\",\"vault\":\"" + vid_a + "\",\"version\":2,\"epoch\":1,\"ct\":\"cts2\",\"sig\":{\"sig\":\"sig_is2\"}}"
+  let i_b = "{\"id\":\"i_b\",\"ws\":\"ws1\",\"vault\":\"" + vid_b + "\",\"version\":1,\"epoch\":1,\"ct\":\"ctb\",\"sig\":{\"sig\":\"sig_ib\"}}"
+
+  let db_a = mvbe_init_db(dir_a)
+  debug_assert(db_a.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pA',?1,1,?2)", [base_codec::json_str(owner), base_codec::json_str(mvbe_plain_row(ws, owner, "pA", 1L, "a-only"))]).is_ok(), "a pA")
+  debug_assert(db_a.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pShared',?1,1,?2)", [base_codec::json_str(owner), base_codec::json_str(mvbe_plain_row(ws, owner, "pShared", 1L, "shared-1"))]).is_ok(), "a pShared")
+  debug_assert(db_a.run("INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,1,?2)", [base_codec::json_str(vid_a), base_codec::json_str(v_a)]).is_ok(), "a vA")
+  debug_assert(db_a.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,'i_a',1,?2)", [base_codec::json_str(vid_a), base_codec::json_str(i_a)]).is_ok(), "a i_a")
+  debug_assert(db_a.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,'i_s',1,?2)", [base_codec::json_str(vid_a), base_codec::json_str(i_s1)]).is_ok(), "a i_s1")
+  debug_assert(db_a.run("INSERT INTO vault_priors(ws,vault,sig,seq,epoch,body) VALUES('ws1',?1,'sig_pa',0,0,?2)", [base_codec::json_str(vid_a), base_codec::json_str(p_a)]).is_ok(), "a p_a")
+  db_a.close()
+
+  let db_b = mvbe_init_db(dir_b)
+  debug_assert(db_b.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pB',?1,1,?2)", [base_codec::json_str(owner), base_codec::json_str(mvbe_plain_row(ws, owner, "pB", 1L, "b-only"))]).is_ok(), "b pB")
+  debug_assert(db_b.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pShared',?1,2,?2)", [base_codec::json_str(owner), base_codec::json_str(mvbe_plain_row(ws, owner, "pShared", 2L, "shared-2"))]).is_ok(), "b pShared")
+  debug_assert(db_b.run("INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,1,?2)", [base_codec::json_str(vid_a), base_codec::json_str(v_a)]).is_ok(), "b vA")
+  debug_assert(db_b.run("INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,1,?2)", [base_codec::json_str(vid_b), base_codec::json_str(v_b)]).is_ok(), "b vB")
+  debug_assert(db_b.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,'i_s',2,?2)", [base_codec::json_str(vid_a), base_codec::json_str(i_s2)]).is_ok(), "b i_s2")
+  debug_assert(db_b.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,'i_b',1,?2)", [base_codec::json_str(vid_b), base_codec::json_str(i_b)]).is_ok(), "b i_b")
+  debug_assert(db_b.run("INSERT INTO vault_priors(ws,vault,sig,seq,epoch,body) VALUES('ws1',?1,'sig_pb_in_va',0,2,?2)", [base_codec::json_str(vid_a), base_codec::json_str(p_b)]).is_ok(), "b p_b")
+  db_b.close()
+  mvbe_init_db(dir_t).close()
+  mvbe_init_db(dir_u).close()
+
+  let sent_a : Channel[String] = Channel::new(16)
+  let sent_b : Channel[String] = Channel::new(16)
+  let sent_a_u : Channel[String] = Channel::new(16)
+  scope(w, fn(s : Scope) -> Unit {
+    let pa = mvbe_route_to_target(w, s, dir_a, dir_t, "st-a", "st-t", ws, sent_a)
+    let pb = mvbe_route_to_target(w, s, dir_b, dir_t, "st-b", "st-t", ws, sent_b)
+    let pau = mvbe_route_to_target(w, s, dir_a, dir_u, "st-a", "st-u", ws, sent_a_u)
+    let out_a = w7b_move_handle(dir_a).move_single_vault(w, dir_a, pa, "st-t", ws, item, [])
+    debug_assert(field(out_a, "error") == "", "A move failed: " + base_codec::json_stringify(out_a))
+    let out_au = w7b_move_handle(dir_a).move_single_vault(w, dir_a, pau, "st-u", ws, item, [])
+    debug_assert(field(out_au, "error") == "", "A->U move failed: " + base_codec::json_stringify(out_au))
+    let out_b = w7b_move_handle(dir_b).move_single_vault(w, dir_b, pb, "st-t", ws, item, [])
+    debug_assert(field(out_b, "error") == "", "B move failed: " + base_codec::json_stringify(out_b))
+    // Assert B's unique rows actually arrived on T with full expected bodies BEFORE rolling B back.
+    let db_t_pre = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(mvbe_body(db_t_pre, "SELECT body FROM vault_plain WHERE ws='ws1' AND id='pB'", []) == mvbe_plain_row(ws, owner, "pB", 1L, "b-only"), "pre: pB body arrived")
+    debug_assert(mvbe_body(db_t_pre, "SELECT body FROM vault_plain WHERE ws='ws1' AND id='pA'", []) == mvbe_plain_row(ws, owner, "pA", 1L, "a-only"), "pre: pA body arrived")
+    debug_assert(mvbe_body(db_t_pre, "SELECT body FROM vault_plain WHERE ws='ws1' AND id='pShared'", []) == mvbe_plain_row(ws, owner, "pShared", 2L, "shared-2"), "pre: pShared@v2 body arrived")
+    debug_assert(mvbe_body(db_t_pre, "SELECT body FROM vaults WHERE ws='ws1' AND id=?1", [base_codec::json_str(vid_b)]) == v_b, "pre: vB body arrived")
+    debug_assert(mvbe_body(db_t_pre, "SELECT body FROM vault_items WHERE ws='ws1' AND vault=?1 AND id='i_b'", [base_codec::json_str(vid_b)]) == i_b, "pre: i_b body arrived")
+    debug_assert(mvbe_cnt(db_t_pre, "SELECT COUNT(*) AS c FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_pb_in_va'", [base_codec::json_str(vid_a)]) == 1, "pre: B prior arrived")
+    db_t_pre.close()
+
+    let lang_b = host_upkeep::config_lang(w, dir_b)
+    debug_assert(back_vault(dir_b, lang_b, pb, ws, "st-t", item, []).is_ok(), "B back failed")
+    // Verify intermediate state AFTER B rolls back and BEFORE A rolls back (full body equality).
+    let db_t_mid = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(mvbe_ver(db_t_mid, "SELECT version FROM vault_plain WHERE ws='ws1' AND id='pB'", []) == -1L, "mid: pB rolled back")
+    debug_assert(mvbe_body(db_t_mid, "SELECT body FROM vault_plain WHERE ws='ws1' AND id='pA'", []) == mvbe_plain_row(ws, owner, "pA", 1L, "a-only"), "mid: pA body intact")
+    debug_assert(mvbe_body(db_t_mid, "SELECT body FROM vault_plain WHERE ws='ws1' AND id='pShared'", []) == mvbe_plain_row(ws, owner, "pShared", 2L, "shared-2"), "mid: pShared@v2 body intact")
+    debug_assert(mvbe_cnt(db_t_mid, "SELECT COUNT(*) AS c FROM vaults WHERE ws='ws1' AND id=?1", [base_codec::json_str(vid_b)]) == 0, "mid: vB rolled back")
+    debug_assert(mvbe_body(db_t_mid, "SELECT body FROM vaults WHERE ws='ws1' AND id=?1", [base_codec::json_str(vid_a)]) == v_a, "mid: vA body intact")
+    debug_assert(mvbe_cnt(db_t_mid, "SELECT COUNT(*) AS c FROM vault_items WHERE ws='ws1' AND vault=?1 AND id='i_b'", [base_codec::json_str(vid_b)]) == 0, "mid: i_b rolled back")
+    debug_assert(mvbe_body(db_t_mid, "SELECT body FROM vault_items WHERE ws='ws1' AND vault=?1 AND id='i_a'", [base_codec::json_str(vid_a)]) == i_a, "mid: i_a body intact")
+    debug_assert(mvbe_body(db_t_mid, "SELECT body FROM vault_items WHERE ws='ws1' AND vault=?1 AND id='i_s'", [base_codec::json_str(vid_a)]) == i_s2, "mid: i_s@v2 body intact")
+    debug_assert(mvbe_cnt(db_t_mid, "SELECT COUNT(*) AS c FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_pb_in_va'", [base_codec::json_str(vid_a)]) == 0, "mid: B prior rolled back")
+    debug_assert(mvbe_body(db_t_mid, "SELECT body FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_pa'", [base_codec::json_str(vid_a)]) == p_a, "mid: A prior body intact")
+    db_t_mid.close()
+    let lang_a = host_upkeep::config_lang(w, dir_a)
+    debug_assert(back_vault(dir_a, lang_a, pa, ws, "st-t", item, []).is_ok(), "A back from T failed")
+    debug_assert(host_upkeep::move_vault_moved_load(dir_a).contains(item), "vault-moved.json stays set while A->U remains moved")
+    debug_assert(back_vault(dir_a, lang_a, pau, ws, "st-u", item, []).is_ok(), "A back from U failed")
+    debug_assert(!host_upkeep::move_vault_moved_load(dir_a).contains(item), "vault-moved.json cleared once last target moved back")
+    pa.input.close()
+    pb.input.close()
+    pau.input.close()
+  })
+
+  // Verify B sent `fresh: true` on page 0 only, `batch` on every put page, and a single `move.vault.batch.back` (no `legacyFilter`, no `move.open`).
+  let b_puts : Array[base_codec::Json] = []
+  let b_backs : Array[base_codec::Json] = []
+  while true {
+    match sent_b.try_recv() {
+      Ok(Some(r)) => {
+        let j = mcr_json(r)
+        if field(j, "method") == "move.vault.batch.put" { b_puts.push(j) } else if field(j, "method") == "move.vault.batch.back" { b_backs.push(j) } else { panic("unexpected RPC for pure new B: " + r) }
+      }
+      _ => break
+    }
+  }
+  debug_assert(b_puts.length() >= 2 && b_backs.length() == 1, "expected put pages + single batch.back req for B")
+  let batch_b = field(b_puts[0], "batch")
+  debug_assert(batch_b.starts_with("mv_") && batch_b.length() == 27, "expected mv_<24hex>, got: " + batch_b)
+  debug_assert(prop(b_puts[0], "fresh") is Bool(true), "page 0 carries fresh: true")
+  for i in 1..<b_puts.length() {
+    debug_assert(field(b_puts[i], "batch") == batch_b, "every put page carries identical batch id")
+    debug_assert(prop(b_puts[i], "fresh") is Null, "non-page-0 must not carry fresh")
+  }
+  debug_assert(field(b_backs[0], "batch") == batch_b, "batch.back carries batch id")
+  debug_assert(prop(b_backs[0], "legacyFilter") is Null, "pure new batch.back omits legacyFilter")
+  debug_assert(!host_upkeep::move_vault_moved_load(dir_b).contains(item), "B vault-moved cleared")
+  debug_assert(host_upkeep::move_vault_batch_entry_get(dir_b, ws, "st-t", owner) is Ok(None), "B batch cleared")
+
+  let db_t = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvbe_ver(db_t, "SELECT version FROM vault_plain WHERE ws='ws1' AND id='pB'", []) == -1L, "pB rolled back")
+  debug_assert(mvbe_ver(db_t, "SELECT version FROM vault_plain WHERE ws='ws1' AND id='pA'", []) == -1L, "pA rolled back after A back")
+  debug_assert(mvbe_ver(db_t, "SELECT version FROM vault_plain WHERE ws='ws1' AND id='pShared'", []) == 2L, "pShared@v2 preserved")
+  debug_assert(mvbe_cnt(db_t, "SELECT COUNT(*) AS c FROM vaults WHERE ws='ws1' AND id=?1", [base_codec::json_str(vid_b)]) == 0, "vB rolled back")
+  debug_assert(mvbe_cnt(db_t, "SELECT COUNT(*) AS c FROM vaults WHERE ws='ws1' AND id=?1", [base_codec::json_str(vid_a)]) == 1, "vA preserved due to i_s@v2")
+  debug_assert(mvbe_cnt(db_t, "SELECT COUNT(*) AS c FROM vault_items WHERE ws='ws1' AND vault=?1 AND id='i_a'", [base_codec::json_str(vid_a)]) == 0, "i_a rolled back")
+  debug_assert(mvbe_ver(db_t, "SELECT version FROM vault_items WHERE ws='ws1' AND vault=?1 AND id='i_s'", [base_codec::json_str(vid_a)]) == 2L, "i_s@v2 preserved")
+  debug_assert(mvbe_cnt(db_t, "SELECT COUNT(*) AS c FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_pb_in_va'", [base_codec::json_str(vid_a)]) == 0, "B prior rolled back")
+  debug_assert(mvbe_cnt(db_t, "SELECT COUNT(*) AS c FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_pa'", [base_codec::json_str(vid_a)]) == 0, "A prior rolled back")
+  db_t.close()
+}
+
+test "move_single_vault reuses pending batch id on retry after mid-move failure and back_vault rolls back all pages" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws1"
+  let owner = "lin@example.com"
+  let item = "vault:" + owner + "@" + ws
+  let dir_s = mcr_station("mvbe-retry-src", [])
+  let dir_t = mcr_station("mvbe-retry-dst", [])
+  let vid = "v_01J0000000000000000000RTRY"
+  let v_s = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"" + owner + "\",\"seq\":1,\"epoch\":1,\"members\":[\"" + owner + "\"],\"keys\":[{\"cert\":{\"box\":\"bs\"},\"wrapped\":\"ws\"}],\"sig\":{\"sig\":\"sig_vs\"}}"
+  let i_s = "{\"id\":\"i_r\",\"ws\":\"ws1\",\"vault\":\"" + vid + "\",\"version\":1,\"epoch\":1,\"ct\":\"ctr\",\"sig\":{\"sig\":\"sig_ir\"}}"
+  let db_s = mvbe_init_db(dir_s)
+  debug_assert(db_s.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pR',?1,1,?2)", [base_codec::json_str(owner), base_codec::json_str(mvbe_plain_row(ws, owner, "pR", 1L, "retry-plain"))]).is_ok(), "seed pR")
+  debug_assert(db_s.run("INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,1,?2)", [base_codec::json_str(vid), base_codec::json_str(v_s)]).is_ok(), "seed v_s")
+  debug_assert(db_s.run("INSERT INTO vault_items(ws,vault,id,version,body) VALUES('ws1',?1,'i_r',1,?2)", [base_codec::json_str(vid), base_codec::json_str(i_s)]).is_ok(), "seed i_r")
+  db_s.close()
+  mvbe_init_db(dir_t).close()
+
+  let sent1 : Channel[String] = Channel::new(16)
+  let sent2 : Channel[String] = Channel::new(16)
+  let mut batch_after_fail = ""
+  scope(w, fn(s : Scope) -> Unit {
+    let p1 = mvbe_route_to_target(w, s, dir_s, dir_t, "st-s", "st-t", ws, sent1, fail_page_idx=1)
+    let out1 = w7b_move_handle(dir_s).move_single_vault(w, dir_s, p1, "st-t", ws, item, [])
+    debug_assert(field(out1, "error").contains("simulated"), "first run should fail on page 1: " + base_codec::json_stringify(out1))
+    batch_after_fail = match host_upkeep::move_vault_batch_entry_get(dir_s, ws, "st-t", owner) { Ok(Some(e)) => e.batch; _ => "" }
+    debug_assert(batch_after_fail.starts_with("mv_"), "pending batch persisted after failure")
+    let raw_batches = match station_sys::read_file_strict(dir_s + "/move/vault-batches.json") { Ok(b) => b.to_string(); Err(_) => "" }
+    debug_assert(raw_batches.contains("\"state\":\"pending\"") && raw_batches.contains("\"fresh\":true"), "pending + fresh retained: " + raw_batches)
+    p1.input.close()
+
+    let p2 = mvbe_route_to_target(w, s, dir_s, dir_t, "st-s", "st-t", ws, sent2)
+    let out2 = w7b_move_handle(dir_s).move_single_vault(w, dir_s, p2, "st-t", ws, item, [])
+    debug_assert(field(out2, "error") == "", "retry run should succeed: " + base_codec::json_stringify(out2))
+    let raw_moved = match station_sys::read_file_strict(dir_s + "/move/vault-batches.json") { Ok(b) => b.to_string(); Err(_) => "" }
+    debug_assert(raw_moved.contains("\"state\":\"moved\"") && !raw_moved.contains("\"fresh\""), "moved drops fresh: " + raw_moved)
+
+    let lang_s = host_upkeep::config_lang(w, dir_s)
+    debug_assert(back_vault(dir_s, lang_s, p2, ws, "st-t", item, []).is_ok(), "back_vault rolls back all pages")
+    p2.input.close()
+  })
+
+  let puts2 : Array[base_codec::Json] = []
+  let backs2 : Array[base_codec::Json] = []
+  while true {
+    match sent2.try_recv() {
+      Ok(Some(r)) => {
+        let j = mcr_json(r)
+        if field(j, "method") == "move.vault.batch.put" { puts2.push(j) } else if field(j, "method") == "move.vault.batch.back" { backs2.push(j) } else { panic("unexpected retry RPC: " + r) }
+      }
+      _ => break
+    }
+  }
+  debug_assert(puts2.length() >= 2 && backs2.length() == 1, "retry put pages + single batch.back")
+  for req in puts2 {
+    debug_assert(field(req, "batch") == batch_after_fail, "retry put must reuse exact pending batch id")
+  }
+  debug_assert(field(backs2[0], "batch") == batch_after_fail, "batch.back carries pending batch id")
+  debug_assert(prop(backs2[0], "legacyFilter") is Null, "pure new batch.back omits legacyFilter")
+  let db_t = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvbe_cnt(db_t, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1' AND id='pR'", []) == 0, "pR rolled back")
+  debug_assert(mvbe_cnt(db_t, "SELECT COUNT(*) AS c FROM vaults WHERE ws='ws1' AND id=?1", [base_codec::json_str(vid)]) == 0, "vault rolled back")
+  debug_assert(mvbe_cnt(db_t, "SELECT COUNT(*) AS c FROM vault_items WHERE ws='ws1' AND vault=?1 AND id='i_r'", [base_codec::json_str(vid)]) == 0, "item rolled back")
+  db_t.close()
+}

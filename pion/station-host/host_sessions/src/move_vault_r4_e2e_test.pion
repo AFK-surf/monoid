@@ -1,0 +1,393 @@
+// R4 end-to-end tests for Issue #18591:
+// - Astra P0-1: old A in T's 2-seg legacy_key + new B (had_legacy=false) uses move.vault.batch.back -> A untouched
+// - Astra P0-2 & P1-1: unupgraded/downgraded destination rejects dedicated batch/legacy RPCs without writes/deletes
+// - Astra P1-2 (2): archived prior matching source vault's own sig is included in legacyFilter and cleaned on rollback
+// - Astra P1-4: corrupt vault-batches.json keys fail closed with repair hint
+// - Astra P1-5: source email rename preserves moved state & remote_owner rollback; email reassignment isolates sub_2
+// - Astra P2-1: real 501-row multi-page legacy.back with mid-flight interruption and clean retry
+
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "host_vault"
+import "sql_db"
+import "station_sys"
+
+fn mvbr4_init_owners_table(db : sql_db::Db) -> Unit {
+  debug_assert(db.exec(
+    "CREATE TABLE IF NOT EXISTS vault_plain_owners (ws TEXT NOT NULL,owner TEXT NOT NULL,sub TEXT NOT NULL,email TEXT NOT NULL,why TEXT NOT NULL DEFAULT '',PRIMARY KEY(ws,owner));" +
+    "CREATE UNIQUE INDEX IF NOT EXISTS vault_plain_owners_by_sub ON vault_plain_owners (ws,sub) WHERE sub<>'';" +
+    "CREATE TABLE IF NOT EXISTS vault_plain_emails (ws TEXT NOT NULL,email TEXT NOT NULL,sub TEXT NOT NULL,PRIMARY KEY(ws,email,sub));" +
+    "CREATE INDEX IF NOT EXISTS vault_plain_emails_by_sub ON vault_plain_emails (ws,sub,email);",
+  ).is_ok(), "create vault_plain_owners tables")
+}
+
+test "move_vault R4 E2E: Astra P0-1 pure new B uses batch.back and leaves legacy A untouched" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws1"
+  let owner = "alice@example.com"
+  let item = "vault:" + owner + "@" + ws
+  let dir_b = mcr_station("mvbr4-p01-b", [])
+  let dir_t = mcr_station("mvbr4-p01-t", [])
+  let p_same = mvbe_plain_row(ws, owner, "pSame", 1L, "shared-from-old-a")
+  let p_b = mvbe_plain_row(ws, owner, "pB", 1L, "b-only")
+
+  let db_b = mvbe_init_db(dir_b)
+  debug_assert(db_b.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pSame',?1,1,?2)", [base_codec::json_str(owner), base_codec::json_str(p_same)]).is_ok(), "b pSame")
+  debug_assert(db_b.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pB',?1,1,?2)", [base_codec::json_str(owner), base_codec::json_str(p_b)]).is_ok(), "b pB")
+  db_b.close()
+
+  let db_t = mvbe_init_db(dir_t)
+  debug_assert(db_t.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pSame',?1,1,?2)", [base_codec::json_str(owner), base_codec::json_str(p_same)]).is_ok(), "t legacy pSame")
+  db_t.close()
+  let leg_key = host_vault::move_vault_key(ws, owner)
+  let _ = station_sys::mkdir_p(dir_t + "/move")
+  debug_assert(station_sys::write_file_atomic(dir_t + "/move/vaults.json", (base_codec::json_stringify(base_codec::json_obj([
+    (leg_key, base_codec::json_obj([("plain", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("pSame"), base_codec::json_int(1)])])), ("vaults", base_codec::json_arr([])), ("items", base_codec::json_arr([]))])),
+  ])) + "\n").to_bytes()), "seed legacy 2-seg ledger")
+
+  let sent_b : Channel[String] = Channel::new(16)
+  let notes : Array[base_codec::Json] = []
+  scope(w, fn(s : Scope) -> Unit {
+    let pb = mvbe_route_to_target(w, s, dir_b, dir_t, "st-b", "st-t", ws, sent_b)
+    let out_b = w7b_move_handle(dir_b).move_single_vault(w, dir_b, pb, "st-t", ws, item, [])
+    debug_assert(field(out_b, "error") == "", "B move ok: " + base_codec::json_stringify(out_b))
+    let ent = match host_upkeep::move_vault_batch_entry_get(dir_b, ws, "st-t", owner) { Ok(Some(e)) => e; _ => panic("expected B batch entry") }
+    debug_assert(!ent.had_legacy, "pure new B has had_legacy=false")
+    let lang_b = host_upkeep::config_lang(w, dir_b)
+    debug_assert(back_vault(dir_b, lang_b, pb, ws, "st-t", item, notes).is_ok(), "B back ok")
+    pb.input.close()
+  })
+
+  let mut saw_batch_back = 0
+  while true {
+    match sent_b.try_recv() {
+      Ok(Some(raw)) => {
+        let j = mcr_json(raw)
+        let m = field(j, "method")
+        if m == "move.vault.batch.back" {
+          saw_batch_back = saw_batch_back + 1
+          debug_assert(prop(j, "legacyFilter") is Null, "pure new B sends no legacyFilter")
+        } else if m == "move.vault.legacy.back" || m == "move.open" {
+          panic("unexpected RPC for pure new B: " + m)
+        }
+      }
+      _ => break
+    }
+  }
+  debug_assert(saw_batch_back == 1, "expected exactly 1 batch.back call")
+  debug_assert(notes.length() == 1, "expected legacyKept note")
+  let ent_after = match host_upkeep::move_vault_batch_entry_get(dir_b, ws, "st-t", owner) { Ok(Some(e)) => e; _ => panic("expected B batch entry retained") }
+  debug_assert(ent_after.had_legacy, "batch entry marked had_legacy=true after legacyKept")
+  let led_raw = match station_sys::read_file_strict(dir_t + "/move/vaults.json") { Ok(b) => b.to_string(); Err(_) => panic("missing ledger") }
+  let led = mcr_json(led_raw)
+  debug_assert(!(prop(led, leg_key) is Null), "A legacy 2-seg key intact")
+  let db_t2 = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvbe_cnt(db_t2, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1' AND id='pB'", []) == 0, "pB rolled back")
+  debug_assert(mvbe_cnt(db_t2, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1' AND id='pSame'", []) == 1, "pSame kept")
+  debug_assert(mvbe_body(db_t2, "SELECT body FROM vault_plain WHERE ws='ws1' AND id='pSame'", []) == p_same, "A pSame@1 body intact")
+  db_t2.close()
+}
+
+test "move_vault R4 E2E: Astra P0-2 & P1-1 old target rejects batch.put on page 0 and downgraded target refuses back" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws1"
+  let owner = "alice@example.com"
+  let item = "vault:" + owner + "@" + ws
+  let dir_b = mcr_station("mvbr4-old-b", [])
+  let dir_t = mcr_station("mvbr4-old-t", [])
+  let db_b = mvbe_init_db(dir_b)
+  debug_assert(db_b.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','p1',?1,1,?2)", [base_codec::json_str(owner), base_codec::json_str(mvbe_plain_row(ws, owner, "p1", 1L, "one"))]).is_ok(), "b p1")
+  db_b.close()
+  mvbe_init_db(dir_t).close()
+
+  let put_calls : Channel[String] = Channel::new(8)
+  let allow_batch : Mutex[Array[Bool]] = Mutex::new([false])
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
+            let j = mcr_json(raw)
+            let m = field(j, "method")
+            let ok_new = allow_batch.with_lock(fn(v) { v[0] })
+            if !ok_new && (m == "move.vault.batch.put" || m == "move.vault.batch.back" || m == "move.vault.legacy.back") {
+              let _ = put_calls.send(m)
+              to.tell(Err("session and task key are required (at most 256 / 128 bytes)"))
+            } else if m == "move.vault.batch.put" {
+              match host_vault::move_vault_put_local(dir_t, ws, j, peer="st-b", require_batch=true) {
+                Ok(ans) => to.tell(Ok(host_mesh::PeerAnswer::of(mcr_json(ans), None)))
+                Err(e) => to.tell(Err(e))
+              }
+            } else if m == "move.vault.batch.back" {
+              match host_vault::move_vault_back_local(dir_t, ws, j, peer="st-b", mode=host_vault::MoveVaultBackMode::BatchOnly) {
+                Ok(ans) => to.tell(Ok(host_mesh::PeerAnswer::of(mcr_json(ans), None)))
+                Err(e) => to.tell(Err(e))
+              }
+            } else {
+              to.tell(Err("unexpected method: " + m))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    // (1) Old target rejects page 0 of move_single_vault: 0 rows written on T, no vault-moved.json.
+    let lang_b = host_upkeep::config_lang(w, dir_b)
+    let out_old = w7b_move_handle(dir_b).move_single_vault(w, dir_b, plane, "st-t", ws, item, [])
+    debug_assert(field(out_old, "error") == host_upkeep::move_vault_old_dest_err(lang_b), "old target returns upgrade hint: " + base_codec::json_stringify(out_old))
+    let first_call = match put_calls.try_recv() { Ok(Some(m)) => m; _ => "" }
+    debug_assert(first_call == "move.vault.batch.put", "stopped on page 0 batch.put")
+    debug_assert(!host_upkeep::move_vault_moved_load(dir_b).contains(item), "no vault-moved set on failed push")
+    let db_t0 = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(mvbe_cnt(db_t0, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1'", []) == 0, "0 rows written on old target")
+    db_t0.close()
+
+    // (2) Push succeeds once upgraded, then target downgrades -> back_vault refuses with 0 deletes & intact local state.
+    allow_batch.with_lock(fn(v) { v[0] = true })
+    let out_ok = w7b_move_handle(dir_b).move_single_vault(w, dir_b, plane, "st-t", ws, item, [])
+    debug_assert(field(out_ok, "error") == "", "upgraded push ok: " + base_codec::json_stringify(out_ok))
+    allow_batch.with_lock(fn(v) { v[0] = false })
+    match back_vault(dir_b, lang_b, plane, ws, "st-t", item, []) {
+      Err(e) => debug_assert(e == host_upkeep::move_vault_old_dest_err(lang_b), "downgraded target returns upgrade hint: " + e)
+      Ok(_) => panic("downgraded target must refuse back_vault")
+    }
+    debug_assert(host_upkeep::move_vault_moved_load(dir_b).contains(item), "vault-moved kept after refused back")
+    debug_assert(host_upkeep::move_vault_batch_entry_get(dir_b, ws, "st-t", owner) is Ok(Some(_)), "vault-batches kept after refused back")
+    let db_t1 = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(mvbe_cnt(db_t1, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1' AND id='p1'", []) == 1, "0 rows deleted on downgraded target")
+    db_t1.close()
+    plane.input.close()
+  })
+}
+
+test "move_vault R4 E2E: Astra P1-2(2) archived prior matching vault sig cleaned and bad vault-batches keys rejected" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws1"
+  let owner = "lin@example.com"
+  let item = "vault:" + owner + "@" + ws
+  let dir_b = mcr_station("mvbr4-prior-b", [])
+  let dir_t = mcr_station("mvbr4-prior-t", [])
+  let vid = "v_01J0000000000000000000PR41"
+  let v1 = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"" + owner + "\",\"seq\":1,\"epoch\":1,\"members\":[\"" + owner + "\"],\"keys\":[{\"cert\":{\"box\":\"b1\"},\"wrapped\":\"w1\"}],\"sig\":{\"sig\":\"sig_v1\"}}"
+  let v2 = "{\"id\":\"" + vid + "\",\"ws\":\"ws1\",\"owner\":\"" + owner + "\",\"seq\":2,\"epoch\":2,\"members\":[\"" + owner + "\"],\"keys\":[{\"cert\":{\"box\":\"b2\"},\"wrapped\":\"w2\"}],\"sig\":{\"sig\":\"sig_v2\"}}"
+
+  let db_b = mvbe_init_db(dir_b)
+  debug_assert(db_b.run("INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,1,?2)", [base_codec::json_str(vid), base_codec::json_str(v1)]).is_ok(), "b v1")
+  db_b.close()
+  let db_t = mvbe_init_db(dir_t)
+  debug_assert(db_t.run("INSERT INTO vaults(ws,id,seq,body) VALUES('ws1',?1,2,?2)", [base_codec::json_str(vid), base_codec::json_str(v2)]).is_ok(), "t v2")
+  debug_assert(db_t.run("INSERT INTO vault_priors(ws,vault,sig,seq,epoch,body) VALUES('ws1',?1,'sig_v1',1,1,?2)", [base_codec::json_str(vid), base_codec::json_str(v1)]).is_ok(), "t archived prior sig_v1")
+  db_t.close()
+  let leg_key = host_vault::move_vault_key(ws, owner)
+  let _ = station_sys::mkdir_p(dir_t + "/move")
+  debug_assert(station_sys::write_file_atomic(dir_t + "/move/vaults.json", (base_codec::json_stringify(base_codec::json_obj([
+    (leg_key, base_codec::json_obj([
+      ("plain", base_codec::json_arr([])),
+      ("vaults", base_codec::json_arr([])),
+      ("items", base_codec::json_arr([])),
+      ("priors", base_codec::json_arr([base_codec::json_arr([base_codec::json_str(vid), base_codec::json_str("sig_v1")])])),
+    ])),
+  ])) + "\n").to_bytes()), "seed legacy prior")
+  debug_assert(host_upkeep::move_vault_moved_set(dir_b, item, true).is_ok(), "legacy vault-moved")
+
+  let sent : Channel[String] = Channel::new(8)
+  scope(w, fn(s : Scope) -> Unit {
+    let pb = mvbe_route_to_target(w, s, dir_b, dir_t, "st-b", "st-t", ws, sent)
+    let lang_b = host_upkeep::config_lang(w, dir_b)
+    debug_assert(back_vault(dir_b, lang_b, pb, ws, "st-t", item, []).is_ok(), "back cleans archived prior")
+    pb.input.close()
+  })
+  let db_t2 = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvbe_cnt(db_t2, "SELECT COUNT(*) AS c FROM vault_priors WHERE ws='ws1' AND vault=?1 AND sig='sig_v1'", [base_codec::json_str(vid)]) == 0, "archived prior sig_v1 cleaned")
+  debug_assert(mvbe_body(db_t2, "SELECT body FROM vaults WHERE ws='ws1' AND id=?1", [base_codec::json_str(vid)]) == v2, "winning v2 preserved")
+  db_t2.close()
+
+  // Astra P1-4: corrupt vault-batches.json keys fail closed with repair hint.
+  let _ = station_sys::mkdir_p(dir_b + "/move")
+  for bad_json in [
+    "{\"ws1\\nlin@example.com\":{\"batch\":\"mv_1\",\"state\":\"moved\"}}",
+    "{\"ws1\\n\\nlin@example.com\":{\"batch\":\"mv_1\",\"state\":\"moved\"}}",
+    "{\"\\nst-t\\nlin@example.com\":{\"batch\":\"mv_1\",\"state\":\"moved\"}}",
+  ] {
+    debug_assert(station_sys::write_file_atomic(dir_b + "/move/vault-batches.json", bad_json.to_bytes()), "write bad key json")
+    match host_upkeep::move_vault_batch_entry_get(dir_b, ws, "st-t", owner) {
+      Err(e) => debug_assert(e.contains("invalid entry key") && e.contains("remove it and re-move the vault before moving back"), "expected key error + hint: " + e)
+      Ok(_) => panic("bad vault-batches key should fail: " + bad_json)
+    }
+  }
+}
+
+test "move_vault R4 E2E: Astra P1-5 email rename preserves moved state and remote_owner; reassignment isolates sub_2" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws1"
+  let old_email = "old@example.com"
+  let new_email = "new@example.com"
+  let sub1 = "sub-one"
+  let sub2 = "sub-two"
+  let dir_s = mcr_station("mvbr4-ren-s", [])
+  let dir_t = mcr_station("mvbr4-ren-t", [])
+  let p_s1 = mvbe_plain_row(ws, old_email, "pSub1", 1L, "s1")
+  let p_s2 = mvbe_plain_row(ws, old_email, "pSub2", 1L, "s2")
+
+  let db_s = mvbe_init_db(dir_s)
+  mvbr4_init_owners_table(db_s)
+  debug_assert(db_s.run("INSERT INTO vault_plain_owners(ws,owner,sub,email) VALUES('ws1',?1,?2,?1)", [base_codec::json_str(old_email), base_codec::json_str(sub1)]).is_ok(), "seed sub1 owner")
+  debug_assert(db_s.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pSub1',?1,1,?2)", [base_codec::json_str(old_email), base_codec::json_str(p_s1)]).is_ok(), "seed pSub1")
+  db_s.close()
+  let db_t = mvbe_init_db(dir_t)
+  mvbr4_init_owners_table(db_t)
+  db_t.close()
+
+  let sent1 : Channel[String] = Channel::new(16)
+  scope(w, fn(s : Scope) -> Unit {
+    let ps = mvbe_route_to_target(w, s, dir_s, dir_t, "st-s", "st-t", ws, sent1)
+    let out1 = w7b_move_handle(dir_s).move_single_vault(w, dir_s, ps, "st-t", ws, "vault:" + old_email + "@" + ws, [])
+    debug_assert(field(out1, "error") == "", "sub1 move ok: " + base_codec::json_stringify(out1))
+
+    // Rename sub1 from old@example.com -> new@example.com and reassign old@example.com -> sub2.
+    let db_m = match sql_db::Db::attach(dir_s + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(db_m.run("DELETE FROM vault_plain_owners WHERE ws='ws1' AND owner=?1", [base_codec::json_str(old_email)]).is_ok(), "remove old sub1 mapping")
+    debug_assert(db_m.run("INSERT INTO vault_plain_owners(ws,owner,sub,email) VALUES('ws1',?1,?2,?1)", [base_codec::json_str(new_email), base_codec::json_str(sub1)]).is_ok(), "rename sub1 to new@")
+    debug_assert(db_m.run("INSERT INTO vault_plain_owners(ws,owner,sub,email) VALUES('ws1',?1,?2,?1)", [base_codec::json_str(old_email), base_codec::json_str(sub2)]).is_ok(), "reassign old@ to sub2")
+    debug_assert(db_m.run("UPDATE vault_plain SET owner=?1 WHERE ws='ws1' AND id='pSub1'", [base_codec::json_str(new_email)]).is_ok(), "move pSub1 to new@")
+    debug_assert(db_m.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pSub2',?1,1,?2)", [base_codec::json_str(old_email), base_codec::json_str(p_s2)]).is_ok(), "seed pSub2")
+
+    let items = match host_upkeep::vault_items(dir_s, db_m, ws, to="st-t") { Ok(xs) => xs; Err(e) => panic(e) }
+    let mut state_new = ""
+    let mut state_old = ""
+    for it in items {
+      if field(it, "id") == "vault:" + new_email + "@" + ws { state_new = field(it, "state") }
+      if field(it, "id") == "vault:" + old_email + "@" + ws { state_old = field(it, "state") }
+    }
+    db_m.close()
+    debug_assert(state_new == "there", "renamed sub1 still shows there: " + state_new)
+    debug_assert(state_old == "here", "reassigned sub2 shows here, not sub1 batch: " + state_old)
+
+    // sub2 moves old@example.com -> must NOT reuse or overwrite sub1's batch entry.
+    let out2 = w7b_move_handle(dir_s).move_single_vault(w, dir_s, ps, "st-t", ws, "vault:" + old_email + "@" + ws, [])
+    debug_assert(field(out2, "error") == "", "sub2 move ok: " + base_codec::json_stringify(out2))
+    let e1 = match host_upkeep::move_vault_batch_entry_get(dir_s, ws, "st-t", new_email, sub=sub1) { Ok(Some(e)) => e; _ => panic("expected sub1 batch") }
+    let e2 = match host_upkeep::move_vault_batch_entry_get(dir_s, ws, "st-t", old_email, sub=sub2) { Ok(Some(e)) => e; _ => panic("expected sub2 batch") }
+    debug_assert(e1.batch != e2.batch && e1.remote_owner == old_email && e2.remote_owner == old_email, "distinct batches, both keep remote_owner=old@")
+
+    // Re-moving renamed sub1 with a new secret must keep sending remote_owner=old@example.com
+    // so the subsequent back_vault cleans both the original and re-moved secrets.
+    let p_s1_retry = mvbe_plain_row(ws, new_email, "pSub1Retry", 1L, "s1-retry")
+    let db_r = match sql_db::Db::attach(dir_s + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(db_r.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','pSub1Retry',?1,1,?2)", [base_codec::json_str(new_email), base_codec::json_str(p_s1_retry)]).is_ok(), "seed pSub1Retry")
+    db_r.close()
+    let out1_retry = w7b_move_handle(dir_s).move_single_vault(w, dir_s, ps, "st-t", ws, "vault:" + new_email + "@" + ws, [])
+    debug_assert(field(out1_retry, "error") == "", "sub1 re-move ok: " + base_codec::json_stringify(out1_retry))
+    let db_tr = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(mvbe_cnt(db_tr, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1' AND id='pSub1Retry' AND owner=?1", [base_codec::json_str(old_email)]) == 1, "pSub1Retry landed under remote_owner=old@")
+    db_tr.close()
+
+    // Roll back sub1 via new@example.com -> sends remote_owner=old@example.com and cleans only pSub1 + pSub1Retry, keeping pSub2!
+    let lang_s = host_upkeep::config_lang(w, dir_s)
+    debug_assert(back_vault(dir_s, lang_s, ps, ws, "st-t", "vault:" + new_email + "@" + ws, []).is_ok(), "sub1 back via new@ ok")
+    ps.input.close()
+  })
+
+  let db_t2 = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvbe_cnt(db_t2, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1' AND id='pSub1'", []) == 0, "pSub1 rolled back via remote_owner")
+  debug_assert(mvbe_cnt(db_t2, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1' AND id='pSub1Retry'", []) == 0, "pSub1Retry rolled back via remote_owner")
+  debug_assert(mvbe_cnt(db_t2, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1' AND id='pSub2'", []) == 1, "pSub2 untouched")
+  db_t2.close()
+}
+
+test "move_vault R4 E2E: Astra P2-1 real 501-row multi-page legacy.back with interruption and clean retry" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws1"
+  let owner = "alice@example.com"
+  let item = "vault:" + owner + "@" + ws
+  let dir_s = mcr_station("mvbr4-501-s", [])
+  let dir_t = mcr_station("mvbr4-501-t", [])
+  let db_s = mvbe_init_db(dir_s)
+  let db_t = mvbe_init_db(dir_t)
+  let leg_plain : Array[base_codec::Json] = []
+  debug_assert(db_s.exec("BEGIN").is_ok() && db_t.exec("BEGIN").is_ok(), "begin seed 501")
+  for i in 0..<501 {
+    let pid = "p_" + (if i < 10 { "00" } else if i < 100 { "0" } else { "" }) + i.to_string()
+    let row = mvbe_plain_row(ws, owner, pid, 1L, pid)
+    debug_assert(db_s.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1',?1,?2,1,?3)", [base_codec::json_str(pid), base_codec::json_str(owner), base_codec::json_str(row)]).is_ok(), "s " + pid)
+    debug_assert(db_t.run("INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1',?1,?2,1,?3)", [base_codec::json_str(pid), base_codec::json_str(owner), base_codec::json_str(row)]).is_ok(), "t " + pid)
+    leg_plain.push(base_codec::json_arr([base_codec::json_str(pid), base_codec::json_int(1)]))
+  }
+  debug_assert(db_s.exec("COMMIT").is_ok() && db_t.exec("COMMIT").is_ok(), "commit seed 501")
+  db_s.close()
+  db_t.close()
+
+  let leg_key = host_vault::move_vault_key(ws, owner)
+  let _ = station_sys::mkdir_p(dir_t + "/move")
+  debug_assert(station_sys::write_file_atomic(dir_t + "/move/vaults.json", (base_codec::json_stringify(base_codec::json_obj([
+    (leg_key, base_codec::json_obj([("plain", base_codec::json_arr(leg_plain)), ("vaults", base_codec::json_arr([])), ("items", base_codec::json_arr([]))])),
+  ])) + "\n").to_bytes()), "seed 501 legacy ledger")
+  // Simulate pre-upgrade vault-moved.json + upgraded batch entry with had_legacy=true.
+  debug_assert(host_upkeep::move_vault_moved_set(dir_s, item, true).is_ok(), "pre-upgrade vault-moved")
+  let batch_entry = match host_upkeep::move_vault_batch_ensure(dir_s, ws, "st-t", owner) { Ok(e) => e; Err(e) => panic(e) }
+  debug_assert(batch_entry.had_legacy, "had_legacy set")
+  debug_assert(host_upkeep::move_vault_batch_mark_moved(dir_s, ws, "st-t", owner, batch_entry.batch).is_ok(), "mark moved")
+
+  let sent1 : Channel[String] = Channel::new(8)
+  let sent2 : Channel[String] = Channel::new(8)
+  scope(w, fn(s : Scope) -> Unit {
+    let p1 = host_mesh::PlaneInbox::new()
+    spawn(s, fn() -> Unit {
+      let mut idx = 0
+      while true {
+        match p1.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => {
+            let j = mcr_json(raw)
+            if field(j, "method") == "move.vault.legacy.back" {
+              let cur = idx
+              idx = idx + 1
+              let _ = sent1.send(raw)
+              if cur == 1 {
+                to.tell(Err("simulated page 1 interruption"))
+                continue
+              }
+              match host_vault::move_vault_back_local(dir_t, ws, j, peer="st-s", mode=host_vault::MoveVaultBackMode::LegacyFilter) {
+                Ok(ans) => to.tell(Ok(host_mesh::PeerAnswer::of(mcr_json(ans), None)))
+                Err(e) => to.tell(Err(e))
+              }
+            } else {
+              to.tell(Err("unexpected method: " + field(j, "method")))
+            }
+          }
+          _ => ()
+        }
+      }
+    })
+    let lang_s = host_upkeep::config_lang(w, dir_s)
+    debug_assert(back_vault(dir_s, lang_s, p1, ws, "st-t", item, []).is_err(), "interrupted on page 1")
+    p1.input.close()
+
+    let page0 = match sent1.try_recv() { Ok(Some(r)) => mcr_json(r); _ => panic("expected page 0") }
+    let page1 = match sent1.try_recv() { Ok(Some(r)) => mcr_json(r); _ => panic("expected page 1") }
+    debug_assert(field(page0, "batch") == batch_entry.batch, "page 0 carries batch")
+    debug_assert(!(prop(page0, "finalPage") is Bool(true)), "page 0 omits finalPage")
+    debug_assert(field(page1, "batch") == batch_entry.batch, "page 1 carries batch")
+    debug_assert(prop(page1, "finalPage") is Bool(true), "page 1 sets finalPage")
+    debug_assert(host_upkeep::move_vault_moved_load(dir_s).contains(item), "vault-moved kept on interruption")
+    debug_assert(host_upkeep::move_vault_batch_entry_get(dir_s, ws, "st-t", owner) is Ok(Some(_)), "vault-batches kept on interruption")
+    let db_mid = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+    debug_assert(mvbe_cnt(db_mid, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1'", []) == 1, "500 deleted on page 0, 1 left for page 1")
+    db_mid.close()
+
+    let p2 = mvbe_route_to_target(w, s, dir_s, dir_t, "st-s", "st-t", ws, sent2)
+    debug_assert(back_vault(dir_s, lang_s, p2, ws, "st-t", item, []).is_ok(), "retry finishes cleanly")
+    p2.input.close()
+  })
+
+  let db_end = match sql_db::Db::attach(dir_t + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(mvbe_cnt(db_end, "SELECT COUNT(*) AS c FROM vault_plain WHERE ws='ws1'", []) == 0, "all 501 rows deleted after retry")
+  db_end.close()
+  let led_end = match station_sys::read_file_strict(dir_t + "/move/vaults.json") { Ok(b) => mcr_json(b.to_string()); Err(_) => base_codec::json_obj([]) }
+  debug_assert(prop(led_end, leg_key) is Null, "legacy key completely removed")
+  debug_assert(!host_upkeep::move_vault_moved_load(dir_s).contains(item), "vault-moved cleared after retry")
+  debug_assert(host_upkeep::move_vault_batch_entry_get(dir_s, ws, "st-t", owner) is Ok(None), "vault-batches cleared after retry")
+}
