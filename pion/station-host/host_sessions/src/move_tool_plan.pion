@@ -594,6 +594,7 @@ fn MoveHandle::move_single_connect(
   returning~ : Bool = false,
   planned_chat_roots~ : Option[Array[String]] = None,
   drain_routed_chats~ : Option[(Array[String]) -> Result[Unit, String]] = None,
+  promised_root_members_out~ : Option[Map[String, Array[String]]] = None,
 ) -> base_codec::Json {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
@@ -637,6 +638,7 @@ fn MoveHandle::move_single_connect(
   let mut fp = ""
   let mut raw_after : Option[base_codec::Json] = None
   let mut awaiting_keys : Array[String] = []
+  let mut snap_root_members : Map[String, Array[String]] = Map::new()
   let mut paused_now = false
   while true {
     if self.stopping() {
@@ -713,6 +715,7 @@ fn MoveHandle::move_single_connect(
       Err(e) => return abort_tx(e)
     }
     let mut outside_key = ""
+    snap_root_members = Map::new()
     if !routed {
       match planned_chat_roots {
         Some(roots) => {
@@ -739,6 +742,7 @@ fn MoveHandle::move_single_connect(
               }
             }
             if all_ok {
+              snap_root_members.set(r, tg)
               for m in tg { fresh_allowed.set(m, true) }
             }
           }
@@ -830,7 +834,25 @@ fn MoveHandle::move_single_connect(
   resume_one()
   host_upkeep::connect_asking_end(data, matched_id)
   match r {
-    Ok(_) => { done.push(base_codec::json_str("connects " + item)); base_codec::json_null() }
+    Ok(_) => {
+      match promised_root_members_out {
+        Some(out) => {
+          for rkey in snap_root_members.keys() {
+            let added = snap_root_members.get(rkey).unwrap_or([])
+            let merged : Array[String] = []
+            match out.get(rkey) {
+              Some(prev) => { for m in prev { if !merged.contains(m) { merged.push(m) } } }
+              None => ()
+            }
+            for m in added { if !merged.contains(m) { merged.push(m) } }
+            out.set(rkey, merged)
+          }
+        }
+        None => ()
+      }
+      done.push(base_codec::json_str("connects " + item))
+      base_codec::json_null()
+    }
     Err(e) => failed_item("connects", item, e)
   }
 }
@@ -885,7 +907,7 @@ fn chats_in_pages(
     for r in rows {
       after = text_column(r, "key")
       if after == "" || seen.contains(after) { continue }
-      let group = host_upkeep::handover_together(db, after)
+      let group = handover_component_strict(db, after)?
       for m in group { seen.set(m, true) }
       out.push(if group.length() > 0 { group[0] } else { after })
     }
@@ -895,8 +917,8 @@ fn chats_in_pages(
 }
 
 // The chats of workspace `ws` in sight here and not handed away (`home`: the one a chat of no workspace is of),
-// deduplicated by multi-session conversation group (`handover_together`) so whole-station moves never schedule
-// two members of the same group twice.
+// deduplicated by connected handover component (`handover_component_strict`) so whole-station moves never schedule
+// two members of the same component twice.
 fn chats_in(db : sql_db::Db, home : String, ws : String) -> Result[Array[String], String] {
   chats_in_pages(db, 200, fn(after : String, limit : Int) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
     station_store::owned_sessions_page_of_ws(db, home, ws, after, limit)

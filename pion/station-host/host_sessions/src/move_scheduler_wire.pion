@@ -177,6 +177,7 @@ fn MoveHandle::move_chat_group_with(
   peer_accounts_err~ : String = "",
   here~ : String = "",
   w_opt~ : Option[World] = None,
+  promised_root_members~ : Option[Map[String, Array[String]]] = None,
 ) -> Result[Unit, String] {
   movable(data, home, ws, item_id)?
   match chat_group_precheck(data, home, ws, lang, item_id, peer_accounts, peer_accounts_err, here=here, w=w_opt, already_moved=Some(moved_state)) {
@@ -195,6 +196,19 @@ fn MoveHandle::move_chat_group_with(
   for k in raw_keys {
     if k != item_id && moved_state.get("chats " + k) == Some(true) { continue }
     keys.push(k)
+  }
+  match promised_root_members {
+    Some(pm_map) => match pm_map.get(item_id) {
+      Some(promised) => {
+        for pm in promised {
+          if !keys.contains(pm) && moved_state.get("chats " + pm) != Some(true) {
+            return Err("chat group changed after connect moved: missing " + pm)
+          }
+        }
+      }
+      None => ()
+    }
+    None => ()
   }
   for k in keys { movable(data, home, ws, k)? }
   match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, keys, item_id, history_most, ask_history, history, lang, fresh=true, cancelled=self.told_stop()) {
@@ -1284,6 +1298,7 @@ fn MoveHandle::build_scheduled_move_modules(
     Ok(ks)
   }
   let nr_deps_cache : Array[SingleChatConnectDeps] = []
+  let promised_root_members : Map[String, Array[String]] = Map::new()
   let get_nr_deps = fn() -> Result[SingleChatConnectDeps, String] {
     if nr_deps_cache.length() > 0 { return Ok(nr_deps_cache[0]) }
     let eff_keys = if eff_mod == "connects" { get_routed_unmoved()? } else { chat_keys }
@@ -1322,6 +1337,7 @@ fn MoveHandle::build_scheduled_move_modules(
       fn(k : String) -> Unit { self.told_unused(w, data, plane, ws, k) },
       fn(ks : Array[String]) -> Unit { if !skip_jobs { self.follow_jobs_out(w, data, plane, box, dst, name, ws, ks, extra_done, lent, extra_failures) } },
       peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here_id, w_opt=Some(w),
+      promised_root_members=Some(promised_root_members),
     )
   }
 
@@ -1605,7 +1621,7 @@ fn MoveHandle::build_scheduled_move_modules(
           None
         }
         let ignored_done : Array[base_codec::Json] = []
-        match self.move_single_connect(w, data, plane, box, dst, ws, it.id, ignored_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, planned_chat_roots=planned_chat_roots, drain_routed_chats=drain_routed_chats) {
+        match self.move_single_connect(w, data, plane, box, dst, ws, it.id, ignored_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, planned_chat_roots=planned_chat_roots, drain_routed_chats=drain_routed_chats, promised_root_members_out=if is_non_routed_dep { Some(promised_root_members) } else { None }) {
           Null => {
             moved_state.set("connects " + it.id, true)
             let bare = connect_raw_id_of_item(it.id, here_id)
@@ -1615,7 +1631,11 @@ fn MoveHandle::build_scheduled_move_modules(
             Ok(())
           }
           f => {
-            rollback_caught_up()
+            let bare = connect_raw_id_of_item(it.id, here_id)
+            let safe_to_rollback = !host_upkeep::connect_busy(w, data, bare) && raw_connect_entry(w, data, bare).is_some()
+            if safe_to_rollback {
+              rollback_caught_up()
+            }
             Err(field(f, "error"))
           }
         }

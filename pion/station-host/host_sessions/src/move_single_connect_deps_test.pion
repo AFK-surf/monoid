@@ -58,10 +58,10 @@ fn mscd_seed_session(db : sql_db::Db, dir : String, key : String, connect : Stri
   )
 }
 
-fn mscd_make_ins(w : World, dst_dir : String) -> host_upkeep::HandIns {
+fn mscd_make_ins(w : World, dst_dir : String, here_id~ : String = "st-b") -> host_upkeep::HandIns {
   host_upkeep::HandIns::{
     data: dst_dir,
-    here: "st-b",
+    here: here_id,
     home: "ws1",
     lang: host_upkeep::config_lang(w, dst_dir),
     shown: fn(_keys : Array[String], _back : Array[String]) -> Unit { () },
@@ -154,18 +154,23 @@ fn mscd_spawn_mesh(
   peer_accounts_json : String,
   seen_stopped_for~ : Option[Mutex[Array[String]]] = None,
   fail_begin~ : Bool = false,
-  fail_take~ : Bool = false,
+  fail_take_mode~ : String = "",
   back_chats~ : Option[Mutex[Array[String]]] = None,
+  back_connects~ : Option[Mutex[Array[String]]] = None,
   back_src_dir~ : String = "",
+  after_take_split_dir~ : String = "",
+  after_take_split_key~ : String = "",
+  local_station~ : String = "st-a",
+  peer_station~ : String = "st-b",
 ) -> Unit {
   spawn(s, fn() -> Unit {
-    let ins = mscd_make_ins(w, dst_dir)
+    let ins = mscd_make_ins(w, dst_dir, here_id=peer_station)
     while true {
       match plane.input.recv() {
         None => break
         Some(host_mesh::PlaneMessage::Rosters(reply)) => {
           reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([
-            ("station", base_codec::json_str("st-a")),
+            ("station", base_codec::json_str(local_station)),
             ("home", base_codec::json_str("ws1")),
           ]), None)))
         }
@@ -193,17 +198,29 @@ fn mscd_spawn_mesh(
               }
               _ => ()
             }
-            if fail_take {
-              reply.tell(Err("simulated connect.take failure"))
+            if fail_take_mode == "refused" {
+              reply.tell_refused("simulated connect.take refused")
               continue
             }
-            match host_upkeep::connect_take(w, dst_dir, "st-b", "ws1", "st-a", "ws1", req) {
-              Ok(ans) => reply.tell(Ok(host_mesh::PeerAnswer::of(ans, None)))
-              Err(e) => reply.tell(Err(e))
+            if fail_take_mode == "unreached" {
+              reply.tell_unreached("reply lost")
+              continue
+            }
+            match host_upkeep::connect_take(w, dst_dir, peer_station, "ws1", local_station, "ws1", req) {
+              Ok(ans) => {
+                if after_take_split_dir != "" && after_take_split_key != "" {
+                  let sdb = match sql_db::Db::attach(after_take_split_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+                  mscd_check(sdb.exec("UPDATE sessions SET conv='" + after_take_split_key + "' WHERE key='" + after_take_split_key + "';").is_ok(), "post-take split conv")
+                  sdb.close()
+                }
+                reply.tell(Ok(host_mesh::PeerAnswer::of(ans, None)))
+              }
+              Err(e) => reply.tell_refused(e)
             }
           } else if method == "move.back" {
-            if field(req, "module") == "chats" {
-              let bid = field(req, "id")
+            let bm = field(req, "module")
+            let bid = field(req, "id")
+            if bm == "chats" {
               match back_chats { Some(m) => m.with_lock(fn(xs) { xs.push(bid) }); None => () }
               if back_src_dir != "" && bid != "" {
                 let bdb = match sql_db::Db::attach(back_src_dir + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
@@ -211,6 +228,8 @@ fn mscd_spawn_mesh(
                 let _ = bdb.run("UPDATE sessions SET ws='ws1' WHERE key=?1", [base_codec::json_str(bid)])
                 bdb.close()
               }
+            } else if bm == "connects" {
+              match back_connects { Some(m) => m.with_lock(fn(xs) { xs.push(bid) }); None => () }
             }
             reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
           } else if method.starts_with("handover.") {
@@ -229,7 +248,7 @@ fn mscd_spawn_mesh(
                 continue
               }
             }
-            match ins.answer_from(w, "st-a", "ws1", req_str, raw_bytes) {
+            match ins.answer_from(w, local_station, "ws1", req_str, raw_bytes) {
               Ok(ans) => reply.tell(Ok(host_mesh::PeerAnswer::of(ans, None)))
               Err(e) => reply.tell(Err(e))
             }
@@ -246,7 +265,7 @@ fn mscd_spawn_mesh(
           let _ = station_sys::mkdir_p(dst_dir + "/" + host_upkeep::HANDOVER_SPOOL)
           let f = station_sys::ReadOnlyFile::{ handle: handle, size: size }
           let spool = hhp_spooled(dst_dir, f)
-          match ins.answer_from(w, "st-a", "ws1", req_str, None, spool=spool) {
+          match ins.answer_from(w, local_station, "ws1", req_str, None, spool=spool) {
             Ok(ans) => reply.tell(Ok(host_mesh::PeerAnswer::of(ans, None)))
             Err(e) => reply.tell(Err(e))
           }
@@ -1234,7 +1253,7 @@ test "move single connect deps: member split TOCTOU, overlapping home groups, ca
   let wait_rb : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
   scope(w, fn(s : Scope) -> Unit {
     mscd_spawn_actor(w, s, box_rb, on_pause_late_dir=src_rb, on_pause_late_key="dk:w_late", on_pause_late_conn="dk", global_resumes=Some(global_rb), resumed_one_ids=Some(res_one_rb))
-    mscd_spawn_mesh(w, s, plane_rb, dst_rb, evs_rb, take_rb, begin_rb, aw_rb, "{\"here\":{}}", fail_take=true, back_chats=Some(back_rb), back_src_dir=src_rb)
+    mscd_spawn_mesh(w, s, plane_rb, dst_rb, evs_rb, take_rb, begin_rb, aw_rb, "{\"here\":{}}", fail_take_mode="refused", back_chats=Some(back_rb), back_src_dir=src_rb)
     h_rb.run_scheduled_go(w, src_rb, lang_rb, plane_rb, box_rb, "st-b", "B", "ws1", "connects", "dk@st-a", "alice", true, false, Some(wait_rb))
     plane_rb.input.close()
     box_rb.stop()
@@ -1361,6 +1380,149 @@ test "move single connect deps: overlapping home groups" (w : World) {
     mscd_check(row is Some(_), "expected arrived session on destination: " + arrived_k)
   }
   dst_ov_db.close()
+
+  // R5 P1-2: whole-station `chats_in` on the same double-home fixture yields 1 item `["dk:a"]`.
+  let ci_dir = mscd_tmp_dir("r5-chats-in-dir")
+  let db_ci2 = mscd_init_db(ci_dir)
+  mscd_seed_session(db_ci2, ci_dir, "dk:a", "dk", "'ws1'")
+  mscd_seed_session(db_ci2, ci_dir, "dk:b", "dk", "'ws1'")
+  mscd_seed_session(db_ci2, ci_dir, "dk:g", "", "'ws1'")
+  mscd_check(
+    db_ci2.exec(
+      "UPDATE sessions SET conv='dk:a' WHERE key='dk:a';" +
+      "UPDATE sessions SET conv='dk:b' WHERE key='dk:b';" +
+      "UPDATE sessions SET conv='dk:g' WHERE key='dk:g';" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1.1','dk:a',1000),(2,'chat','CHAT','1.2','dk:b',1001);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'dk:g','chat',1000),(2,'dk:g','chat',1001);",
+    ).is_ok(),
+    "seed r5 chats_in double-home fixture",
+  )
+  let ci_list = match chats_in(db_ci2, "ws1", "ws1") { Ok(xs) => xs; Err(e) => panic(e) }
+  db_ci2.close()
+  mscd_check(ci_list.length() == 1 && ci_list[0] == "dk:a", "whole-station chats_in must fold double-home component to [dk:a], got: " + ci_list.join(","))
+  mscd_cleanup(ci_dir)
+
+  // R5 P1-3: real dual-end `asked_chat_back_with` from B back to A's real HandIns (with handover_rows_guard) returns [a, b, g].
+  let h_back = MoveHandle::new_inert(dst_ov)
+  let lang_b = host_upkeep::config_lang(w, dst_ov)
+  let take_bk = AtomicInt::new(0)
+  let begin_bk = AtomicInt::new(0)
+  let evs_bk : Mutex[Array[String]] = Mutex::new([])
+  let aw_bk : Mutex[Array[String]] = Mutex::new([])
+  let box_bk_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_bk = match box_bk_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_bk = host_mesh::PlaneInbox::new()
+  let mut back_res : Result[Unit, String] = Ok(())
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_bk)
+    mscd_spawn_mesh(w, s, plane_bk, src_ov, evs_bk, take_bk, begin_bk, aw_bk, "{\"here\":{}}", local_station="st-b", peer_station="st-a")
+    back_res = h_back.asked_chat_back_with(
+      dst_ov, "ws1", "ws1", "dk:a", lang_b, base_codec::json_obj([]), host_upkeep::HISTORY_ASK_BYTES,
+      fn(_ks : Array[String], no_hist : Bool) -> Result[Unit, String] {
+        h_back.hand(w, dst_ov, plane_bk, box_bk, "st-a", "A", "ws1", "dk:a", no_history=no_hist)
+      },
+      fn(_k : String) -> Unit { () },
+    )
+    plane_bk.input.close()
+    box_bk.stop()
+  })
+  mscd_check(back_res is Ok(()), "dual-end asked_chat_back_with must pass real handover_rows_guard: " + match back_res { Err(e) => e; Ok(()) => "" })
+  mscd_check(begin_bk.load() == 1, "expected 1 atomic return handover.begin, got: " + begin_bk.load().to_string())
+  let src_back_db = match sql_db::Db::attach(src_ov + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  for back_k in ["dk:a", "dk:b", "dk:g"] {
+    let live_row = match src_back_db.first("SELECT COALESCE(s.ws,'<null>') AS ws FROM sessions s WHERE s.key=?1 AND COALESCE(NULLIF(s.ws,''),'ws1')='ws1' AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)", [base_codec::json_str(back_k)]) { Ok(r) => r; Err(e) => panic(e.message) }
+    mscd_check(live_row is Some(_), "expected returned session live on source A: " + back_k)
+  }
+  src_back_db.close()
+
   mscd_cleanup(src_ov)
   mscd_cleanup(dst_ov)
+}
+
+test "move single connect deps: post-take split rollback and Unreached keeps caught-up chat" (w : World) {
+  station_sys::set_world(w)
+
+  // 1) R5 P1-1: split `dks:g` AFTER `connect.take` succeeds and BEFORE `chats dks:k` starts.
+  let src_pt = mscd_tmp_dir("r5-posttake-src")
+  let dst_pt = mscd_tmp_dir("r5-posttake-dst")
+  mscd_write_cfg(src_pt, "[{\"id\":\"dks\",\"name\":\"Slack Single\",\"kind\":\"slack\",\"mode\":\"single-session\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_pt, "[]")
+  let db_pt = mscd_init_db(src_pt)
+  let dst_db_pt = mscd_init_db(dst_pt)
+  dst_db_pt.close()
+  mscd_seed_session(db_pt, src_pt, "dks:k", "dks", "'ws1'")
+  mscd_seed_session(db_pt, src_pt, "dks:g", "dks", "'ws1'")
+  mscd_check(db_pt.exec("UPDATE sessions SET conv='dks:k' WHERE key IN ('dks:k','dks:g');").is_ok(), "seed shared conv for post-take split")
+  db_pt.close()
+  let lang_pt = host_upkeep::config_lang(w, src_pt)
+  let h_pt = MoveHandle::new_inert(src_pt)
+  let take_pt = AtomicInt::new(0)
+  let begin_pt = AtomicInt::new(0)
+  let global_pt = AtomicInt::new(0)
+  let res_one_pt : Mutex[Array[String]] = Mutex::new([])
+  let back_conn_pt : Mutex[Array[String]] = Mutex::new([])
+  let evs_pt : Mutex[Array[String]] = Mutex::new([])
+  let aw_pt : Mutex[Array[String]] = Mutex::new([])
+  let box_pt_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_pt = match box_pt_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_pt = host_mesh::PlaneInbox::new()
+  let wait_pt : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_pt, global_resumes=Some(global_pt), resumed_one_ids=Some(res_one_pt))
+    mscd_spawn_mesh(w, s, plane_pt, dst_pt, evs_pt, take_pt, begin_pt, aw_pt, "{\"here\":{}}", back_connects=Some(back_conn_pt), after_take_split_dir=src_pt, after_take_split_key="dks:g")
+    h_pt.run_scheduled_go(w, src_pt, lang_pt, plane_pt, box_pt, "st-b", "B", "ws1", "chats", "dks:k", "alice", true, false, Some(wait_pt))
+    plane_pt.input.close()
+    box_pt.stop()
+  })
+  let last_pt = h_pt.get("last:ws1")
+  let done_pt = mscd_json_strs(prop(last_pt, "done"))
+  let back_conn_list = back_conn_pt.with_lock(fn(xs) { xs.copy() })
+  mscd_check(take_pt.load() == 1 && begin_pt.load() == 0 && global_pt.load() == 0, "post-take split must abort before handover.begin: " + base_codec::json_stringify(last_pt))
+  mscd_check(!(prop(last_pt, "failed") is Null) && field(prop(last_pt, "failed"), "error").contains("dks:g"), "post-take split failure must name missing dks:g: " + base_codec::json_stringify(last_pt))
+  mscd_check(back_conn_list.contains("dks@st-a"), "post-take split must roll back connects dks@st-a via move.back, got: " + back_conn_list.join(","))
+  mscd_check(!done_pt.contains("connects dks@st-a") && !done_pt.contains("chats dks:k"), "post-take split must keep last.done clean: " + base_codec::json_stringify(last_pt))
+
+  // 2) R5 P1-4: Unreached connect.take keeps caught-up chat on destination (0 move.back) because ownership is unsettled.
+  let src_un = mscd_tmp_dir("r5-unreached-src")
+  let dst_un = mscd_tmp_dir("r5-unreached-dst")
+  mscd_write_cfg(src_un, "[{\"id\":\"dk\",\"name\":\"Routed\",\"kind\":\"slack\",\"mode\":\"routed\",\"workspace\":\"ws1\"}]")
+  mscd_write_cfg(dst_un, "[]")
+  let db_un = mscd_init_db(src_un)
+  let dst_db_un = mscd_init_db(dst_un)
+  dst_db_un.close()
+  db_un.close()
+  let lang_un = host_upkeep::config_lang(w, src_un)
+  let h_un = MoveHandle::new_inert(src_un)
+  let take_un = AtomicInt::new(0)
+  let begin_un = AtomicInt::new(0)
+  let global_un = AtomicInt::new(0)
+  let res_one_un : Mutex[Array[String]] = Mutex::new([])
+  let back_un : Mutex[Array[String]] = Mutex::new([])
+  let evs_un : Mutex[Array[String]] = Mutex::new([])
+  let aw_un : Mutex[Array[String]] = Mutex::new([])
+  let box_un_res : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let box_un = match box_un_res { Ok(b) => b; Err(e) => panic(e) }
+  let plane_un = host_mesh::PlaneInbox::new()
+  let wait_un : host_runtime::WaitChan[String] = host_runtime::WaitChan::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    mscd_spawn_actor(w, s, box_un, on_pause_late_dir=src_un, on_pause_late_key="dk:w_late", on_pause_late_conn="dk", global_resumes=Some(global_un), resumed_one_ids=Some(res_one_un))
+    mscd_spawn_mesh(w, s, plane_un, dst_un, evs_un, take_un, begin_un, aw_un, "{\"here\":{}}", fail_take_mode="unreached", back_chats=Some(back_un), back_src_dir=src_un)
+    h_un.run_scheduled_go(w, src_un, lang_un, plane_un, box_un, "st-b", "B", "ws1", "connects", "dk@st-a", "alice", true, false, Some(wait_un))
+    plane_un.input.close()
+    box_un.stop()
+  })
+  let last_un = h_un.get("last:ws1")
+  let back_un_list = back_un.with_lock(fn(xs) { xs.copy() })
+  mscd_check(!(prop(last_un, "failed") is Null) && take_un.load() == 1 && begin_un.load() == 1 && global_un.load() == 0, "Unreached take must fail with 0 global resume: " + base_codec::json_stringify(last_un))
+  mscd_check(host_upkeep::connect_busy(w, src_un, "dk"), "Unreached take must keep connect_busy=true on disk")
+  mscd_check(back_un_list.length() == 0, "Unreached take must NOT roll back caught-up dk:w_late, got: " + back_un_list.join(","))
+  let dst_un_db = match sql_db::Db::attach(dst_un + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let kept_row = match dst_un_db.first("SELECT 1 FROM sessions WHERE key='dk:w_late'", []) { Ok(r) => r; Err(e) => panic(e.message) }
+  dst_un_db.close()
+  mscd_check(kept_row is Some(_), "caught-up dk:w_late must stay on destination B when connect.take reply is lost")
+
+  mscd_cleanup(src_pt)
+  mscd_cleanup(dst_pt)
+  mscd_cleanup(src_un)
+  mscd_cleanup(dst_un)
 }
