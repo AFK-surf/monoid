@@ -441,10 +441,10 @@ fn ClientCore::pw_offer_said(self : ClientCore, offer : (String, String, base_co
 }
 
 /// The list's `machineLogins` of what the stations offer.
-fn ClientCore::pw_offers_said(self : ClientCore, offers : Array[(String, String, base_codec::Json)]) -> Array[base_codec::Json] {
+fn ClientCore::pw_offers_said(self : ClientCore, offers : Array[(String, String, base_codec::Json)], clock : Option[present::PresentClock] = None) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for o in offers {
-    match self.pw_offer_said(o) {
+    match self.pw_offer_said(o, clock=clock) {
       Some(row) => out.push(row)
       None => ()
     }
@@ -697,6 +697,7 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
     }),
     offers.length(),
     fn(i, c) { self.pw_offer_said(offers[i], clock=Some(c)) },
+    "offeredKept",
   ) {
     Some(pair) => pair
     None => return None
@@ -838,7 +839,7 @@ fn ClientCore::pw_profiles_window(self : ClientCore, id : Int64, topic : protoco
     []
   } else {
     match self.pw_offers_all(ws, roster) {
-      Some(o) => self.pw_offers_said(o)
+      Some(o) => self.pw_offers_said(o, clock=Some(clock))
       None => []
     }
   }

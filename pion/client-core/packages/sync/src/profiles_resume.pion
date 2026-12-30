@@ -71,6 +71,7 @@ struct PrSaid {
   mut clock : present::PresentClock
   mut valid_before : Int64
   made_gen : Int64
+  mut write_gen : Int64
   rows : Array[base_codec::Json]
   mut next : Int
 }
@@ -270,12 +271,12 @@ fn pr_second_end(now : Int64) -> Int64 {
   views::floor_div(now, 1000L) * 1000L + 1000L
 }
 
-fn pr_said_hit(said : Map[String, PrSaid], key : String, stamp : String, seq : Int64, clock : present::PresentClock, made_gen : Int64 = -1L) -> Option[PrSaid] {
+fn pr_said_hit(said : Map[String, PrSaid], key : String, stamp : String, seq : Int64, clock : present::PresentClock, made_gen : Int64 = -1L, write_gen : Int64 = -1L) -> Option[PrSaid] {
   match said.get(key) {
     Some(s) =>
     if s.stamp == stamp && s.seq == seq && s.clock.offset_min == clock.offset_min && s.clock.lang == clock.lang && clock.now >= s.clock.now {
       let ok = if s.made_gen >= 0L {
-        s.made_gen == made_gen && (clock.now / 60000L) == (s.clock.now / 60000L)
+        s.made_gen == made_gen && s.write_gen == write_gen && (clock.now / 60000L) == (s.clock.now / 60000L)
       } else {
         clock.now < s.valid_before
       }
@@ -331,6 +332,7 @@ fn ClientCore::profiles_said_pair(
   valid1 : Option[(Int, present::PresentClock, Int64) -> Int64],
   n2 : Int,
   say2 : (Int, present::PresentClock) -> Option[base_codec::Json],
+  made_kind2 : String,
 ) -> Option[(Array[base_codec::Json], Array[base_codec::Json])] {
   let r = self.profiles_resume
   let said = r.said
@@ -350,7 +352,7 @@ fn ClientCore::profiles_said_pair(
       }
     }
   }
-  let s1 = match hit1 { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, valid_before: pr_second_end(clock.now), made_gen: -1L, rows: [], next: 0 } }
+  let s1 = match hit1 { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, valid_before: pr_second_end(clock.now), made_gen: -1L, write_gen: -1L, rows: [], next: 0 } }
   if !self.pr_said_run(s1, n1, say1, valid1, y) {
     pr_partial_room(said, key1)
     said.set(key1, s1)
@@ -360,7 +362,8 @@ fn ClientCore::profiles_said_pair(
   }
   self.made.minute_at(clock.now / 60000L)
   let made_gen = self.made.clear_gen
-  let hit2 = if y { pr_said_hit(said, key2, stamp, seq, clock, made_gen=made_gen) } else { None }
+  let write_gen = self.made.overwrite_gen(made_kind2)
+  let hit2 = if y { pr_said_hit(said, key2, stamp, seq, clock, made_gen=made_gen, write_gen=write_gen) } else { None }
   if y {
     said.remove(key2)
     if hit2.is_none() && wait() is Some(w) && w.said_stage == name2 {
@@ -369,8 +372,12 @@ fn ClientCore::profiles_said_pair(
       if w.restarts >= PROFILES_RESTARTS_MOST { self.profiles_yield_now = None; y = false }
     }
   }
-  let s2 = match hit2 { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, valid_before: 0L, made_gen, rows: [], next: 0 } }
+  let s2 = match hit2 { Some(s) => s; None => PrSaid::{ ws, stamp, seq, clock, valid_before: 0L, made_gen, write_gen, rows: [], next: 0 } }
   if !self.pr_said_run(s2, n2, say2, None, y) {
+    // Keep `s2.made_gen` pinned to detect mid-slice evictions; advance `s2.write_gen` only when no clear occurred.
+    if s2.made_gen == self.made.clear_gen {
+      s2.write_gen = self.made.overwrite_gen(made_kind2)
+    }
     pr_partial_room(said, key1, keep=key2)
     said.set(key1, s1)
     pr_partial_room(said, key2, keep=key1)

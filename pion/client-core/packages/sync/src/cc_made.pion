@@ -41,6 +41,7 @@ struct MadeEntry {
 /// made in last (one of another holds no more, so all go as the minute moves on), at most `MADE_MOST` in all.
 pub struct MadeKept {
   entries : Map[String, MadeEntry]
+  overwrite_gens : Map[String, Int64]
   mut minute : Int64
   mut clear_gen : Int64
 }
@@ -58,12 +59,18 @@ fn made_station_of(key : String) -> String {
 let MADE_MOST : Int = 1024
 
 pub fn MadeKept::new() -> MadeKept {
-  MadeKept::{ entries: Map::new(), minute: -1L, clear_gen: 0L }
+  MadeKept::{ entries: Map::new(), overwrite_gens: Map::new(), minute: -1L, clear_gen: 0L }
+}
+
+/// Generation incremented whenever an existing entry of `kind` is overwritten in place.
+pub fn MadeKept::overwrite_gen(self : MadeKept, kind : String) -> Int64 {
+  self.overwrite_gens.get(kind).unwrap_or(0L)
 }
 
 /// Lets go of all (an account, a workspace or the language changed).
 pub fn MadeKept::clear(self : MadeKept) -> Unit {
   self.entries.clear()
+  self.overwrite_gens.clear()
   self.minute = -1L
   self.clear_gen += 1L
 }
@@ -88,7 +95,9 @@ fn MadeKept::keep(self : MadeKept, at : String, e : MadeEntry) -> Unit {
     self.entries.clear()
     self.clear_gen += 1L
   } else if existed {
-    self.clear_gen += 1L
+    // `made_station_of` splits on the first `\u{1}`, yielding `kind` from `<kind>\u{1}<key>`.
+    let kind = made_station_of(at)
+    self.overwrite_gens.set(kind, self.overwrite_gens.get(kind).unwrap_or(0L) + 1L)
   }
   self.entries.set(at, e)
 }

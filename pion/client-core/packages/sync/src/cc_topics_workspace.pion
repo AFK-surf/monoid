@@ -1002,6 +1002,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
       "profiles:rows", "profiles", ws_scope, stamp, kept.seq, clock,
       all_items.length(), shape, Some(valid1),
       stations.length(), say2,
+      "offered",
     ) {
       Some(pair) => pair
       None => return None
