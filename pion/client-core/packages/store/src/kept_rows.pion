@@ -28,9 +28,11 @@ fn kept_declarations() -> Array[KeptDecl] {
     // (`meta`), so a read that holds the rows asks none of their pages; dropped as that revision moves, a part kept
     // slim saying none of its profiles)
     KeptDecl::{table: "profile_row", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, profiled TEXT, profiled_rev INTEGER, meta TEXT, rows TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled_rev", version: "13", items: "station_profile"},
-    // A slot write drops only its prepared row. Drop all slots if the profiles column changes or the count
-    // changes or is invalid. Other station metadata affects only profile_row.
-    KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "2", items: "station_profile"},
+    // A slot write drops only its prepared row; separate `WHEN` triggers (`item_put_oob`/`item_set_oob`) clear all
+    // slots on out-of-range or non-integer ord so `items_made`'s covering `count(*) = t.cnt` shortcut stays fail-closed
+    // with zero index scan on valid writes. Drop all slots if the profiles column changes or the count changes or is
+    // invalid. Other station metadata affects only profile_row.
+    KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "3", items: "station_profile"},
     KeptDecl::{table: "chat_gpus_row", columns: "(address TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "1", items: "station_profile"},
     KeptDecl::{table: "station_model_head", columns: "(address TEXT NOT NULL, json TEXT NOT NULL, profiles_n INTEGER NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "3", items: ""},
     KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
@@ -120,11 +122,18 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
   }
   events.push(("set", update))
   if self.items != "" {
-    // (`profile_item`: the slot's own row alone)
+    // (`profile_item`: keep `item_put`/`item_set`/`item_drop` as single-slot PK deletes; separate `WHEN` triggers
+    // clear the station only on out-of-range or non-integer ord so valid writes never scan `profile_item`)
     let slot = fn(row : String) -> String { if self.table == "profile_item" { "DELETE FROM profile_item WHERE address = " + row + ".address AND ord = " + row + ".ord;" } else { drop(row) } }
     events.push(("item_put", "AFTER INSERT ON " + self.items + " BEGIN " + slot("new") + " END"))
     events.push(("item_set", "AFTER UPDATE ON " + self.items + " BEGIN " + slot("old") + " " + slot("new") + " END"))
     events.push(("item_drop", "AFTER DELETE ON " + self.items + " BEGIN " + slot("old") + " END"))
+    if self.table == "profile_item" {
+      let oob_when = " WHEN (typeof(new.ord) != 'integer' OR new.ord < 0 OR new.ord >= coalesce((SELECT CASE WHEN json_valid(profiled) AND json_type(profiled, '$.profiles') = 'integer' THEN json_extract(profiled, '$.profiles') END FROM station_part_profiles WHERE address = new.address), 0))"
+      let clear_all = " BEGIN DELETE FROM profile_item WHERE address = new.address; END"
+      events.push(("item_put_oob", "AFTER INSERT ON " + self.items + oob_when + clear_all))
+      events.push(("item_set_oob", "AFTER UPDATE ON " + self.items + oob_when + clear_all))
+    }
   }
   if self.table == "station_model_head" {
     events.push(("field_put", "AFTER INSERT ON station_overview_field WHEN new.field = 'updates' BEGIN " + drop("new") + " END"))
