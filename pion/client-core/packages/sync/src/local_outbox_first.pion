@@ -381,7 +381,8 @@ fn LocalOutbox::first_thread_made(self : LocalOutbox, rt : effect::Runtime, firs
   }
   let reply : Array[Int] = []
   let bound = FirstChatSends::{ ..first, thread: Some(thread) }
-  match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(station))
+  match self.in_fresh_station_tx(db0, station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let record = if proto_str(answer, "session").is_none() && present::cj_arr(answer, "sessions").length() == 0 {
       j_set_field(answer, "session", base_codec::json_str(first.session))
     } else { answer }
@@ -395,10 +396,14 @@ fn LocalOutbox::first_thread_made(self : LocalOutbox, rt : effect::Runtime, firs
     }
   }) {
     sql::SqlResult::Err(e) => {
+      if !self.same_outbox_ctx(db0, station, ep0) { return }
       self.first_sends_failed(first, OUTBOX_STORAGE + e.to_string())
       return
     }
-    sql::SqlResult::Ok(_) => self.set_first(first_sends_key(station, first.session), Some(bound))
+    sql::SqlResult::Ok(_) => {
+      if !self.same_outbox_ctx(db0, station, ep0) { return }
+      self.set_first(first_sends_key(station, first.session), Some(bound))
+    }
   }
   for th in reply { (self.on_summary_needed)(station, th) }
   self.promote_first_sends(rt, bound, thread)
@@ -409,7 +414,8 @@ fn LocalOutbox::promote_first_sends(self : LocalOutbox, rt : effect::Runtime, fi
   let added : Array[OutboxSlot[OutboxMessage]] = []
   let json = base_codec::json_stringify(base_codec::json_arr(queue_marked(first.queue, "sending", None, false)))
   let _ = self.load_outbox_rows([store::OutboxRow::{ station, thread, json }], added=Some(added))
-  let committed = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(station))
+  let committed = self.in_fresh_station_tx(db0, station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match self.write_thread_outbox_in_burst(b, station, thread) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
@@ -421,10 +427,12 @@ fn LocalOutbox::promote_first_sends(self : LocalOutbox, rt : effect::Runtime, fi
   })
   match committed {
     sql::SqlResult::Err(e) => {
+      if !self.same_outbox_ctx(db0, station, ep0) { return }
       for slot in added { self.drop_message(slot) }
       self.first_sends_failed(first, OUTBOX_STORAGE + e.to_string())
     }
     sql::SqlResult::Ok(_) => {
+      if !self.same_outbox_ctx(db0, station, ep0) { return }
       self.publish_first_sends(FirstChatSends::{ ..first, queue: [], making: false, failed: None, failed_code: None })
       for slot in added {
         let msg = slot.value
