@@ -261,9 +261,26 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
   let rests_was = signals::ref_new(false)
   let keep_was = signals::ref_new(false)
   let takes_was = signals::ref_new(true)
+  let anchor_was = signals::ref_new(false)
+  let last_on_anchor : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
+  let in_aim_corridor = fn() -> Bool {
+    match (last_on_anchor.v, card.untracked()) {
+      (Some((lx, ly)), Some(c)) if c.alive() => {
+        let (mx, my, mw, mh) = c.placed_window_now()
+        let (px, py) = owner.tree.pointer_said()
+        headless::submenu_in_aim_corridor(px, py, lx, ly, mx, my, mw, mh, buffer=floating_surface_gap)
+      }
+      _ => false
+    }
+  }
   owner.reacts(state, fn(s) {
     let (on_anchor, on_card, pressed, takes_now, keep) = s
     let at = owner.cause_at()
+    let was_on_anchor = anchor_was.v
+    anchor_was.v = on_anchor
+    if on_anchor {
+      last_on_anchor.v = Some(owner.tree.pointer_said())
+    }
     if !held_blocks_dismiss {
       if !on_anchor && takes_now && takes_was.v {
         dismissed.v = false
@@ -308,7 +325,12 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
       if by_hand.v || keep || on_anchor || on_card {
         stop_due()
       } else if due.v is Option::None {
-        due.v = Some(owner.at_moment_active(at + close_delay_ms, fn() {
+        let delay = if was_on_anchor && !on_anchor && in_aim_corridor() {
+          dmax(close_delay_ms, submenu_corridor_ms)
+        } else {
+          close_delay_ms
+        }
+        due.v = Some(owner.at_moment_active(at + delay, fn() {
           due.v = Option::None
           let (a, c, _, _, k) = signals::untracked(state)
           if !(a || c || k || by_hand.v) {
@@ -338,6 +360,8 @@ fn hover_surface_controller(layer : TipLayer, anchor : view::View, owner : view:
     stop_due()
     transient_release(hover_id.v)
     way.put(0.0, loc="src/controls/hover_card_node.pion@ui")
+    last_on_anchor.v = Option::None
+    anchor_was.v = false
     set_open.v = fn(_) { }
     hc_ref.v = Option::None
   })

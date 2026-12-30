@@ -270,3 +270,87 @@ test "对话目录's rail on a chat's page made as nodes: spring hover wave (non
     }
   }) } } else { Option::None } }) { Option::Some(v) => v, Option::None => { { panic("abort: fail at chat_nodes_outline_wbtest.mbt:119: no rail") } } }
 }
+
+///|
+test "对话目录's rail pointer tolerance across 60/120/24/7 FPS: 45 deg diagonal into hover panel locks original tick, vertical wobble in scrollbar room and 8pt gap stays active, away leave closes" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let t = rail_nodes_tester(1280.0, 800.0, [])
+    t.set_frame_period(1000.0 / fps)
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    let rails = rail_nodes_rails(t, 1280.0)
+    if rails.length() != 1 { panic("fps=\{fps}: expected one rail") }
+    let (rx, ry, rw, rh) = rails[0]
+    let raw_ticks = fn() {
+      let ts = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+        r.0 >= rx && r.0 + r.2 <= rx + rw + 0.5 && r.1 >= ry && r.1 + r.3 <= ry + rh + 0.5 && r.3 <= 2.5
+      })
+      collections::arr_sort_by(ts, fn(a, b) { a.1.compare(b.1) })
+      ts
+    }
+    let hover = sf::theme().p.hover
+    let lit_y = fn(px : Double, py : Double, pw : Double, ph : Double) -> Option[Double] {
+      let rs = collections::arr_filter(t.drawn_rects(), fn(r) {
+        r.4 == hover && r.0 >= px && r.0 + r.2 <= px + pw + 0.5 && r.1 >= py && r.1 + r.3 <= py + ph + 0.5
+      })
+      if rs.length() == 1 { Some(rs[0].1) } else { Option::None }
+    }
+    let base_ticks = raw_ticks()
+    if base_ticks.length() != 31 { panic("fps=\{fps}: expected 31 ticks") }
+
+    // (a) Hover tick 3 to open hover panel, then move 45 deg down-left across 4 adjacent ticks into the panel.
+    let start_x = rx + rw - 10.0
+    let start_y = base_ticks[3].1 + 1.0
+    t.move_to(start_x, start_y)
+    t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+    match outline_panel(t) {
+      Some((px, py, pw, ph)) => {
+        let initial_lit = lit_y(px, py, pw, ph)
+        if initial_lit is Option::None { panic("fps=\{fps}: expected lit row for tick 3") }
+        let dy_target = base_ticks[7].1 - base_ticks[3].1
+        let steps = 5
+        for s in 1..<(steps + 1) {
+          let d = dy_target * s.to_double() / steps.to_double()
+          t.move_to(start_x - d, start_y + d)
+          if lit_y(px, py, pw, ph) != initial_lit {
+            let rt = raw_ticks()
+            panic("fps=\{fps}: hover panel highlight drifted at diagonal step \{s} (initial=\{dmath::format_double_shortest(initial_lit.unwrap_or(-1.0))}, got=\{dmath::format_double_shortest(lit_y(px, py, pw, ph).unwrap_or(-1.0))}, t3w=\{dmath::format_double_shortest(rt[3].2)}, t4w=\{dmath::format_double_shortest(rt[4].2)}, start_y=\{dmath::format_double_shortest(start_y)}, d=\{dmath::format_double_shortest(d)})")
+          }
+          if raw_ticks()[3].2 < 23.5 {
+            panic("fps=\{fps}: tick 3 peak dropped at diagonal step \{s}")
+          }
+        }
+        // Enter panel (right padding edge so no other row's pointer handler steals hover) and verify panel stays open & locked on tick 3.
+        t.move_to(px + pw - 2.0, start_y + dy_target)
+        t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
+        if outline_panel(t) is Option::None { panic("fps=\{fps}: panel must remain open after diagonal entry") }
+        if lit_y(px, py, pw, ph) != initial_lit {
+          panic("fps=\{fps}: hover panel highlight drifted after entering panel (initial=\{dmath::format_double_shortest(initial_lit.unwrap_or(-1.0))}, got=\{dmath::format_double_shortest(lit_y(px, py, pw, ph).unwrap_or(-1.0))})")
+        }
+
+        // (c) Leave far away: closes panel and restores ticks.
+        t.move_to(100.0, 100.0)
+        t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
+        if outline_panel(t) is Some(_) { panic("fps=\{fps}: away leave must close panel") }
+        if raw_ticks() != base_ticks { panic("fps=\{fps}: away leave must restore ticks") }
+
+        // (b) Vertical scan wobbling right into scroll_bar_room and left into 8pt gap stays engaged.
+        t.move_to(rx + rw / 2.0, base_ticks[2].1 + 1.0)
+        t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+        if outline_panel(t) is Option::None { panic("fps=\{fps}: panel must reopen for wobble scan") }
+        let wobble_x = [rx + rw + ui::scroll_bar_room * 0.5, rx - sf::floating_surface_gap + 1.0, rx + rw + 6.0, rx - 4.0]
+        for i in 0..<4 {
+          t.move_to(wobble_x[i], base_ticks[2 + i].1 + 1.0)
+          t.run_for(40.0)
+          if outline_panel(t) is Option::None { panic("fps=\{fps}: wobble scan step \{i} dropped panel") }
+          if raw_ticks() == base_ticks { panic("fps=\{fps}: wobble scan step \{i} dropped wave") }
+        }
+        t.move_to(100.0, 100.0)
+        t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
+        if outline_panel(t) is Some(_) { panic("fps=\{fps}: panel must close after wobble scan exit") }
+        if outline_faults(t) != [] { panic("fps=\{fps}: unexpected outline faults") }
+      }
+      Option::None => { panic("fps=\{fps}: hover panel did not open") }
+    }
+  }
+}

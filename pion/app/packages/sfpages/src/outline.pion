@@ -1070,6 +1070,175 @@ pub fn rail_fits(w : Double) -> Bool {
 // moved to 00_init_order.pion: tick_long
 
 ///|
+/// Pure pointer intent and hysteresis state machine for `chat_rail_node`.
+/// Coordinates `(lx, ly)` are local to `chat_rail_press`.
+let rail_side_pad : Double = 16.0
+
+let rail_end_pad : Double = 12.0
+
+let rail_tick_hyst : Double = 1.0
+
+let rail_aim_slope : Double = 1.75
+
+let rail_aim_start_dx : Double = 1.5
+
+let rail_aim_right_turn : Double = 1.5
+
+let rail_aim_cone_slack : Double = 6.0
+
+let rail_lock_hold_ms : Double = 180.0
+
+#derive(Eq)
+enum RailLockTimer {
+  Keep
+  Arm
+  Cancel
+}
+
+struct RailPointerState {
+  mut engaged : Bool
+  mut has_prev : Bool
+  mut prev_x : Double
+  mut prev_y : Double
+  mut run_x : Double
+  mut run_y : Double
+  mut locked_tick : Option[Int]
+  mut hovered_idx : Option[Int]
+  mut pointed_day : String
+}
+
+fn RailPointerState::new() -> RailPointerState {
+  RailPointerState::{
+    engaged: false,
+    has_prev: false,
+    prev_x: 0.0,
+    prev_y: 0.0,
+    run_x: 0.0,
+    run_y: 0.0,
+    locked_tick: Option::None,
+    hovered_idx: Option::None,
+    pointed_day: "",
+  }
+}
+
+fn RailPointerState::reset(self : RailPointerState) -> Unit {
+  self.engaged = false
+  self.has_prev = false
+  self.prev_x = 0.0
+  self.prev_y = 0.0
+  self.run_x = 0.0
+  self.run_y = 0.0
+  self.locked_tick = Option::None
+  self.hovered_idx = Option::None
+  self.pointed_day = ""
+}
+
+fn rail_in_tolerance(lx : Double, ly : Double, rail_h : Double, panel_open : Bool, bar_room : Double) -> Bool {
+  let min_x = if panel_open { -sf::floating_surface_gap } else { -rail_side_pad }
+  let max_x = rail_press_w + bar_room + rail_side_pad
+  lx >= min_x && lx <= max_x && ly >= -rail_end_pad && ly <= rail_h + rail_end_pad
+}
+
+fn RailPointerState::apply_hover(self : RailPointerState, ticks : Array[ChatRailTick], ly : Double) -> Unit {
+  let day_idx = chat_rail_day_at(ticks, ly)
+  if day_idx >= 0 {
+    self.hovered_idx = Option::None
+    self.pointed_day = match collections::arr_get(ticks, day_idx) {
+      Option::Some(t) => t.name
+      Option::None => ""
+    }
+  } else {
+    self.pointed_day = ""
+    let idx = chat_rail_tick_index_hyst(ticks, ly, self.hovered_idx)
+    self.hovered_idx = if idx >= 0 { Some(idx) } else { Option::None }
+  }
+}
+
+///|
+/// Advances the rail pointer state machine for local coordinate `(lx, ly)`.
+/// Returns how the caller should update the 180 ms leftward-stall unlock timer.
+fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, ticks : Array[ChatRailTick], panel_open : Bool, bar_room : Double) -> RailLockTimer {
+  let rail_h = chat_rail_height(ticks)
+  if !rail_in_tolerance(lx, ly, rail_h, panel_open, bar_room) {
+    self.reset()
+    return .Cancel
+  }
+  self.engaged = true
+  if !self.has_prev {
+    self.has_prev = true
+    self.prev_x = lx
+    self.prev_y = ly
+    self.run_x = lx
+    self.run_y = ly
+    self.locked_tick = Option::None
+    self.apply_hover(ticks, ly)
+    return .Cancel
+  }
+  let step_dx = lx - self.prev_x
+  let step_dy = ly - self.prev_y
+  self.prev_x = lx
+  self.prev_y = ly
+  if !panel_open {
+    self.locked_tick = Option::None
+    self.run_x = lx
+    self.run_y = ly
+    self.apply_hover(ticks, ly)
+    return .Cancel
+  }
+  match self.locked_tick {
+    Some(locked) => {
+      let turned_right = step_dx > rail_aim_right_turn
+      let left_cone = (ly - self.run_y).abs() > rail_aim_slope * sf::dmax(0.0, self.run_x - lx) + rail_aim_cone_slack
+      if turned_right || left_cone {
+        self.locked_tick = Option::None
+        self.run_x = lx
+        self.run_y = ly
+        self.apply_hover(ticks, ly)
+        return .Cancel
+      }
+      self.hovered_idx = Some(locked)
+      self.pointed_day = ""
+      if step_dx < 0.0 { .Arm } else { .Keep }
+    }
+    Option::None => {
+      if step_dx >= 0.0 || step_dy.abs() > rail_aim_slope * (-step_dx) {
+        self.run_x = lx
+        self.run_y = ly
+        self.apply_hover(ticks, ly)
+        return .Cancel
+      }
+      let dx_total = self.run_x - lx
+      let dy_total = (ly - self.run_y).abs()
+      match self.hovered_idx {
+        Some(cur) if dx_total >= rail_aim_start_dx && dy_total <= rail_aim_slope * dx_total => {
+          self.locked_tick = Some(cur)
+          self.hovered_idx = Some(cur)
+          self.pointed_day = ""
+          .Arm
+        }
+        _ => {
+          self.apply_hover(ticks, ly)
+          .Cancel
+        }
+      }
+    }
+  }
+}
+
+///|
+/// Releases any active leftward aim lock (e.g. 180 ms stall, panel closed, or tap) and syncs hover to `prev_y`.
+fn RailPointerState::unlock(self : RailPointerState, ticks : Array[ChatRailTick]) -> Unit {
+  if self.locked_tick is Some(_) {
+    self.locked_tick = Option::None
+    if self.has_prev {
+      self.run_x = self.prev_x
+      self.run_y = self.prev_y
+      self.apply_hover(ticks, self.prev_y)
+    }
+  }
+}
+
+///|
 /// Only the seven ticks around the pointer have targets. A day gap clears them all.
 fn rail_wave(hovered : Option[Int]) -> Array[(Int, Double)] {
   guard hovered is Some(h) else { return [] }

@@ -46,3 +46,141 @@ test "chat rail: the hover wave is symmetric, falls off and stops after three ne
   if rail_wave(Some(0)) != [(0, 1.0), (1, 0.62), (2, 0.26), (3, 0.08)] { panic("no negative tick indices") }
   if tick_peak >= rail_press_w - rail_pad.px() || rail_day_tip_gap <= tick_peak + rail_pad.px() { panic("peak needs room") }
 }
+
+///|
+test "chat rail pointer state: tolerance bands, end buffers, and 1pt midline hysteresis" {
+  let ticks = chat_rail_ticks(([3, 0, 4], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], ["11月18日", "11月19日", "今天"]), (7.0, true), 7.0, 1000.0)
+  let rail_h = chat_rail_height(ticks)
+  let bar_room = 12.0
+  let s = RailPointerState::new()
+
+  // Closed panel allows -16pt left, rail_press_w + bar_room + 16pt right, and ±12pt vertically.
+  if s.move_to(-16.0, chat_rail_tick_center_y(ticks, 0), ticks, false, bar_room) != .Cancel || !s.engaged {
+    panic("expected engaged at -16pt left when closed")
+  }
+  if s.move_to(rail_press_w + bar_room + 16.0, chat_rail_tick_center_y(ticks, 1), ticks, false, bar_room) != .Cancel || !s.engaged {
+    panic("expected engaged at right edge + scroll_bar_room + 16pt")
+  }
+  if s.move_to(20.0, -12.0, ticks, false, bar_room) != .Cancel || !s.engaged || s.hovered_idx != Some(0) {
+    panic("expected top 12pt buffer clamped to tick 0")
+  }
+  if s.move_to(20.0, rail_h + 12.0, ticks, false, bar_room) != .Cancel || !s.engaged || s.hovered_idx != Some(6) {
+    panic("expected bottom 12pt buffer clamped to last tick")
+  }
+  // Beyond bands disengages.
+  if s.move_to(-16.5, chat_rail_tick_center_y(ticks, 0), ticks, false, bar_room) != .Cancel || s.engaged {
+    panic("expected disengage beyond -16pt when closed")
+  }
+  s.move_to(20.0, chat_rail_tick_center_y(ticks, 0), ticks, false, bar_room) |> ignore
+  if s.move_to(rail_press_w + bar_room + 16.5, chat_rail_tick_center_y(ticks, 0), ticks, false, bar_room) != .Cancel || s.engaged {
+    panic("expected disengage beyond right tolerance")
+  }
+  s.move_to(20.0, chat_rail_tick_center_y(ticks, 0), ticks, false, bar_room) |> ignore
+  if s.move_to(20.0, -12.5, ticks, false, bar_room) != .Cancel || s.engaged {
+    panic("expected disengage above -12pt")
+  }
+  s.move_to(20.0, chat_rail_tick_center_y(ticks, 0), ticks, false, bar_room) |> ignore
+  if s.move_to(20.0, rail_h + 12.5, ticks, false, bar_room) != .Cancel || s.engaged {
+    panic("expected disengage below rail_h + 12pt")
+  }
+
+  // Open panel tightens left tolerance to -floating_surface_gap (-8pt).
+  s.move_to(20.0, chat_rail_tick_center_y(ticks, 1), ticks, true, bar_room) |> ignore
+  if s.move_to(-sf::floating_surface_gap, chat_rail_tick_center_y(ticks, 1), ticks, true, bar_room) != .Arm || !s.engaged {
+    panic("expected engaged at -floating_surface_gap when open")
+  }
+  if s.move_to(-sf::floating_surface_gap - 0.5, chat_rail_tick_center_y(ticks, 1), ticks, true, bar_room) != .Cancel || s.engaged {
+    panic("expected disengage beyond -floating_surface_gap when open")
+  }
+
+  // 1pt midline hysteresis between adjacent ticks 0 and 1.
+  let c0 = chat_rail_tick_center_y(ticks, 0)
+  let c1 = chat_rail_tick_center_y(ticks, 1)
+  let mid = (c0 + c1) / 2.0
+  s.move_to(20.0, c0, ticks, false, bar_room) |> ignore
+  if s.hovered_idx != Some(0) { panic("expected exact hit on tick 0") }
+  s.move_to(20.0, mid + 0.5, ticks, false, bar_room) |> ignore
+  if s.hovered_idx != Some(0) { panic("expected hysteresis to hold tick 0 at mid+0.5") }
+  s.move_to(20.0, mid + 1.1, ticks, false, bar_room) |> ignore
+  if s.hovered_idx != Some(1) { panic("expected switch to tick 1 at mid+1.1") }
+  s.move_to(20.0, mid - 0.5, ticks, false, bar_room) |> ignore
+  if s.hovered_idx != Some(1) { panic("expected hysteresis to hold tick 1 at mid-0.5") }
+  s.move_to(20.0, mid - 1.1, ticks, false, bar_room) |> ignore
+  if s.hovered_idx != Some(0) { panic("expected switch back to tick 0 at mid-1.1") }
+  // Entering day gap clears hover immediately.
+  let gap_mid = (chat_rail_tick_center_y(ticks, 2) + chat_rail_tick_center_y(ticks, 3)) / 2.0
+  s.move_to(20.0, gap_mid, ticks, false, bar_room) |> ignore
+  if s.hovered_idx != Option::None || s.pointed_day != "今天" {
+    panic("expected day gap to clear hovered_idx and set pointed_day")
+  }
+}
+
+///|
+test "chat rail pointer state: vertical wobble never locks; leftward +-60 deg cone locks and releases on right turn, cone exit, panel close, or unlock()" {
+  let ticks = chat_rail_ticks(([4, 0, 5], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], ["11月18日", "11月19日", "今天"]), (9.0, true), 9.0, 1000.0)
+  let bar_room = 12.0
+  let s = RailPointerState::new()
+  let y0 = chat_rail_tick_center_y(ticks, 1)
+  let y3 = chat_rail_tick_center_y(ticks, 3)
+  let y5 = chat_rail_tick_center_y(ticks, 5)
+  let gap_mid = (chat_rail_tick_center_y(ticks, 3) + chat_rail_tick_center_y(ticks, 4)) / 2.0
+
+  // Vertical scan with slight left drift (slope = 4.0 > 1.75) never locks.
+  s.move_to(24.0, y0, ticks, true, bar_room) |> ignore
+  if s.move_to(23.0, y0 + 4.0, ticks, true, bar_room) != .Cancel || s.locked_tick != Option::None {
+    panic("vertical scan step 1 must not lock")
+  }
+  if s.move_to(21.0, y0 + 12.0, ticks, true, bar_room) != .Cancel || s.locked_tick != Option::None {
+    panic("vertical scan step 2 must not lock")
+  }
+  if s.hovered_idx == Some(1) { panic("vertical scan must advance hovered_idx") }
+
+  // Move onto tick 1 and drag diagonally down-left at 45 deg (slope 1.0 <= 1.75): locks tick 1 immediately.
+  s.move_to(24.0, y0, ticks, true, bar_room) |> ignore
+  let a1 = s.move_to(22.0, y0 + 2.0, ticks, true, bar_room)
+  if a1 != .Arm || s.locked_tick != Some(1) || s.hovered_idx != Some(1) {
+    panic("expected lock on tick 1 with Arm timer")
+  }
+  // Continue diagonally across ticks and day gap: stays locked on tick 1, keeps pointed_day empty, refreshes timer on step_dx < 0.
+  let a2 = s.move_to(10.0, gap_mid, ticks, true, bar_room)
+  if a2 != .Arm || s.locked_tick != Some(1) || s.hovered_idx != Some(1) || s.pointed_day != "" {
+    panic("expected lock held across day gap while advancing left")
+  }
+  // Stall in place (step_dx == 0): timer is Keep (not refreshed).
+  let a3 = s.move_to(10.0, gap_mid + 1.0, ticks, true, bar_room)
+  if a3 != .Keep || s.locked_tick != Some(1) {
+    panic("expected Keep timer when not advancing left")
+  }
+  // 180ms unlock() releases lock and syncs hover to prev_y (day gap here).
+  s.unlock(ticks)
+  if s.locked_tick != Option::None || s.hovered_idx != Option::None || s.pointed_day != "今天" {
+    panic("expected unlock() to release lock and sync hover")
+  }
+
+  // Right turn (step_dx > 1.5) releases lock.
+  s.move_to(24.0, y3, ticks, true, bar_room) |> ignore
+  if s.move_to(20.0, y3 + 4.0, ticks, true, bar_room) != .Arm || s.locked_tick != Some(3) {
+    panic("expected lock on tick 3")
+  }
+  if s.move_to(22.0, y3 + 4.0, ticks, true, bar_room) != .Cancel || s.locked_tick != Option::None {
+    panic("expected right turn > 1.5pt to release lock")
+  }
+
+  // Exiting the +-60 deg cone (|ly - run_y| > 1.75 * dx + 6.0) releases lock.
+  s.move_to(24.0, y3, ticks, true, bar_room) |> ignore
+  if s.move_to(20.0, y3 + 4.0, ticks, true, bar_room) != .Arm || s.locked_tick != Some(3) {
+    panic("expected lock on tick 3 before cone exit")
+  }
+  if s.move_to(20.0, y5, ticks, true, bar_room) != .Cancel || s.locked_tick != Option::None || s.hovered_idx != Some(5) {
+    panic("expected cone exit to release lock and jump hover to tick 5")
+  }
+
+  // Closing the panel releases lock immediately.
+  s.move_to(24.0, y3, ticks, true, bar_room) |> ignore
+  if s.move_to(18.0, y3 + 3.0, ticks, true, bar_room) != .Arm || s.locked_tick != Some(3) {
+    panic("expected lock on tick 3 before panel close")
+  }
+  if s.move_to(16.0, y5, ticks, false, bar_room) != .Cancel || s.locked_tick != Option::None {
+    panic("expected panel close to release lock")
+  }
+}
