@@ -848,7 +848,7 @@ fn handle_connect_inbound_in_db(
       let (entry_n, late_files_json) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
         Some((existing_n, _)) => {
           if !use_staged_origin && !hit_staged_lookup && ev.message_ts != "" {
-            let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, existing_n, now)?
+            let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, existing_n, now, data~)?
           }
           let mut extra_files = ""
           if !record_only {
@@ -859,10 +859,12 @@ fn handle_connect_inbound_in_db(
         }
         None => {
           fresh.push(tid)
-          let floor_n = if hit_staged_lookup || use_staged_origin { handoff_connect_staged_max_n_in_tx(t, tid)? } else { 0L }
+          let mut floor_n = if hit_staged_lookup || use_staged_origin { handoff_connect_staged_max_n_in_tx(t, tid)? } else { 0L }
+          let res_n = handoff_connect_unconfirmed_reserve_in_tx(t, tid)?
+          if res_n > floor_n { floor_n = res_n }
           let (n, _) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_targets, from_bot=ev.from_bot, floor_n~)?
           if ev.message_ts != "" {
-            let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, n, now)?
+            let _ = flush_pending_edits_for_ts_in_tx(t, tid, ev.message_ts, n, now, data~)?
           }
           said.push((tid, cloud_notify_person_entry_json(n, ev.author, final_text, now)))
           (n, final_files_json)

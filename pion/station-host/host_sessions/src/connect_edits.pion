@@ -81,10 +81,8 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let n = row_id(row, "n")?
   let last = last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(n))?
   let has = as_edited(row, last, "attachments")
-  let has_files = !matches_null(files)
-  let brings = has_files && matches_null(has)
-  let eff_att = if has_files { handoff_merge_attachments_json(has, files) } else { has }
-  let att_grows = has_files && !handoff_connect_same_opt_val(has, eff_att)
+  let brings = !matches_null(files) && matches_null(has)
+  let eff_att = if brings { files } else { has }
   let eff_at = if event_at > 0L { event_at } else { now }
   let msg_ts = text_column(row, "ts")
   let (kind, by) = (text_column(row, "author_kind"), text_column(row, "author"))
@@ -95,7 +93,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
     let (prev_ver, prev_rev, prev_local_rev, prev_hop, prev_stream, prev_seq, _) = load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
     if prev_ver > event_at {
       rejected.push(true)
-      if !brings && !att_grows { return Ok(false) }
+      if !brings { return Ok(false) }
       next_text = cur_text
     } else if event_at > prev_ver {
       // Advance even when `!brings && current_text == next_text` (e.g. A -> B -> A where E2="A" lands first).
@@ -105,7 +103,7 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
         advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, local_rev=0L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
       } else {
         rejected.push(true)
-        if !brings && !att_grows { return Ok(false) }
+        if !brings { return Ok(false) }
         next_text = cur_text
       }
     } else {
@@ -117,14 +115,14 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
         }
       } else {
         rejected.push(true)
-        if !brings && !att_grows { return Ok(false) }
+        if !brings { return Ok(false) }
         next_text = cur_text
       }
     }
   } else if bump_local_rev && event_at == 0L && msg_ts != "" && cur_text != next_text {
     sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by)?
   }
-  if !brings && !att_grows && cur_text == next_text { return Ok(false) }
+  if !brings && cur_text == next_text { return Ok(false) }
   let _ = insert_edit_entry_in_tx(t, tid, n, if kind != "" { kind } else { "person" }, eff_by, next_text, eff_att, as_edited(row, last, "quotes"), eff_at)?
   Ok(true)
 }
@@ -233,10 +231,11 @@ fn edit_inbound_in_db(
         }
       }
       let rej : Array[Bool] = []
-      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~, allow_equal_ver=(stream_hop == ""), ver_hop=stream_hop, ver_stream=eff_stream, ver_seq=eff_seq, rejected=rej)? {
-        let _ = rej
-        return Ok(false)
+      let did = edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~, allow_equal_ver=(stream_hop == ""), ver_hop=stream_hop, ver_stream=eff_stream, ver_seq=eff_seq, rejected=rej)?
+      if rej.length() == 0 && (did || event_at > 0L) {
+        handoff_connect_record_live_edit_in_tx(t, data, tid, ev.message_ts, ev.author, ev.text, now, event_at, eff_stream, eff_seq)?
       }
+      if !did { return Ok(false) }
       edited = tid
       Ok(true)
     }

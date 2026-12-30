@@ -109,8 +109,15 @@ fn handoff_connect_staged_max_n_in_tx(t : sql_db::Db, tid : Int64) -> Result[Int
 
 fn handoff_connect_save_nmap_in_tx(t : sql_db::Db, handoff_id : String, session_key : String, e_map : Map[String, Int64], l_map : Map[String, Int64]) -> Result[Unit, String] {
   if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
-  let rec = base_codec::json_obj([("entryNMap", handoff_n_map_to_json(e_map)), ("letterNMap", handoff_n_map_to_json(l_map))])
-  ix(station_store::handed_in_keep(t, handoff_connect_nmap_key(handoff_id), session_key, HANDOFF_CONNECT_NMAP_STATE, record=rec))
+  let nkey = handoff_connect_nmap_key(handoff_id)
+  let mut rec = base_codec::json_obj([("entryNMap", handoff_n_map_to_json(e_map)), ("letterNMap", handoff_n_map_to_json(l_map))])
+  match ix(station_store::handed_in(t, nkey))? {
+    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE && prop(h.record, "reserveStart") is Obj(_) => {
+      rec = with_key(rec, "reserveStart", prop(h.record, "reserveStart"))
+    }
+    _ => ()
+  }
+  ix(station_store::handed_in_keep(t, nkey, session_key, HANDOFF_CONNECT_NMAP_STATE, record=rec))
 }
 
 fn handoff_connect_load_nmap_in_tx(t : sql_db::Db, handoff_id : String) -> Result[Option[(Map[String, Int64], Map[String, Int64])], String] {
@@ -212,6 +219,7 @@ fn handoff_connect_stage_clear_in_tx(t : sql_db::Db, handoff_id : String, sessio
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_stage'", [base_codec::json_str("connect_stage:" + handoff_id + ":%")]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_stage_meta'", [base_codec::json_str(handoff_connect_stage_meta_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_inbound'", [base_codec::json_str("connect_inbound:" + handoff_id + ":%")]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_live_edit'", [base_codec::json_str(handoff_connect_live_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_nmap'", [base_codec::json_str(handoff_connect_nmap_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_marks'", [base_codec::json_str(handoff_connect_marks_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_edit'", [base_codec::json_str(handoff_connect_edit_key(handoff_id))]))?

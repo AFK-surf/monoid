@@ -43,9 +43,14 @@ test "cross_station_handoff_connect_history: (r18-ci,p0-1,p0-2) negative base_n,
     base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-sh")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("orig")), ("at", base_codec::json_int(100))]),
     base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("S-old-edit")), ("at", base_codec::json_int(90))]),
   ]))])]
+  chh_must(handoff_write_json(handoff_in_path(dir_b, "s-stage-18"), base_codec::json_obj([
+    ("handoffId", base_codec::json_str("hid-r18-s")), ("state", base_codec::json_str("prepared")),
+    ("preserveSession", base_codec::json_bool(true)), ("workspace", base_codec::json_str(ws)),
+  ])), "write in-s-stage-18")
   chh_must(handoff_step(db_b, fn(t) { handoff_connect_stage_page_in_tx(t, "hid-r18-s", "s-stage-18", tid_sh, "p1", st_old, "st-A", "st-B", "") }).is_ok(), "stage S-old-edit")
-  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, at) VALUES(?1,2,'edit',1,NULL,'person','lin@example.com','T-live-ed',200)", [sql_db::int64_to_json(tid_sh)]).is_ok(), "T live edit n=2")
-  let rb_sh = base_codec::json_obj([("thread", sql_db::int64_to_json(tid_sh)), ("wasExclusive", base_codec::json_bool(false)), ("prepareMaxN", base_codec::json_int(1))])
+  let ev_t18 = host_connects::ConnectInboundEvent::{ ..pe_event("m-sh", "T-live-ed"), kind: "slack-edit", connect_id: "feishu-1", workspace: ws, surface: "feishu:feishu-1", channel: "C_R18S", thread_ts: "18.1", author: "lin@example.com" }
+  chh_must(edit_inbound_in_db(db_b, 200L, ev_t18, ws, ws, data=dir_b) == Ok(true), "T live edit via edit_inbound_in_db")
+  let rb_sh = base_codec::json_obj([("thread", sql_db::int64_to_json(tid_sh)), ("wasExclusive", base_codec::json_bool(false))])
   chh_must(handoff_step(db_b, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, "s-stage-18", ws, handoff_id="hid-r18-s", was_handed=false, rebound=[rb_sh], now_ms=now + 10L)?; Ok(()) }).is_ok(), "activate S")
   chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_sh)]) == "T-live-ed", "P0-1: T-live-ed survives S activation")
 
@@ -77,7 +82,7 @@ test "cross_station_handoff_connect_history: (r18-ci,p0-1,p0-2) negative base_n,
     chh_must(lr0 == 0L, "P0-2: merge_reused_message + reconcile must NOT bump localRev, got " + lr0.to_string())
     handoff_connect_merge_edit_versions_in_tx(t, key, tmap_ba, None, vers_ba, now_ms=2130L)
   }).is_ok(), "bounce-back merge")
-  chh_must(chh_text(db_a, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_a)]) == "E2-local", "P0-2: E2-local wins on bounce-back")
+  chh_must(chh_text(db_a, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_a)]) == "> q\n\nE2-local", "P0-2: E2-local wins on bounce-back while preserving quote prefix")
   chh_must(handoff_step(db_a, fn(t) { let (_, _, lr1, _, _, _, _) = ix(load_connect_edit_ver_meta_in_tx(t, tid_a, "m-lr"))?; chh_must(lr1 == 1L, "P0-2: final localRev == 1"); Ok(()) }).is_ok(), "verify localRev==1")
 
   for d in [db_a, db_b] { d.close() }
@@ -204,7 +209,6 @@ test "cross_station_handoff_connect_history: (r18-p1-1,2,3) frozen deferred_file
     Ok(())
   }).is_ok(), "empty target self-activate + inbound upgrade")
   chh_must(chh_text(db_b, "SELECT text AS v FROM entries WHERE thread=?1 AND ts='m-upg' LIMIT 1", [sql_db::int64_to_json(t_emp)]) == "> upgraded quote\n\nbare", "stash_inbound upgrades bare msg with quotedText")
-  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, at) VALUES(?1,10,'edit',1,NULL,'person','lin@example.com','B-live-ed',300)", [sql_db::int64_to_json(t_emp)]).is_ok(), "write B-live-ed after self-activate")
   let in_emp = base_codec::json_obj([
     ("handoffId", base_codec::json_str("hid-r18-emp")), ("state", base_codec::json_str("active")),
     ("preserveSession", base_codec::json_bool(true)), ("workspace", base_codec::json_str(ws)),
@@ -217,6 +221,8 @@ test "cross_station_handoff_connect_history: (r18-p1-1,2,3) frozen deferred_file
     ])),
   ])
   chh_must(handoff_write_json(handoff_in_path(dir_b, k_emp), in_emp), "write in-emp")
+  let ev_b18 = host_connects::ConnectInboundEvent::{ ..pe_event("m-emp-1", "B-live-ed"), kind: "slack-edit", connect_id: "hub-bot@hub", workspace: ws, surface: "feishu:feishu-1", channel: "C_R18E", thread_ts: "18.5", author: "lin@example.com" }
+  chh_must(edit_inbound_in_db(db_b, 300L, ev_b18, ws, ws, data=dir_b) == Ok(true), "write B-live-ed via edit_inbound_in_db")
   let act_emp_dir = base_codec::json_obj([
     ("method", base_codec::json_str("session.handoff.activate")), ("workspace", base_codec::json_str(ws)),
     ("handoffId", base_codec::json_str("hid-r18-emp")), ("session", base_codec::json_str(k_emp)),
@@ -225,7 +231,7 @@ test "cross_station_handoff_connect_history: (r18-p1-1,2,3) frozen deferred_file
     ("deltaEntries", base_codec::json_arr([base_codec::json_obj([("sourceThreadId", base_codec::json_int(1)), ("row", base_codec::json_obj([("n", base_codec::json_int(2)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("A-old-ed")), ("at", base_codec::json_int(50))]))])])),
   ])
   chh_must(handoff_handle_activate(db_b, owner_b, dir_b, "st-A", ws, act_emp_dir, now + 30L).is_ok(), "direct delayed activate on empty target")
-  chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t_emp)]) == "B-live-ed", "empty target direct activate keeps B-live-ed")
+  chh_must(chh_text(db_b, "SELECT record AS v FROM handed_in WHERE handoff='connect_edit:hid-r18-emp'", []).contains("B-live-ed"), "B-live-ed stays queued in connect_edit until unconfirmed chain hop settles")
   let act_emp_hop = base_codec::json_obj([
     ("method", base_codec::json_str("session.handoff.activate")), ("workspace", base_codec::json_str(ws)),
     ("handoffId", base_codec::json_str("hid-r18-za")), ("session", base_codec::json_str(k_emp)),

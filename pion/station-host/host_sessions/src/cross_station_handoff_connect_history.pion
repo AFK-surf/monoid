@@ -322,7 +322,16 @@ fn handoff_legacy_prepare_threads_in_tx(
   Ok(bound_tids)
 }
 
-fn handoff_connect_alloc_next_n(t : sql_db::Db, table : String, tid_j : base_codec::Json, floor : Int64) -> Result[Int64, String] {
+fn handoff_connect_alloc_next_n(t : sql_db::Db, table : String, tid_j : base_codec::Json, floor : Int64, ceil~ : Int64 = 0L) -> Result[Int64, String] {
+  if ceil > 0L && table == "entries" {
+    let under = match t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1 AND n<?2", [tid_j, sql_db::int64_to_json(ceil)]) {
+      Ok(Some(nr)) => int_column(nr, "n")
+      Ok(None) => 0L
+      Err(e) => return Err(e.message)
+    }
+    let cand = (if under > floor { under } else { floor }) + 1L
+    if cand < ceil { return Ok(cand) }
+  }
   let max_n = match t.first("SELECT COALESCE(MAX(n),0) AS n FROM " + table + " WHERE thread=?1", [tid_j]) {
     Ok(Some(nr)) => int_column(nr, "n")
     Ok(None) => 0L
@@ -455,28 +464,48 @@ fn handoff_connect_insert_row_in_tx(
         Err(e) => return Err(e.message)
       }
     }
-    let floor = entry_n_map.get(floor_key).unwrap_or(0L)
-    let n_val = opt(row, "n")
-    let collides = match (if n_val is Null || (floor > 0L && src_n > 0L && src_n <= floor) { Ok(None) } else { t.first("SELECT kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, declared, options, agent_identity, from_bot, agy_text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_val]) }) {
-      Ok(None) => false
-      Ok(Some(ex)) => {
-        let mut same = true
-        for col in ["kind", "target", "ts", "author_kind", "author", "text", "attachments", "quotes", "notice", "card", "proposal", "change", "letter", "declared", "options", "agent_identity", "from_bot", "agy_text", "at"] {
-          if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
-        }
-        if same {
-          note_last_dst(entry_n_map, src_n)
-          note_src_max(entry_n_map, src_n)
-          if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
-          return Ok(())
-        }
-        true
+    let is_edit = field(row, "kind") == "edit"
+    let tgt_n = if is_edit { handoff_json_i64(row, "target", 0L) } else { 0L }
+    let max_ed_n = if is_edit && tgt_n > 0L {
+      match t.first("SELECT COALESCE(MAX(n),0) AS n FROM entries WHERE thread=?1 AND kind='edit' AND target=?2", [tid_j, sql_db::int64_to_json(tgt_n)]) {
+        Ok(Some(er)) => int_column(er, "n")
+        Ok(None) => 0L
+        Err(e) => return Err(e.message)
       }
-      Err(e) => return Err(e.message)
+    } else {
+      0L
+    }
+    let edit_behind = is_edit && handoff_connect_should_push_edit_behind_in_tx(t, tid_j, tgt_n, src_n, max_ed_n, row)?
+    let active_res = ix(handoff_connect_unconfirmed_reserve_in_tx(t, tid))?
+    let reserve_ceil = if is_edit { 0L } else { active_res }
+    let floor_raw = entry_n_map.get(floor_key).unwrap_or(0L)
+    let floor = if !is_edit && reserve_ceil > 0L && floor_raw >= reserve_ceil { 0L } else { floor_raw }
+    let n_val = opt(row, "n")
+    let collides = if edit_behind {
+      true
+    } else {
+      match (if n_val is Null || (floor > 0L && src_n > 0L && src_n <= floor) { Ok(None) } else { t.first("SELECT kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, declared, options, agent_identity, from_bot, agy_text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_val]) }) {
+        Ok(None) => false
+        Ok(Some(ex)) => {
+          let mut same = true
+          for col in ["kind", "target", "ts", "author_kind", "author", "text", "attachments", "quotes", "notice", "card", "proposal", "change", "letter", "declared", "options", "agent_identity", "from_bot", "agy_text", "at"] {
+            if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
+          }
+          if same {
+            note_last_dst(entry_n_map, src_n)
+            note_src_max(entry_n_map, src_n)
+            if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
+            return Ok(())
+          }
+          true
+        }
+        Err(e) => return Err(e.message)
+      }
     }
     let (row_to_insert, inserted_n) = if collides || (floor > 0L && src_n > 0L && src_n <= floor) {
-      let next_n = handoff_connect_alloc_next_n(t, "entries", tid_j, floor)?
-      entry_n_map.set(floor_key, next_n)
+      let alloc_floor = if edit_behind && max_ed_n > floor { max_ed_n } else { floor }
+      let next_n = handoff_connect_alloc_next_n(t, "entries", tid_j, alloc_floor, ceil=reserve_ceil)?
+      if active_res == 0L || next_n < active_res { entry_n_map.set(floor_key, next_n) }
       if src_n > 0L { entry_n_map.set(tid_s + ":" + src_n.to_string(), next_n) }
       (with_key(row, "n", sql_db::int64_to_json(next_n)), next_n)
     } else {
@@ -702,6 +731,9 @@ fn handoff_handle_connect_rows(
         handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, fref_id=handoff_id, flush_pending=false)?
       }
     }
+    let row_touched : Array[Int64] = []
+    handoff_connect_reconcile_edit_versions_in_tx(t, session_key, row_touched, now_ms)?
+    handoff_connect_apply_live_edits_in_tx(t, field(meta, "handoffId"), row_touched, now_ms)?
     final_entry_map = e_map
     final_letter_map = l_map
     Ok(())

@@ -192,7 +192,15 @@ fn handoff_connect_reconcile_edit_versions_in_tx(
         None => continue
       }
       let eff_now = if now_ms > 0L { now_ms } else { int_column(orig, "at") }
-      let win_text = field(rec, "text")
+      let mut win_text = field(rec, "text")
+      let orig_n = ix(row_id(orig, "n"))?
+      let last = ix(last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)))?
+      let cur_text = text_column(last.unwrap_or(orig), "text")
+      let cur_q = match as_edited(orig, last, "quotes") { Str(s) => s; _ => "" }
+      if cur_q != "" && cur_text.starts_with("> ") && !win_text.starts_with("> ") {
+        let qp = handoff_connect_leading_quote_prefix(cur_text)
+        if qp != "" { win_text = qp + "\n\n" + win_text }
+      }
       let win_author = field(rec, "author")
       if ix(edit_message_in_tx(t, tid, orig, win_text, eff_now, author=win_author, event_at=0L, bump_local_rev=false))? {
         if !touched.contains(tid) { touched.push(tid) }
@@ -330,7 +338,7 @@ fn handoff_connect_inherit_edit_meta_in_tx(t : sql_db::Db, tid : Int64, row : ba
 }
 
 /// Flushes any `pending_edit` entries waiting for `(tid, ts)` inside the same tx that inserts message `entry_n`.
-fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, entry_n : Int64, now : Int64) -> Result[Bool, sql_db::SqlError] {
+fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, entry_n : Int64, now : Int64, data~ : String = "") -> Result[Bool, sql_db::SqlError] {
   if tid <= 0L || ts == "" || !t.has_schema("table", "handed_in")? { return Ok(false) }
   let pkey = handoff_pending_edit_key(tid, ts)
   let edits = match station_store::handed_in(t, pkey)? {
@@ -350,11 +358,14 @@ fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, en
     let eff_now = if ed_at > 0L { ed_at } else { now }
     let vh = field(ed, "verHop")
     let ed_text = field(ed, "text")
+    let ed_author = field(ed, "author")
+    let ed_stream = field(ed, "verStream")
+    let ed_seq = handoff_json_i64(ed, "verSeq", 0L)
     let rej : Array[Bool] = []
-    if edit_message_in_tx(t, tid, orig, ed_text, eff_now, author=field(ed, "author"), event_at=ea, allow_equal_ver=(vh == ""), ver_hop=vh, ver_stream=field(ed, "verStream"), ver_seq=handoff_json_i64(ed, "verSeq", 0L), rejected=rej)? {
-      applied = true
-    } else {
-      let _ = rej
+    let did = edit_message_in_tx(t, tid, orig, ed_text, eff_now, author=ed_author, event_at=ea, allow_equal_ver=(vh == ""), ver_hop=vh, ver_stream=ed_stream, ver_seq=ed_seq, rejected=rej)?
+    if did { applied = true }
+    if rej.length() == 0 && (did || ea > 0L) && data != "" {
+      handoff_connect_record_live_edit_in_tx(t, data, tid, ts, ed_author, ed_text, eff_now, ea, ed_stream, ed_seq)?
     }
   }
   Ok(applied)
