@@ -2,6 +2,7 @@
 // name can only open its own original SFB1 keys and can never own a fence.
 import "base_codec"
 import "crypto"
+import "host_shim"
 import "sql_db"
 import "station_common"
 import "station_replica"
@@ -56,7 +57,7 @@ fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : sta
       match c.get("a:"+id)? {
         Some(text) => {
           let m = c.manifest("a:"+id,text)?
-          if crypto::sha256_hex(text.to_bytes()) != r.manifest_sha256 {
+          if host_shim::sha256_hex(text.to_bytes()) != r.manifest_sha256 {
             if c.get("u:"+id+":"+r.manifest_sha256)? != Some("1") { return Err(catalog_bad) }
           }
           if replay_key!="" { owners = replay_archive_owners(db,r,c,Some(m),replay_key)? }
@@ -80,7 +81,7 @@ fn archive_open_once(db : sql_db::Db,client : station_replica::S3Client, r : sta
   }
   let ctx = station_replica::Sfb1Context::{ ws:r.ws,origin:sealer,logical_path:station_replica::cloud_manifest_logical(id) }
   let plain = station_replica::sfb1_open(key,ctx,enc)?
-  if crypto::sha256_hex(plain) != r.manifest_sha256 { return Err(catalog_bad) }
+  if host_shim::sha256_hex(plain) != r.manifest_sha256 { return Err(catalog_bad) }
   let m = station_replica::parse_cloud_manifest(plain.to_string(),r.conversation_key,id)?
   check_legacy_paths(m,key,base,None)?
   make(m)
@@ -265,7 +266,7 @@ fn CloudSource::verify(self : CloudSource, yield_asks : () -> Unit, cancelled : 
     if cat.state is None && direct.length()==0 && small.length()==0 { return self.check_read() }
     let fence = catalog_s3((cat.sink.get_versioned)(cat.base+"/fence.enc",4096))?
     let hash = match cat.state { Some(s) => s.pin.hash; None => "" }
-    let got = crypto::sha256_hex(fence.body)
+    let got = host_shim::sha256_hex(fence.body)
     let allow = match cat.read { Some(r) => r.allow_archive_preserving; None => false }
     if got != hash && !(allow && catalog_pin_archive_preserved(cat.client.target, cat.ws, cat.origin, hash, got)) {
       return Err("Archive changed during verification")
@@ -324,7 +325,7 @@ fn replay_archive_owners(db : sql_db::Db,r : station_store::CloudReceipt,cat : C
     }
   }
   if !pending() { return Err(catalog_bad) }
-  let domain = crypto::sha256_hex((station_replica::target_namespace(target)+"\n"+cat.fence.base).to_bytes())
+  let domain = host_shim::sha256_hex((station_replica::target_namespace(target)+"\n"+cat.fence.base).to_bytes())
   let pin = catalog_sql(read_catalog_pin(db,domain,binding,r.ws,r.origin))?
   let tags = cat.get("m:"+r.archive_id)?.unwrap_or("").split(" ")
   let verified = catalog_s3(cat.fence.read(pin,fn(events) {

@@ -1,7 +1,7 @@
 // Shared unlocked Catalog snapshot, pack seeding, and P1 leaf prewrite primitives.
 // Real mutation steps run against a snapshot (`snapshot=true, access=None`) that forbids
 // fence commits, page/object writes outside prewrite, and S3 deletes.
-import "crypto"
+import "host_shim"
 import "station_replica"
 
 let LIVE_LOADED_LIMIT : Int = 256
@@ -453,7 +453,7 @@ fn catalog_prewrite_split_page(
       if stop() { return Err(stopped_err) }
       let ctx = station_replica::Sfb1Context::{ ws: ws, origin: origin, logical_path: "catalog/P1" }
       let body = station_replica::sfb1_seal(key, ctx, wire, ca_nonce()?)?
-      let hash = crypto::sha256_hex(body)
+      let hash = host_shim::sha256_hex(body)
       let path = base + "/idx/" + hash + ".enc"
       track_path(path)
       let _ = catalog_prewrite_upload_tracked(sink, client, path, body)?
@@ -613,7 +613,7 @@ fn Catalog::prewrite_root(
   if stop() { return Err(stopped_err) }
   let wire = catalog_pack_page(catalog_encode("C1", rows))?
   let body = station_replica::sfb1_seal(self.key, self.ctx("catalog/C1"), wire, ca_nonce()?)?
-  let root_id = crypto::sha256_hex(body)
+  let root_id = host_shim::sha256_hex(body)
   let path = self.path(root_id)
   let uploaded_at_ms = self.client.catalog_time()
   // Track before PUT so a lost response still gets cleaned up if unadopted.

@@ -1,6 +1,7 @@
 // See bundle.ts for the SBT1 pointer and SFB1 directory layout.
 // Supply the host's bounded zstd decoder. Offsets and lengths are bytes.
 import "crypto"
+import "host_shim"
 import "station_common"
 
 let bundle_item_max : Int = 524288
@@ -161,7 +162,7 @@ pub fn open_bundle(
     }
     None => range(size - bundle_pointer - length, length)?
   }
-  if sealed.length() != length || crypto::sha256_hex(sealed) != descriptor.id { return Err(bad_bundle) }
+  if sealed.length() != length || host_shim::sha256_hex(sealed) != descriptor.id { return Err(bad_bundle) }
   let toc = bundle_unseal(key, ctx, salt, count, sealed, true)?
   bundle_directory(BundleRef::{ id: descriptor.id, size: size, toc_bytes: Some(length + bundle_pointer) }, salt, count, toc)
 }
@@ -183,7 +184,7 @@ pub fn read_bundle_frame(
   let plain = if f.stored { body } else { zstd_unpack(body, f.plain)? }
   if plain.length() != f.plain { return Err(bad_bundle) }
   for e in f.entries {
-    if crypto::sha256_hex(plain.slice(e.offset, e.offset + e.length)) != e.hash { return Err(bad_bundle) }
+    if host_shim::sha256_hex(plain.slice(e.offset, e.offset + e.length)) != e.hash { return Err(bad_bundle) }
   }
   Ok(plain)
 }

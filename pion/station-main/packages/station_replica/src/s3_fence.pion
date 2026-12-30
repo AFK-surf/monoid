@@ -2,6 +2,7 @@
 // Only stage immutable keys. A stale writer must never delete or overwrite a reusable key.
 // Wire format and replay order match station/src/replica/s3-fence.ts.
 import "crypto"
+import "host_shim"
 import "station_common"
 
 pub struct S3Tombstone {
@@ -60,8 +61,8 @@ pub fn S3Fence::from_sink(sink : ReplicaSink, ws : String, origin : String, nonc
     None => return Err(fence_invalid())
   }
   let base = cloud_archive_base(key, sink.prefix, ws, origin)
-  let binding = crypto::sha256_hex((sink.bucket + "\n" + base).to_bytes())
-  let source = crypto::sha256_hex((sink.endpoint + "\n" + binding).to_bytes())
+  let binding = host_shim::sha256_hex((sink.bucket + "\n" + base).to_bytes())
+  let source = host_shim::sha256_hex((sink.endpoint + "\n" + binding).to_bytes())
   Ok(S3Fence::{ nonce: nonce, source: source, base: base, sink: sink, key: key, ws: ws, origin: origin, binding: binding })
 }
 
@@ -125,7 +126,7 @@ fn S3Fence::parse_fence_object(self : S3Fence, obj : S3Range) -> Result[(FencePi
     epoch: fence_num(fields[2])?,
     revision: fence_num(fields[3])?,
     // Always hash the sealed fence.enc ciphertext bytes, never the F1 plaintext.
-    hash: crypto::sha256_hex(obj.body),
+    hash: host_shim::sha256_hex(obj.body),
     ledger: fence_hash(fields[5])?,
   }
   if !valid_pin(current) { return Err(fence_invalid()) }
@@ -169,7 +170,7 @@ pub fn S3Fence::read(
       None => return Err(fence_invalid())
     }
     let page = (self.sink.get_versioned)(self.base + "/" + hash + "/tombstones.enc", 65536)?
-    if crypto::sha256_hex(page.body) != hash { return Err(fence_invalid()) }
+    if host_shim::sha256_hex(page.body) != hash { return Err(fence_invalid()) }
     let lines = fence_result(sfb1_open(self.key, self.ctx("tombstones"), page.body))?.to_string().split("\n")
     if lines.length() < 2 || lines.length() > 513 { return Err(fence_invalid()) }
     let header = lines[0].split(" ")
@@ -357,13 +358,13 @@ fn S3Fence::publish(
   self.probe_conditions()?
   if events.length() > 0 {
     let sealed = self.seal("tombstones", page.to_string())?
-    let hash = crypto::sha256_hex(sealed)
+    let hash = host_shim::sha256_hex(sealed)
     let _ = (self.sink.put_conditional)(self.base + "/" + hash + "/tombstones.enc", sealed, None)?
     ledger = Some(hash)
   }
   let wire = "F1 " + owner + " " + counter + " " + root.unwrap_or("-") + " " + ledger.unwrap_or("-")
   let body = self.seal("fence", wire)?
-  let body_hash = crypto::sha256_hex(body)
+  let body_hash = host_shim::sha256_hex(body)
   let pin = FencePin::{ owner: owner, epoch: epoch, revision: revision, hash: body_hash, ledger: ledger }
   let req = FencePublishRequest::{
     domain: self.source,

@@ -1,5 +1,4 @@
 import "base_codec"
-import "crypto"
 import "host_shim"
 import "station_sys"
 
@@ -25,7 +24,7 @@ fn awaiting_json(data : String) -> String { data + "/replica/awaiting.json" }
 
 // Where what connect `id` said meanwhile is kept (workspace.ts `awaitingFile`).
 pub fn awaiting_file(data : String, id : String) -> String {
-  data + "/replica/awaiting/" + crypto::sha256_hex(id.to_bytes()).slice(0, 32) + ".jsonl"
+  data + "/replica/awaiting/" + host_shim::sha256_hex(id.to_bytes()).slice(0, 32) + ".jsonl"
 }
 
 // awaiting.json as the station starts (workspace.ts' constructor): none, empty or not JSON, nothing waits; a connect of

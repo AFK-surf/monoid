@@ -1,6 +1,6 @@
 // Resolve named v1 roots before deriving any events. A failed read blocks the
 // connected deletions, even ones that reached this domain without a receipt.
-import "crypto"
+import "host_shim"
 import "station_common"
 import "station_replica"
 import "station_store"
@@ -38,7 +38,7 @@ fn Catalog::ready_deletes(self : Catalog,jobs : Array[station_store::CloudDelete
     let read = fn() -> Result[String,String] {
       let text = self.legacy_text(id,LegacyBudget::{tries:1,bytes:CLOUD_MANIFEST_MOST})?
       let m = self.legacy_manifest(id,text)?
-      let sha = crypto::sha256_hex(text.to_bytes())
+      let sha = host_shim::sha256_hex(text.to_bytes())
       for j in named[id] {
         if j.manifest_sha256!=sha || !m.members.contains(j.conversation_key) || (j.session_key!="" && !m.members.contains(j.session_key)) {
           return Err(catalog_bad)

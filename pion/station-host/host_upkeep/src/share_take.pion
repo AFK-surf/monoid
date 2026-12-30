@@ -1,7 +1,7 @@
 import "base_codec"
-import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "station_common"
 import "station_drivers"
 import "station_tools"
@@ -370,7 +370,7 @@ fn id_chars_ok(s : String) -> Bool {
 // What a hand-over of an account is known by: its access, runtime and variables (by their names: a Copilot login is in
 // them) and the sign-in files that came with it.
 fn handed_print(given : base_codec::Json, credentials : base_codec::Json) -> String {
-  crypto::sha256_hex(base_codec::json_stringify(base_codec::json_arr([jget(given,"access"),jget(given,"runtime"),sorted_obj(jget(given,"env")),sorted_obj(credentials)])).to_bytes()).slice(0,16)
+  host_shim::sha256_hex(base_codec::json_stringify(base_codec::json_arr([jget(given,"access"),jget(given,"runtime"),sorted_obj(jget(given,"env")),sorted_obj(credentials)])).to_bytes()).slice(0,16)
 }
 
 // An object's fields by their names, so that one said in another order is the same.
@@ -400,7 +400,7 @@ fn signed_in_here(w : Option[World], home : String, credentials : base_codec::Js
     match own_file(home,name) {
       Some(path) => match sh_read(w,path) {
         Ok(t) if t.length() == 0 => missing = true
-        Ok(t) => if crypto::sha256_hex(t.to_bytes()) != crypto::sha256_hex(came) { return Other(name) }
+        Ok(t) => if host_shim::sha256_hex(t.to_bytes()) != host_shim::sha256_hex(came) { return Other(name) }
         // (one there that cannot be read is not taken as missing: written over, it may be one renewed here)
         Err(e) => if sh_exists(w,path) { return Unread(name,e) } else { missing = true }
       }

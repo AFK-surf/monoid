@@ -3,6 +3,7 @@
 // on `plan.cat.clone_readonly_snapshot()` so `LiveView::publish` adopts unchanged P1 leaves with
 // zero lock-time S3 GET/PUT and zero lock-time `open_pack` GETs.
 import "host_runtime"
+import "host_shim"
 import "station_replica"
 
 struct PrewrittenHead {
@@ -99,7 +100,7 @@ fn live_adopt_prewritten_head(
     !prior_objects.contains(pw.key) &&
     !cat.previous.contains(pw.key) &&
     !cat.retired.contains(pw.key) &&
-    pw.bytes_sha256 == crypto::sha256_hex(bytes) => Some(pw.key)
+    pw.bytes_sha256 == host_shim::sha256_hex(bytes) => Some(pw.key)
     _ => None
   }
 }
@@ -353,7 +354,7 @@ fn live_prewrite_pass(
     if let Some(logs) = pub_logs {
       // Independent random nonce key so a rejected prewritten head never collides with
       // lock-time `plan.cat.allocate("head")` (which shares `plan.cat`'s `(seed, seq)`).
-      let cand_key = snap.base + "/objects/head/" + crypto::sha256_hex(ca_nonce()?) + ".enc"
+      let cand_key = snap.base + "/objects/head/" + host_shim::sha256_hex(ca_nonce()?) + ".enc"
       kept.set(gen, LiveHead::{
         has_file_meta: true, head: pub_head, meta: pub_meta, key: cand_key,
         legacy: false, digest: "", logs: logs, chunks: chunks, manifests: Map::new(),
@@ -378,7 +379,7 @@ fn live_prewrite_pass(
           Ok(()) => {
             head_ok = true
             head_key = cand_key
-            head_bytes_sha = crypto::sha256_hex(head_bytes)
+            head_bytes_sha = host_shim::sha256_hex(head_bytes)
             plan_logs = Some(logs)
             plan_kept_objects = Some(kept_objects)
             pw.head = Some(PrewrittenHead::{

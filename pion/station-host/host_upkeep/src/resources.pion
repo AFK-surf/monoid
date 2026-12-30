@@ -1,7 +1,7 @@
 import "base_codec"
-import "crypto"
 import "footprint"
 import "host_runtime"
+import "host_shim"
 import "nodepath"
 import "sql_db"
 import "station_common"
@@ -379,7 +379,7 @@ fn read_limits_sys(file : String) -> Result[Array[(String,base_codec::Json)],Str
 
 pub fn WorkspaceWatch::limit_bytes(self : WorkspaceWatch, session : String, station : String) -> Result[Int64, String] {
   let key = if station == "" { "local" } else { station }
-  let file = self.data + "/workspace-limits/" + crypto::sha256_hex(session.to_bytes()) + ".json"
+  let file = self.data + "/workspace-limits/" + host_shim::sha256_hex(session.to_bytes()) + ".json"
   let fields = read_limits_sys(file)?
   match base_codec::json_obj_get(fields, key) {
     None => Ok(10737418240L)
@@ -438,7 +438,7 @@ pub fn WorkspaceWatch::consider_reading(self : WorkspaceWatch, session : String,
   if !working(session) { return Ok(()) }
   let key = if station == "" { "local" } else { station }
   let dir = self.data + "/workspace-limits"
-  let file = dir + "/" + crypto::sha256_hex(session.to_bytes()) + ".json"
+  let file = dir + "/" + host_shim::sha256_hex(session.to_bytes()) + ".json"
   let fields = read_limits_sys(file)?
   let previous = base_codec::json_obj_get(fields,key)
   let default_limit = WorkspaceLimit::{bytes:10737418240L,over:false,told:None}

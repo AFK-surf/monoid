@@ -7,7 +7,6 @@
 // i64be expires_at_wall_ms, u16be locator_len + locator UTF-8, u32be hash32_count + raw
 // 32-byte SHA-256 digests, and u32be other_count + (u16be len + UTF-8) for non-SHA keys.
 import "base_codec"
-import "crypto"
 import "host_shim"
 import "station_replica"
 import "station_sys"
@@ -28,7 +27,7 @@ struct VerifiedPackRecord {
 }
 
 fn s3_verified_packs_path(real : String, ws : String, target_id : String, origin : String) -> String {
-  let id = crypto::sha256_hex((ws + "\n" + target_id + "\n" + origin).to_bytes()).slice(0, 24)
+  let id = host_shim::sha256_hex((ws + "\n" + target_id + "\n" + origin).to_bytes()).slice(0, 24)
   real + "/replica/verified-packs-" + id + ".enc"
 }
 

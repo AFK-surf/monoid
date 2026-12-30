@@ -1,5 +1,5 @@
 // A write identifies the complete stored bytes. Part tags belong only to the completion request.
-import "crypto"
+import "host_shim"
 import "station_common"
 
 pub struct S3Write {
@@ -17,7 +17,7 @@ fn write_tag(tag : Option[String]) -> Option[String] {
 
 pub fn S3Client::put_tracked(self : S3Client, key : String, body : Bytes, wait~ : Bool = true) -> Result[S3Write, S3ErrorKind] {
   let (_, tag) = self.put_body(key, body, wait=wait)?
-  Ok(S3Write::{ size: body.length().to_int64(), sha256: crypto::sha256_hex(body), etag: tag })
+  Ok(S3Write::{ size: body.length().to_int64(), sha256: host_shim::sha256_hex(body), etag: tag })
 }
 
 fn S3Client::put_body(self : S3Client, key : String, body : Bytes, wait~ : Bool = true) -> Result[(Bytes, Option[String]), S3ErrorKind] {

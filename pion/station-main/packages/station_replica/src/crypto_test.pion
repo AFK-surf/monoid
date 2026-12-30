@@ -1,3 +1,5 @@
+import "crypto"
+import "host_shim"
 import "station_common"
 
 fn stream_context() -> Sfb1Context {
@@ -136,4 +138,17 @@ test "SFB1 keeps earlier fragments in place until a frame is complete" {
     assert(reader.buf.size == 5 + (i + 1) * 1000)
   }
   stream_error(reader.finish(), "truncated SFB1 stream")
+}
+
+test "host_shim::sha256_hex matches crypto::sha256_hex byte-for-byte across block boundaries and 1 MiB" {
+  let sizes = [0, 55, 56, 64, 1048576]
+  for n in sizes {
+    let b = Bytes::new(n)
+    for i in 0..<n { b[i] = ((i * 131 + 17) & 255).to_byte() }
+    let native_hex = host_shim::sha256_hex(b)
+    let pure_hex = crypto::sha256_hex(b)
+    assert(native_hex == pure_hex)
+    assert(native_hex.length() == 64)
+  }
+  assert(host_shim::sha256_hex(Bytes::new(0)) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
 }

@@ -1,7 +1,7 @@
 import "base_codec"
-import "crypto"
 import "host_mesh"
 import "host_runtime"
+import "host_shim"
 import "sql_db"
 import "station_replica"
 import "station_store"
@@ -300,7 +300,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
           if stamp == "" || host_runtime::cancelled(stop) { s3_release_slot_pin(targets, slot, exports, self.closed, self.pending_unpins); continue }
           let secret = if target.kind == "broker" { target.broker_token } else { target.secret_access_key }
           let identity = station_replica::s3_known_fingerprint(target) + ":" +
-          crypto::sha256_hex(secret.to_bytes()) + ":" + target.include_transcripts.to_string() + ":" + target.include_attachments.to_string() + ":" + head.origin
+          host_shim::sha256_hex(secret.to_bytes()) + ":" + target.include_transcripts.to_string() + ":" + target.include_attachments.to_string() + ":" + head.origin
           let state = match targets.get(slot) {
             Some(s) if s.identity == identity => s
             other => {

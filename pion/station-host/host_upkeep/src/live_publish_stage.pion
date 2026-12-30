@@ -4,6 +4,7 @@
 // unlocked; Phase 2 verifies contended deps and legacy reuse bindings with zero S3 I/O.
 import "crypto"
 import "host_runtime"
+import "host_shim"
 import "station_replica"
 
 // Half of `Catalog::sweep`'s 24h grace window: newer objects with no local sweep stay live.
@@ -91,7 +92,7 @@ fn LiveStagedPass::new(view : LiveView, data : String = "", stop : Option[host_r
 
 fn LiveStagedPass::allocate(self : LiveStagedPass, kind : String) -> String {
   self.seq += 1
-  self.base + "/objects/" + kind + "/" + crypto::sha256_hex((self.seed + ":" + self.seq.to_string()).to_bytes()) + ".enc"
+  self.base + "/objects/" + kind + "/" + host_shim::sha256_hex((self.seed + ":" + self.seq.to_string()).to_bytes()) + ".enc"
 }
 
 fn LiveStagedPass::ctx(self : LiveStagedPass, path : String) -> station_replica::Sfb1Context {

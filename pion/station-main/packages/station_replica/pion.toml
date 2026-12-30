@@ -15,3 +15,11 @@ station_conv = { workspace = true }
 builders_core = { workspace = true }
 station_sys = { workspace = true }
 station_common = { workspace = true }
+
+[link.test.linux]
+c_sources = ["../../../station/packages/host_shim/native/station_host.c", "../../../station/packages/sessions_remote/native/no_shell_test.c"]
+libs = ["pthread"]
+
+[link.test.macos]
+c_sources = ["../../../station/packages/host_shim/native/station_host.c", "../../../station/packages/sessions_remote/native/no_shell_test.c"]
+libs = ["pthread"]
