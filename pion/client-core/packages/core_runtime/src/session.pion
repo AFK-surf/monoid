@@ -565,7 +565,7 @@ fn is_station_online(sess : RuntimeSession, addr : String) -> Bool {
 /// stop `ClientCore`, close SQLite and `secure.*`, stop the native shell and release `<dir>/.core.lock`.
 fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.stopped = true
-  settle_owner_asleep_calls(sess)
+  cancel_all_asleep_calls(sess)
   flush_accounts_io_before_stop(sess)
   // (the other accounts' slots first: the device's own is let go of last, by the primary)
   stop_other_slots(sess)

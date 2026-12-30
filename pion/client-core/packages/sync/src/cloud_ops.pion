@@ -276,6 +276,7 @@ fn cloud_op_send_k(
   span_factory : Option[() -> mesh::Span] = None,
   timeout_ms : Option[Int64] = None,
   called : (Int64) -> Unit = fn(_ : Int64) -> Unit {},
+  may_send : () -> Bool = fn() -> Bool { true },
 ) -> Unit {
   let headers : Array[(String, String)] = [("authorization", "Bearer " + token)]
   match cloud_channel_header() {
@@ -305,7 +306,7 @@ fn cloud_op_send_k(
     }
     (span.end_fn)()
     k(ex)
-  }, timeout_ms=timeout_ms, called=called, traceparent_at_send=span.traceparent_at_send)
+  }, timeout_ms=timeout_ms, called=called, traceparent_at_send=span.traceparent_at_send, may_send=may_send)
 }
 
 /// One cloud request as an account (`cloud.ts` `request`), answered as it came (`CloudReply`, any status): the
@@ -357,6 +358,7 @@ pub fn cloud_raw_k(
         None => ()
       }
       cloud_op_send_k(sh, origin, token, method, path, body, span_factory=span_factory, timeout_ms=timeout_ms,
+        may_send=fn() -> Bool { !aborted && (auth.still_current)() && may_send() },
         called=fn(id : Int64) -> Unit {
           active_call = id
           if aborted {

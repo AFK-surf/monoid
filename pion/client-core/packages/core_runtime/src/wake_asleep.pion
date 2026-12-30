@@ -72,6 +72,7 @@ struct AsleepCall {
   waiters : Array[AsleepWaiter]
   owner : RuntimeSession
   owner_epoch : Int64
+  ws_auth_gen : Int
   mut running : Bool
   mut abort_http : Option[() -> Unit]
   mut sleep_fiber : Option[effect::Fiber[Unit]]
@@ -79,16 +80,34 @@ struct AsleepCall {
   mut station_addr : String
 }
 
-fn new_asleep_call(owner : RuntimeSession, waiters : Array[AsleepWaiter]) -> AsleepCall {
+fn new_asleep_call(owner : RuntimeSession, ws : String, waiters : Array[AsleepWaiter]) -> AsleepCall {
   AsleepCall::{
     waiters: waiters,
     owner: owner,
     owner_epoch: owner.core.account_epoch,
+    ws_auth_gen: owner.core.auth.workspace_auth_gen(ws),
     running: false,
     abort_http: None,
     sleep_fiber: None,
     deadline_fiber: None,
     station_addr: "",
+  }
+}
+
+/// Normalize `ws/managedId` to `ws/<enrolled_station>` when the workspace's managed record names an enrolled station.
+fn canonical_asleep_key(owner : RuntimeSession, asleep : String) -> String {
+  let at = asleep.index_of("/")
+  if at <= 0 || at + 1 >= asleep.length() {
+    return asleep
+  }
+  let ws = asleep.slice(0, at)
+  let sid = asleep.slice(at + 1, asleep.length())
+  match owner.core.managed_station_entry(ws, sid) {
+    Some(item) => {
+      let enrolled = asleep_json_str(item, "station").unwrap_or("")
+      if enrolled.length() > 0 { ws + "/" + enrolled } else { asleep }
+    }
+    None => asleep
   }
 }
 
@@ -121,6 +140,19 @@ fn settle_owner_asleep_calls(owner : RuntimeSession) -> Unit {
     match dev.asleep_calls.get(asleep) {
       Some(call) if physical_equal(call.owner, owner) => asleep_answered(dev, asleep, call, None)
       _ => ()
+    }
+  }
+}
+
+/// Cancel and remove every in-flight `asleep_calls` entry on `dev` without leaving stray fibers or HTTP fetches.
+fn cancel_all_asleep_calls(dev : RuntimeSession) -> Unit {
+  for asleep in dev.asleep_calls.keys() {
+    match dev.asleep_calls.get(asleep) {
+      Some(call) => {
+        dev.asleep_calls.remove(asleep)
+        cancel_asleep_handles(call)
+      }
+      None => ()
     }
   }
 }
@@ -174,16 +206,19 @@ fn hold_asleep_call(sess : RuntimeSession, id : Int64, asleep : String, track_do
     return false
   }
   let waiter = new_asleep_waiter(id, track_doing && sess.core.has_call_doing(id))
-  let owner = asleep_owner(dev, asleep.slice(0, at))
-  match dev.asleep_calls.get(asleep) {
+  let ws = asleep.slice(0, at)
+  let owner = asleep_owner(dev, ws)
+  let key = canonical_asleep_key(owner, asleep)
+  let cur_gen = owner.core.auth.workspace_auth_gen(ws)
+  match dev.asleep_calls.get(key) {
     Some(call) =>
-    if physical_equal(call.owner, owner) && call.owner_epoch == owner.core.account_epoch {
+    if physical_equal(call.owner, owner) && call.owner_epoch == owner.core.account_epoch && call.ws_auth_gen == cur_gen {
       call.waiters.push(waiter)
     } else {
-      asleep_answered(dev, asleep, call, None)
-      dev.asleep_calls.set(asleep, new_asleep_call(owner, [waiter]))
+      asleep_answered(dev, key, call, None)
+      dev.asleep_calls.set(key, new_asleep_call(owner, ws, [waiter]))
     }
-    None => dev.asleep_calls.set(asleep, new_asleep_call(owner, [waiter]))
+    None => dev.asleep_calls.set(key, new_asleep_call(owner, ws, [waiter]))
   }
   true
 }
@@ -257,21 +292,27 @@ fn asleep_owner(dev : RuntimeSession, ws : String) -> RuntimeSession {
 /// reset by the wake asked, are not reset twice). Told with no ask waiting (a slot opened after it): left be.
 fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
   let dev = slot_dev(sess)
-  let call = match dev.asleep_calls.get(wake.asleep) {
+  let at = wake.asleep.index_of("/")
+  if at <= 0 || at + 1 >= wake.asleep.length() {
+    return
+  }
+  let ws = wake.asleep.slice(0, at)
+  let raw_station = wake.asleep.slice(at + 1, wake.asleep.length())
+  let key = canonical_asleep_key(sess, wake.asleep)
+  let call = match dev.asleep_calls.get(key) {
     Some(c) => c
     None => return
   }
   if !physical_equal(call.owner, sess) || call.running {
     return
   }
-  if call.owner_epoch != sess.core.account_epoch {
-    asleep_answered(dev, wake.asleep, call, None)
+  let cur_gen = sess.core.auth.workspace_auth_gen(ws)
+  if call.owner_epoch != sess.core.account_epoch || call.ws_auth_gen != cur_gen {
+    asleep_answered(dev, key, call, None)
     return
   }
   call.running = true
-  let at = wake.asleep.index_of("/")
-  let ws = wake.asleep.slice(0, at)
-  let station = wake.asleep.slice(at + 1, wake.asleep.length())
+  let station = key.slice(at + 1, key.length())
   let managed = sess.core.managed_station_entry(ws, station)
   let is_platform = match managed {
     Some(item) => asleep_json_str(item, "pool") == Some("platform")
@@ -292,12 +333,12 @@ fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
       match managed {
         Some(item) => match asleep_json_str(item, "id") {
           Some(id) if id.length() > 0 => id
-          _ => station
+          _ => raw_station
         }
-        None => station
+        None => raw_station
       }
     }
-    let station_addr = if enrolled.length() > 0 { ws + "/" + enrolled } else { wake.asleep }
+    let station_addr = if enrolled.length() > 0 { ws + "/" + enrolled } else { key }
     call.station_addr = station_addr
     // Clear any prior 60s "woken" window so a subsequent failure is never masked.
     sess.core.clear_direct_woken(station_addr)
@@ -308,34 +349,41 @@ fn wake_asleep(sess : RuntimeSession, wake : Wake) -> Unit {
     match runtime_cloud_auth(sess, sub) {
       Some((origin, _, auth)) => {
         let epoch = sess.core.account_epoch
-        let ws_auth_gen = sess.core.auth.workspace_auth_gen(ws)
+        let ws_auth_gen = call.ws_auth_gen
         let until = sess.sh.rt.now() + WAKE_ASLEEP_MS
         call.deadline_fiber = Some(sess.sh.rt.fork_quiet_named("direct-wake-deadline", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+          let rem = until - sess.sh.rt.now()
+          if rem <= 0L {
+            call.deadline_fiber = None
+            asleep_answered(slot_dev(sess), key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+            done(effect::Exit::Succeeded(()))
+            return
+          }
           // timer: hard total deadline for direct cloud wake even if HTTP hangs.
-          effect::sleep_k(WAKE_ASLEEP_MS.to_int(), fn(ex : effect::Exit[Unit]) -> Unit {
+          effect::sleep_k(if rem > 2147483647L { 2147483647 } else { rem.to_int() }, fn(ex : effect::Exit[Unit]) -> Unit {
             if ex is effect::Exit::Succeeded(_) {
               call.deadline_fiber = None
-              asleep_answered(slot_dev(sess), wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+              asleep_answered(slot_dev(sess), key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
             }
             done(ex)
           })
         }))
-        ask_asleep_cloud(sess, origin, auth, wake, ws, station, target, station_addr, call, epoch, ws_auth_gen, until, DIRECT_WAKE_ASKS)
+        ask_asleep_cloud(sess, origin, auth, key, wake, ws, station, target, station_addr, call, epoch, ws_auth_gen, until, DIRECT_WAKE_ASKS)
       }
-      None => asleep_answered(dev, wake.asleep, call, None)
+      None => asleep_answered(dev, key, call, None)
     }
     return
   }
   match sess.hub_pool {
-    Some(pool) => ask_asleep(sess, pool, wake, ws, station, call, sess.core.account_epoch, sess.sh.rt.now() + WAKE_ASLEEP_MS, WAKE_ASLEEP_ASKS)
-    None => asleep_answered(dev, wake.asleep, call, None)
+    Some(pool) => ask_asleep(sess, pool, Wake::{ ..wake, asleep: key }, ws, station, call, sess.core.account_epoch, sess.sh.rt.now() + WAKE_ASLEEP_MS, WAKE_ASLEEP_ASKS)
+    None => asleep_answered(dev, key, call, None)
   }
 }
 
 /// Whether the direct cloud wake still holds a valid account, workspace authorization, and direct-wake managed route.
 fn direct_wake_still_valid(
   sess : RuntimeSession,
-  wake : Wake,
+  key : String,
   ws : String,
   station : String,
   call : AsleepCall,
@@ -343,10 +391,13 @@ fn direct_wake_still_valid(
   ws_auth_gen : Int,
 ) -> Bool {
   let dev = slot_dev(sess)
-  if sess.stopped || sess.core.account_epoch != epoch || !asleep_is_active(dev, wake.asleep, call) {
+  if sess.stopped || sess.core.account_epoch != epoch || !asleep_is_active(dev, key, call) {
     return false
   }
-  if !sess.core.can_read_workspace(ws) || sess.core.auth.workspace_auth_gen(ws) != ws_auth_gen {
+  if !sess.core.can_read_workspace(ws) ||
+  sess.core.workspace_cloud_confirm_pending(ws) ||
+  !sess.core.can_read_confirmed_key(ws, "stations:" + ws) ||
+  sess.core.auth.workspace_auth_gen(ws) != ws_auth_gen {
     return false
   }
   let managed = match sess.core.managed_station_entry(ws, station) {
@@ -366,6 +417,7 @@ fn schedule_cloud_wake_retry(
   sess : RuntimeSession,
   origin : String,
   auth : sync::CloudOpAuth,
+  key : String,
   wake : Wake,
   ws : String,
   station : String,
@@ -379,7 +431,7 @@ fn schedule_cloud_wake_retry(
   delay_ms : Int64,
 ) -> Unit {
   if delay_ms <= 0L {
-    asleep_answered(slot_dev(sess), wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+    asleep_answered(slot_dev(sess), key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
     return
   }
   let wait = if delay_ms > 2147483647L { 2147483647 } else { delay_ms.to_int() }
@@ -388,7 +440,7 @@ fn schedule_cloud_wake_retry(
     effect::sleep_k(wait, fn(ex : effect::Exit[Unit]) -> Unit {
       if ex is effect::Exit::Succeeded(_) {
         call.sleep_fiber = None
-        ask_asleep_cloud(sess, origin, auth, wake, ws, station, target, station_addr, call, epoch, ws_auth_gen, until, left)
+        ask_asleep_cloud(sess, origin, auth, key, wake, ws, station, target, station_addr, call, epoch, ws_auth_gen, until, left)
       }
       done(ex)
     })
@@ -397,7 +449,7 @@ fn schedule_cloud_wake_retry(
 
 fn direct_wake_body_code(body : base_codec::Json) -> String {
   match asleep_json_str(body, "code") {
-    Some(c) if c.length() > 0 => c
+    Some(c) if sync::is_error_word(c) => c
     _ => asleep_json_str(body, "error").unwrap_or("")
   }
 }
@@ -407,6 +459,7 @@ fn ask_asleep_cloud(
   sess : RuntimeSession,
   origin : String,
   auth : sync::CloudOpAuth,
+  key : String,
   wake : Wake,
   ws : String,
   station : String,
@@ -419,16 +472,16 @@ fn ask_asleep_cloud(
   left : Int,
 ) -> Unit {
   let dev = slot_dev(sess)
-  if !asleep_is_active(dev, wake.asleep, call) {
+  if !asleep_is_active(dev, key, call) {
     return
   }
-  if sess.core.link_up(station_addr) || !direct_wake_still_valid(sess, wake, ws, station, call, epoch, ws_auth_gen) {
-    asleep_answered(dev, wake.asleep, call, None)
+  if sess.core.link_up(station_addr) || !direct_wake_still_valid(sess, key, ws, station, call, epoch, ws_auth_gen) {
+    asleep_answered(dev, key, call, None)
     return
   }
   let remaining = until - sess.sh.rt.now()
   if remaining <= 0L {
-    asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+    asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
     return
   }
   let req_timeout = clamp_i64(remaining, 1L, DIRECT_WAKE_HTTP_TIMEOUT_MS)
@@ -444,11 +497,15 @@ fn ask_asleep_cloud(
     fn(res : Result[sync::CloudReply, protocol::CoreError]) -> Unit {
       call.abort_http = None
       let dev = slot_dev(sess)
-      if !asleep_is_active(dev, wake.asleep, call) {
+      if !asleep_is_active(dev, key, call) {
         return
       }
-      if sess.core.link_up(station_addr) || !direct_wake_still_valid(sess, wake, ws, station, call, epoch, ws_auth_gen) {
-        asleep_answered(dev, wake.asleep, call, None)
+      if sess.core.link_up(station_addr) || !direct_wake_still_valid(sess, key, ws, station, call, epoch, ws_auth_gen) {
+        asleep_answered(dev, key, call, None)
+        return
+      }
+      if sess.sh.rt.now() >= until {
+        asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
         return
       }
       match res {
@@ -459,11 +516,11 @@ fn ask_asleep_cloud(
           if reply.status == 200 || reply.status == 201 || reply.status == 202 {
             match state {
               "running" => {
-                if !direct_wake_still_valid(sess, wake, ws, station, call, epoch, ws_auth_gen) {
-                  asleep_answered(dev, wake.asleep, call, None)
+                if !direct_wake_still_valid(sess, key, ws, station, call, epoch, ws_auth_gen) {
+                  asleep_answered(dev, key, call, None)
                   return
                 }
-                let active = asleep_is_active(dev, wake.asleep, call)
+                let active = asleep_is_active(dev, key, call)
                 sess.core.note_direct_woken(
                   station_addr,
                   sess.core.rt.now() + DIRECT_WOKEN_MS,
@@ -474,7 +531,7 @@ fn ask_asleep_cloud(
                     }
                   }),
                 )
-                asleep_answered(dev, wake.asleep, call, None)
+                asleep_answered(dev, key, call, None)
                 if !physical_equal(sess, dev) {
                   let _ = drain_and_emit(sess)
                 }
@@ -487,35 +544,35 @@ fn ask_asleep_cloud(
                 if left > 1 && rem > 0L {
                   let clamped = clamp_i64(retry_after.unwrap_or(3000L), 1000L, 10000L)
                   let wait = if clamped < rem { clamped } else { rem }
-                  schedule_cloud_wake_retry(sess, origin, auth, wake, ws, station, target, station_addr, call, epoch, ws_auth_gen, until, left - 1, wait)
+                  schedule_cloud_wake_retry(sess, origin, auth, key, wake, ws, station, target, station_addr, call, epoch, ws_auth_gen, until, left - 1, wait)
                 } else {
-                  asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+                  asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
                 }
               }
-              _ => asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+              _ => asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
             }
           } else if reply.status == 403 {
-            asleep_answered(dev, wake.asleep, call, Some(("station_wake_forbidden", "station.core.wakeForbidden")))
+            asleep_answered(dev, key, call, Some(("station_wake_forbidden", "station.core.wakeForbidden")))
           } else if reply.status == 404 {
-            asleep_answered(dev, wake.asleep, call, None)
+            asleep_answered(dev, key, call, None)
           } else if (reply.status == 502 && state != "failed") || (reply.status == 503 && state == "retry" && body_code != "l4es_platform_not_configured") {
             let rem = until - sess.sh.rt.now()
             if left > 1 && rem > 0L {
               let clamped = clamp_i64(retry_after.unwrap_or(5000L), 1000L, 10000L)
               let wait = if clamped < rem { clamped } else { rem }
-              schedule_cloud_wake_retry(sess, origin, auth, wake, ws, station, target, station_addr, call, epoch, ws_auth_gen, until, left - 1, wait)
+              schedule_cloud_wake_retry(sess, origin, auth, key, wake, ws, station, target, station_addr, call, epoch, ws_auth_gen, until, left - 1, wait)
             } else {
-              asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+              asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
             }
           } else {
-            asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+            asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
           }
         }
-        Err(_) => asleep_answered(dev, wake.asleep, call, Some(("station_wake_failed", "station.core.wakeFailed")))
+        Err(_) => asleep_answered(dev, key, call, Some(("station_wake_failed", "station.core.wakeFailed")))
       }
     },
     may_send=fn() -> Bool {
-      direct_wake_still_valid(sess, wake, ws, station, call, epoch, ws_auth_gen) &&
+      direct_wake_still_valid(sess, key, ws, station, call, epoch, ws_auth_gen) &&
       !sess.core.link_up(station_addr) &&
       sess.sh.rt.now() < until
     },

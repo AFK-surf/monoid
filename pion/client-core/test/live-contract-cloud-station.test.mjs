@@ -1038,6 +1038,29 @@ class Loopback {
       if (typeof files !== "boolean") return this.#json(res, 400, { error: "invalid_request" });
       return this.#json(res, 200, { garden: { origin: "https://garden.example.com", tenant_slug: "acme", handle: "agent", updated_at: 1700000000, files } });
     }
+    // `cloud/src/l4es.ts`: platform cloud station create, wake, and sleep_mode patch
+    if (method === "POST" && p === `/v1/workspaces/${WS}/serverless-stations`) {
+      const body = raw ? this.#readJson(req, raw) : {};
+      return this.#json(res, 201, { id: "m-contract", pool: body.pool ?? "workspace", sleep_mode: body.sleep_mode ?? "auto" });
+    }
+    if (method === "POST" && p === `/v1/workspaces/${WS}/serverless-stations/m-contract/wake`) {
+      return this.#json(res, 200, { status: "running" });
+    }
+    if (method === "PATCH" && p === `/v1/workspaces/${WS}/serverless-stations/m-contract`) {
+      const body = raw ? this.#readJson(req, raw) : {};
+      if (body.sleep_mode !== "auto" && body.sleep_mode !== "always_on") return this.#json(res, 400, { error: "invalid_request" });
+      return this.#json(res, 200, { id: "m-contract", sleep_mode: body.sleep_mode });
+    }
+    // `cloud/src/api.ts`: encrypted replica broker status, token issue, and revoke
+    if (method === "GET" && p === `/v1/workspaces/${WS}/replica`) {
+      return this.#json(res, 200, { enabled: false, used_bytes: 0, limit_bytes: 0 });
+    }
+    if (method === "POST" && p === `/v1/workspaces/${WS}/replica/token`) {
+      return this.#json(res, 201, { token: "rep_loopback_tok" });
+    }
+    if (method === "DELETE" && p === `/v1/workspaces/${WS}/replica/token`) {
+      return this.#json(res, 204, {});
+    }
     const paired = p.includes("/pairings") && this.pairings?.(method, p, raw ? this.#readJson(req, raw) : null);
     if (paired) return this.#json(res, ...paired);
     return this.#json(res, 404, { error: "not_found" });
@@ -1514,6 +1537,23 @@ test("live contract: sign-in, /v1/me, a workspace, refresh, /v1/events and sign-
     assert.ok(gardenFiles.ok !== undefined, JSON.stringify(gardenFiles));
     const gardenAsk = await cloud.heard((e) => e.path === `/v1/workspaces/${WS}/garden/files`);
     assert.deepEqual([gardenAsk.method, JSON.parse(gardenAsk.raw)], ["PUT", { files: false }]);
+    state.step = "cloud station and replica operations";
+    const addSrv = await core.call(65, "workspace.addServerless", { account: "u-live", workspace: WS, size: "standard", system: "linux", pool: "platform", sleep_mode: "auto" });
+    assert.ok(addSrv.ok !== undefined, JSON.stringify(addSrv));
+    const addAsk = await cloud.heard((e) => e.method === "POST" && e.path === `/v1/workspaces/${WS}/serverless-stations`);
+    assert.deepEqual(JSON.parse(addAsk.raw), { size: "standard", system: "linux", pool: "platform", sleep_mode: "auto" });
+    const wakeSrv = await core.call(66, "workspace.wakeServerless", { account: "u-live", workspace: WS, id: "m-contract" });
+    assert.ok(wakeSrv.ok !== undefined, JSON.stringify(wakeSrv));
+    const sleepSrv = await core.call(67, "workspace.setServerlessSleepMode", { account: "u-live", workspace: WS, id: "m-contract", sleep_mode: "always_on" });
+    assert.ok(sleepSrv.ok !== undefined, JSON.stringify(sleepSrv));
+    const sleepAsk = await cloud.heard((e) => e.method === "PATCH" && e.path === `/v1/workspaces/${WS}/serverless-stations/m-contract`);
+    assert.deepEqual(JSON.parse(sleepAsk.raw), { sleep_mode: "always_on" });
+    const repStatus = await core.call(68, "workspace.replicaStatus", { account: "u-live", workspace: WS });
+    assert.ok(repStatus.ok !== undefined, JSON.stringify(repStatus));
+    const repIssue = await core.call(69, "workspace.issueReplicaToken", { account: "u-live", workspace: WS });
+    assert.ok(repIssue.ok !== undefined, JSON.stringify(repIssue));
+    const repRevoke = await core.call(70, "workspace.revokeReplicaToken", { account: "u-live", workspace: WS });
+    assert.ok(repRevoke.ok !== undefined, JSON.stringify(repRevoke));
     state.step = "push key";
     // `push.key`: asked as nobody (`account-provider.ts` `pushKey`), its `vapid` answered
     const key = await core.call(17, "push.key", {});

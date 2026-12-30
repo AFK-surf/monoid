@@ -182,6 +182,17 @@ test "direct cloud wake: 403, 404, 409, 2xx failed/invalid, 502 failed, 503 not_
   runtime_integration_must(retry_wake_answered(213, "error") && emitted("station_wake_failed") >= 1, "503 not configured -> station_wake_failed")
   runtime_integration_must(h4.take_fetch(dcw_wake_path("st1")).is_none(), "503 not configured must not retry")
 
+  // 503 {status:"retry", code:"l4es_platform_not_configured", error:"L4ES compute is unavailable"} does not retry
+  let (h4b, s4b) = dcw_session(dcw_platform_auto)
+  unsafe { pion_rt_test_emitted_clear() }
+  dcw_ask(h4b, s4b, 2130)
+  h4b.reply(dcw_take(h4b, "st1"), 503, "{\"status\":\"retry\",\"code\":\"l4es_platform_not_configured\",\"error\":\"L4ES compute is unavailable\"}")
+  let _ = h4b.rt.run_ready()
+  h4b.rt.advance(10000)
+  let _ = h4b.rt.run_ready()
+  runtime_integration_must(retry_wake_answered(2130, "error") && emitted("station_wake_failed") >= 1, "503 retry not configured -> station_wake_failed")
+  runtime_integration_must(h4b.take_fetch(dcw_wake_path("st1")).is_none(), "503 retry not configured must not retry")
+
   // 502 {status:"failed"} does not retry
   let (h5, s5) = dcw_session(dcw_platform_auto)
   unsafe { pion_rt_test_emitted_clear() }
@@ -356,4 +367,130 @@ test "direct cloud wake: link already online skips POST; sign-out settles pendin
   let _ = drain_and_emit(cs)
   let after = rsg_frames(231)
   runtime_integration_must(after.length() == 1 && !has_asleep_waiter(cs, 231L) && !sl_value(259).contains(SL_WP + "/st1"), "no duplicate reply after late HTTP response")
+}
+
+test "direct cloud wake: late 200 running at or past deadline fails and does not set woken" {
+  let (h, sess) = dcw_session(dcw_platform_auto)
+  unsafe { pion_rt_test_emitted_clear() }
+  dcw_ask(h, sess, 240)
+  let req = dcw_take(h, "st1")
+  // Advance clock directly past deadline by jumping runtime clock via `advance` is paired with delivering response inside callback window:
+  // use direct ask_asleep_cloud with already-expired `until` to simulate a late 200 running arriving at now >= until before deadline fiber settles.
+  let key = IT_WS1 + "/st1"
+  let call = match sess.asleep_calls.get(key) { Some(c) => c; None => panic("missing asleep call") }
+  if call.deadline_fiber is Some(df) {
+    call.deadline_fiber = None
+    df.interrupt()
+  }
+  let _ = h.rt.run_ready()
+  h.rt.advance(WAKE_ASLEEP_MS.to_int())
+  h.reply(req, 200, "{\"status\":\"running\"}")
+  let _ = h.rt.run_ready()
+  runtime_integration_must(retry_wake_answered(240, "error") && emitted("station_wake_failed") >= 1, "late 200 running past deadline fails")
+  runtime_integration_must(!sess.core.station_cards.direct_woken.contains(key), "late 200 running must not set direct_woken")
+}
+
+test "direct cloud wake: PendingAuthConfirm blocks POST and settles cleanly" {
+  let (h, sess) = dcw_session(dcw_platform_auto)
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
+  unsafe { pion_rt_test_emitted_clear() }
+  dcw_ask(h, sess, 241)
+  runtime_integration_must(h.take_fetch(dcw_wake_path("st1")).is_none(), "PendingAuthConfirm must block wake POST")
+  runtime_integration_must(retry_wake_answered(241, "ok") && !has_asleep_waiter(sess, 241L), "settled cleanly under PendingAuthConfirm")
+}
+
+test "direct cloud wake: managedId and enrolled station coalesce into one POST" {
+  let (h, sess) = dcw_session(dcw_platform_auto)
+  unsafe { pion_rt_test_emitted_clear() }
+  dcw_ask(h, sess, 242, asleep_sid="m1")
+  dcw_ask(h, sess, 243, retry=false, asleep_sid="st1")
+  let req = dcw_take(h, "st1")
+  runtime_integration_must(h.take_fetch(dcw_wake_path("st1")).is_none(), "m1 and st1 must coalesce into one POST")
+  h.reply(req, 200, "{\"status\":\"running\"}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  runtime_integration_must(rsg_frames(242).length() == 1 && retry_wake_answered(242, "ok"), "m1 waiter settled ok once")
+  runtime_integration_must(rsg_frames(243).length() == 1 && retry_wake_answered(243, "ok"), "st1 waiter settled ok once")
+}
+
+test "direct cloud wake: stop_runtime_session cancels secondary slot hanging HTTP fetch" {
+  let h = Harness::new(hub_key=false)
+  let p = sl_account("personal")
+  let c = sl_account("company")
+  let sess = sl_session(h, p, [p, c])
+  let cs = sl_open(h, sess, c.sub)
+  sl_me_came(h, sess, p, [SL_WP], [SL_STP])
+  sl_me_came(h, cs, c, [SL_WC], [SL_STC])
+  let _ = store::upsert_workspace(
+    cs.core.db,
+    SL_WC,
+    "{\"id\":\"" + SL_WC + "\",\"name\":\"C\",\"rev\":1,\"members\":[{\"sub\":\"" + c.sub + "\",\"email\":\"" + c.email + "\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"Cloud1\"}],\"managed\":" + dcw_platform_auto + "}",
+    confirmed=Some(1000L),
+  )
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":244,\"call\":\"client.wake\",\"params\":{\"away\":0,\"network\":false,\"retry\":true,\"asleep\":\"" + SL_WC + "/st1\"}}")
+  let _ = h.rt.run_ready()
+  let req = match h.take_fetch(IT_ORIGIN + "/v1/workspaces/" + SL_WC + "/serverless-stations/st1/wake") {
+    Some(r) => r
+    None => panic("expected secondary slot direct wake POST")
+  }
+  stop_runtime_session(sess)
+  let _ = h.rt.run_ready()
+  runtime_integration_must(h.ran.contains("fetch.cancel:" + req.id.to_string()), "stop_runtime_session must cancel secondary slot hanging fetch")
+  runtime_integration_must(sess.asleep_calls.length() == 0, "asleep_calls emptied on stop")
+}
+
+test "direct cloud wake: exhausting DIRECT_WAKE_ASKS settles station_wake_failed" {
+  let (h, sess) = dcw_session(dcw_platform_auto)
+  unsafe { pion_rt_test_emitted_clear() }
+  dcw_ask(h, sess, 245)
+  let mut asks = 0
+  while asks < DIRECT_WAKE_ASKS + 2 {
+    match h.take_fetch(dcw_wake_path("st1")) {
+      Some(r) => {
+        asks += 1
+        h.reply(r, 200, "{\"status\":\"waking\",\"retry_after_ms\":1000}")
+        let _ = h.rt.run_ready()
+        if asks < DIRECT_WAKE_ASKS {
+          h.rt.advance(1000)
+          let _ = h.rt.run_ready()
+        }
+      }
+      None => break
+    }
+  }
+  runtime_integration_must(asks == DIRECT_WAKE_ASKS, "expected exactly " + DIRECT_WAKE_ASKS.to_string() + " attempts, got " + asks.to_string())
+  runtime_integration_must(retry_wake_answered(245, "error") && emitted("station_wake_failed") >= 1, "exhausted budget fails with station_wake_failed")
+}
+
+test "direct cloud wake: may_send false right before shell fetch dispatch sends zero POSTs" {
+  let h = Harness::new(hub_key=false)
+  let allow : Array[Bool] = [true]
+  let got : Array[String] = []
+  let auth = sync::CloudOpAuth::{
+    token_k: fn(tk : (Result[String, protocol::CoreError]) -> Unit) -> Unit { tk(Ok("tok")) },
+    refresh_k: fn(rk : (Result[String, protocol::CoreError]) -> Unit) -> Unit { rk(Ok("tok")) },
+    still_current: fn() -> Bool { true },
+  }
+  sync::cloud_raw_k(
+    h.sh,
+    IT_ORIGIN,
+    "en",
+    "POST",
+    "/v1/workspaces/" + IT_WS1 + "/serverless-stations/st1/wake",
+    None,
+    auth,
+    fn(res : Result[sync::CloudReply, protocol::CoreError]) -> Unit {
+      match res {
+        Err(e) => got.push(e.code)
+        Ok(_) => got.push("ok")
+      }
+    },
+    may_send=fn() -> Bool { allow[0] },
+    on_dispatch=Some(fn() -> Unit { allow[0] = false }),
+  )
+  let _ = h.rt.run_ready()
+  runtime_integration_must(h.take_fetch(dcw_wake_path("st1")).is_none(), "may_send turning false before shell fetch must send zero POSTs")
+  runtime_integration_must(got.length() == 1 && got[0] != "ok", "dropped cleanly without sending")
 }

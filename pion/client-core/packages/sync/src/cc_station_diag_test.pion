@@ -316,26 +316,40 @@ test "stationDiag: clear_direct_woken, drop_stations, and cloud_down flip refres
   core.station_cards.drop_stations([station])
   sdg_must(!core.station_cards.direct_woken.contains(station) && !core.station_cards.direct_woken_timers.contains(station), "drop_stations clears direct_woken and timer")
 
-  // cloud_down flip pushes stationDiag updates to active subscribers.
+  // cloud_down flip pushes stationDiag updates to active subscriber id=20 with exact asleep values.
   let _ = ops_frames(core)
   core.status_socket_down("down", 1795161005000L, sub="u-alice")
   let down_frames = ops_frames(core)
   let mut saw_down_diag = false
   for f in down_frames {
-    let s = base_codec::json_stringify(f)
-    if s.contains("\"topic\":\"stationDiag\"") || s.contains("\"cloudDown\":true") || s.contains("\"id\":20,") {
-      saw_down_diag = true
+    match base_codec::json_get(f, "id") {
+      Some(base_codec::Json::Num(n, _)) if n == 20.0 =>
+      match base_codec::json_get(f, "value") {
+        Some(v) => {
+          sdg_must(sdg_text(v, "asleep") == "", "cloud_down=true must clear asleep: " + base_codec::json_stringify(v))
+          saw_down_diag = true
+        }
+        None => ()
+      }
+      _ => ()
     }
   }
-  sdg_must(saw_down_diag, "cloud_down=true pushes stationDiag")
+  sdg_must(saw_down_diag, "cloud_down=true pushes stationDiag id=20")
   core.status_socket_up(sub="u-alice")
   let up_frames = ops_frames(core)
   let mut saw_up_diag = false
   for f in up_frames {
-    let s = base_codec::json_stringify(f)
-    if s.contains("\"asleep\":\"sleeping\"") || s.contains("\"id\":20,") {
-      saw_up_diag = true
+    match base_codec::json_get(f, "id") {
+      Some(base_codec::Json::Num(n, _)) if n == 20.0 =>
+      match base_codec::json_get(f, "value") {
+        Some(v) => {
+          sdg_must(sdg_text(v, "asleep") == "sleeping", "cloud_down=false must restore sleeping: " + base_codec::json_stringify(v))
+          saw_up_diag = true
+        }
+        None => ()
+      }
+      _ => ()
     }
   }
-  sdg_must(saw_up_diag, "cloud_down=false pushes stationDiag")
+  sdg_must(saw_up_diag, "cloud_down=false pushes stationDiag id=20")
 }
