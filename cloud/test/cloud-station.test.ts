@@ -1087,6 +1087,42 @@ test("R4 regressions: enrollment revoked on deleting, uncertain 502 keeps 90s gr
   // After cron, Pro quota is restored and a fresh platform station can be created.
   const recreated = await bob("POST", `/v1/workspaces/${ws}/serverless-stations`, { pool: "platform" });
   assert.equal(recreated.status, 200);
+  const recreatedId = ((await recreated.json()) as any).managed.id as string;
+  assert.equal((await bob("DELETE", `/v1/workspaces/${ws}/serverless-stations/${recreatedId}`)).status, 200);
+
+  // 4. Reverse order: POST times out (502, failed=1 & failed_code=NULL) -> DELETE succeeds (double 404, queues cleanup) -> upstream lands late -> past 90s grace cron clears everything.
+  let reverseName: string | null = null;
+  plat.state.sandboxCreateReply = { status: 502, body: { error: "upstream_timeout" } };
+  plat.state.beforeCreate = async (sbxName: string) => {
+    reverseName = sbxName;
+  };
+  const revTimeoutRes = await bob("POST", `/v1/workspaces/${ws}/serverless-stations`, { pool: "platform" });
+  plat.state.beforeCreate = null;
+  plat.state.sandboxCreateReply = null;
+  assert.equal(revTimeoutRes.status, 502);
+  assert.ok(reverseName !== null);
+  const revId = (reverseName as string).replace(/^monoid-/, "");
+  const failedRow = (await dir.sqlRows("SELECT failed, failed_code, external_id, station FROM managed_stations WHERE id = ?", revId))[0] as any;
+  assert.equal(failedRow.failed, 1);
+  assert.equal(failedRow.failed_code, null);
+  assert.equal(failedRow.external_id, null);
+  assert.equal(failedRow.station, null);
+  // 11s: DELETE sees double 404, removes local row, and MUST enqueue platform_l4es_cleanup.
+  await advanceClock(1);
+  assert.equal((await bob("DELETE", `/v1/workspaces/${ws}/serverless-stations/${revId}`)).status, 200);
+  assert.equal(await managedCount(), 0);
+  assert.equal(await cleanupCount(), 1, "deleting uncertain 502 failed platform station must enqueue cleanup");
+  // 12s: upstream finally lands sandbox and volume.
+  await advanceClock(1);
+  plat.sandboxes.set(reverseName as string, { id: 1002, name: reverseName as string, workspace: ws, payload: {} });
+  plat.volumes.add(reverseName as string);
+  // Advance past the 90s grace period and run cron -> sandbox, volume, and cleanup queue all cleared.
+  await advanceClock(90);
+  await cronMinute(h);
+  assert.equal(plat.sandboxes.size, 0);
+  assert.equal(plat.volumes.size, 0);
+  assert.equal(await cleanupCount(), 0);
+  assert.equal(await managedCount(), 0);
 });
 
 test("When L4ES_PLATFORM_JSON is unset, platform pool fails 503 and cloud_station is omitted", async (t) => {

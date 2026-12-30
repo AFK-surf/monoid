@@ -43,6 +43,9 @@ export type ManagedPool = (typeof MANAGED_POOLS)[number];
 export const MANAGED_SLEEP_MODES = ["auto", "always_on"] as const;
 export type ManagedSleepMode = (typeof MANAGED_SLEEP_MODES)[number];
 
+const needsPlatformCleanup = (row: Row) =>
+  row.pool === "platform" && row.station === null && row.external_id === null && (!row.failed || row.failed_code === null);
+
 /** What a caller of the provider needs of a binding: where it is, its workspace, the token. */
 export type L4esAccess = { url: string; org_id: number; token: string };
 
@@ -576,7 +579,7 @@ export class DirectoryCompute {
   }
 
   #markPlatformCancelling(workspace: string, id: string, row: Row): void {
-    if (row.station !== null || row.external_id !== null || row.failed) return;
+    if (!needsPlatformCleanup(row)) return;
     this.#db.ctx.storage.transactionSync(() => {
       if (row.enrollment) {
         this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
@@ -590,7 +593,7 @@ export class DirectoryCompute {
   async deleting(sub: string, workspace: string, id: string): Promise<{ pool: ManagedPool; l4es: L4esAccess | null }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
-    const row = this.#db.one("SELECT pool, station, external_id, failed, enrollment FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    const row = this.#db.one("SELECT pool, station, external_id, failed, failed_code, enrollment FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!row) fail(404, "managed_not_found");
     if (row!.pool === "platform") {
       if (!parsePlatformL4es(this.#db.env)) fail(503, "l4es_platform_not_configured");
@@ -601,7 +604,7 @@ export class DirectoryCompute {
     // (asked again after the await: role, writability, or the station record may have changed while unsealing)
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
-    const again = this.#db.one("SELECT pool, station, external_id, failed, enrollment FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    const again = this.#db.one("SELECT pool, station, external_id, failed, failed_code, enrollment FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!again) fail(404, "managed_not_found");
     if (again!.pool === "platform") {
       if (!parsePlatformL4es(this.#db.env)) fail(503, "l4es_platform_not_configured");
@@ -615,13 +618,13 @@ export class DirectoryCompute {
   async deleted(sub: string, workspace: string, id: string, force = false): Promise<{ ok: true }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
-    const row = this.#db.one("SELECT enrollment, station, external_id, pool, failed FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    const row = this.#db.one("SELECT enrollment, station, external_id, pool, failed, failed_code FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!row) return { ok: true };
     if (force && row.pool === "platform") fail(409, "platform_force_delete_forbidden");
     const stillMember = row.station !== null
       && Boolean(this.#db.one("SELECT 1 AS x FROM station_members WHERE workspace = ? AND station = ?", workspace, row.station));
     const hadHub = Boolean(this.#host.hubUrlForWorkspace(workspace, this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null));
-    const inFlightPlatform = row.pool === "platform" && row.station === null && row.external_id === null && !row.failed;
+    const inFlightPlatform = needsPlatformCleanup(row);
     this.#db.ctx.storage.transactionSync(() => {
       if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
       this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
