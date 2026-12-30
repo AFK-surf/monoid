@@ -58,8 +58,11 @@ fn station_model_head_of(value : base_codec::Json, split : Bool) -> Option[(Stri
   if profiles_n >= 0 && has_nul_profiles { return None }
   Some(("{" + parts.join(",") + "}", profiles_n))
 }
-fn write_station_model_head(b : sql::Burst, station : String, value : base_codec::Json, split : Bool) -> sql::SqlResult[Int] {
+fn write_station_model_head(b : sql::Burst, station : String, value : base_codec::Json, split : Bool, fields_only : Bool) -> sql::SqlResult[Int] {
   if !can_use_model_head(b.db) { return sql::SqlResult::Ok(0) }
+  if fields_only {
+    return b.run_typed(MODEL_HEAD_FILL_FIELDS_SQL, params=[sql::SqlParam::Text(json_str_array([station]))])
+  }
   match station_model_head_of(value, split) {
     Some((head_json, profiles_n)) => b.run_typed(STATION_MODEL_HEAD_PUT_SQL, params=[sql::SqlParam::Text(station), sql::SqlParam::Text(head_json), sql::SqlParam::Int(profiles_n)])
     None => sql::SqlResult::Ok(0)

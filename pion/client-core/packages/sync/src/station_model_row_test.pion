@@ -443,7 +443,14 @@ test "station_model_head: write-through covers updates/skip_primary/clear_fields
   ed_u_del.set("updates", None)
   let ov2_no_u = match ov2_base { base_codec::Json::Obj(fs) => { let out : Array[(String, base_codec::Json)] = []; for p in fs { if p.0 != "updates" { out.push(p) } }; base_codec::Json::Obj(out) }; x => x }
   ch_must(pcb_ok(wt_put(s2, base_codec::json_stringify(ov2_no_u), true, true, Some(ed_u_del))) > 0, "s2 updates delete")
-  ch_must(!smh_row(db, s2).unwrap_or(("", -99)).0.contains("\"updates\""), "s2 head dropped updates")
+  match smh_row(db, s2) {
+    Some((j, _)) => ch_must(!j.contains("\"updates\""), "s2 head dropped updates")
+    None => panic("s2 head missing after updates delete")
+  }
+  smh_compare(db, [s2], "s2 after updates delete byte-exact")
+  // Re-adding updates via skip_primary=true must match cold/backfill key order byte-for-byte.
+  ch_must(pcb_ok(wt_put(s2, base_codec::json_stringify(ov2_u), true, true, Some(ed_u))) > 0, "s2 updates re-add")
+  smh_compare(db, [s2], "s2 after updates re-add byte-exact")
   // s2 non-updates field with skip_primary=true leaves existing head untouched (need_model_head == false).
   let s2_before = smh_row(db, s2)
   let ed_disk : Map[String, Option[base_codec::Json]] = Map::new()

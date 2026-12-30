@@ -69,6 +69,7 @@ test "newchat fallback prewarm: raw_choice folds pool after station 0 miss" {
     mt_run(c2.db, "DELETE FROM station WHERE address = ? AND kind = 'overview'", params=[base_codec::json_str(pcs_address(i))])
   }
   let pool2 = nfp_pool(6)
+  mt_run(c2.db, "DELETE FROM station_model_head")
   ns_true_cold(c2)
   let s2 = d2.ran.length()
   let rc2 = c2.with_overview_read_scope(fn() -> base_codec::Json { c2.choose_auto_raw_choice(OPS_WS, pool2) })
@@ -133,6 +134,7 @@ test "newchat fallback prewarm: binds_model non-auto station filter folds online
 test "newchat fallback prewarm: fast early-stop does 0 batch prewarm" {
   let (c4, d4, _) = ns_open(13)
   c4.choose_put("ws:" + OPS_WS + ":preset", None)
+  mt_run(c4.db, "DELETE FROM station_model_head")
   ns_true_cold(c4)
   let s4 = d4.ran.length()
   let _ = c4.choose_auto_page(OPS_WS, nfp_pool(13))

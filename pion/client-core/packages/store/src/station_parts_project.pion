@@ -677,7 +677,7 @@ pub fn upsert_overview_with_parts(
   if n == 0 { return sql::SqlResult::Ok(0) }
   let need_model_head = primary > 0 || (fields > 0 && (!skip_primary || (match edited { Some(ed) => ed.contains("updates"); None => true })))
   if need_model_head {
-    match write_station_model_head(b, station, value, split) {
+    match write_station_model_head(b, station, value, split, primary == 0) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
     }
