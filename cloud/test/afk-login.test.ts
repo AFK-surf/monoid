@@ -518,10 +518,28 @@ test("AFK_OIDC_PRIMARY redirects browser sign-in directly to AFK and keeps /v1/a
     code_challenge_method: "S256",
     choose: "1",
   });
-  const fallback = await h.fetch(`/v1/auth/google/start?${fallbackQuery}`, { redirect: "manual" });
+  const fallback = await h.fetch(`/v1/auth/google/start?${fallbackQuery}`, { redirect: "manual", headers: { "accept-language": "en" } });
   assert.equal(fallback.status, 200);
   const fallbackHtml = await fallback.text();
   assert.match(fallbackHtml, /value="afk"[\s\S]*value="google"[\s\S]*value="apple"[\s\S]*value="email"/);
+  assert.match(fallbackHtml, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(fallbackHtml, /value="google"><svg[\s\S]*?<\/svg>Continue with Google<\/button>/);
+
+  // Explicit ?choose=1 on an identity client also preserves distinct AFK and Google button labels.
+  const idFallbackQuery = new URLSearchParams({
+    client_id: "monoid-link",
+    nonce: randomSecret(),
+    state: randomSecret(),
+    redirect_uri: "monoidlink://auth/callback",
+    code_challenge: await digest(randomSecret()),
+    code_challenge_method: "S256",
+    choose: "1",
+  });
+  const idFallback = await h.fetch(`/v1/auth/google/start?${idFallbackQuery}`, { redirect: "manual", headers: { "accept-language": "en" } });
+  assert.equal(idFallback.status, 200);
+  const idFallbackHtml = await idFallback.text();
+  assert.match(idFallbackHtml, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(idFallbackHtml, /value="google"><svg[\s\S]*?<\/svg>Continue with Google<\/button>/);
 
   // Identity client flow also redirects straight to AFK and exchanges for an identity_token.
   const idState = randomSecret(), idVerifier = randomSecret(), idNonce = randomSecret();
@@ -565,7 +583,8 @@ test("AFK_OIDC_PRIMARY falls back to chooser when AFK discovery fails", async t 
   assert.equal(response.status, 200);
   const html = await response.clone().text();
   assert.match(html, /AFK is unavailable/);
-  assert.match(html, /value="google"/);
+  assert.match(html, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(html, /value="google"><svg[\s\S]*?<\/svg>Continue with Google<\/button>/);
   const post = await chooser(h, response);
   const google = await post("google");
   assert.equal(google.status, 302);
@@ -720,4 +739,85 @@ test("AFK_OIDC_PRIMARY device auth degrades gracefully when AFK discovery fails"
   assert.match(onlyHtml, /AFK is unavailable/);
   assert.match(onlyHtml, new RegExp(`href="/v1/auth/device/${id3}"`));
   assert.doesNotMatch(onlyHtml, /<form /);
+});
+
+test("AFK_OIDC_PRIMARY skips custom OIDC discovery on single-button device page and fetches it once on fallback", async t => {
+  let afkStatus = 200;
+  let oidcCalls = 0;
+  const h = await harness({
+    afk: true,
+    afkPrimary: true,
+    oidc: true,
+    afkDiscovery: () => afkStatus,
+    oidcDiscovery: () => {
+      oidcCalls++;
+      return 200;
+    },
+  });
+  t.after(() => h.close());
+
+  // Healthy AFK single-button device page must not call custom OIDC discovery at all.
+  const okId = randomSecret(), okVerifier = randomSecret();
+  await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: okId, code_challenge: await digest(okVerifier), name: "Primary CLI" }),
+  });
+  const okPage = await h.fetch("/v1/auth/device/" + okId, { headers: { "accept-language": "en" } });
+  assert.equal(okPage.status, 200);
+  assert.match(await okPage.text(), /Continue with AFK/);
+  assert.equal(oidcCalls, 0);
+
+  // When AFK discovery fails and device auth falls back to choosePage, custom OIDC discovery is called exactly once
+  // and its button label remains Example SSO (not AFK).
+  await h.afk.advance(601);
+  afkStatus = 503;
+  const fallbackId = randomSecret(), fallbackVerifier = randomSecret();
+  await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: fallbackId, code_challenge: await digest(fallbackVerifier), name: "Fallback CLI" }),
+  });
+  const fallbackPage = await h.fetch("/v1/auth/device/" + fallbackId, { headers: { "accept-language": "en" } });
+  assert.equal(fallbackPage.status, 200);
+  const fallbackHtml = await fallbackPage.text();
+  assert.match(fallbackHtml, /AFK is unavailable/);
+  assert.match(fallbackHtml, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(fallbackHtml, /value="google">Continue with Example SSO<\/button>/);
+  assert.equal(oidcCalls, 1);
+
+  // Identity client fallback chooser also preserves distinct AFK and Example SSO labels.
+  const idFallback = randomSecret(), idVerifier = randomSecret();
+  await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: idFallback, code_challenge: await digest(idVerifier), name: "Link CLI", client_id: "monoid-link", nonce: randomSecret() }),
+  });
+  const idFallbackPage = await h.fetch("/v1/auth/device/" + idFallback, { headers: { "accept-language": "en" } });
+  assert.equal(idFallbackPage.status, 200);
+  const idFallbackHtml = await idFallbackPage.text();
+  assert.match(idFallbackHtml, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(idFallbackHtml, /value="google">Continue with Example SSO<\/button>/);
+});
+
+test("AFK-only choosePage refreshes CSP afkOrigin after discovery recovers", async t => {
+  let afkStatus = 503;
+  const h = await harness({ afk: true, afkPrimary: true, noGoogle: true, afkDiscovery: () => afkStatus });
+  t.after(() => h.close());
+  const { response } = await start(h, "google", { "accept-language": "en" });
+  assert.equal(response.status, 200);
+  assert.doesNotMatch(response.headers.get("content-security-policy")!, /https:\/\/afk\.example\.test/);
+  const post = await chooser(h, response);
+  const stillDown = await post("afk");
+  assert.equal(stillDown.status, 200);
+  assert.match(await stillDown.text(), /AFK is unavailable/);
+
+  await h.afk.advance(31);
+  afkStatus = 200;
+  const refreshed = await post("afk");
+  assert.equal(refreshed.status, 200);
+  assert.match(refreshed.headers.get("content-security-policy")!, /form-action [^;]*https:\/\/afk\.example\.test/);
+  const redirected = await post("afk");
+  assert.equal(redirected.status, 302);
+  assert.equal(new URL(redirected.headers.get("location")!).origin, "https://afk.example.test");
 });
