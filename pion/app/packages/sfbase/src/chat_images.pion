@@ -281,15 +281,6 @@ pub fn ChatImages::track(self : ChatImages, id : String) -> Unit {
 }
 
 ///|
-/// Picture `id` read by a node only if already known in `keys`: avoids allocating orphan `told` signals for unrequested
-/// posters or local sent pictures.
-pub fn ChatImages::keep_tracked(self : ChatImages, id : String) -> Unit {
-  if collections::ordered_map_contains_mapkey(self.keys, id) {
-    self.track(id)
-  }
-}
-
-///|
 /// How far picture `id` has come read by a node (coming_told): told as that changes, not as the rest of it does.
 fn ChatImages::track_coming(self : ChatImages, id : String) -> Unit {
   track_in(self.coming_sigs, id)

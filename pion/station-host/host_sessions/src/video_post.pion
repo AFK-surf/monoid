@@ -15,17 +15,14 @@ struct PosterWork {
   stop : host_runtime::CancelToken
   deadline : Int64
   run : (Array[String], Int) -> Result[String, String]
-  run_bytes : (Array[String], Int) -> Result[Bytes, String]
   hash : (String, Int) -> Option[String]
   thumb : (String, String, Int) -> Option[String]
-  wait_done : (host_runtime::CancelToken, host_runtime::CancelToken) -> Bool
 }
 
 fn poster_work(w : World, stop : host_runtime::CancelToken, flight : PosterFlight, deadline : Int64) -> PosterWork {
   PosterWork::{
     flight, stop, deadline,
     run: fn(args : Array[String], ms : Int) -> Result[String, String] { host_upkeep::run_output(w, stop, args, ms) },
-    run_bytes: fn(args : Array[String], ms : Int) -> Result[Bytes, String] { host_upkeep::command_bytes(w, stop, args, ms) },
     hash: fn(path : String, ms : Int) -> Option[String] {
       let fd = host_runtime::subscribe(stop)
       if fd < 0 { return None }
@@ -39,9 +36,6 @@ fn poster_work(w : World, stop : host_runtime::CancelToken, flight : PosterFligh
       let answer = image_thumb_meta(path, thumbs, fd, ms)
       host_runtime::unsubscribe(w, stop, fd)
       answer
-    },
-    wait_done: fn(done : host_runtime::CancelToken, cancel : host_runtime::CancelToken) -> Bool {
-      host_runtime::wait_for_done(w, done, cancel)
     },
   }
 }
@@ -78,12 +72,6 @@ fn PosterWork::command(self : PosterWork, args : Array[String], limit : Int) -> 
   let ms = self.left(limit)
   if ms == 0 { return Err("poster cancelled") }
   (self.run)(args, ms)
-}
-
-fn PosterWork::command_bytes(self : PosterWork, args : Array[String], limit : Int) -> Result[Bytes, String] {
-  let ms = self.left(limit)
-  if ms == 0 { return Err("poster cancelled") }
-  (self.run_bytes)(args, ms)
 }
 
 // Only single local containers. In particular, never let an upload act as a playlist.

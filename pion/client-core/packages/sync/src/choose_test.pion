@@ -71,22 +71,6 @@ fn ChStation::answer(self : ChStation, method : String, path : String, status : 
   ch_must(false, "nothing asked as " + method + " " + path)
 }
 
-fn ChStation::fail(self : ChStation, method : String, path : String, said : String) -> Unit {
-  self.fail_err(method, path, effect::EffectError::Custom(said))
-}
-
-fn ChStation::fail_err(self : ChStation, method : String, path : String, err : effect::EffectError) -> Unit {
-  for i in 0..<self.asked.length() {
-    let (m, p, _, k) = self.asked[i]
-    if !self.answered[i] && m == method && p == path {
-      self.answered[i] = true
-      k(effect::Exit::Failed(err))
-      return
-    }
-  }
-  ch_must(false, "nothing asked as " + method + " " + path)
-}
-
 fn ch_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)

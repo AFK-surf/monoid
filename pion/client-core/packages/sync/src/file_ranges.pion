@@ -25,7 +25,6 @@ pub struct PartGot {
 pub struct FileFail {
   pub error : protocol::CoreError
   pub status : Int
-  pub retryable : Bool
 }
 
 fn same_head(a : PartHead, b : PartHead) -> Bool {
@@ -314,7 +313,7 @@ pub fn FileRanges::read(
     k(r)
   }
   let changed = fn() -> Unit {
-    finish(Err(FileFail::{ error: protocol::CoreError::{ code: "changed", message: i18n_file_unreadable(lang) }, status: 0, retryable: false }))
+    finish(Err(FileFail::{ error: protocol::CoreError::{ code: "changed", message: i18n_file_unreadable(lang) }, status: 0 }))
   }
   // (what the station says the file is: the first said, or whether a later one says the same)
   let receive_head = fn(next : PartHead) -> Bool {
