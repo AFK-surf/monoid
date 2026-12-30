@@ -170,7 +170,8 @@ fn station_tab_name(src : sfbase::Source, tab : String) -> Option[String] {
       return Some(sf::t("web-pages.terminal.title"))
     }
     let card = src.topic("terminalCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("terminal", codec::Json::String(screen))]; collections::ordered_map_from_array(pairs) })).get().value
-    let leaf = station_cwd_leaf(settings::text(card, "cwd"))
+    let cwd = match sfbase::terminal_card_view_of(card) { Some(c) => c.cwd; Option::None => "" }
+    let leaf = station_cwd_leaf(cwd)
     return Some(if leaf == "" { sf::t("web-pages.terminal.title") } else { leaf })
   }
   let scope_ = utf16::str_split_first(station, "/").unwrap_or("")
