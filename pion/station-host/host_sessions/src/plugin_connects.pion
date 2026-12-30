@@ -181,7 +181,7 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
         if c_ws != ws { continue }
         match runnable.get(c.plugin_id) {
           Some((base_sha, false)) => {
-            let cfg_json = if c.plugin_config_json != "" { c.plugin_config_json } else { "{}" }
+            let cfg_json = merge_plugin_secret_ref_str(c.plugin_config_json, c.plugin_secret_ref)
             let inst_sha = crypto::sha256_hex((base_sha + "\n" + c.id + "\n" + cfg_json + "\n" + c.plugin_secret_ref).to_bytes())
             explicit_targets.push(PluginConnectTarget::{
               ws,
@@ -210,7 +210,7 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
   for t in explicit_targets {
     want.set(plugin_connect_key(t.ws, t.plugin_id, t.sha, instance_id=t.instance_id), t)
   }
-  plugin_connects_apply(w, s, data, tools, inbound, vault, here, want, true)
+  plugin_connects_apply(w, s, data, tools, inbound, vault, here, want, true, home~)
   if asks.length() == 0 { return }
   let more : Map[String, (String, String, Bool)] = Map::new()
   for x in asks {
@@ -226,7 +226,7 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
     let (ws, id, signals) = more[k]
     more_targets.set(k, PluginConnectTarget::{ ws, plugin_id: id, instance_id: "", sha: "", signals, config_json: "{}", secret_ref: "" })
   }
-  plugin_connects_apply(w, s, data, tools, inbound, vault, here, more_targets, false)
+  plugin_connects_apply(w, s, data, tools, inbound, vault, here, more_targets, false, home~)
 }
 
 // What this station's directory settles at once of the connect plugins `found` here (`<ws, id, sha, signals>`): those
@@ -299,13 +299,14 @@ fn plugin_connects_paused() -> Array[String] {
 }
 
 // Whether plugin `id`'s connect of `ws` may run here now: a signal provider always, an explicit `config.json`
-// `kind: "plugin"` instance while not paused (its ownership is governed by config.json/connect_directory), and a
-// singleton `origin: "plugin"` connect only while not paused and while this station's directory says it holds it.
-fn plugin_connect_may_run(data : String, here : String, ws : String, id : String, signals : Bool, paused : Array[String], instance_id~ : String = "") -> Bool {
+// `kind: "plugin"` instance while not paused and not blocked by `connect_local_activation_blocked`, and a singleton
+// `origin: "plugin"` connect only while not paused and while this station's directory says it holds it.
+fn plugin_connect_may_run(data : String, here : String, ws : String, id : String, signals : Bool, paused : Array[String], instance_id~ : String = "", home~ : String = "") -> Bool {
   if signals { return true }
   if here == "" { return false }
   if instance_id != "" {
-    return !paused.contains(plugin_connect_prefix(ws, id, instance_id))
+    if paused.contains(plugin_connect_prefix(ws, id, instance_id)) { return false }
+    return host_upkeep::connect_local_activation_blocked(data, here, home, instance_id).is_none()
   }
   !paused.contains(plugin_connect_key(ws, id, "")) && host_upkeep::plugin_connect_holder(data, ws, id) == here
 }
@@ -313,14 +314,14 @@ fn plugin_connect_may_run(data : String, here : String, ws : String, id : String
 // `want` brought to run, held while it is (as a pause is): each wanted one that may still run here (looked at again
 // now, so one let go or paused since it was decided is never started) started, and with `all`, each running one not
 // wanted or no longer allowed drained first.
-fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], here : String, want : Map[String, PluginConnectTarget], all : Bool) -> Unit {
+fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugins::PluginTools, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], here : String, want : Map[String, PluginConnectTarget], all : Bool, home~ : String = "") -> Unit {
   let _ = PLUGIN_CONNECTS_SETTLING.lock()
   let paused = plugin_connects_paused()
   // (the directory read before the runs are locked: a post waits on them, never on a file)
   let may : Map[String, Bool] = Map::new()
   for k in want.keys() {
     let t = want[k]
-    may.set(k, plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, paused, instance_id=t.instance_id))
+    may.set(k, plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, paused, instance_id=t.instance_id, home~))
   }
   let (gone, start) = PLUGIN_CONNECTS.with_lock(fn(running) {
     let gone : Array[PluginConnectRun] = []
@@ -370,7 +371,7 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
       plugin_connect_ended(k, r)
       continue
     }
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connect", fn(s : Scope) -> Unit { run_plugin_connect(w, tools, k, t.ws, t.plugin_id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, plugin_connects_paused(), instance_id=t.instance_id) }, instance_id=t.instance_id, config_json=t.config_json) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connect", fn(s : Scope) -> Unit { run_plugin_connect(w, tools, k, t.ws, t.plugin_id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, plugin_connects_paused(), instance_id=t.instance_id, home~) }, instance_id=t.instance_id, config_json=t.config_json) }) })
   }
   PLUGIN_CONNECTS_SETTLING.unlock()
 }
@@ -589,6 +590,30 @@ fn pause_plugin_connect(w : World, ws : String, id : String) -> Unit {
 fn resume_plugin_connect(ws : String, id : String) -> Unit {
   PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) {
     let _ = items.remove(plugin_connect_key(ws, id, ""))
+  })
+  host_plugins::connects_changed()
+}
+
+/// Pauses, stops, and drains an explicit `config.json` `kind: "plugin"` instance before removing its `media_dir`.
+fn stop_and_drain_plugin_instance(w : World, ws : String, plugin_id : String, instance_id : String, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Unit {
+  let prefix = plugin_connect_prefix(ws, plugin_id, instance_id)
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) {
+    items.set(prefix, true)
+  })
+  let gone : Array[PluginConnectRun] = []
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if k.starts_with(prefix) && r.instance_id == instance_id => gone.push(r)
+        _ => ()
+      }
+    }
+  })
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  drained_within(w, gone, budget_ms=budget_ms)
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) {
+    let _ = items.remove(prefix)
   })
   host_plugins::connects_changed()
 }

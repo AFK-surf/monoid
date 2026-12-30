@@ -246,6 +246,35 @@ fn plugin_connect_card_v2(
   }
 }
 
+// ---- secretRef merging helper (shared by verify and driver startup) ----
+
+/// Merges `secret_ref` into a plugin config JSON object when `secret_ref != ""` and `"secretRef"` is absent.
+fn merge_plugin_secret_ref_obj(cfg_json : base_codec::Json, sref : String) -> base_codec::Json {
+  if sref == "" || base_codec::json_get(cfg_json, "secretRef") is Some(_) {
+    return cfg_json
+  }
+  match cfg_json {
+    Obj(fs) => {
+      let next = fs.copy()
+      next.push(("secretRef", base_codec::json_str(sref)))
+      base_codec::json_obj(next)
+    }
+    other => other
+  }
+}
+
+/// String form of `merge_plugin_secret_ref_obj`, returning `"{}"` when `config_json` is empty.
+fn merge_plugin_secret_ref_str(config_json : String, sref : String) -> String {
+  let raw = if config_json != "" { config_json } else { "{}" }
+  if sref == "" {
+    return raw
+  }
+  match base_codec::json_parse(raw) {
+    Ok(j) => base_codec::json_stringify(merge_plugin_secret_ref_obj(j, sref))
+    Err(_) => raw
+  }
+}
+
 // ---- POST /connects/plugin/verify ----
 
 /// Wait-pool handler for `POST /connects/plugin/verify`. Never blocks the sessions actor.
@@ -282,18 +311,7 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
     _ => return Err(refusal(400, "config must be an object"))
   }
   let sref = trimmed(input, "secretRef")
-  let cfg_with_ref = if sref != "" && base_codec::json_get(cfg_json, "secretRef") is None {
-    match cfg_json {
-      Obj(fs) => {
-        let next = fs.copy()
-        next.push(("secretRef", base_codec::json_str(sref)))
-        base_codec::json_obj(next)
-      }
-      other => other
-    }
-  } else {
-    cfg_json
-  }
+  let cfg_with_ref = merge_plugin_secret_ref_obj(cfg_json, sref)
   let proto_cfg = match codec_to_proto_json(cfg_with_ref) {
     Ok(j) => j
     Err(e) => return Err(refusal(400, "invalid config: " + e))

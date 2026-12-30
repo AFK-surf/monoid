@@ -74,7 +74,10 @@ fn remote_connect_post_open(stop : host_runtime::CancelToken, plane : Option[hos
   if route_ws == "" || want_ws == "" || route_ws != want_ws { return Some(RemotePosted(Err("remote connect workspace mismatch"))) }
   let p = match plane { Some(p) => p; None => return Some(RemotePosted(Err("station mesh unavailable"))) }
   let here = field(remote_connects_here(data), "station")
-  let (id, origin) = connect_known_of(local, here)
+  let (id, origin) = match (held_by != "", plugin_instance_of_connect(local)) {
+    (true, Some((pid, iid))) if iid != "" => (pid + "@" + iid, PLUGIN_ORIGIN)
+    _ => connect_known_of(local, here)
+  }
   let thread_fields : Array[(String, base_codec::Json)] = [("channel", base_codec::json_str(channel)), ("threadTs", base_codec::json_str(thread_ts))]
   match reply_to { Some(rt) if rt != "" => thread_fields.push(("replyTo", base_codec::json_str(rt))); _ => () }
   let card = match card_raw { Some(c) => match base_codec::json_parse(c) { Ok(v) => v; Err(_) => base_codec::json_null() }; None => base_codec::json_null() }

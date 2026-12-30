@@ -144,8 +144,9 @@ fn auto_run_of(bind : base_codec::Json) -> Option[AutoRun] {
 
 /// The automatic run of what connect `id` runs on (`bind.auto`; a Comma connect's Workers' `workerBind.auto`).
 fn connect_auto(cfg : base_codec::Json, id : String, worker : Bool) -> Option[AutoRun] {
+  let want_id = config_connect_lookup_id(id)
   for c in values(prop(cfg, "connects")) {
-    if field(c, "id") != id { continue }
+    if field(c, "id") != want_id { continue }
     let bind = match (worker, prop(c, "workerBind")) { (true, Obj(fs)) => base_codec::json_obj(fs); _ => prop(c, "bind") }
     return auto_run_of(bind)
   }

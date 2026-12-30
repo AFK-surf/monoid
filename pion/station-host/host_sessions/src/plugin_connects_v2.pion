@@ -98,10 +98,18 @@ fn overlay_plugin_connect_status(fs : Array[(String, base_codec::Json)], entry :
 
 /// Builds the routing `connect_id`: `"plugin:<plugin_id>"` for singleton or `"plugin:<plugin_id>@<instance_id>"` for multi-instance.
 pub fn plugin_connect_id(plugin_id : String, instance_id : String) -> String {
-  if instance_id == "" || instance_id == plugin_id {
+  if instance_id == "" {
     "plugin:" + plugin_id
   } else {
     "plugin:" + plugin_id + "@" + instance_id
+  }
+}
+
+/// Returns the `config.json` connect id to look up: `iid` for `"plugin:<pid>@<iid>"`, else `id`.
+fn config_connect_lookup_id(id : String) -> String {
+  match plugin_instance_of_connect(id) {
+    Some((_, iid)) if iid != "" => iid
+    _ => id
   }
 }
 
@@ -325,6 +333,23 @@ fn safe_external_author(plugin_id : String, raw_author : String, payload : proto
   }
 }
 
+/// Validates an external `threadId` from a `v1alpha2` plugin event.
+/// - `trusted == true`: always `WORKSPACE_THREAD`.
+/// - `trusted == false` and `raw_thread != ""`: refuses `WORKSPACE_THREAD` or any value failing `proto::connect_thread`.
+/// - `trusted == false` and `raw_thread == ""`: falls back to `channel` (never `msg_id`), matching `v1alpha1`.
+fn safe_plugin_thread_ts(plugin_id : String, channel : String, raw_thread : String, trusted : Bool) -> Option[String] {
+  if trusted {
+    return Some(station_store::WORKSPACE_THREAD)
+  }
+  if raw_thread == "" {
+    return Some(channel)
+  }
+  if raw_thread == station_store::WORKSPACE_THREAD || proto::connect_thread(plugin_id, raw_thread) is Err(_) {
+    return None
+  }
+  Some(raw_thread)
+}
+
 /// Converts a `v1alpha2` `host_plugins::ConnectEvent` into a `ConnectInboundEvent` for the sessions actor.
 /// Updates `PLUGIN_CONNECT_STATUS` for `status` events and safely ignores `reaction` events.
 pub fn plugin_event_to_inbound(
@@ -355,21 +380,14 @@ pub fn plugin_event_to_inbound(
     return None
   }
   let raw_thread = proto::jstr_or(ev.payload, "threadId", "")
+  let thread_ts = match safe_plugin_thread_ts(ev.plugin, channel, raw_thread, trusted) {
+    Some(t) => t
+    None => return None
+  }
   let msg_id = proto::jstr_or(ev.payload, "messageId", "")
   let ts = if ev.ts != "" { ev.ts } else { msg_id }
   if ts == "" {
     return None
-  }
-  let thread_ts = if trusted {
-    station_store::WORKSPACE_THREAD
-  } else if raw_thread != "" {
-    raw_thread
-  } else if msg_id != "" && ev.event_type != "message" {
-    msg_id
-  } else if ev.event_type == "message" {
-    if raw_thread != "" { raw_thread } else if msg_id != "" { msg_id } else { channel }
-  } else {
-    channel
   }
   if ev.event_type == "message" {
     let author = match safe_external_author(ev.plugin, ev.author, ev.payload) {
@@ -418,7 +436,7 @@ pub fn plugin_event_to_inbound(
       workspace: ev.ws,
       surface,
       channel,
-      thread_ts: if trusted { station_store::WORKSPACE_THREAD } else if raw_thread != "" { raw_thread } else { ts },
+      thread_ts,
       message_ts: edit_ts,
       author,
       text: proto::jstr_or(ev.payload, "text", ""),
@@ -443,10 +461,11 @@ pub fn plugin_event_to_inbound(
     }
     let card_ts = proto::jstr_or(ev.payload, "cardId", proto::jstr_or(ev.payload, "cardTs", msg_id))
     let choice = match proto::jget(ev.payload, "choices") {
-      Some(proto::Json::Arr(xs)) if xs.length() > 0 =>
+      Some(proto::Json::Arr(xs)) if xs.length() > 1 => return None
+      Some(proto::Json::Arr(xs)) if xs.length() == 1 =>
       match xs[0] {
         proto::Json::Str(s) => s
-        _ => proto::jstr_or(ev.payload, "text", "")
+        _ => return None
       }
       _ => proto::jstr_or(ev.payload, "text", "")
     }
@@ -459,7 +478,7 @@ pub fn plugin_event_to_inbound(
       workspace: ev.ws,
       surface,
       channel,
-      thread_ts: if trusted { station_store::WORKSPACE_THREAD } else if raw_thread != "" { raw_thread } else { channel },
+      thread_ts,
       message_ts: card_ts,
       author,
       text: choice,
@@ -481,11 +500,13 @@ pub fn plugin_event_to_inbound(
 }
 
 /// Settles a pending card when a `v1alpha2` plugin emits `card.answered` (`kind: "plugin-card"`).
-/// Refuses any card not approved by `plugin_card_out` (internal vault/login/move/etc. cards can never be closed).
+/// Refuses any card not approved by `plugin_card_out` (internal vault/login/move/etc. cards can never be closed),
+/// and strictly scopes lookup to `(surface, channel, message_ts, connect_id, workspace, thread_ts)`.
 fn plugin_card_pressed(
   db : sql_db::Db,
   now_ms : Int64,
   ev : host_connects::ConnectInboundEvent,
+  home_ws~ : String = "",
   hooks~ : Option[HookFeed] = None,
   told~ : Option[MemberEvents] = None,
 ) -> Bool {
@@ -500,13 +521,27 @@ fn plugin_card_pressed(
   if !proto::is_valid_external_uid(uid) || ev.message_ts == "" || ev.text.trim() == "" {
     return false
   }
+  let ev_ws = if ev.workspace != "" { ev.workspace } else { home_ws }
+  if ev_ws == "" {
+    return false
+  }
   let surface = "plugin:" + pid
-  let row = match db.first(
-    "SELECT e.thread AS thread, e.n AS n, e.card AS card FROM entries e JOIN threads t ON t.id=e.thread WHERE t.surface=?1 AND t.channel=?2 AND e.ts=?3 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
-    [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts)],
-  ) {
-    Ok(Some(r)) => r
-    _ => return false
+  let row = if ev.thread_ts != "" {
+    match db.first(
+      "SELECT e.thread AS thread, e.n AS n, e.card AS card FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.surface=?1 AND t.channel=?2 AND e.ts=?3 AND m.connect=?4 AND COALESCE(s.ws,?5)=?6 AND t.thread_ts=?7 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
+      [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts), base_codec::json_str(ev.connect_id), base_codec::json_str(home_ws), base_codec::json_str(ev_ws), base_codec::json_str(ev.thread_ts)],
+    ) {
+      Ok(Some(r)) => r
+      _ => return false
+    }
+  } else {
+    match db.first(
+      "SELECT e.thread AS thread, e.n AS n, e.card AS card FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.surface=?1 AND t.channel=?2 AND e.ts=?3 AND m.connect=?4 AND COALESCE(s.ws,?5)=?6 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
+      [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts), base_codec::json_str(ev.connect_id), base_codec::json_str(home_ws), base_codec::json_str(ev_ws)],
+    ) {
+      Ok(Some(r)) => r
+      _ => return false
+    }
   }
   let card_raw = text_column(row, "card")
   if plugin_card_out(card_raw).is_none() {

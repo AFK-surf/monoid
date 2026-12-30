@@ -133,6 +133,8 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
         for tc in prev_telegram { host_connects::cleanup_telegram_state(data,tc) }
         if field(entry,"kind") == "plugin" {
           let pws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
+          let pid = field(prop(entry,"plugin"),"pluginId")
+          if pid != "" { stop_and_drain_plugin_instance(w, pws, pid, id) }
           cleanup_plugin_media_dir(data, pws, id)
         }
         any = true
