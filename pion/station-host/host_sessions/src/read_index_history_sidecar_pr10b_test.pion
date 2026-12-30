@@ -1,0 +1,679 @@
+// End-to-end regression tests for Wave P5-PR10B Round 2:
+// - `run_verified_read` Fast Path A caches immutable `verified_meta` and skips
+//   `history_commit_gate_peek`, `trusted_commit_stamp`, `meta_get_all`, `parse_history_meta`,
+//   and `compute_history_meta_crc` unless `(dv, tc)` advances; re-checks `!self.is_suspect()`
+//   before calling `f(cached_meta)` (P2-5) and falls through to the full `pre_st` loop on any change.
+// - `HistorySidecarCore::query` copies `words` once before `sample_word_grams` so mutating the
+//   caller's array inside `is_cancelled` cannot create mismatched `Hits` (P1-1).
+// - Cold path `words_equal == false` preserves `no_grams` vs `lookup_words_mismatch` (P2-1).
+// - Cancel on call 3 and deadline on call 4 trigger inside Fast Path A without 3x retries, and
+//   subsequent normal reads recover cleanly (P2-2).
+// - `wr.write_seal()` succeeds, writer advance keeps `history_sidecar_full_verify_count()` flat,
+//   and the newly committed unique word actually hits (P2-3).
+// - Zero `debug_assert` side effects; `.zst` plain source removal and `files.is_zst == 1` are
+//   asserted explicitly (P2-4).
+// - Phase 1 retains `open_transcript_file_with` semantics (POSIX/ACL/EMFILE safe), while static
+//   SQL for `take == 1/2` and dynamic `take >= 3`, `stopped_early`, 0-byte, empty, racy mtime,
+//   shadowed `.zst`, in-place tail append, cross-inode replacement, and external tamper fail-closed
+//   all stay verified.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "fs"
+import "host_native"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+fn pr10b_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("pr10b_test: " + msg)
+  }
+}
+
+fn pr10b_unpack(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
+  match host_shim::zstd_unpack_local(raw, max_bytes) {
+    Some(r) => r
+    None => Err("zstd_unpack_unavailable")
+  }
+}
+
+fn pr10b_write(w : World, path : String, body : Bytes) -> Unit {
+  let opts = fs::OpenOptions::{ ..fs::open_options(), read: false, write: true, create: true, truncate: true }
+  let f = match fs::open(w, path, opts) {
+    Ok(x) => x
+    Err(e) => panic("open " + path + ": " + e.message)
+  }
+  match fs::write_all(w, f, body) {
+    Ok(()) => ()
+    Err(e) => {
+      let _ = fs::close(w, f)
+      panic("write_all " + path + ": " + e.message)
+    }
+  }
+  let _ = fs::close(w, f)
+}
+
+fn pr10b_pack_seekable_zst(client : builders_core::ShellClient, src : String, out_zst : String) -> Unit {
+  let args = base_codec::json_obj([
+    ("path", base_codec::json_str(src)),
+    ("out", base_codec::json_str(out_zst)),
+    ("unzstd", base_codec::json_bool(false)),
+    ("segment", base_codec::json_int(256)),
+  ])
+  let made = match client.shell_call_wait("zstd.segments", args, None) {
+    Ok((Some(j), _)) => j
+    Ok((None, _)) => panic("zstd.segments returned no json")
+    Err(e) => panic("zstd.segments failed: " + e.message)
+  }
+  let sizes : Array[(Int64, Int64)] = []
+  match base_codec::json_get(made, "frames") {
+    Some(base_codec::Json::Arr(fs_arr)) => {
+      for item in fs_arr {
+        match item {
+          base_codec::Json::Arr(pair) if pair.length() == 2 => {
+            let packed = match pair[0] { base_codec::Json::Num(n, _) => n.to_int64(); _ => panic("bad frame packed") }
+            let raw_sz = match pair[1] { base_codec::Json::Num(n, _) => n.to_int64(); _ => panic("bad frame raw size") }
+            sizes.push((packed, raw_sz))
+          }
+          _ => panic("bad frame tuple")
+        }
+      }
+    }
+    _ => panic("zstd.segments returned no frames")
+  }
+  pr10b_assert(sizes.length() >= 2, "expected multi-frame seekable zst")
+  let put_args = base_codec::json_obj([
+    ("path", base_codec::json_str(out_zst)),
+    ("sync", base_codec::json_bool(true)),
+  ])
+  match client.shell_call_wait("fs.put", put_args, Some(rhs_seek_table(sizes))) {
+    Ok(_) => ()
+    Err(e) => panic("fs.put seek table failed: " + e.message)
+  }
+  pr10b_assert(station_sys::unlink(src), "unlink plain src after pack")
+  pr10b_assert(sql_db::file_stat_of(src).is_none(), "plain src must be deleted after pack")
+}
+
+fn pr10b_append_inplace(client : builders_core::ShellClient, path : String, suffix : String) -> Unit {
+  let fid_before = sql_db::file_id_of(path)
+  pr10b_assert(fid_before.is_some(), "fid_before exists for " + path)
+  let put_args = base_codec::json_obj([
+    ("path", base_codec::json_str(path)),
+    ("sync", base_codec::json_bool(true)),
+  ])
+  match client.shell_call_wait("fs.put", put_args, Some(suffix.to_bytes())) {
+    Ok(_) => ()
+    Err(e) => panic("fs.put append failed: " + e.message)
+  }
+  pr10b_assert(sql_db::file_id_of(path) == fid_before, "in-place append must preserve inode")
+}
+
+fn pr10b_no_fb(
+  _p : String,
+  _rt : String,
+  _base : Int,
+  _want : Int,
+  _is_last : Bool,
+) -> Result[(Int64, Array[builders_search::HistStep]), String] {
+  Err("unexpected_fallback")
+}
+
+fn pr10b_assert_stats_eq(
+  label : String,
+  a : builders_search::HistorySidecarCollectStats,
+  b : builders_search::HistorySidecarCollectStats,
+) -> Unit {
+  pr10b_assert(a.source_bytes_read == b.source_bytes_read, label + ": source_bytes_read")
+  pr10b_assert(a.logical_bytes_scanned == b.logical_bytes_scanned, label + ": logical_bytes_scanned")
+  pr10b_assert(a.blocks_read == b.blocks_read, label + ": blocks_read")
+  pr10b_assert(a.tail_bytes_read == b.tail_bytes_read, label + ": tail_bytes_read")
+  pr10b_assert(a.zst_frames_decoded == b.zst_frames_decoded, label + ": zst_frames_decoded")
+  pr10b_assert(a.zst_decompressed_bytes == b.zst_decompressed_bytes, label + ": zst_decompressed_bytes")
+  pr10b_assert(a.files_exact == b.files_exact, label + ": files_exact")
+  pr10b_assert(a.files_appended == b.files_appended, label + ": files_appended")
+  pr10b_assert(a.files_skipped == b.files_skipped, label + ": files_skipped")
+  pr10b_assert(a.files_fallback == b.files_fallback, label + ": files_fallback")
+  pr10b_assert(a.sql_queries == b.sql_queries, label + ": sql_queries")
+  pr10b_assert(a.stopped_early == b.stopped_early, label + ": stopped_early")
+}
+
+fn pr10b_assert_hits_eq(
+  label : String,
+  a : Array[builders_search::HistStep],
+  b : Array[builders_search::HistStep],
+) -> Unit {
+  pr10b_assert(a.length() == b.length(), label + ": hit count " + a.length().to_string() + " != " + b.length().to_string())
+  for i in 0..<a.length() {
+    pr10b_assert(a[i].index == b[i].index, label + ": hit index mismatch at " + i.to_string())
+    pr10b_assert(a[i].entry == b[i].entry, label + ": hit entry mismatch at " + i.to_string())
+    pr10b_assert(a[i].tool == b[i].tool, label + ": hit tool mismatch at " + i.to_string())
+    pr10b_assert(a[i].at == b[i].at, label + ": hit at mismatch at " + i.to_string())
+    pr10b_assert(a[i].text_units == b[i].text_units, label + ": hit text_units mismatch at " + i.to_string())
+  }
+}
+
+test "read_index_history_sidecar_pr10b: verified_meta fast path, P1/P2 safety, S3 writer advance, and boundaries" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  builders_search::clear_history_sidecar_urgent_queue()
+  let dir = station_sys::tmpdir() + "/sf-pr10b-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
+  pr10b_assert(station_sys::mkdir_p(dir), "mkdir dir")
+  pr10b_assert(host_native::acquire_shell(dir + "/shell"), "acquire_shell")
+  let client = builders_core::ShellClient::new()
+  let main_db = dir + "/stillfail.db"
+  let db_path = dir + "/hist.db"
+  let wall_stable = host_shim::wall_ms() + 600000L
+
+  let p_skip = dir + "/p_skip.jsonl"
+  let z_base = dir + "/z_skip.jsonl"
+  let p_hit = dir + "/p_hit.jsonl"
+  let p_zero = dir + "/p_zero.jsonl"
+  let needle = "pr10buniqneedle91"
+  let tail_needle = "pr10btailneedle42"
+  let adv_needle = "pr10badvancedword77"
+
+  pr10b_write(
+    w,
+    p_skip,
+    (rhs_make_line("2026-10-18T08:00:00Z", "skip plain entry one filler words") +
+      rhs_make_line("2026-10-18T08:00:01Z", "skip plain entry two filler words")).to_bytes(),
+  )
+  let z_body = rhs_make_line("2026-10-18T08:00:02Z", "skip zst entry one with extra padding for seekable frame split") +
+  rhs_make_line("2026-10-18T08:00:03Z", "skip zst entry two with extra padding for seekable frame split") +
+  rhs_make_line("2026-10-18T08:00:04Z", "skip zst entry three with extra padding for seekable frame split")
+  pr10b_write(w, z_base, z_body.to_bytes())
+  pr10b_pack_seekable_zst(client, z_base, z_base + ".zst")
+  pr10b_write(w, p_hit, rhs_make_line("2026-10-18T08:00:05Z", "candidate hit " + needle + " content").to_bytes())
+  pr10b_write(w, p_zero, Bytes::new(0))
+
+  let wr = match builders_search::HistorySidecarWriter::open(db_path, main_db) {
+    Ok(x) => x
+    Err(e) => panic("open wr: " + e)
+  }
+  for item in [(p_skip, 1L), (z_base, 2L), (p_hit, 3L)] {
+    match wr.index_file(item.0, "claude", zstd_unpack=Some(pr10b_unpack), now_ms=item.1, world=Some(w), wall_ms=wall_stable) {
+      Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+      Ok(_) => panic("expected IndexedFull for " + item.0)
+      Err(e) => panic("index " + item.0 + ": " + e)
+    }
+  }
+  // P2-4: explicitly confirm `.zst` row has `is_zst == 1` in sidecar DB.
+  let chk_db = match sql_db::Db::attach_isolated(db_path, wait_ms=200) {
+    Ok(d) => d
+    Err(e) => panic("attach chk_db: " + e.message)
+  }
+  let z_flag : Array[Int64] = [-1L]
+  pr10b_assert(
+    chk_db.each_row_args(
+      "SELECT is_zst FROM files WHERE path = ?1 AND status = 0",
+      [sql_db::SqlArg::Str(z_base)],
+      fn(cur : sql_db::RowCursor) -> Unit { z_flag[0] = cur.raw_i64(0) },
+    ).is_ok(),
+    "query z_base is_zst",
+  )
+  chk_db.close()
+  pr10b_assert(z_flag[0] == 1L, "z_base must be indexed with is_zst == 1")
+
+  // P2-3: assert real `write_seal` succeeds.
+  match wr.write_seal(wall_ms=wall_stable) {
+    Ok(_) => ()
+    Err(e) => panic("wr.write_seal failed: " + e)
+  }
+
+  let rd = match builders_search::HistorySidecarReader::open(db_path, verify=true, wall_ms=wall_stable) {
+    Ok(x) => x
+    Err(e) => panic("open rd: " + e)
+  }
+  let hits = match rd.query([needle], allow_full_verify=false, wall_ms=wall_stable) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => h
+    Ok(_) => panic("expected Hits for needle")
+    Err(e) => panic("query needle: " + e)
+  }
+  pr10b_assert(hits.candidate_blocks() == 1, "expected 1 candidate block")
+
+  // P1-1: mutating caller `words` inside `is_cancelled` during `query` must NOT poison `normalized_words`.
+  let mut_words = ["zzzx"]
+  let mut_calls = [0]
+  let mut_hits = match rd.query(
+    mut_words,
+    allow_full_verify=false,
+    wall_ms=wall_stable,
+    is_cancelled=Some(fn() -> Bool {
+      if mut_calls[0] == 0 {
+        mut_words[0] = "ab"
+      }
+      mut_calls[0] = mut_calls[0] + 1
+      false
+    }),
+  ) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => h
+    Ok(_) => panic("expected Hits for zzzx")
+    Err(e) => panic("query zzzx failed: " + e)
+  }
+  pr10b_assert(mut_calls[0] >= 1, "is_cancelled must have fired")
+  match rd.collect_session_with_fallback(w, [(p_skip, "claude")], ["ab"], 10, pr10b_no_fb, precomputed_lookup=Some(mut_hits), allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Fallback("no_grams") => ()
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("mutated ab expected no_grams, got " + r)
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("mutated ab must not collect")
+  }
+  match rd.collect_session_with_fallback(w, [(p_skip, "claude")], ["zzzx"], 10, pr10b_no_fb, precomputed_lookup=Some(mut_hits), allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => pr10b_assert(hs.length() == 0, "zzzx collects 0 hits cleanly")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("zzzx expected Collected, got " + r)
+  }
+
+  // 1) Empty paths boundary.
+  match rd.collect_session_with_fallback(w, [], [needle], 10, pr10b_no_fb, precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      pr10b_assert(hs.length() == 0 && st.files_exact == 0 && st.files_skipped == 0 && st.sql_queries == 0, "empty paths stats")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("empty paths fallback: " + r)
+  }
+
+  // 2) P2-1: cold path preserves `no_grams` vs `lookup_words_mismatch`.
+  match rd.collect_session_with_fallback(w, [(p_skip, "claude")], ["ab"], 10, pr10b_no_fb, precomputed_lookup=None, allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Fallback("no_grams") => ()
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("expected no_grams (None), got " + r)
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("expected no_grams fallback (None)")
+  }
+  match rd.collect_session_with_fallback(w, [(p_skip, "claude")], ["ab"], 10, pr10b_no_fb, precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Fallback("no_grams") => ()
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("expected no_grams (Some), got " + r)
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("expected no_grams fallback (Some)")
+  }
+  match rd.collect_session_with_fallback(w, [(p_skip, "claude")], ["otherlongword"], 10, pr10b_no_fb, precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Fallback("lookup_words_mismatch") => ()
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("expected lookup_words_mismatch, got " + r)
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("expected lookup_words_mismatch fallback")
+  }
+
+  // 3) Static SQL take==1, take==2, take>=3 + exact hit/stats parity vs open_file=Some(fs::open_read).
+  let s_1 = [(p_skip, "claude")]
+  let s_2 = [(p_skip, "claude"), (z_base, "claude")]
+  let s_3 = [(p_skip, "claude"), (z_base, "claude"), (p_hit, "claude")]
+  for pair in [("take1", s_1), ("take2", s_2), ("take3", s_3)] {
+    let (label, ps) = pair
+    let (hs_fast, st_fast) = match rd.collect_session_with_fallback(
+      w, ps, [needle], 10, pr10b_no_fb,
+      zstd_unpack=Some(pr10b_unpack), precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable,
+    ) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, st) => (hs, st)
+      builders_search::HistorySidecarCollectResult::Fallback(r) => panic(label + " fast fallback: " + r)
+    }
+    let (hs_open, st_open) = match rd.collect_session_with_fallback(
+      w, ps, [needle], 10, pr10b_no_fb,
+      zstd_unpack=Some(pr10b_unpack), precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable,
+      open_file=Some(fs::open_read),
+    ) {
+      builders_search::HistorySidecarCollectResult::Collected(hs, st) => (hs, st)
+      builders_search::HistorySidecarCollectResult::Fallback(r) => panic(label + " open fallback: " + r)
+    }
+    pr10b_assert_hits_eq(label, hs_fast, hs_open)
+    pr10b_assert_stats_eq(label, st_fast, st_open)
+    pr10b_assert(st_fast.sql_queries == 1, label + ": expected 1 SQL query")
+    if label == "take3" {
+      pr10b_assert(hs_fast.length() == 1 && hs_fast[0].index == 5, "take3 base_idxs mismatch")
+      pr10b_assert(st_fast.files_exact == 3 && st_fast.files_skipped == 2, "take3 exact=3 skipped=2")
+    }
+  }
+
+  // 3b) `stopped_early == true` leaves `files_skipped == 0`.
+  let s_stop = [(p_skip, "claude"), (p_hit, "claude")]
+  let (hs_stop_a, st_stop_a) = match rd.collect_session_with_fallback(
+    w, s_stop, [needle], 1, pr10b_no_fb,
+    zstd_unpack=Some(pr10b_unpack), precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable,
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => (hs, st)
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("stopped_early fast fallback: " + r)
+  }
+  let (hs_stop_b, st_stop_b) = match rd.collect_session_with_fallback(
+    w, s_stop, [needle], 1, pr10b_no_fb,
+    zstd_unpack=Some(pr10b_unpack), precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable,
+    open_file=Some(fs::open_read),
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => (hs, st)
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("stopped_early open fallback: " + r)
+  }
+  pr10b_assert(st_stop_a.stopped_early && st_stop_a.files_exact == 2 && st_stop_a.files_skipped == 0, "stopped_early stats")
+  pr10b_assert_hits_eq("stopped_early", hs_stop_a, hs_stop_b)
+  pr10b_assert_stats_eq("stopped_early", st_stop_a, st_stop_b)
+
+  // 4) 0-byte plain file keeps files_exact==0 and files_skipped==0.
+  let (_, st_z) = match rd.collect_session_with_fallback(w, [(p_zero, "claude")], [needle], 10, pr10b_no_fb, precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => (hs, st)
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("zero fallback: " + r)
+  }
+  pr10b_assert(st_z.files_exact == 0 && st_z.files_skipped == 0, "0-byte plain stats")
+
+  // 5) P2-2: cancel fires on call 3 and deadline fires on call 4 strictly inside Fast Path A,
+  //    never retries 3x, and the next normal read recovers cleanly.
+  let cancel_calls = [0]
+  let is_c = fn() -> Bool {
+    cancel_calls[0] = cancel_calls[0] + 1
+    cancel_calls[0] >= 3
+  }
+  match rd.collect_session_with_fallback(w, s_1, [needle], 10, pr10b_no_fb, precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable, is_cancelled=Some(is_c)) {
+    builders_search::HistorySidecarCollectResult::Fallback("cancelled") => ()
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("expected cancelled, got " + r)
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("expected cancelled fallback")
+  }
+  pr10b_assert(cancel_calls[0] == 3, "cancelled must trigger exactly on call 3 inside Fast Path A: " + cancel_calls[0].to_string())
+
+  let clock_calls = [0]
+  let clk = fn() -> Int64 {
+    clock_calls[0] = clock_calls[0] + 1
+    if clock_calls[0] < 4 { 100L } else { 1000L }
+  }
+  match rd.collect_session_with_fallback(
+    w, s_1, [needle], 10, pr10b_no_fb, precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable,
+    now_ms=Some(clk), deadline_ms=500L,
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback("deadline_exceeded") => ()
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("expected deadline_exceeded, got " + r)
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("expected deadline_exceeded fallback")
+  }
+  pr10b_assert(clock_calls[0] == 4, "deadline must trigger exactly on call 4 inside Fast Path A: " + clock_calls[0].to_string())
+
+  match rd.collect_session_with_fallback(w, s_1, [needle], 10, pr10b_no_fb, precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Collected(_, st) => pr10b_assert(st.files_exact == 1 && st.files_skipped == 1, "recovery after cancel/deadline")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("recovery failed: " + r)
+  }
+
+  // 6) Racy mtime (<2s) and shadowed .zst both fall back properly.
+  let p_skip_mtime = match fs::stat(w, p_skip) { Ok(m) => m.mtime_ms; Err(e) => panic("stat p_skip: " + e.message) }
+  let racy_fb : Array[String] = []
+  match rd.collect_session_with_fallback(
+    w, s_1, [needle], 10,
+    fn(p : String, _rt : String, _base : Int, _want : Int, _is_last : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] { racy_fb.push(p); Err("saw_fallback:" + p) },
+    precomputed_lookup=Some(hits), allow_full_verify=false, trust_append_only=false, wall_ms=p_skip_mtime + 500L,
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback(r) => pr10b_assert(r == "saw_fallback:" + p_skip && racy_fb.length() == 1, "racy fallback")
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("racy mtime must not skip")
+  }
+  match rd.collect_session_with_fallback(w, s_1, [needle], 10, pr10b_no_fb, precomputed_lookup=Some(hits), allow_full_verify=false, trust_append_only=true, wall_ms=p_skip_mtime + 500L) {
+    builders_search::HistorySidecarCollectResult::Collected(_, st) => pr10b_assert(st.source_bytes_read > 0L, "racy trust_append_only anchor read")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("racy trust_append_only failed: " + r)
+  }
+
+  pr10b_write(w, z_base, rhs_make_line("2026-10-18T09:00:00Z", "shadow plain file content").to_bytes())
+  builders_search::clear_history_sidecar_urgent_queue()
+  let shadow_fb : Array[String] = []
+  match rd.collect_session_with_fallback(
+    w, [(z_base, "claude")], [needle], 10,
+    fn(p : String, _rt : String, _base : Int, _want : Int, _is_last : Bool) -> Result[(Int64, Array[builders_search::HistStep]), String] { shadow_fb.push(p); Err("saw_fallback:" + p) },
+    zstd_unpack=Some(pr10b_unpack), precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable,
+  ) {
+    builders_search::HistorySidecarCollectResult::Fallback(r) => {
+      pr10b_assert(r == "saw_fallback:" + z_base && shadow_fb.length() == 1, "shadowed zst fallback")
+      pr10b_assert(builders_search::history_sidecar_urgent_pending() >= 1, "shadowed zst enqueued")
+    }
+    builders_search::HistorySidecarCollectResult::Collected(_, _) => panic("shadowed zst must not skip")
+  }
+  pr10b_assert(station_sys::unlink(z_base), "remove shadow plain file")
+
+  // 7) P2-3: writer advance keeps `full_verify_count` flat, hits new unique word, and tail append works.
+  let fv_before = builders_search::history_sidecar_full_verify_count()
+  let p_app = dir + "/p_app.jsonl"
+  pr10b_write(w, p_app, rhs_make_line("2026-10-18T08:00:00Z", "indexed base with " + adv_needle).to_bytes())
+  match wr.index_file(p_app, "claude", zstd_unpack=Some(pr10b_unpack), now_ms=4L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("expected IndexedFull for p_app")
+    Err(e) => panic("index p_app: " + e)
+  }
+  let adv_hits = match rd.query([adv_needle], allow_full_verify=false, wall_ms=wall_stable) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => h
+    Ok(_) => panic("expected Hits for adv_needle")
+    Err(e) => panic("query adv_needle failed: " + e)
+  }
+  pr10b_assert(adv_hits.candidate_blocks() == 1, "adv_needle must have 1 candidate block")
+  match rd.collect_session_with_fallback(w, [(p_app, "claude")], [adv_needle], 10, pr10b_no_fb, precomputed_lookup=Some(adv_hits), allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => pr10b_assert(hs.length() == 1, "adv_needle must return 1 hit")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("adv_needle collect failed: " + r)
+  }
+  pr10b_assert(builders_search::history_sidecar_full_verify_count() == fv_before, "writer advance must not trigger full verify")
+
+  // 7b) P1 callback re-entrancy: advance writer while `rd` still caches old generation, then on the
+  //     2nd `is_cancelled` callback re-enter `rd.query([reent_needle])` so `self.verified_*` advances
+  //     mid-probe. Both inner and outer calls must hit 1 block / 1 entry with zero fallback.
+  let reent_needle1 = "pr10breentquery81"
+  let p_re1 = dir + "/p_re1.jsonl"
+  pr10b_write(w, p_re1, rhs_make_line("2026-10-18T08:02:00Z", "reentrant query " + reent_needle1).to_bytes())
+  match wr.index_file(p_re1, "claude", zstd_unpack=Some(pr10b_unpack), now_ms=5L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("expected IndexedFull for p_re1")
+    Err(e) => panic("index p_re1: " + e)
+  }
+  let re1_calls = [0]
+  let re1_inner_blocks = [0]
+  let re1_hits = match rd.query(
+    [reent_needle1],
+    allow_full_verify=false,
+    wall_ms=wall_stable,
+    is_cancelled=Some(fn() -> Bool {
+      re1_calls[0] = re1_calls[0] + 1
+      if re1_calls[0] == 1 {
+        match rd.query([reent_needle1], allow_full_verify=false, wall_ms=wall_stable) {
+          Ok(builders_search::HistorySidecarLookup::Hits(ih)) => re1_inner_blocks[0] = ih.candidate_blocks()
+          Ok(_) => panic("inner reentrant query unexpected non-Hits")
+          Err(e) => panic("inner reentrant query failed: " + e)
+        }
+      }
+      false
+    }),
+  ) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => h
+    Ok(_) => panic("outer reentrant query expected Hits")
+    Err(e) => panic("outer reentrant query failed: " + e)
+  }
+  pr10b_assert(re1_inner_blocks[0] == 1 && re1_hits.candidate_blocks() == 1, "reentrant query must hit 1 block inner and outer")
+
+  let reent_needle2 = "pr10breentcollect82"
+  let p_re2 = dir + "/p_re2.jsonl"
+  pr10b_write(w, p_re2, rhs_make_line("2026-10-18T08:03:00Z", "reentrant collect " + reent_needle2).to_bytes())
+  match wr.index_file(p_re2, "claude", zstd_unpack=Some(pr10b_unpack), now_ms=6L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("expected IndexedFull for p_re2")
+    Err(e) => panic("index p_re2: " + e)
+  }
+  let re2_calls = [0]
+  let re2_inner_blocks = [0]
+  match rd.collect_session_with_fallback(
+    w, [(p_re2, "claude")], [reent_needle2], 10, pr10b_no_fb,
+    precomputed_lookup=None, allow_full_verify=false, wall_ms=wall_stable,
+    is_cancelled=Some(fn() -> Bool {
+      re2_calls[0] = re2_calls[0] + 1
+      if re2_calls[0] == 2 {
+        match rd.query([reent_needle2], allow_full_verify=false, wall_ms=wall_stable) {
+          Ok(builders_search::HistorySidecarLookup::Hits(ih)) => re2_inner_blocks[0] = ih.candidate_blocks()
+          Ok(_) => panic("inner reentrant collect query unexpected non-Hits")
+          Err(e) => panic("inner reentrant collect query failed: " + e)
+        }
+      }
+      false
+    }),
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => {
+      pr10b_assert(re2_inner_blocks[0] == 1 && hs.length() == 1, "reentrant collect must hit 1 entry inner and outer")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("outer reentrant collect failed: " + r)
+  }
+
+  // 7c) P2-2: mutating caller `words` inside `is_cancelled` after entry snapshot during collect must not break fine-grained matching.
+  let mc_words1 = [needle]
+  let mc_cnt1 = [0]
+  match rd.collect_session_with_fallback(
+    w, [(p_hit, "claude")], mc_words1, 10, pr10b_no_fb,
+    precomputed_lookup=Some(hits), allow_full_verify=false, wall_ms=wall_stable,
+    is_cancelled=Some(fn() -> Bool {
+      mc_cnt1[0] = mc_cnt1[0] + 1
+      if mc_cnt1[0] == 2 { mc_words1[0] = "zzzx" }
+      false
+    }),
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => pr10b_assert(hs.length() == 1 && mc_cnt1[0] >= 2, "Some(hits) mutated collect hits 1")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("Some(hits) mutated collect failed: " + r)
+  }
+  let mc_words2 = [needle]
+  let mc_cnt2 = [0]
+  match rd.collect_session_with_fallback(
+    w, [(p_hit, "claude")], mc_words2, 10, pr10b_no_fb,
+    precomputed_lookup=None, allow_full_verify=false, wall_ms=wall_stable,
+    is_cancelled=Some(fn() -> Bool {
+      mc_cnt2[0] = mc_cnt2[0] + 1
+      if mc_cnt2[0] == 2 { mc_words2[0] = "zzzx" }
+      false
+    }),
+  ) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, _) => pr10b_assert(hs.length() == 1 && mc_cnt2[0] >= 2, "None mutated collect hits 1")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("None mutated collect failed: " + r)
+  }
+
+  let tail_hits = match rd.query([tail_needle], allow_full_verify=false, wall_ms=wall_stable) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => h
+    Ok(_) => panic("expected Hits for tail_needle")
+    Err(e) => panic("query tail_needle failed: " + e)
+  }
+  pr10b_append_inplace(client, p_app, rhs_make_line("2026-10-18T09:10:00Z", "appended tail hit " + tail_needle))
+  match rd.collect_session_with_fallback(w, [(p_app, "claude")], [tail_needle], 10, pr10b_no_fb, precomputed_lookup=Some(tail_hits), allow_full_verify=false, wall_ms=wall_stable) {
+    builders_search::HistorySidecarCollectResult::Collected(hs, st) => {
+      pr10b_assert(st.files_appended == 1 && st.files_skipped == 0 && hs.length() == 1, "appended tail hit")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("appended tail fallback: " + r)
+  }
+  wr.close()
+
+  // 8) External tamper fail-closed (valid meta CRC -> `not_verified`, corrupt meta -> `corrupt_meta` -> `sidecar_corrupt`).
+  let ext_db = match sql_db::Db::attach_isolated(db_path, wait_ms=200) {
+    Ok(d) => d
+    Err(e) => panic("attach ext_db: " + e.message)
+  }
+  pr10b_assert(ext_db.set_no_ckpt_on_close(true), "set_no_ckpt_on_close")
+  pr10b_assert(ext_db.exec("UPDATE files SET updated_at = updated_at + 1 WHERE status = 0").is_ok(), "external tamper files update")
+  match rd.query([needle], allow_full_verify=false, wall_ms=wall_stable) {
+    Err("not_verified") => ()
+    Err(e) => panic("expected not_verified on external tamper, got " + e)
+    Ok(_) => panic("external tamper must fail closed")
+  }
+  pr10b_assert(ext_db.exec("UPDATE meta SET value = '999999' WHERE key = 'commit_gen'").is_ok(), "external corrupt meta update")
+  ext_db.close()
+  match rd.query([needle], allow_full_verify=false, wall_ms=wall_stable) {
+    Err("corrupt_meta") => ()
+    Err(e) => panic("expected corrupt_meta on tampered meta, got " + e)
+    Ok(_) => panic("corrupt meta must fail closed")
+  }
+  match rd.query([needle], allow_full_verify=false, wall_ms=wall_stable) {
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("expected sidecar_corrupt after invalidation, got " + e)
+    Ok(_) => panic("invalidated reader must fail closed")
+  }
+  rd.close()
+
+  // 9) P2-1 / P2-5: cold (verified_meta == None) suspect, warm suspect, and warm callback inode swap.
+  let db2 = dir + "/hist2.db"
+  let wr2 = match builders_search::HistorySidecarWriter::open(db2, main_db) { Ok(x) => x; Err(e) => panic("open wr2: " + e) }
+  match wr2.index_file(p_hit, "claude", now_ms=1L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("wr2 index_file")
+    Err(e) => panic("wr2 index_file: " + e)
+  }
+  match wr2.write_seal(wall_ms=wall_stable) { Ok(_) => (); Err(e) => panic("wr2 seal: " + e) }
+  wr2.close()
+
+  // Cold path (verified_meta == None right after open(verify=true)): suspect inside callback -> sidecar_corrupt.
+  let rd_cold = match builders_search::HistorySidecarReader::open(db2, verify=true, wall_ms=wall_stable) { Ok(x) => x; Err(e) => panic("open rd_cold: " + e) }
+  let rd_cold_fid = match rd_cold.opened_file_id() { Some(id) => id; None => panic("rd_cold fid") }
+  let cold_sus = [0]
+  match rd_cold.query(
+    [needle],
+    allow_full_verify=false,
+    wall_ms=wall_stable,
+    is_cancelled=Some(fn() -> Bool {
+      cold_sus[0] = cold_sus[0] + 1
+      if cold_sus[0] == 2 {
+        builders_search::mark_history_sidecar_suspect(db2, rd_cold_fid)
+      }
+      false
+    }),
+  ) {
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("expected sidecar_corrupt on cold mid-probe suspect, got " + e)
+    Ok(_) => panic("cold mid-probe suspect must fail closed")
+  }
+  rd_cold.close()
+
+  // Warm path: clear suspect via fresh db3, test mid-probe suspect and mid-probe inode replacement.
+  let db3 = dir + "/hist3.db"
+  let wr3 = match builders_search::HistorySidecarWriter::open(db3, main_db) { Ok(x) => x; Err(e) => panic("open wr3: " + e) }
+  match wr3.index_file(p_hit, "claude", now_ms=1L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("wr3 index_file")
+    Err(e) => panic("wr3 index_file: " + e)
+  }
+  match wr3.write_seal(wall_ms=wall_stable) { Ok(_) => (); Err(e) => panic("wr3 seal: " + e) }
+  wr3.close()
+  let rd2 = match builders_search::HistorySidecarReader::open(db3, verify=true, wall_ms=wall_stable) { Ok(x) => x; Err(e) => panic("open rd2: " + e) }
+  let rd2_fid = match rd2.opened_file_id() { Some(id) => id; None => panic("rd2 fid") }
+  // Warm verified_meta cache.
+  match rd2.query([needle], allow_full_verify=false, wall_ms=wall_stable) {
+    Ok(builders_search::HistorySidecarLookup::Hits(_)) => ()
+    Ok(_) => panic("rd2 warmup expected Hits")
+    Err(e) => panic("rd2 warmup: " + e)
+  }
+  let sus_calls = [0]
+  match rd2.query(
+    [needle],
+    allow_full_verify=false,
+    wall_ms=wall_stable,
+    is_cancelled=Some(fn() -> Bool {
+      sus_calls[0] = sus_calls[0] + 1
+      if sus_calls[0] == 2 {
+        builders_search::mark_history_sidecar_suspect(db3, rd2_fid)
+      }
+      false
+    }),
+  ) {
+    Err("sidecar_corrupt") => ()
+    Err(e) => panic("expected sidecar_corrupt on mid-probe suspect, got " + e)
+    Ok(_) => panic("mid-probe suspect must fail closed")
+  }
+  rd2.close()
+
+  let db4 = dir + "/hist4.db"
+  let wr4 = match builders_search::HistorySidecarWriter::open(db4, main_db) { Ok(x) => x; Err(e) => panic("open wr4: " + e) }
+  match wr4.index_file(p_hit, "claude", now_ms=1L, world=Some(w), wall_ms=wall_stable) {
+    Ok(builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _)) => ()
+    Ok(_) => panic("wr4 index_file")
+    Err(e) => panic("wr4 index_file: " + e)
+  }
+  match wr4.write_seal(wall_ms=wall_stable) { Ok(_) => (); Err(e) => panic("wr4 seal: " + e) }
+  wr4.close()
+  let rd4 = match builders_search::HistorySidecarReader::open(db4, verify=true, wall_ms=wall_stable) { Ok(x) => x; Err(e) => panic("open rd4: " + e) }
+  match rd4.query([needle], allow_full_verify=false, wall_ms=wall_stable) {
+    Ok(builders_search::HistorySidecarLookup::Hits(_)) => ()
+    Ok(_) => panic("rd4 warmup expected Hits")
+    Err(e) => panic("rd4 warmup: " + e)
+  }
+  let swap_calls = [0]
+  match rd4.query(
+    [needle],
+    allow_full_verify=false,
+    wall_ms=wall_stable,
+    is_cancelled=Some(fn() -> Bool {
+      swap_calls[0] = swap_calls[0] + 1
+      if swap_calls[0] == 2 {
+        pr10b_assert(station_sys::unlink(db4), "unlink db4 in callback")
+        pr10b_write(w, db4, "REPLACED_DB_INODE".to_bytes())
+      }
+      false
+    }),
+  ) {
+    Err("sidecar_file_replaced") => ()
+    Err(e) => panic("expected sidecar_file_replaced on mid-probe inode swap, got " + e)
+    Ok(_) => panic("mid-probe inode swap must fail closed")
+  }
+  rd4.close()
+
+  host_native::release_shell()
+  rhs_cleanup(dir)
+}
