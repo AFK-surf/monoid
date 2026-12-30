@@ -280,7 +280,7 @@ function ConnectComma() {
     );
   }, [chosenWorkspace?.id]);
 
-  const outdatedText = t("web-pages.cloud.connectComma.machineOutdated");
+  const outdatedText = t("web-pages.cloud.connectComma.machineOutdated", { name: NAME });
   const stationGroups = useMemo(
     () => classifyStations(stations ?? [], overviews, outdatedText),
     [stations, overviews, outdatedText],
@@ -581,9 +581,9 @@ function ConnectComma() {
         rawToken = null;
         setPhase("form");
         if (reply.code === "already_connected") {
-          setError(t("web-pages.cloud.connectComma.errAlready", { team, host }));
+          setError(t("web-pages.cloud.connectComma.errAlready", { team, host, name: NAME }));
         } else if (reply.code === "forbidden") {
-          setError(t("web-pages.cloud.connectComma.errForbidden", { host }));
+          setError(t("web-pages.cloud.connectComma.errForbidden", { host, name: NAME }));
         } else {
           setError(t("web-pages.cloud.connectComma.errRefused", { host, code: reply.code }));
         }

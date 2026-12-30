@@ -57,7 +57,7 @@ const singleFixtures = {
   workspaces: [{ id: "ws1", name: "Acme", role: "owner", org: { id: "o1", name: "Acme Inc." } }],
   stations: {
     ws1: [
-      { station: "ws1/st1", id: "st1", name: "tha-1", online: true, reconnecting: false, stateText: "Online", summary: "", host: { identity: "Apple M4 Max · 64 GB · macOS 26" } },
+      { station: "ws1/st1", id: "st1", name: "studio-1", online: true, reconnecting: false, stateText: "在线", summary: "", host: { identity: "Apple M4 Max · 64 GB · macOS 26" } },
     ],
   },
   overviews: {
@@ -80,10 +80,10 @@ const multiFixtures = {
   ],
   stations: {
     ws1: [
-      { station: "ws1/st1", id: "st1", name: "tha-1", online: true, reconnecting: false, stateText: "Online", summary: "", host: { identity: "Apple M4 Max · 64 GB · macOS 26" } },
-      { station: "ws1/st2", id: "st2", name: "pvg-office-2", online: true, reconnecting: false, stateText: "Online", summary: "", host: { identity: "AMD EPYC · 32 GB · Linux" } },
-      { station: "ws1/st3", id: "st3", name: "office-mini", online: false, reconnecting: false, stateText: "Offline", summary: "Offline 3h ago" },
-      { station: "ws1/st4", id: "st4", name: "old-box", online: true, reconnecting: false, stateText: "Online", summary: "" },
+      { station: "ws1/st1", id: "st1", name: "studio-1", online: true, reconnecting: false, stateText: "在线", summary: "", host: { identity: "Apple M4 Max · 64 GB · macOS 26" } },
+      { station: "ws1/st2", id: "st2", name: "linux-box-2", online: true, reconnecting: false, stateText: "在线", summary: "", host: { identity: "AMD EPYC · 32 GB · Linux" } },
+      { station: "ws1/st3", id: "st3", name: "desk-mini", online: false, reconnecting: false, stateText: "离线", summary: "3 小时前离线" },
+      { station: "ws1/st4", id: "st4", name: "old-box", online: true, reconnecting: false, stateText: "在线", summary: "" },
     ],
   },
   overviews: {
@@ -328,6 +328,10 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
         await page.locator("details summary").first().click();
         assert.equal(await page.locator('input[name="account"]:checked').count(), 0);
         assert.equal(await page.getByRole("button", { name: "连接" }).isDisabled(), true);
+        // Check {name} brand interpolation in machineOutdated (no hardcoded Monoid on still.fail host)
+        const outdatedBody = await page.locator("details").first().innerText();
+        assert.match(outdatedBody, /这台机器的 still\.fail 版本太旧/);
+        assert.doesNotMatch(outdatedBody, /这台机器的 Monoid 版本太旧/);
         // Check runtime display name is present and no middle dots in account meta
         const accountText = await page.locator('fieldset[aria-label="用哪个账号运行"]').innerText();
         assert.match(accountText, /Antigravity CLI/);
@@ -351,8 +355,8 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
           ...singleFixtures,
           stations: {
             ws1: [
-              { station: "ws1/st1", id: "st1", name: "tha-1", online: false, reconnecting: false, stateText: "Offline", summary: "Offline 2h ago" },
-              { station: "ws1/st2", id: "st2", name: "mini-1", online: false, reconnecting: false, stateText: "Offline", summary: "Offline 1d ago" },
+              { station: "ws1/st1", id: "st1", name: "studio-1", online: false, reconnecting: false, stateText: "离线", summary: "2 小时前离线" },
+              { station: "ws1/st2", id: "st2", name: "desk-mini", online: false, reconnecting: false, stateText: "离线", summary: "1 天前离线" },
             ],
           },
         },
@@ -378,12 +382,21 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
       await page.getByText(/没有能运行 agent 的账号/).waitFor();
       await shoot(page, "after-M-k-noaccount-520-light.png");
 
-      // M8 CFT refused (already_connected)
+      // M8 CFT refused (already_connected & forbidden) — verify {name} brand interpolation
       await mountComma(page, { offerReply: { type: "refused", code: "already_connected" } });
       await page.getByRole("button", { name: "连接" }).click();
       await page.getByRole("alert").waitFor();
-      assert.match(await page.getByRole("alert").innerText(), /已经连着一个 Monoid 工作区/);
+      const alreadyErr = await page.getByRole("alert").innerText();
+      assert.match(alreadyErr, /已经连着一个 still\.fail 工作区/);
+      assert.doesNotMatch(alreadyErr, /Monoid/);
       await shoot(page, "after-M-n-error-520-light.png");
+
+      await mountComma(page, { offerReply: { type: "refused", code: "forbidden" } });
+      await page.getByRole("button", { name: "连接" }).click();
+      await page.getByRole("alert").waitFor();
+      const forbiddenErr = await page.getByRole("alert").innerText();
+      assert.match(forbiddenErr, /不能为这个团队连接 still\.fail/);
+      assert.doesNotMatch(forbiddenErr, /Monoid/);
 
       // M9 station error sends failed to opener
       await mountComma(page, { createConnectError: "station busy" });
@@ -411,8 +424,8 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
         workspaces: singleFixtures.workspaces,
         stations: {
           ws1: [
-            { station: "ws1/st1", id: "st1", name: "tha-1", online: true, reconnecting: false, stateText: "Online", summary: "" },
-            { station: "ws1/st2", id: "st2", name: "tha-2", online: true, reconnecting: false, stateText: "Online", summary: "" },
+            { station: "ws1/st1", id: "st1", name: "studio-1", online: true, reconnecting: false, stateText: "在线", summary: "" },
+            { station: "ws1/st2", id: "st2", name: "studio-2", online: true, reconnecting: false, stateText: "在线", summary: "" },
           ],
         },
         overviews: {
@@ -447,8 +460,8 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
       // Now st2 goes offline leaving only st1: must NOT silently auto-select st1!
       await page.evaluate(() => {
         window.pushTopic("stations:ws1", [
-          { station: "ws1/st1", id: "st1", name: "tha-1", online: true, reconnecting: false, stateText: "Online", summary: "" },
-          { station: "ws1/st2", id: "st2", name: "tha-2", online: false, reconnecting: false, stateText: "Offline", summary: "Offline now" },
+          { station: "ws1/st1", id: "st1", name: "studio-1", online: true, reconnecting: false, stateText: "在线", summary: "" },
+          { station: "ws1/st2", id: "st2", name: "studio-2", online: false, reconnecting: false, stateText: "离线", summary: "已离线" },
         ]);
       });
       await page.locator('input[name="station"][value="ws1/st1"]').waitFor();
@@ -613,7 +626,7 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
       for (const [width, height] of [[1440, 900], [520, 760]]) {
         const { context, page } = await createPage({ width, height });
         try {
-          await page.goto("https://app.example.com/connect/station?state=demo&name=tha-1&return=" + encodeURIComponent("https://console.example.com/connect/station"));
+          await page.goto("https://app.example.com/connect/station?state=demo&name=studio-1&return=" + encodeURIComponent("https://console.example.com/connect/station"));
           await page.evaluate((fixtures) => {
             window.accounts = fixtures.accounts;
             window.client = {

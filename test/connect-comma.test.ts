@@ -101,8 +101,8 @@ test("managedWorkspacesOf waits for all accounts to load and classifies orgManag
 
 test("classifyStations separates available, reconnecting, blocked, offline, and outdated stations", () => {
   const stations = parseStations([
-    { station: "w1/s1", id: "s1", name: "tha-1", online: true, reconnecting: false, stateText: "Online", summary: "", host: { identity: "Apple M4 Max · 64 GB" } },
-    { station: "w1/s2", id: "s2", name: "tha-2", online: true, reconnecting: true, stateText: "Reconnecting", summary: "" },
+    { station: "w1/s1", id: "s1", name: "studio-1", online: true, reconnecting: false, stateText: "Online", summary: "", host: { identity: "Apple M4 Max · 64 GB" } },
+    { station: "w1/s2", id: "s2", name: "studio-2", online: true, reconnecting: true, stateText: "Reconnecting", summary: "" },
     { station: "w1/s3", id: "s3", name: "old-1", online: true, reconnecting: false, stateText: "Online", summary: "" },
     { station: "w1/s4", id: "s4", name: "off-1", online: false, reconnecting: false, stateText: "Offline", summary: "Offline 2h ago" },
     { station: "w1/s5", id: "s5", name: "blk-1", online: true, reconnecting: false, blocked: "Approve in safe mode", stateText: "", summary: "" },
