@@ -1198,6 +1198,6 @@ fn notice_copy_node(v : view::View, m : () -> sfbase::Message, copied : sf::Live
         said_from(at)
       }
     })
-  }, icon="copy", style=fn() { ui::text_style(size=.Caption, color=.Muted) }, ink=fn() { sf::theme().p.muted }, loc="src/sfpages/message_notice_node.pion@stillfail")
+  }, icon="copy", style=fn() { ui::text_style(size=.Caption, color=.Muted) }, ink=fn() { sf::theme().p.muted }, in_turn=fn() { [sf::t("common.copy"), sf::t("common.copied")] }, loc="src/sfpages/message_notice_node.pion@stillfail")
   |> ignore
 }

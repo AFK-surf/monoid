@@ -5,6 +5,7 @@ import "motion"
 import "settings"
 import "sf"
 import "sfbase"
+import "sffixture"
 import "signals"
 import "ui"
 import "view"
@@ -34,14 +35,21 @@ fn ow_words(t : ui::Tester, words : String, box : (Double, Double, Double, Doubl
 }
 
 ///|
-/// `make`'s page in Chinese and in English, at rest: its button says `was`, then `now` once `go` is done, in one box on
-/// every frame: as wide, as high, from the same place along its line (what is over it may grow); its words from the
-/// same place too, their middle, or their start or end (`at`) where the button's words stand at one. `by`: words on its
-/// line, where others say the same. The two of two widths in one of the languages at least, or nothing is held of it.
-fn ow_holds(tag : String, make : (String) -> ui::Tester, was : () -> String, now : () -> String, go : (ui::Tester) -> Unit, by? : () -> String, at? : view::Lies) -> Unit {
+/// How wide `words` are at the interface's own size.
+fn ow_wide(words : String) -> Double {
+  ui::host_words_measure(words, ui::style_words(ui::text_style(size=.Ui)), -1.0, 1.0).0
+}
+
+///|
+/// `make`'s page in Chinese and in English (`langs`: in others), at rest: its button says `was`, then `now` once `go` is
+/// done, in one box on every frame: as wide, as high, from the same place along its line (what is over it may grow); its
+/// words from the same place too, their middle, or their start or end (`at`) where the button's words stand at one. `by`:
+/// words on its line, where others say the same. The two of two widths in one of the languages at least, or nothing is
+/// held of it.
+fn ow_holds(tag : String, make : (String) -> ui::Tester, was : () -> String, now : () -> String, go : (ui::Tester) -> Unit, by? : () -> String, at? : view::Lies, langs? : Array[String]) -> Unit {
   let place = fn(w : (Double, Double)) { match at.unwrap_or(.Middle) { .Start => w.0, .End => w.1, _ => (w.0 + w.1) / 2.0 } }
   let mut told = false
-  for lang in ["zh", "en"] {
+  for lang in langs.unwrap_or(["zh", "en"]) {
     let t = make(lang)
     let (a, b, line) = (was(), now(), match by { Some(f) => f(), Option::None => "" })
     let tag = "\{tag}, \{lang}"
@@ -59,9 +67,9 @@ fn ow_holds(tag : String, make : (String) -> ui::Tester, was : () -> String, now
     guard ow_box(t, b, line) is Some(box) else { panic("\{tag}: \{b} never said: \{said()}") }
     guard ow_words(t, b, box) is Some(then) else { panic("\{tag}: \{b} not drawn in its button") }
     if (place(then) - place(first)).abs() > 1.0 { panic("\{tag}: \{a} from \{first.0} to \{first.1}, then \{b} from \{then.0} to \{then.1}") }
-    if (then.1 - then.0 - first.1 + first.0).abs() > 3.0 { told = true }
+    if (ow_wide(b) - ow_wide(a)).abs() > 3.0 { told = true }
   }
-  if !told { panic("\{tag}: its words as wide in both languages, nothing held of it") }
+  if !told { panic("\{tag}: its words as wide in every language, nothing held of it") }
 }
 
 ///|
@@ -95,12 +103,7 @@ fn ow_turns(tag : String, t : ui::Tester, labels : Array[String], steps : Array[
   for i in 0..<steps.length() {
     let tag = "\{tag}, \{labels[0]}, step \{i}"
     steps[i]()
-    let end = t.time() + ui::move_most_ms
-    while t.time() < end {
-      t.frame()
-      let now = ow_row(t, labels)
-      if now != at { panic("\{tag}: \{aw_moved(at, now)}") }
-    }
+    aw_still(t, at, fn() { ow_row(t, labels) }, tag)
     if aw_key_shows(t, labels[0]).1 is Option::None { panic("\{tag}: nothing turns in it") }
   }
   at
@@ -116,13 +119,17 @@ fn ow_over(s : sfbase::Source, over : (String, Option[codec::Json]) -> Option[co
 }
 
 ///|
-test "an account signed in: the way on its machine shown and put away, its page opened in its station's browser, its code copied: each button one box through what it says" {
+test "an account signed in: 重新登录 as that failed, then 登录 once it is found signed out, the way on its machine shown and put away, its page opened in its station's browser, its code copied: each button one box through what it says" {
   for w in [390.0, 1280.0] {
     let page = fn(mode : String, over : (codec::Json) -> codec::Json) {
       fn(lang : String) { setting_tester(.Profile("ws1/st1", "cc"), w, platform=if w < 600.0 { 2 } else { 0 }, mode=mode, over=fn(s) { ow_over(s, fn(_, v) { collections::opt_map(v, over) }) }, env=[("STILLFAIL_LOCALE", lang)]) }
     }
     ow_holds("\{w}: the way on the machine", page("settings-profile-signin", fn(v) { v }), ow_t("android-settings.login.manualShort"), ow_t("web-pages.profiles.collapse"), ow_press("android-settings.login.manualShort"), at=.End)
     let open = signals::signal(false)
+    ow_holds("\{w}: found signed out", fn(lang) {
+      open.set(false)
+      page("settings-profile-login-failed", fn(v) { if open.get() { signing_in_page_made_over([("check", settings::obj([("state", settings::str("login"))]))], [("state", settings::str("failed"))], v) } else { v } })(lang)
+    }, ow_t("web-pages.signIn.again"), ow_t("web-pages.profiles.signIn"), fn(_) { open.set(true) })
     ow_holds("\{w}: in the station's browser", fn(lang) {
       open.set(false)
       page("settings-profile-login-station", fn(v) { if open.get() { accounts_with_open_screen(v) } else { v } })(lang)
@@ -294,15 +301,9 @@ test "a sign-in's card, what is pressed on it on its way (1Password, Bitwarden, 
       let same = fn(what : String, was : Array[(Double, Double, Double, Double)], now : Array[(Double, Double, Double, Double)]) {
         if was != now { panic("\{tag}, \{what}: \{aw_moved(was, now)}") }
       }
-      // (1Password's one login, why it gave none the first time over them: asked again, sent, filled in, no other way in
-      // to be chosen meanwhile; then called off)
-      let t = card(stage(""), .OnePassword(signin_one_login, false, false), holds(signin_src(), fn(name, _) { name == "signin.fill" }))
+      // (1Password's one login: asked for, sent, filled in, no other way in to be chosen meanwhile; then called off)
+      let t = card(stage(""), .OnePassword(signin_one_login, true, false), holds(signin_src(), fn(name, _) { name == "signin.fill" }))
       let labels = row(["用 1Password 登录", "在画面中登录", "登录后存入密钥库"])
-      let gives = ui::fake_op.v
-      ui::fake_op.v = Some(fn(_) { (1, "", "cancelled") })
-      signin_press(t, "用 1Password 登录")
-      ui::fake_op.v = gives
-      ui::fake_op_pending.v = true
       ow_turns(tag, t, labels, [fn() { t.click(.Button, label="用 1Password 登录") }]) |> ignore
       says(t, "正在问 1Password…")
       ow_turns(tag, t, labels, [fn() { ui::fake_op_pending.v = false }, filling, answered]) |> ignore
@@ -311,6 +312,12 @@ test "a sign-in's card, what is pressed on it on its way (1Password, Bitwarden, 
       let off = if comma { "取消" } else { "取消登录" }
       let rest = collections::arr_filter(labels, fn(l) { l != off })
       ow_turns(tag, t, collections::arr_concat([off], rest), [fn() { t.click(.Button, label=off) }]) |> ignore
+      // (two of its logins to pick from, that called off: they stand there still, not to be picked)
+      let t = card(stage(""), .OnePassword(signin_two_logins, false, false), signin_src())
+      signin_press(t, "用 1Password 登录")
+      let logins = ["GitHub · lin", "GitHub 工作 · lin-work"]
+      ow_turns(tag, t, collections::arr_concat([off, "在画面中登录", "登录后存入密钥库"], logins), [fn() { t.click(.Button, label=off) }]) |> ignore
+      if collections::arr_any(logins, fn(l) { !t.get(.Button, label=l).disabled }) { panic("\{tag}: a login to be picked, that called off") }
       // (Bitwarden's, one of its logins picked)
       let t = card(stage(""), .OnePassword(signin_one_login, false, false), holds(signin_bitwarden_src([], fn(_) { Err(codec::Json::Null) }), fn(name, _) { name == "password.signinFill" }))
       let labels = row(["用 Bitwarden 登录", "用 1Password 登录", "在画面中登录", "登录后存入密钥库"])
@@ -388,6 +395,51 @@ test "a sign-in's card, what is pressed on it on its way (1Password, Bitwarden, 
 }
 
 ///|
+test "1Password asked from a sign-in's card gives none, then is asked again: under its title its reason, then that it is asked, then why it gave none, one at a time and nothing moved by it nor by its being called off, a line taller once that takes two; with no reason nothing is said there till it gave none" {
+  let asking = "正在问 1Password…"
+  // (one line of the wide card, two of the narrow one)
+  let err = "authorization prompt dismissed, please try again"
+  let why = "1Password 没有给出：\{err}"
+  for comma in [false, true] {
+    for way in [(760.0, "CI"), (360.0, "CI"), (760.0, "")] {
+      let (w, reason) = way
+      let t = card_new(w, signin_src(), fn() { signin_post_with(more=collections::ordered_map_from_array([("reason", settings::str(reason))])) }, begun=fn() {
+        (signin_host(.OnePassword(signin_one_login, false, false)))()
+        ui::fake_op.v = Some(fn(_) { (1, "", err) })
+        sf::set_comma_look(comma)
+      })
+      t.run_for(ui::move_most_ms)
+      let labels = ["用 1Password 登录", "在画面中登录", "登录后存入密钥库"]
+      let tag = "\{w} wide, Comma's look \{comma}, its reason \"\{reason}\""
+      let says = fn(when : String, one : String) {
+        let there = collections::arr_filter(["CI", asking, why], fn(w) { t.find(w) is Some(_) }).join(", ")
+        if there != one { panic("\{tag}, \{when}: \{there}") }
+      }
+      let asked = fn(when : String, said : String) {
+        ui::fake_op_pending.v = true
+        let at = ow_turns("\{tag}, \{when}", t, labels, [fn() { t.click(.Button, label=labels[0]) }])
+        says(when, said)
+        at
+      }
+      says("before", reason)
+      let at = asked("asked", if reason == "" { "" } else { asking })
+      ui::fake_op_pending.v = false
+      // (a move at most till its end is taken, another till what it says has its room)
+      for _ in 0..<2 {
+        if reason == "" || w < 600.0 { t.run_for(ui::move_most_ms) } else { aw_still(t, at, fn() { ow_row(t, labels) }, "\{tag}, it gave none") }
+      }
+      says("it gave none", why)
+      if w < 600.0 && ow_row(t, labels)[0].1 <= at[0].1 { panic("\{tag}: why it gave none has no line more, nothing held of it") }
+      asked("asked again", asking) |> ignore
+      let off = if comma { "取消" } else { "取消登录" }
+      ow_turns("\{tag}, called off", t, collections::arr_concat([off], labels), [fn() { t.click(.Button, label=off) }]) |> ignore
+      says("called off", asking)
+      sf::set_comma_look(false)
+    }
+  }
+}
+
+///|
 test "a sign-in's card of a short reason, narrow: what a password manager is asked takes a line more than the reason, and nothing under it moves, nor as a code is sent then; its room there whatever the message says, none on another's card" {
   let ways = [("en", 1.0, SignInHost::Autofill, ow_t("android-misc.signin.withAuto"), fn() { sf::t("android-misc.screen.fill.autoPick", args=[("host", "github.com")]) }), ("zh", 2.0, SignInHost::NoManager, ow_t("android-misc.signin.withBitwarden"), ow_t("android-misc.signin.bitwardenAsking"))]
   for comma in [false, true] {
@@ -419,12 +471,7 @@ test "a sign-in's card of a short reason, narrow: what a password manager is ask
       let tag = "\{way()}, Comma's look \{comma}"
       let at = ow_row(t, labels)
       t.click(.Button, label=way())
-      let end = t.time() + ui::move_most_ms
-      while t.time() < end {
-        t.frame()
-        let now = ow_row(t, labels)
-        if now != at { panic("\{tag}: \{aw_moved(at, now)}") }
-      }
+      aw_still(t, at, fn() { ow_row(t, labels) }, tag)
       if host is SignInHost::Autofill {
         let then = ow_turns(tag, t, labels, [fn() { ui::fake_autofill_picks("github.com", "lin", "pw") }, gone, filling, found])
         if then != at { panic("\{tag}, one picked: \{aw_moved(at, then)}") }
@@ -479,7 +526,7 @@ fn ow_code_sent(t : ui::Tester, code : String) -> Unit {
 }
 
 ///|
-test "a code sent from a sign-in's card, whichever of its message, the station's answer and the answer to the code before comes first: a ring in 继续 till the message says how it went, or has said nothing for 3 s; another taken then, one sent for each" {
+test "a code sent from a sign-in's card, whichever of its message, the station's answer and the answer to the code before comes first: a ring in 继续 till the message says how it went, or has said nothing for 3 s; another taken then, one sent for each; one its station would not take, why under its title till another is sent" {
   let stage = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status))])) }
   for comma in [false, true] {
     let post = signals::signal(stage("code"))
@@ -524,26 +571,44 @@ test "a code sent from a sign-in's card, whichever of its message, the station's
         if (aw_key_shows(t, "继续").1 is Some(_)) != turns { panic("\{tag}, step \{k}: a ring in 继续 \{!turns}") }
       }
     }
+    // (one its station would not take: said why, till another is sent)
+    let refused = fn(when : String, said : Bool) {
+      if (t.find("无法登录：expired") is Some(_)) != said { panic("\{when}, Comma's look \{comma}: said why it was not taken \{!said}") }
+      if (aw_key_shows(t, "继续").1 is Some(_)) == said { panic("\{when}, Comma's look \{comma}: a ring in 继续 \{said}") }
+    }
+    ow_code_sent(t, "888888")
+    (held[held.length() - 1].1)(Err(settings::obj([("message", settings::str("expired"))])))
+    t.run_for(ui::move_most_ms)
+    refused("not taken", true)
+    // (filled in from another device: no more)
+    filling()
+    t.run_for(ui::move_most_ms)
+    if t.find("无法登录：expired") is Some(_) { panic("Comma's look \{comma}: why a code was not taken said still as another's is filled in") }
+    code()
+    t.run_for(ui::move_most_ms)
+    ow_code_sent(t, "999999")
+    refused("another sent", false)
     sf::set_comma_look(false)
   }
 }
 
 ///|
-test "a sign-in filled in from another device, or its card opened again as it is: 正在登录 there and no way in beside it, as ever; a code sent from here then says nothing of keeping it, as was said with its login" {
+test "a sign-in filled in from another device, or its card opened again as it is: 正在登录 there under its reason and no way in beside it, as ever; a code sent from here then says nothing of keeping it, as was said with its login" {
   let stage = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status)), ("keep", codec::Json::False)])) }
   for comma in [false, true] {
-    for how in ["opened", "1Password asked here", "sent from here, its card opened again"] {
+    for how in ["opened", "1Password asked here", "1Password gave none here", "sent from here, its card opened again"] {
       let tag = "\{how}, Comma's look \{comma}"
       let post = signals::signal(stage(if how == "opened" { "filling" } else { "" }))
       let shown = signals::signal(true)
       let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
       let t = card_new(760.0, ow_signin_held(held), fn() { post.get() }, begun=fn() {
-        (signin_host(.OnePassword(signin_one_login, how == "1Password asked here", false)))()
+        (signin_host(.OnePassword(signin_one_login, how == "1Password asked here", how == "1Password gave none here")))()
         sf::set_comma_look(comma)
       }, body=Some(fn(b, here, core) { b.show(fn() { shown.get() }, fn(s) { message_card_node(s, here, core, fn() { post.get() }) }) }))
       t.run_for(ui::move_most_ms)
       if how != "opened" {
         signin_press(t, "用 1Password 登录")
+        if t.find("查看 PR #512 的 Actions 日志") is Some(_) { panic("\{tag}: its reason still, not what came of the press") }
         post.set(stage("filling"))
         t.run_for(ui::move_most_ms)
       }
@@ -557,6 +622,7 @@ test "a sign-in filled in from another device, or its card opened again as it is
       let ways = collections::arr_filter(collections::arr_map(t.all(.Button), fn(b) { b.label }), fn(l) { l.contains("登录") && l != "取消登录" })
       if ways != ["正在登录"] { panic("\{tag}: " + ways.join(", ")) }
       if aw_key_shows(t, "正在登录").1 is Option::None { panic("\{tag}: nothing turns in 正在登录") }
+      if t.find("查看 PR #512 的 Actions 日志") is Option::None { panic("\{tag}: its reason not said") }
       post.set(stage("code"))
       t.run_for(ui::move_most_ms)
       held.clear()
@@ -760,18 +826,22 @@ test "Bitwarden asked from a sign-in's card for the site's logins, or none being
 }
 
 ///|
+/// What 1Password says as it gives none: one line of a wide card, two of a narrow one.
+let ow_op_none : String = "authorization prompt dismissed, please try again"
+
+///|
 /// A password's card in a column `w` wide, in `lang`, its words `scale` as large: 1Password, asked, gives none once
-/// `ui::fake_op_pending` is let go of.
-fn ow_password(w : Double, comma : Bool, lang : String, scale? : Double) -> ui::Tester {
-  let t = card_new(w, card_src("chat-signin"), fn() { signin_post_with() }, begun=fn() {
+/// `ui::fake_op_pending` is let go of. `ended`: how it ended, and by whom.
+fn ow_password(w : Double, comma : Bool, lang : String, scale? : Double, src? : sfbase::Source, ended? : () -> Option[(String, String)]) -> ui::Tester {
+  let t = card_new(w, src.unwrap_or(card_src("chat-signin")), fn() { signin_post_with() }, begun=fn() {
     sf::presenters_reset()
     sf::set_comma_look(comma)
     sf::set_language(Some(lang))
     ui::fake_op_pending.v = true
-    ui::fake_op.v = Some(fn(_) { (1, "", "cancelled") })
+    ui::fake_op.v = Some(fn(_) { (1, "", ow_op_none) })
   }, body=Some(fn(b, _, core) {
     let none = fn() { "" }
-    settings::password_card_node(b, collections::opt_unwrap(core), fn() { "ws1" }, fn() { "q-1" }, fn() { "Demo" }, fn() { "https://example.com" }, fn() { "token" }, fn() { "env" }, fn() { "demo" }, fn() { "env" }, none, fn() { ("idle", 3600) }, fn() { "disabled" }, none, none, none, fn() { [] }, fn() { [] }, fn() { Option::None }, fn() { ("", "", 0) })
+    settings::password_card_node(b, collections::opt_unwrap(core), fn() { "ws1" }, fn() { "q-1" }, fn() { "Demo" }, fn() { "https://example.com" }, fn() { "token" }, fn() { "env" }, fn() { "demo" }, fn() { "env" }, none, fn() { ("idle", 3600) }, fn() { "disabled" }, none, none, none, fn() { [] }, fn() { [] }, ended.unwrap_or(fn() { Option::None }), fn() { ("", "", 0) })
   }))
   t.set_font_scale(scale.unwrap_or(1.0))
   t.run_for(ui::move_most_ms)
@@ -804,7 +874,7 @@ test "a password's card in a narrow column, its words large: each of its buttons
 }
 
 ///|
-test "a password asked of 1Password on its card: 用 1Password 取用, then 再试一次 as it gave none, each a ring where its words were while it is asked: one box through all, 手动填入 beside it where it was" {
+test "a password asked of 1Password on its card: 用 1Password 取用, then 再试一次 as it gave none, each a ring where its words were while it is asked: one box through all, 手动填入 beside it where it was, a line lower while why it gave none takes two" {
   let use_ = ow_t("web-pages.passwords.ask.useOnePassword")
   let again = ow_t("web-pages.passwords.ask.retry")
   for comma in [false, true] {
@@ -818,17 +888,26 @@ test "a password asked of 1Password on its card: 用 1Password 取用, then 再�
       })
       let t = page("zh")
       let beside = fn(words : () -> String) { collections::arr_concat([words(), "手动填入"], if comma { ["拒绝"] } else { [] }) }
+      // (over its name, one at a time: that it is asked, then why it gave none)
+      let says = fn(when : String, one : String) {
+        let there = collections::arr_filter(["正在问 1Password…", "1Password 没有给出：\{ow_op_none}"], fn(w) { t.find(w) is Some(_) }).join(", ")
+        if there != one { panic("\{tag}, \{when}: \{there}") }
+      }
       let at = ow_turns(tag, t, beside(use_), [fn() { t.click(.Button, label=use_()) }])
-      if t.find("正在问 1Password…") is Option::None { panic("\{tag}: what is asked not said") }
+      says("asked", "正在问 1Password…")
       ui::fake_op_pending.v = false
-      // (its answer taken at a frame, then why it gave none come over them)
+      // (its answer taken at a frame)
       t.frame()
       t.run_for(ui::move_most_ms)
+      says("it gave none", "1Password 没有给出：\{ow_op_none}")
       ui::fake_op_pending.v = true
       let then = ow_turns(tag, t, beside(again), [fn() { t.click(.Button, label=again()) }])
+      let line = then[0].1 - at[0].1
+      if (line > 0.0) != (w < 400.0) { panic("\{tag}: why it gave none \{line} more") }
       let along = fn(row : Array[(Double, Double, Double, Double)]) { collections::arr_map(row, fn(r) { (r.0, r.2, r.3) }) }
       if along(then) != along(at) { panic("\{tag}: \{aw_moved(at, then)}") }
-      // (two found then, one picked: nothing over them any more)
+      says("asked again", "正在问 1Password…")
+      // (two found then, one picked)
       ui::fake_op.v = Some(fn(_) { (0, "[{\"id\":\"a\",\"title\":\"Demo One\"},{\"id\":\"b\",\"title\":\"Demo Two\"}]", "") })
       ui::fake_op_pending.v = false
       t.frame()
@@ -847,6 +926,43 @@ test "a password asked of 1Password on its card: 用 1Password 取用, then 再�
       sf::set_language(Option::None)
     }
   }
+}
+
+///|
+test "a password refused while 1Password is asked for it: 拒绝 alone turns, 1Password asked no more; not refused after all, it is asked again, then approved from another device, or once it gave none: it no longer says so" {
+  for comma in [false, true] {
+    let held : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src = card_src("chat-signin")
+    let ended : signals::Signal[Option[(String, String)]] = signals::signal(Option::None)
+    let t = ow_password(760.0, comma, "zh", ended=fn() { ended.get() }, src=sfbase::Source::{ ..src, call: fn(name, params, done) { if name == "password.deny" { held.push(done) } else { (src.call)(name, params, done) } } })
+    let turns = fn(when : String, one : String) {
+      t.run_for(ui::move_most_ms)
+      let there = collections::arr_filter(["拒绝", "用 1Password 取用"], fn(l) { aw_key_shows(t, l).1 is Some(_) }).join(", ")
+      if there != one { panic("Comma's look \{comma}, \{when}: a ring in \{there}") }
+      if (t.find("正在问 1Password…") is Some(_)) != (one == "用 1Password 取用") { panic("Comma's look \{comma}, \{when}: that 1Password is asked") }
+    }
+    t.click(.Button, label="用 1Password 取用")
+    turns("asked", "用 1Password 取用")
+    t.click(.Button, label="拒绝")
+    turns("refused", "拒绝")
+    held[0](Err(settings::obj([("message", settings::str("no"))])))
+    turns("not refused after all", "")
+    t.click(.Button, label="用 1Password 取用")
+    turns("asked again", "用 1Password 取用")
+    // (as it is asked; had it not been approved then, once it gave none)
+    for words in ["正在问 1Password…", "1Password 没有给出"] {
+      if t.find(words) is Option::None { panic("Comma's look \{comma}: \{words} not said") }
+      ended.set(Some(("granted", "Lin")))
+      t.run_for(ui::move_most_ms)
+      if t.find(words) is Some(_) { panic("Comma's look \{comma}, approved: \{words} still") }
+      ended.set(Option::None)
+      ui::fake_op_pending.v = false
+      t.frame()
+      t.run_for(ui::move_most_ms)
+    }
+  }
+  sf::set_comma_look(false)
+  sf::set_language(Option::None)
 }
 
 ///|
@@ -966,7 +1082,156 @@ test "a dialog left while what it asked is on its way: 取消, then 关闭: one 
 }
 
 ///|
-test "what a tool said, read whole: 复制, then 已复制: one box through both" {
+test "a list's folders: 一键整理, then 取消 while that is asked for: one box through both" {
+  ow_holds("the bar", fn(lang) {
+    sf::set_words(sfbase::fill)
+    organize_reset()
+    og().ws.set("ws1")
+    let src = sfbase::made_source()
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      folders_bar_node(root, src, "ws1", .Whole)
+    }, w=360.0, h=200.0, platform=0, env=[("STILLFAIL_LOCALE", lang)])
+    t.run_for(ui::move_most_ms)
+    t
+  }, ow_t("web-main.folders.organize"), ow_t("web-main.folders.cancel"), fn(_) { og().stage.set(.Asking) })
+  organize_reset()
+}
+
+///|
+test "a folder picked to be kept: 收藏此文件夹, then 已收藏 in one that is kept already: one box through both" {
+  ow_holds("the picker", fn(lang) {
+    sf::set_words(sfbase::fill)
+    sf::presenters_reset()
+    dialogs_reset()
+    let src = sffixture::fixture("files-add-folder")
+    let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::presented_nodes(root)
+    }, w=1280.0, h=800.0, platform=0, env=[("STILLFAIL_LOCALE", lang)])
+    t.draw()
+    add_favorite_folder(src, "ws1", [favorite_stations(src, "ws1")[0]])
+    t.run_for(ui::move_most_ms)
+    t
+  }, ow_t("web-pages.files.pickFavorite"), ow_t("web-pages.files.alreadyFavorite"), fn(t) { t.tap_text("文档") })
+  sf::presenters_reset()
+  dialogs_reset()
+}
+
+///|
+test "a filter of the accounts pressed: 是, then 不是; of those with no label 未打标, then 已打标: one box through both" {
+  let pill = fn(field : String, value : String) {
+    fn(lang : String) {
+      sf::set_words(sfbase::fill)
+      let now = signals::signal(PmFilter::{ field: field, value: value, title: "Claude", exclude: false })
+      let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        root.box(fn(r) {
+          r.row(.Is(true)) |> ignore
+          pm_filter_pill_node(r, fn() { now.get() }, fn() { now.set(PmFilter::{ ..now.untracked(), exclude: true }) }, fn(_) { }, fn() { })
+        })
+        |> ignore
+      }, w=390.0, h=120.0, platform=2, env=[("STILLFAIL_LOCALE", lang)])
+      t.run_for(ui::move_most_ms)
+      t
+    }
+  }
+  let (theirs, unlabelled) = ("web-pages.profiles.manage.is", "web-pages.profiles.manage.unlabelled")
+  ow_holds("one of theirs", pill("provider", "claude"), ow_t(theirs), ow_t("web-pages.profiles.manage.isNot"), ow_press(theirs))
+  ow_holds("no label", pill("labels", ""), ow_t(unlabelled), ow_t("web-pages.profiles.manage.labelled"), ow_press(unlabelled))
+}
+
+///|
+test "the panel of how a list shows: its folders' 全部收起, then 全部展开 once they are: one box through both" {
+  let folded = signals::signal(false)
+  ow_holds("the panel", fn(lang) {
+    sf::set_words(sfbase::fill)
+    sfbase::projects_reset()
+    sidebar_reset()
+    folded.set(false)
+    sfbase::register_grouped_collapse_hook("ws1", fn() { folded.get() }, fn(v) { folded.set(v) }) |> ignore
+    let src = fp_source()
+    let t = ui::Tester::new(fn(_) { }, tree=fp_tree(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::action_box_node(root, fn() { "opens" }, fn(b) { filter_menu(.Node(b), "all", fn(_) { }, src=Some(src), ws="ws1") }, fn(b) { b.width(.Is(Some(44.0))).height(.Is(Some(44.0))) |> ignore }) |> ignore
+    }), w=800.0, h=700.0, platform=0, env=[("STILLFAIL_LOCALE", lang)])
+    t.run_for(ui::move_most_ms)
+    t.click(.Button, label="opens")
+    t.run_for(ui::move_most_ms)
+    t
+  }, ow_t("web-main.projects.collapse_all"), ow_t("web-main.projects.expand_all"), ow_press("web-main.projects.collapse_all"))
+  sfbase::projects_reset()
+  sidebar_reset()
+}
+
+///|
+test "a skill's change folded and shown whole, its copy's words shown and put away: each one box, its words from one start" {
+  let page = fn(lang : String) {
+    setting_tester(.MemoryDoc("ws1/st1", "发布流程", 0), 390.0, platform=2, env=[("STILLFAIL_LOCALE", lang)], over=fn(s) {
+      ow_over(s, fn(name, v) { if name == "memory" { Some(mdiff_memory(false)) } else { v } })
+    })
+  }
+  ow_holds("the change", page, ow_t("web-main.memory.diff.expand"), ow_t("web-main.memory.diff.collapse"), ow_press("web-main.memory.diff.expand"), at=.Start)
+  ow_holds("the copy", page, ow_t("web-main.memory.conflict.showText"), ow_t("web-main.memory.conflict.hideText"), ow_press("web-main.memory.conflict.showText"), at=.Start, langs=["zh", "ja"])
+  sfbase::reset()
+}
+
+///|
+test "a connect the Hub runs, what is typed checked, then added (an app of Slack's made by hand, one of 飞书's), and the app picked in place of one to be made: one box through both" {
+  let answers = fn(name : String, params : codec::Json) {
+    if settings::text(Some(params), "action") == "verifySlackTokens" { return Some(Ok(settings::obj([("identity", settings::obj([("botName", settings::str("Maple Bot"))])), ("errors", codec::Json::Array([]))]))) }
+    (hcc_answers([true]))(name, params)
+  }
+  // (`feishu`: 飞书's in Slack's place; `then`: what is done at the step after how it runs)
+  let page = fn(feishu : Bool, then : (ui::Tester) -> Unit) {
+    fn(lang : String) {
+      let t = cw_tester(1280.0, [], true, [], [], answers=answers)
+      sf::set_language(Some(lang))
+      t.draw()
+      cw_add(t)
+      if feishu {
+        t.tap_text(sf::t("web-pages.connect.feishu.name"))
+        t.run_for(ui::move_most_ms)
+      }
+      cw_next(t)
+      cw_next(t)
+      then(t)
+      t.run_for(ui::move_most_ms)
+      t
+    }
+  }
+  let typed = fn(t : ui::Tester, at : String, words : String) {
+    t.tap_text(at)
+    t.type_text(words)
+    t.frame()
+  }
+  let check = "web-pages.connect.feishu.verify"
+  let holds = fn(tag : String, made : (String) -> ui::Tester, was : String, now : String, go : (ui::Tester) -> Unit) { ow_holds(tag, made, ow_t(was), ow_t(now), go) }
+  holds("by hand", page(false, fn(t) {
+    t.tap_text(sf::t("web-pages.connect.manualShort"))
+    t.run_for(ui::move_most_ms)
+    typed(t, "xapp-…", "xapp-1")
+    typed(t, "xoxb-…", "xoxb-1")
+  }), check, "web-pages.connect.addConnect", ow_press(check))
+  holds("飞书", page(true, fn(t) {
+    t.tap_text(sf::t("web-pages.connect.feishu.app"))
+    t.frame()
+    cw_next(t)
+    typed(t, "cli_…", "cli_a1")
+    let (x, y) = collections::opt_unwrap(t.find_last("App Secret"))
+    t.tap(x, y + 40.0)
+    t.type_text("s3cret")
+  }), check, "web-pages.connect.addConnect", ow_press(check))
+  holds("an app", page(false, fn(t) {
+    t.tap_text("Willow Lab")
+    t.frame()
+    cw_next(t)
+  }), "web-pages.connect.createApp", "web-pages.connect.next", fn(t) { t.tap_text("Maple Bot") })
+  sf::set_language(Option::None)
+}
+
+///|
+test "what a tool said, read whole, and what failed of a notice: 复制, then 已复制: one box through both" {
   ow_holds("read", fn(lang) {
     sf::set_words(sfbase::fill)
     sf::presenters_reset()
@@ -979,6 +1244,15 @@ test "what a tool said, read whole: 复制, then 已复制: one box through both
     t.run_for(ui::move_most_ms)
     t
   }, ow_t("common.copy"), ow_t("common.copied"), ow_press("common.copy"))
+  ow_holds("a notice's", fn(lang) {
+    let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+    opened.put("ts9", true)
+    let t = nt_new(760.0, nt_src(), fn() { nt_msg(failed=true, detail=nt_failed_said) }, opened=opened)
+    sf::set_language(Some(lang))
+    t.run_for(ui::move_most_ms)
+    t
+  }, ow_t("common.copy"), ow_t("common.copied"), ow_press("common.copy"), at=.Start)
+  sf::set_language(Option::None)
   sf::presenters_reset()
   steps_reset()
 }

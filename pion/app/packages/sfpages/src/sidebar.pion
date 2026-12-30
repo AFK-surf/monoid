@@ -968,7 +968,7 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
                 }
                 sf::panel_link_button_node(btn_slot, btn_label, fn() {
                   sfbase::trigger_all_groups_collapse(src, ws, !signals::untracked(is_all_collapsed))
-                }, tone=.Accent, to_corner=in_pop, loc="src/sfpages/sidebar.pion@stillfail")
+                }, tone=.Accent, to_corner=in_pop, in_turn=fn() { [sf::t("web-main.projects.expand_all"), sf::t("web-main.projects.collapse_all")] }, loc="src/sfpages/sidebar.pion@stillfail")
                 |> ignore
               }, loc="src/sfpages/sidebar.pion@stillfail")
             }, loc="src/sfpages/sidebar.pion@stillfail")

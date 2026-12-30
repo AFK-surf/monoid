@@ -546,7 +546,7 @@ fn add_station_foot(v : view::View, core : Core, here : Here, manager : Bool, fl
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, fn() {
-    match pair_stage(core, here) { "asking" | "over" | "failed" => true; s => s == "" && flow.error.get() != "" }
+    match pair_stage(core, here) { "asking" | "joining" | "over" | "failed" => true; s => s == "" && flow.error.get() != "" }
   }, fn(p) { pair_act_node(p, core, here, flow) }, loc="src/sfapp/settings/station_add.pion@stillfail")
   joined_foot_nodes(v, core, here, flow, close, fn() { step() == 1 })
 }

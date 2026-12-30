@@ -1106,7 +1106,11 @@ fn signin_send(core : settings::Core, station : String, ask : core_bus::TypedSig
     guard signin_run_stands(ask.id, run) else { return }
     match r {
       Ok(_) => signin_steps.put(ask.id, "sent")
-      Err(e) => signin_said(ask.id, sf::t("android-misc.signin.failed", args=[("why", settings::error_text(e))]))
+      Err(e) => {
+        signin_said(ask.id, sf::t("android-misc.signin.failed", args=[("why", settings::error_text(e))]))
+        // (a code: said while one is asked still)
+        if ask.status.unwrap_or("") == "code" { signin_steps.put(ask.id, "refused") }
+      }
     }
   })
 }
