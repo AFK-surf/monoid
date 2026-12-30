@@ -13,8 +13,10 @@ let STATION_FIT_BATCH_PUT : String = "INSERT INTO station_fit (address, shapes, 
 
 struct SplitFitState {
   expected : Int64
+  clean : Int64
   mut seen : Int64
   mut all_ok : Bool
+  mut fallback : Bool
 }
 
 fn parse_ascii_nonneg_i64(s : String, start : Int, end : Int) -> Option[Int64] {
@@ -80,7 +82,7 @@ fn single_canonical_profiles_slot_full(raw : String) -> Option[Int64] {
     if i >= end || raw.code_unit_at(i) != 58 { continue }
     let is_profiles = if escaped {
       match base_codec::json_parse(raw.slice(start, after)) {
-        base_codec::JsonParseResult::Ok(base_codec::Json::Str("profiles")) => true
+        base_codec::JsonParseResult::Ok(base_codec::Json::Str(s)) if s == "profiles" || s.starts_with("profiles\u{0}") => return None
         _ => false
       }
     } else {
@@ -205,7 +207,7 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
     let clk = fit_clock(self.lang)
     if sp && !legacy {
       let nf_param = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(nf)))]
-      let fill = "SELECT s.address,s.json,s.made," + store::overview_fields_json_sql(d) +
+      let fill = "SELECT s.address,s.json,(s.made IN (2,-2))," + store::overview_fields_json_sql(d) +
       " FROM json_each(?1) AS a CROSS JOIN station s ON s.address=a.value AND s.kind='overview'"
       let split_need : Map[String, SplitFitState] = Map::new()
       let split_addrs : Array[base_codec::Json] = []
@@ -220,18 +222,17 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
           _ => return true
         }
         match r.col_opt_int64(2) {
-          Some(2L) | Some(-2L) =>
+          Some(1L) =>
           // Overlay rewriting filters to `OVERVIEW_OVERLAY_FIELDS` (never `"profiles"`) and
           // preserves canonical non-overlay keys verbatim, so checking `raw_s_json` alone suffices.
           match single_canonical_profiles_slot(raw_s_json) {
-            Some(expected) => {
+            Some(expected) =>
+            if !present::overview_shell_fits(shell_v, clk) {
               cl.push((a, store::station_page_clean_mask(shell_v)))
-              if !present::overview_shell_fits(shell_v, clk) {
-                ft.push((a, false))
-              } else {
-                split_need.set(a, SplitFitState::{ expected, seen: 0L, all_ok: true })
-                split_addrs.push(base_codec::json_str(a))
-              }
+              ft.push((a, false))
+            } else {
+              split_need.set(a, SplitFitState::{ expected, clean: store::station_page_clean_mask(shell_v), seen: 0L, all_ok: true, fallback: false })
+              split_addrs.push(base_codec::json_str(a))
             }
             None => fallback_addrs.push(base_codec::json_str(a))
           }
@@ -243,7 +244,9 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
         true
       }) is sql::SqlResult::Err(_) { return false }
       if split_addrs.length() > 0 {
-        let pq = "SELECT sp.address,sp.json FROM json_each(?1) AS a CROSS JOIN station_profile sp ON sp.address=a.value"
+        // Production invariant: `station_profile` rows are split from overviews already accepted
+        // by `base_codec::json_parse` (512-level cap), so each element stays at depth <= 510.
+        let pq = "SELECT sp.address,CASE WHEN typeof(sp.json)='text' THEN sp.json END FROM json_each(?1) AS a CROSS JOIN station_profile sp ON sp.address=a.value"
         let p_addrs = [sql::SqlParam::Text(base_codec::json_stringify(base_codec::json_arr(split_addrs)))]
         let mut last_addr = ""
         let mut last_state : Option[SplitFitState] = None
@@ -259,14 +262,24 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
           }
           match st_opt {
             Some(st) => {
-              st.seen += 1L
-              if !st.all_ok || st.seen > st.expected {
-                st.all_ok = false
-                return true
-              }
-              match base_codec::json_parse(r.col_text(1)) {
-                base_codec::JsonParseResult::Ok(p) => if !present::overview_profile_fits(p, clk) { st.all_ok = false }
-                _ => st.all_ok = false
+              if st.fallback { return true }
+              match r.col_opt_text(1) {
+                None => {
+                  st.fallback = true
+                  st.all_ok = false
+                  return true
+                }
+                Some(p_json) => {
+                  st.seen += 1L
+                  if !st.all_ok || st.seen > st.expected {
+                    st.all_ok = false
+                    return true
+                  }
+                  match base_codec::json_parse(p_json) {
+                    base_codec::JsonParseResult::Ok(p) => if !present::overview_profile_fits(p, clk) { st.all_ok = false }
+                    _ => st.all_ok = false
+                  }
+                }
               }
             }
             None => ()
@@ -276,7 +289,13 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
         for jv in split_addrs {
           if jv is base_codec::Json::Str(a) {
             match split_need.get(a) {
-              Some(st) => ft.push((a, st.all_ok && st.seen == st.expected))
+              Some(st) =>
+              if st.fallback {
+                fallback_addrs.push(jv)
+              } else {
+                cl.push((a, st.clean))
+                ft.push((a, st.all_ok && st.seen == st.expected))
+              }
               None => ()
             }
           }

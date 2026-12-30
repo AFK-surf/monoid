@@ -368,10 +368,6 @@ pub fn overview_profile_fits(p : base_codec::Json, c : PresentClock) -> Bool {
         if !failed {
           let fast = if v is base_codec::Json::Null { 0 } else { opf_check_profile_check_fast(v, c) }
           if fast == 0 { continue }
-          if fast > 0 {
-            failed = true
-            continue
-          }
           let vv = if opf_is_inert_val(v, c) { v } else { present_times_fit(v, c) }
           if sh_check(vv, fields[j].ty, false) != 0 { failed = true }
         }

@@ -56,6 +56,8 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
     ("ws/dup-profiles-array-0", "{\"viewer\":{\"via\":\"local\"},\"profiles\":1,\"profiles\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
     ("ws/dup-profiles-array-1", "{\"viewer\":{\"via\":\"local\"},\"profiles\":1,\"profiles\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
     ("ws/dup-profiles-esc-after", "{\"viewer\":{\"via\":\"local\"},\"profiles\":1,\"\\u0070rofiles\":0,\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
+    ("ws/nul-profiles-shadow", "{\"viewer\":{\"via\":\"local\"},\"profiles\\u0000x\":1,\"profiles\":0,\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
+    ("ws/blob-prof", ofst_shell_json("blb", "1", ""), 2),
     ("ws/made2-inline-arr", ofst_shell_json("m2i", "[" + ofst_profile_json("i1", true) + "]", ""), 2),
     ("ws/split-bad-prof", ofst_shell_json("bp", "2", ""), 2),
     ("ws/split-over", ofst_shell_json("ov", "1", ""), 2),
@@ -69,6 +71,10 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
       base_codec::json_str(r.0), base_codec::json_str(r.1), base_codec::json_int(10 + i), base_codec::json_int(r.2),
     ])
   }
+  mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/real-made','overview',?1,1,2.5)", params=[
+    base_codec::json_str(ofst_shell_json("rm", "0", "")),
+  ])
+  mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/blob-prof',0,'p0',X'7b7d')")
   let good0 = ofst_profile_json("p0", true)
   let good1 = ofst_profile_json("p1", true)
   let bad1 = ofst_profile_json("p1", false)
@@ -163,12 +169,16 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
     "ws/made2-inline-arr",
     "ws/str-quoted-profiles",
     "ws/nested-only-profiles",
+    "ws/nul-profiles-shadow",
   ] {
     let quoted = "\"" + fb_addr + "\""
     ofst_must(!q2_params.contains(quoted), fb_addr + " must skip split path: " + q2_params)
     ofst_must(fb_params.contains(quoted), fb_addr + " must route to fallback query: " + fb_params)
   }
   ofst_must(!fb_params.contains("\"ws/split-ov-canon\""), "canonical overlay must not route to fallback: " + fb_params)
+  ofst_must(!q2_params.contains("\"ws/real-made\""), "REAL made=2.5 must not enter split path: " + q2_params)
+  ofst_must(!fb_params.contains("\"ws/real-made\""), "REAL made=2.5 must not enter fallback path: " + fb_params)
+  ofst_must(fb_params.contains("\"ws/blob-prof\""), "BLOB station_profile.json must route to fallback: " + fb_params)
 
   let fits = ofst_fit_map(db, store::OVERVIEW_FIT_KEY)
   let clean = ofst_fit_map(db, store::PAGE_CLEAN_KEY)
@@ -188,6 +198,8 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
     ("ws/dup-profiles-array-0", 1, 3),
     ("ws/dup-profiles-array-1", 1, 3),
     ("ws/dup-profiles-esc-after", 0, 3),
+    ("ws/nul-profiles-shadow", 0, 3),
+    ("ws/blob-prof", 0, 3),
     ("ws/made2-inline-arr", 1, 3),
     ("ws/split-bad-prof", 0, 3),
     ("ws/split-over", 0, 3),
@@ -195,6 +207,7 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
     ("ws/split-zero-extra", 0, 3),
     ("ws/split-bad-json", 0, 3),
     ("ws/split-bad-shell", 0, 2),
+    ("ws/real-made", 0, 3),
   ]
   // Differential parity against the legacy overview_profiles_sql path on every address.
   let clk = fit_clock(core.lang)
@@ -212,6 +225,8 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
   }
   ofst_must(fits.length() == expected.length(), "fit count=" + fits.length().to_string())
   ofst_must(clean.length() == expected.length(), "clean count=" + clean.length().to_string())
+  let blob_rows = mt_rows(db, "SELECT count(*) FROM station_fit WHERE address='ws/blob-prof'")
+  ofst_must(blob_rows.length() == 1 && sql::col_int(blob_rows[0], 0) == 2, "blob fallback must not duplicate station_fit rows")
   for e in expected {
     ofst_must(fits.get(e.0) == Some(e.1), "fit mismatch " + e.0 + ": got " + fits.get(e.0).unwrap_or(-1).to_string())
     ofst_must(clean.get(e.0) == Some(e.2), "clean mismatch " + e.0 + ": got " + clean.get(e.0).unwrap_or(-1).to_string())
