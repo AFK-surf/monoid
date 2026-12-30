@@ -83,6 +83,10 @@ let HISTORY_WRITER_CACHE_KIB : Int = 8192
 
 let HISTORY_WAL_PASSIVE_CKPT_BYTES : Int64 = 33554432L
 
+let HISTORY_WAL_PASSIVE_RETRY_GROWTH_BYTES : Int64 = 8388608L
+
+let HISTORY_WAL_PASSIVE_RETRY_COMMITS : Int = 16
+
 let HISTORY_WRITER_JOURNAL_SIZE_LIMIT : Int64 = 67108864L
 
 let HISTORY_PENDING_SHRINK_BYTES : Int = 262144
@@ -1507,6 +1511,8 @@ struct HistorySidecarCore {
   mut verified_tc : Int64
   mut verified_commit_gen : Int64
   mut verified_meta_crc : String
+  mut wal_ckpt_next_bytes : Int64
+  mut wal_ckpt_skip_commits : Int
   parser_tag : String
 }
 
@@ -1763,16 +1769,38 @@ fn HistorySidecarCore::run_passive_ckpt_and_release(self : HistorySidecarCore) -
   let fid = if is_real_file_path(self.db_path) { self.file_id } else { "" }
   history_with_commit_gate(fid, fn() -> Unit {
     let (rc, log, ckpt) = self.db.wal_checkpoint_passive()
-    self.record_verified_trusted_commit(record_mode3=(rc == 0 && ckpt == log))
+    let passive_done = rc == 0 && log >= 0 && ckpt == log
+    if passive_done {
+      let _ = self.db.wal_checkpoint_truncate_nowait()
+    }
+    self.record_verified_trusted_commit(record_mode3=passive_done)
   })
+  let post_wal = history_wal_size_bytes(self.db_path)
+  if post_wal < HISTORY_WAL_PASSIVE_CKPT_BYTES {
+    self.wal_ckpt_next_bytes = 0L
+    self.wal_ckpt_skip_commits = 0
+  } else {
+    self.wal_ckpt_next_bytes = post_wal + HISTORY_WAL_PASSIVE_RETRY_GROWTH_BYTES
+    self.wal_ckpt_skip_commits = HISTORY_WAL_PASSIVE_RETRY_COMMITS
+  }
   self.db.release_memory()
 }
 
 fn HistorySidecarCore::maybe_ckpt_if_wal_large(self : HistorySidecarCore) -> Unit {
   if self.closed || !is_real_file_path(self.db_path) { return }
-  if history_wal_size_bytes(self.db_path) >= HISTORY_WAL_PASSIVE_CKPT_BYTES {
-    self.run_passive_ckpt_and_release()
+  let wal_sz = history_wal_size_bytes(self.db_path)
+  if wal_sz < HISTORY_WAL_PASSIVE_CKPT_BYTES {
+    self.wal_ckpt_next_bytes = 0L
+    self.wal_ckpt_skip_commits = 0
+    return
   }
+  if self.wal_ckpt_next_bytes > 0L &&
+  wal_sz < self.wal_ckpt_next_bytes &&
+  self.wal_ckpt_skip_commits > 0 {
+    self.wal_ckpt_skip_commits = self.wal_ckpt_skip_commits - 1
+    return
+  }
+  self.run_passive_ckpt_and_release()
 }
 
 fn HistorySidecarCore::record_trusted_commit_if_stable(
@@ -3366,6 +3394,8 @@ pub fn HistorySidecarWriter::open(
           verified_tc: -1L,
           verified_commit_gen: -1L,
           verified_meta_crc: "",
+          wal_ckpt_next_bytes: 0L,
+          wal_ckpt_skip_commits: 0,
           parser_tag: HISTORY_PARSER_TAG,
         },
         main_db_path,
@@ -3501,7 +3531,11 @@ pub fn HistorySidecarWriter::wal_checkpoint_truncate_checked(self : HistorySidec
     let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
     let r = classify_history_seal_checkpoint(rc, log, ckpt, false)
     match r {
-      Ok(()) => self.record_verified_trusted_commit(record_mode3=true)
+      Ok(()) => {
+        self.core.wal_ckpt_next_bytes = 0L
+        self.core.wal_ckpt_skip_commits = 0
+        self.record_verified_trusted_commit(record_mode3=true)
+      }
       Err("seal_checkpoint_busy") => self.record_verified_trusted_commit()
       Err(_) => ()
     }
@@ -3518,15 +3552,24 @@ fn HistorySidecarWriter::maybe_ckpt_after_seal(self : HistorySidecarWriter, seal
       let (rc, log, ckpt) = self.core.db.wal_checkpoint_truncate()
       let r = classify_history_seal_checkpoint(rc, log, ckpt, true)
       if r.is_ok() {
-        self.record_verified_trusted_commit(record_mode3=true)
+        let full_ok = rc == 0 && log >= 0 && ckpt == log
+        if full_ok {
+          self.core.wal_ckpt_next_bytes = 0L
+          self.core.wal_ckpt_skip_commits = 0
+        }
+        self.record_verified_trusted_commit(record_mode3=full_ok)
       }
       r
     })
     self.core.db.release_memory()
     return res
   }
-  if !self.sync_off && (sealed_any || history_wal_size_bytes(self.core.db_path) >= HISTORY_WAL_PASSIVE_CKPT_BYTES) {
-    self.core.run_passive_ckpt_and_release()
+  if !self.sync_off {
+    if sealed_any {
+      self.core.run_passive_ckpt_and_release()
+    } else {
+      self.core.maybe_ckpt_if_wal_large()
+    }
   }
   Ok(())
 }
@@ -3775,6 +3818,8 @@ pub fn HistorySidecarReader::open(
     verified_tc: -1L,
     verified_commit_gen: -1L,
     verified_meta_crc: "",
+    wal_ckpt_next_bytes: 0L,
+    wal_ckpt_skip_commits: 0,
     parser_tag: HISTORY_PARSER_TAG,
   }
   // Check DDL ownership before suspect check so foreign DBs never get marked suspect.
