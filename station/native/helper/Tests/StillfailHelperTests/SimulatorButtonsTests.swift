@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import XPC
 @testable import StillfailHelper
 
 private struct ButtonEvent: Equatable, Sendable {
@@ -704,7 +705,7 @@ func opQueueShutdownCancelsStalledPasteDrainsBufferedReleaseAndKeepsHubContinuit
         acquiredB.fire()
         trace.append("close")
       },
-      releaseHub: { hub.release(udid: udid) }
+      releaseHub: { _ = hub.release(udid: udid) }
     )
   }
   await pasteCancelled.wait()
@@ -743,7 +744,7 @@ func opQueueShutdownCancelsStalledPasteDrainsBufferedReleaseAndKeepsHubContinuit
     viewID: rC.viewID,
     sendRelease: { _, _, _ in trace2.append("finish-up") },
     close: { trace2.append("close") },
-    releaseHub: { hub.release(udid: udid) }
+    releaseHub: { _ = hub.release(udid: udid) }
   )
   #expect(trace2.values == ["down", "finish-up", "close"])
   #expect(hub.refCount(udid: udid) == 0)
@@ -800,18 +801,329 @@ func legacyNilEpochAndSeqWorkAndHubRefcountsCleanUp() async {
 
   let hub = SimulatorButtonHub()
   let udid = "TEST-\(UUID().uuidString)"
-  let r1 = hub.acquire(udid: udid)
-  let r2 = hub.acquire(udid: udid)
+  let r1 = hub.acquire(udid: udid, epoch: "e1")
+  let r2 = hub.acquire(udid: udid, epoch: "e2")
   #expect(r1.coordinator === r2.coordinator)
+  #expect(r1.injector === r2.injector)
   #expect(r1.viewID != r2.viewID)
   #expect(hub.refCount(udid: udid) == 2)
-  hub.release(udid: udid)
+  #expect(hub.release(udid: udid) == nil)
   #expect(hub.refCount(udid: udid) == 1)
-  hub.release(udid: udid)
+  let removed = hub.release(udid: udid)
+  #expect(removed === r1.injector)
   #expect(hub.refCount(udid: udid) == 0)
-  let r3 = hub.acquire(udid: udid)
+  let r3 = hub.acquire(udid: udid, epoch: "e3")
   #expect(r3.coordinator !== r1.coordinator)
+  #expect(r3.injector !== r1.injector)
   #expect(r3.viewID != r1.viewID && r3.viewID != r2.viewID)
-  hub.release(udid: udid)
+  let removed3 = hub.release(udid: udid)
+  #expect(removed3 === r3.injector)
   #expect(hub.refCount(udid: udid) == 0)
+}
+
+@Test
+func legacyUntaggedUpChecksViewOwnershipWhileTaggedCrossViewReleaseWorks() async {
+  let log = EventLog()
+  let coordinator = SimulatorButtonCoordinator(minHold: .milliseconds(80), now: { .now }, sleepUntil: { _ in })
+  let send: @Sendable (UInt32, UInt32, Bool) async -> Void = { log.append($0, $1, $2) }
+
+  // Legacy untagged: A↓, B↓ (compensating A↑ + B↓), A↑ must be dropped and keep B held until B↑.
+  await coordinator.perform(viewID: 1, page: 12, usage: 233, down: true, epoch: nil, seq: nil, send: send)
+  await coordinator.perform(viewID: 2, page: 12, usage: 233, down: true, epoch: nil, seq: nil, send: send)
+  await coordinator.perform(viewID: 1, page: 12, usage: 233, down: false, epoch: nil, seq: nil, send: send)
+  #expect(log.events == [
+    ButtonEvent(page: 12, usage: 233, down: true),
+    ButtonEvent(page: 12, usage: 233, down: false),
+    ButtonEvent(page: 12, usage: 233, down: true),
+  ])
+  await coordinator.perform(viewID: 2, page: 12, usage: 233, down: false, epoch: nil, seq: nil, send: send)
+  #expect(log.events == [
+    ButtonEvent(page: 12, usage: 233, down: true),
+    ButtonEvent(page: 12, usage: 233, down: false),
+    ButtonEvent(page: 12, usage: 233, down: true),
+    ButtonEvent(page: 12, usage: 233, down: false),
+  ])
+
+  // Tagged cross-view release with same epoch and higher seq still releases cleanly.
+  let taggedLog = EventLog()
+  let taggedSend: @Sendable (UInt32, UInt32, Bool) async -> Void = { taggedLog.append($0, $1, $2) }
+  await coordinator.perform(viewID: 10, page: 12, usage: 233, down: true, epoch: "e1", seq: 1, send: taggedSend)
+  await coordinator.perform(viewID: 11, page: 12, usage: 233, down: false, epoch: "e1", seq: 2, send: taggedSend)
+  #expect(taggedLog.events == [
+    ButtonEvent(page: 12, usage: 233, down: true),
+    ButtonEvent(page: 12, usage: 233, down: false),
+  ])
+}
+
+@Test
+func disconnectReleasesInInsertionOrderAndDeduplicatesHandoffUps() async {
+  let log = EventLog()
+  let coordinator = SimulatorButtonCoordinator(minHold: .milliseconds(80), now: { .now }, sleepUntil: { _ in })
+  let send: @Sendable (UInt32, UInt32, Bool) async -> Void = { log.append($0, $1, $2) }
+
+  // Register both views under e1 so e1 stays active when A finishes before B drains handoff releases.
+  coordinator.registerOpenView(viewID: 1, epoch: "e1")
+  coordinator.registerOpenView(viewID: 2, epoch: "e1")
+
+  await coordinator.perform(viewID: 1, page: 12, usage: 233, down: true, epoch: "e1", seq: 1, send: send)
+  await coordinator.perform(viewID: 1, page: 12, usage: 48, down: true, epoch: "e1", seq: 2, send: send)
+  // Same-owner repeat down on 233 preserves its original insertion slot ahead of 48.
+  await coordinator.perform(viewID: 1, page: 12, usage: 233, down: true, epoch: "e1", seq: 3, send: send)
+  // finishView(A) releases in exact insertion order: 233↑ then 48↑ (NOT numeric 48↑, 233↑).
+  await coordinator.finishView(viewID: 1, send: send)
+  #expect(log.events == [
+    ButtonEvent(page: 12, usage: 233, down: true),
+    ButtonEvent(page: 12, usage: 48, down: true),
+    ButtonEvent(page: 12, usage: 233, down: true),
+    ButtonEvent(page: 12, usage: 233, down: false),
+    ButtonEvent(page: 12, usage: 48, down: false),
+  ])
+
+  // B drains handoff ups (seq 5, 6): zero duplicate ups emitted.
+  await coordinator.perform(viewID: 2, page: 12, usage: 233, down: false, epoch: "e1", seq: 5, send: send)
+  await coordinator.perform(viewID: 2, page: 12, usage: 48, down: false, epoch: "e1", seq: 6, send: send)
+  #expect(log.events.count == 5)
+
+  // Delayed 233↓ with seq 4 (strictly newer than original down seq 3, older than deduplicated up seq 5)
+  // MUST be dropped, proving deduplication recorded seq 5.
+  await coordinator.perform(viewID: 2, page: 12, usage: 233, down: true, epoch: "e1", seq: 4, send: send)
+  #expect(log.events.count == 5)
+
+  // Subsequent manual unpaired 233↑ (seq 7) still forwards.
+  await coordinator.perform(viewID: 2, page: 12, usage: 233, down: false, epoch: "e1", seq: 7, send: send)
+  #expect(log.events == [
+    ButtonEvent(page: 12, usage: 233, down: true),
+    ButtonEvent(page: 12, usage: 48, down: true),
+    ButtonEvent(page: 12, usage: 233, down: true),
+    ButtonEvent(page: 12, usage: 233, down: false),
+    ButtonEvent(page: 12, usage: 48, down: false),
+    ButtonEvent(page: 12, usage: 233, down: false),
+  ])
+  await coordinator.finishView(viewID: 2, send: send)
+}
+
+@Test
+func quiescentEpochReclamationSupports100StationsWithOpenWatcherWhileProtectingActiveEpoch() async {
+  let coordinator = SimulatorButtonCoordinator(minHold: .milliseconds(80), now: { .now }, sleepUntil: { _ in })
+  let log = EventLog()
+  let send: @Sendable (UInt32, UInt32, Bool) async -> Void = { log.append($0, $1, $2) }
+
+  // Watch-only viewer from e0 stays open across 100 distinct stations e1..e100.
+  coordinator.registerOpenView(viewID: 1, epoch: "e0")
+  for i in 1...100 {
+    let vid = UInt64(100 + i)
+    let ep = "e\(i)"
+    coordinator.registerOpenView(viewID: vid, epoch: ep)
+    await coordinator.perform(viewID: vid, page: 12, usage: 233, down: true, epoch: ep, seq: 1, send: send)
+    await coordinator.perform(viewID: vid, page: 12, usage: 233, down: false, epoch: ep, seq: 2, send: send)
+    await coordinator.finishView(viewID: vid, send: send)
+    #expect(await coordinator.trackedEpochCount <= 2)
+  }
+  #expect(log.events.count == 200)
+  await coordinator.finishView(viewID: 1, send: send)
+
+  // Active epoch protection: A stays open (stalled behind slow paste), B drains X↑2 and finishes.
+  // e1 is NOT quiescent because A is still open, so A's delayed X↓1 must still be dropped.
+  let c2 = SimulatorButtonCoordinator(minHold: .milliseconds(80), now: { .now }, sleepUntil: { _ in })
+  let log2 = EventLog()
+  let send2: @Sendable (UInt32, UInt32, Bool) async -> Void = { log2.append($0, $1, $2) }
+  c2.registerOpenView(viewID: 1, epoch: "e1")
+  c2.registerOpenView(viewID: 2, epoch: "e1")
+  await c2.perform(viewID: 2, page: 12, usage: 233, down: false, epoch: "e1", seq: 2, send: send2)
+  await c2.finishView(viewID: 2, send: send2)
+  #expect(await c2.trackedEpochCount == 1)
+  await c2.perform(viewID: 1, page: 12, usage: 233, down: true, epoch: "e1", seq: 1, send: send2)
+  #expect(log2.events == [ButtonEvent(page: 12, usage: 233, down: false)])
+  await c2.finishView(viewID: 1, send: send2)
+  #expect(await c2.trackedEpochCount == 0)
+}
+
+private final class XPCReceiverState: @unchecked Sendable {
+  private let lock = NSLock()
+  var peers: [xpc_connection_t] = []
+  var received: [ButtonEvent] = []
+  var expectedCount = 0
+  let done = Signal()
+
+  func addPeer(_ peer: xpc_connection_t) {
+    lock.lock()
+    peers.append(peer)
+    lock.unlock()
+  }
+
+  func record(_ event: ButtonEvent) {
+    let fire: Bool = {
+      lock.lock()
+      defer { lock.unlock() }
+      received.append(event)
+      return expectedCount > 0 && received.count >= expectedCount
+    }()
+    if fire {
+      done.fire()
+    }
+  }
+
+  func cancelPeers() {
+    let snapshot: [xpc_connection_t] = {
+      lock.lock()
+      defer { lock.unlock() }
+      let copy = peers
+      peers.removeAll()
+      return copy
+    }()
+    for peer in snapshot {
+      xpc_connection_cancel(peer)
+    }
+  }
+
+  var events: [ButtonEvent] {
+    lock.lock()
+    defer { lock.unlock() }
+    return received
+  }
+}
+
+private actor SingleXPCButtonChannel {
+  private let connection: xpc_connection_t
+
+  init(connection: xpc_connection_t) {
+    self.connection = connection
+  }
+
+  func send(page: UInt32, usage: UInt32, down: Bool) {
+    let dict = xpc_dictionary_create(nil, nil, 0)
+    xpc_dictionary_set_uint64(dict, "page", UInt64(page))
+    xpc_dictionary_set_uint64(dict, "usage", UInt64(usage))
+    xpc_dictionary_set_bool(dict, "down", down)
+    xpc_connection_send_message(connection, dict)
+  }
+}
+
+@Test
+func sharedSingleXPCConnectionDeliversMultiViewButtonsInExactFIFOOrder() async {
+  let listenerQueue = DispatchQueue(label: "stillfail.test.xpc.listener")
+  let clientQueue = DispatchQueue(label: "stillfail.test.xpc.client")
+  let state = XPCReceiverState()
+
+  let rounds = 60
+  var expected: [ButtonEvent] = []
+  expected.reserveCapacity(rounds * 6)
+  for _ in 0..<rounds {
+    // Pattern 1: A↓1, A↑2, B↓3, B↑4 on key 233
+    expected.append(ButtonEvent(page: 12, usage: 233, down: true))
+    expected.append(ButtonEvent(page: 12, usage: 233, down: false))
+    expected.append(ButtonEvent(page: 12, usage: 233, down: true))
+    expected.append(ButtonEvent(page: 12, usage: 233, down: false))
+    // Pattern 2: A↓1, B↑2 (same-key cross-view handoff release on key 233)
+    expected.append(ButtonEvent(page: 12, usage: 233, down: true))
+    expected.append(ButtonEvent(page: 12, usage: 233, down: false))
+  }
+  state.expectedCount = expected.count
+
+  let listener = xpc_connection_create(nil, listenerQueue)
+  let endpoint = xpc_endpoint_create(listener)
+  xpc_connection_set_event_handler(listener) { event in
+    guard xpc_get_type(event) == XPC_TYPE_CONNECTION else { return }
+    let peer = event
+    state.addPeer(peer)
+    xpc_connection_set_target_queue(peer, listenerQueue)
+    xpc_connection_set_event_handler(peer) { msg in
+      guard xpc_get_type(msg) == XPC_TYPE_DICTIONARY else { return }
+      if xpc_dictionary_get_bool(msg, "barrier") {
+        if let reply = xpc_dictionary_create_reply(msg) {
+          xpc_dictionary_set_bool(reply, "ok", true)
+          xpc_connection_send_message(peer, reply)
+        }
+        return
+      }
+      let page = UInt32(xpc_dictionary_get_uint64(msg, "page"))
+      let usage = UInt32(xpc_dictionary_get_uint64(msg, "usage"))
+      let down = xpc_dictionary_get_bool(msg, "down")
+      state.record(ButtonEvent(page: page, usage: usage, down: down))
+    }
+    xpc_connection_resume(peer)
+  }
+  // Hold receiver delivery while all multi-view sends enqueue to exercise real XPC queue backlog deterministically.
+  listenerQueue.suspend()
+  xpc_connection_resume(listener)
+
+  let client = xpc_connection_create_from_endpoint(endpoint)
+  xpc_connection_set_target_queue(client, clientQueue)
+  xpc_connection_set_event_handler(client) { _ in }
+  xpc_connection_resume(client)
+
+  let channel = SingleXPCButtonChannel(connection: client)
+  let hub = SimulatorButtonHub {
+    SharedSimulatorButtonInjector(
+      sendHardwareButton: { page, usage, down in
+        await channel.send(page: page, usage: usage, down: down)
+      },
+      sendButton: { button, _ in
+        if let hid = SimulatorView.namedButtonHID(button) {
+          await channel.send(page: hid.page, usage: hid.usage, down: true)
+          await channel.send(page: hid.page, usage: hid.usage, down: false)
+        }
+      }
+    )
+  }
+  let udid = "XPC-TEST-\(UUID().uuidString)"
+  let viewA = hub.acquire(udid: udid, epoch: "e1")
+  let viewB = hub.acquire(udid: udid, epoch: "e1")
+  #expect(viewA.coordinator === viewB.coordinator)
+  #expect(viewA.injector === viewB.injector)
+  try? await viewA.injector.ensureReady(deviceUDID: udid, duoHelper: "")
+  try? await viewB.injector.ensureReady(deviceUDID: udid, duoHelper: "")
+
+  let coordinator = SimulatorButtonCoordinator(minHold: .zero, now: { .now }, sleepUntil: { _ in })
+  let sendA: @Sendable (UInt32, UInt32, Bool) async -> Void = { page, usage, down in
+    await viewA.injector.sendHardwareButton(page: page, usage: usage, down: down)
+  }
+  let sendB: @Sendable (UInt32, UInt32, Bool) async -> Void = { page, usage, down in
+    await viewB.injector.sendHardwareButton(page: page, usage: usage, down: down)
+  }
+
+  var seq: Int64 = 1
+  for _ in 0..<rounds {
+    await coordinator.perform(viewID: viewA.viewID, page: 12, usage: 233, down: true, epoch: "e1", seq: seq, send: sendA)
+    seq += 1
+    await coordinator.perform(viewID: viewA.viewID, page: 12, usage: 233, down: false, epoch: "e1", seq: seq, send: sendA)
+    seq += 1
+    await coordinator.perform(viewID: viewB.viewID, page: 12, usage: 233, down: true, epoch: "e1", seq: seq, send: sendB)
+    seq += 1
+    await coordinator.perform(viewID: viewB.viewID, page: 12, usage: 233, down: false, epoch: "e1", seq: seq, send: sendB)
+    seq += 1
+
+    await coordinator.perform(viewID: viewA.viewID, page: 12, usage: 233, down: true, epoch: "e1", seq: seq, send: sendA)
+    seq += 1
+    await coordinator.perform(viewID: viewB.viewID, page: 12, usage: 233, down: false, epoch: "e1", seq: seq, send: sendB)
+    seq += 1
+  }
+
+  listenerQueue.resume()
+  await state.done.wait()
+
+  // Flush with a reply barrier on the same connection so any unexpected extra message would already be recorded.
+  let barrierDone = Signal()
+  let barrier = xpc_dictionary_create(nil, nil, 0)
+  xpc_dictionary_set_bool(barrier, "barrier", true)
+  xpc_connection_send_message_with_reply(client, barrier, clientQueue) { _ in
+    barrierDone.fire()
+  }
+  await barrierDone.wait()
+  #expect(hub.release(udid: udid) == nil)
+  let closedInjector = hub.release(udid: udid)
+  #expect(closedInjector === viewA.injector)
+  await closedInjector?.close()
+  xpc_connection_cancel(client)
+  state.cancelPeers()
+  xpc_connection_cancel(listener)
+
+  let got = state.events
+  #expect(got == expected)
+  var heldKeys: Set<UInt64> = []
+  for ev in got {
+    let k = (UInt64(ev.page) << 32) | UInt64(ev.usage)
+    if ev.down { heldKeys.insert(k) } else { heldKeys.remove(k) }
+  }
+  #expect(heldKeys.isEmpty)
 }

@@ -1,8 +1,10 @@
 import Foundation
+import SimNative
 
 /// Serializes hardware button operations (`hid` and momentary named buttons) per `(page, usage)` across all
 /// `SimulatorView` connections targeting the same simulator UDID, enforcing per-epoch monotonic sequence ordering,
-/// cross-epoch hold protection, a per-button hold floor, and bounded history.
+/// cross-epoch hold protection, a per-button hold floor, bounded history, insertion-order disconnect release, and
+/// safe quiescent epoch reclamation.
 actor SimulatorButtonCoordinator {
   static let maxTrackedKeys = 256
   static let maxTrackedEpochs = 64
@@ -11,16 +13,66 @@ actor SimulatorButtonCoordinator {
     let viewID: UInt64
     let epoch: String?
     let downAt: ContinuousClock.Instant
+    let order: UInt64
+  }
+
+  /// Synchronous lock-protected registry of open views and their declared Station button epochs so
+  /// `SimulatorButtonHub.acquire` registers a view before returning and `finishView` can prove when
+  /// an epoch has zero remaining open views.
+  private final class ViewEpochRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var openViewEpochs: [UInt64: String] = [:]
+    private var untaggedOpenViews: Set<UInt64> = []
+    private var registeredEpochs: Set<String> = []
+
+    func register(viewID: UInt64, epoch: String?) {
+      lock.lock()
+      defer { lock.unlock() }
+      if let epoch, !epoch.isEmpty {
+        openViewEpochs[viewID] = epoch
+        registeredEpochs.insert(epoch)
+      } else {
+        untaggedOpenViews.insert(viewID)
+      }
+    }
+
+    func unregister(viewID: UInt64) {
+      lock.lock()
+      defer { lock.unlock() }
+      openViewEpochs.removeValue(forKey: viewID)
+      untaggedOpenViews.remove(viewID)
+    }
+
+    func quiescentEpochs(candidates: Set<String>, heldEpochs: Set<String>) -> Set<String> {
+      lock.lock()
+      defer { lock.unlock() }
+      guard untaggedOpenViews.isEmpty else { return [] }
+      let activeEpochs = Set(openViewEpochs.values)
+      var reclaimed: Set<String> = []
+      for ep in candidates {
+        if registeredEpochs.contains(ep) && !activeEpochs.contains(ep) && !heldEpochs.contains(ep) {
+          reclaimed.insert(ep)
+          registeredEpochs.remove(ep)
+        }
+      }
+      if !registeredEpochs.isEmpty {
+        registeredEpochs = registeredEpochs.filter { activeEpochs.contains($0) || heldEpochs.contains($0) }
+      }
+      return reclaimed
+    }
   }
 
   private let minHold: Duration
   private let now: @Sendable () -> ContinuousClock.Instant
   private let sleepUntil: @Sendable (ContinuousClock.Instant) async throws -> Void
   private let onWaiterQueued: (@Sendable () -> Void)?
+  private let viewEpochs = ViewEpochRegistry()
 
   private var busyKeys: Set<UInt64> = []
   private var waiters: [UInt64: [CheckedContinuation<Void, Never>]] = [:]
   private var held: [UInt64: HeldButton] = [:]
+  private var nextHoldOrder: UInt64 = 0
+  private var autoReleasedByDisconnect: [UInt64: String] = [:]
   private var lastSeq: [UInt64: [String: Int64]] = [:]
   private var seqKeyOrder: [UInt64] = []
   private var admittedEpochs: Set<String> = []
@@ -43,6 +95,14 @@ actor SimulatorButtonCoordinator {
     self.now = now
     self.sleepUntil = sleepUntil
     self.onWaiterQueued = onWaiterQueued
+  }
+
+  nonisolated func registerOpenView(viewID: UInt64, epoch: String?) {
+    viewEpochs.register(viewID: viewID, epoch: epoch)
+  }
+
+  nonisolated func unregisterOpenView(viewID: UInt64) {
+    viewEpochs.unregister(viewID: viewID)
   }
 
   func perform(
@@ -69,6 +129,7 @@ actor SimulatorButtonCoordinator {
     }
 
     if down {
+      autoReleasedByDisconnect[key] = nil
       if let current = held[key], current.viewID != viewID {
         let deadline = current.downAt + minHold
         if now() < deadline {
@@ -84,11 +145,28 @@ actor SimulatorButtonCoordinator {
         }
       }
       await send(page, usage, true)
-      held[key] = HeldButton(viewID: viewID, epoch: epoch, downAt: now())
+      let order: UInt64
+      if let existing = held[key], existing.viewID == viewID {
+        order = existing.order
+      } else {
+        order = nextHoldOrder
+        nextHoldOrder &+= 1
+      }
+      held[key] = HeldButton(viewID: viewID, epoch: epoch, downAt: now(), order: order)
       recordSeq(key: key, epoch: epoch, seq: seq)
     } else {
-      if let current = held[key], current.epoch != epoch {
-        recordSeq(key: key, epoch: epoch, seq: seq)
+      if let current = held[key] {
+        if epoch == nil {
+          if current.viewID != viewID {
+            return
+          }
+        } else if current.epoch != epoch {
+          recordSeq(key: key, epoch: epoch, seq: seq)
+          return
+        }
+      } else if let ep = epoch, !ep.isEmpty, autoReleasedByDisconnect[key] == ep {
+        autoReleasedByDisconnect[key] = nil
+        recordSeq(key: key, epoch: ep, seq: seq)
         return
       }
       if let current = held[key], !stoppedViews.contains(viewID) && !Task.isCancelled {
@@ -125,6 +203,7 @@ actor SimulatorButtonCoordinator {
     if isStale(key: key, epoch: epoch, seq: seq) {
       return
     }
+    autoReleasedByDisconnect[key] = nil
     if let current = held[key] {
       let deadline = current.downAt + minHold
       if now() < deadline {
@@ -153,18 +232,25 @@ actor SimulatorButtonCoordinator {
     }
   }
 
-  /// Releases any holds still owned by `viewID` and clears per-view teardown state.
-  /// Sequence history stays intact (bounded by `maxTrackedKeys`) until the hub drops the last view for this UDID,
+  /// Releases any holds still owned by `viewID` in FIFO insertion order, clears per-view teardown state,
+  /// unregisters the view, and reclaims any epochs now proven quiescent.
+  /// Sequence history for active or untagged-coexisting epochs stays intact (bounded by `maxTrackedKeys`)
   /// so a closing view never revives an older press still stalled behind another open view's queue.
   func finishView(
     viewID: UInt64,
     send: @escaping @Sendable (UInt32, UInt32, Bool) async -> Void
   ) async {
-    let ownedKeys = held.compactMap { $0.value.viewID == viewID ? $0.key : nil }.sorted()
+    let ownedKeys = held
+      .compactMap { $0.value.viewID == viewID ? ($0.key, $0.value.order) : nil }
+      .sorted { $0.1 < $1.1 }
+      .map(\.0)
     for key in ownedKeys {
       await acquireTurn(key)
       if let current = held[key], current.viewID == viewID {
         held[key] = nil
+        if let ep = current.epoch, !ep.isEmpty {
+          recordAutoReleased(key: key, epoch: ep)
+        }
         let page = UInt32(key >> 32)
         let usage = UInt32(key & 0xFFFF_FFFF)
         await send(page, usage, false)
@@ -173,6 +259,8 @@ actor SimulatorButtonCoordinator {
     }
     stoppedViews.remove(viewID)
     sleepHandles[viewID] = nil
+    viewEpochs.unregister(viewID: viewID)
+    reclaimQuiescentEpochs()
   }
 
   private static func buttonKey(page: UInt32, usage: UInt32) -> UInt64 {
@@ -182,9 +270,38 @@ actor SimulatorButtonCoordinator {
   private func admitEpoch(epoch: String?, seq: Int64?) -> Bool {
     guard let epoch, !epoch.isEmpty, let seq, seq > 0 else { return true }
     if admittedEpochs.contains(epoch) { return true }
+    if admittedEpochs.count >= Self.maxTrackedEpochs {
+      reclaimQuiescentEpochs()
+    }
     guard admittedEpochs.count < Self.maxTrackedEpochs else { return false }
     admittedEpochs.insert(epoch)
     return true
+  }
+
+  private func reclaimQuiescentEpochs() {
+    var candidates = admittedEpochs
+    candidates.formUnion(evictedFloor.keys)
+    candidates.formUnion(autoReleasedByDisconnect.values)
+    let heldEpochs = Set(held.values.compactMap { $0.epoch })
+    let reclaimed = viewEpochs.quiescentEpochs(candidates: candidates, heldEpochs: heldEpochs)
+    guard !reclaimed.isEmpty else { return }
+    admittedEpochs.subtract(reclaimed)
+    for ep in reclaimed {
+      evictedFloor.removeValue(forKey: ep)
+    }
+    autoReleasedByDisconnect = autoReleasedByDisconnect.filter { !reclaimed.contains($0.value) }
+    for key in Array(lastSeq.keys) {
+      guard var perEpoch = lastSeq[key] else { continue }
+      for ep in reclaimed {
+        perEpoch.removeValue(forKey: ep)
+      }
+      if perEpoch.isEmpty {
+        lastSeq.removeValue(forKey: key)
+      } else {
+        lastSeq[key] = perEpoch
+      }
+    }
+    seqKeyOrder.removeAll { lastSeq[$0] == nil }
   }
 
   private func isStale(key: UInt64, epoch: String?, seq: Int64?) -> Bool {
@@ -260,12 +377,22 @@ actor SimulatorButtonCoordinator {
     seqKeyOrder.append(key)
   }
 
+  private func recordAutoReleased(key: UInt64, epoch: String) {
+    autoReleasedByDisconnect[key] = epoch
+    if autoReleasedByDisconnect.count > Self.maxTrackedKeys {
+      if let victim = autoReleasedByDisconnect.keys.first(where: { $0 != key && held[$0] == nil }) {
+        autoReleasedByDisconnect.removeValue(forKey: victim)
+      }
+    }
+  }
+
   private func evictExcessKeys() {
     while seqKeyOrder.count > Self.maxTrackedKeys {
       guard let idx = seqKeyOrder.firstIndex(where: { held[$0] == nil && !busyKeys.contains($0) }) else {
         break
       }
       let dropped = seqKeyOrder.remove(at: idx)
+      autoReleasedByDisconnect.removeValue(forKey: dropped)
       if let evicted = lastSeq.removeValue(forKey: dropped) {
         for (ep, seq) in evicted where seq > (evictedFloor[ep] ?? 0) {
           evictedFloor[ep] = seq
@@ -339,14 +466,14 @@ final class SimulatorOpQueue: @unchecked Sendable {
     viewID: UInt64,
     sendRelease: @escaping @Sendable (UInt32, UInt32, Bool) async -> Void,
     close: @escaping @Sendable () async -> Void,
-    releaseHub: @escaping @Sendable () -> Void
+    releaseHub: @escaping @Sendable () async -> Void
   ) async {
     let consumer = stop()
     await coordinator.beginStop(viewID: viewID)
     await consumer?.value
     await coordinator.finishView(viewID: viewID, send: sendRelease)
     await close()
-    releaseHub()
+    await releaseHub()
   }
 
   private static func isReleaseOp(_ op: [String: Any]) -> Bool {
@@ -392,41 +519,137 @@ final class SimulatorOpQueue: @unchecked Sendable {
   }
 }
 
-/// Refcounted per-UDID registry of `SimulatorButtonCoordinator` instances so closed simulators release memory.
+/// Wraps a single `HIDInjector` (and therefore a single `DTUHIDKeys` XPC connection) per simulator UDID so
+/// hardware button events sent across concurrent `SimulatorView` connections stay FIFO-ordered at `dtuhidd`.
+actor SharedSimulatorButtonInjector {
+  private let setupTransport: @Sendable (String, String) async throws -> Void
+  private let sendHIDTransport: @Sendable (UInt32, UInt32, Bool) async -> Void
+  private let sendButtonTransport: @Sendable (String, String) async -> Void
+  private let closeTransport: @Sendable () async -> Void
+  private var ready = false
+  private var setupTask: Task<Void, Error>?
+  private var generation: UInt64 = 0
+
+  init() {
+    let injector = HIDInjector()
+    self.setupTransport = { udid, duoHelper in try await injector.setup(deviceUDID: udid, duoHelper: duoHelper) }
+    self.sendHIDTransport = { page, usage, down in await injector.sendHardwareButton(page: page, usage: usage, down: down) }
+    self.sendButtonTransport = { button, udid in await injector.sendButton(button: button, deviceUDID: udid) }
+    self.closeTransport = { await injector.close() }
+  }
+
+  init(
+    setup: @escaping @Sendable (String, String) async throws -> Void = { _, _ in },
+    sendHardwareButton: @escaping @Sendable (UInt32, UInt32, Bool) async -> Void,
+    sendButton: @escaping @Sendable (String, String) async -> Void = { _, _ in },
+    close: @escaping @Sendable () async -> Void = {}
+  ) {
+    self.setupTransport = setup
+    self.sendHIDTransport = sendHardwareButton
+    self.sendButtonTransport = sendButton
+    self.closeTransport = close
+  }
+
+  func ensureReady(deviceUDID: String, duoHelper: String) async throws {
+    if ready { return }
+    let gen = generation
+    let task: Task<Void, Error>
+    if let existing = setupTask {
+      task = existing
+    } else {
+      let setupFn = setupTransport
+      let created = Task {
+        try await setupFn(deviceUDID, duoHelper)
+      }
+      setupTask = created
+      task = created
+    }
+    do {
+      try await task.value
+      guard generation == gen else {
+        throw CancellationError()
+      }
+      ready = true
+      if setupTask == task {
+        setupTask = nil
+      }
+    } catch {
+      if generation == gen && setupTask == task {
+        setupTask = nil
+      }
+      throw error
+    }
+  }
+
+  func sendHardwareButton(page: UInt32, usage: UInt32, down: Bool) async {
+    await sendHIDTransport(page, usage, down)
+  }
+
+  func sendButton(button: String, deviceUDID: String) async {
+    await sendButtonTransport(button, deviceUDID)
+  }
+
+  func close() async {
+    generation &+= 1
+    let task = setupTask
+    setupTask = nil
+    task?.cancel()
+    ready = false
+    await closeTransport()
+  }
+}
+
+/// Refcounted per-UDID registry of `SimulatorButtonCoordinator` and `SharedSimulatorButtonInjector` instances
+/// so concurrent views share one ordered button channel and closed simulators release hub ownership and Duo teardown.
 final class SimulatorButtonHub: @unchecked Sendable {
   static let shared = SimulatorButtonHub()
 
   private let lock = NSLock()
-  private var entries: [String: (coordinator: SimulatorButtonCoordinator, refs: Int)] = [:]
+  private let makeInjector: @Sendable () -> SharedSimulatorButtonInjector
+  private var entries: [String: (coordinator: SimulatorButtonCoordinator, injector: SharedSimulatorButtonInjector, refs: Int)] = [:]
   private var nextViewID: UInt64 = 1
 
-  init() {}
+  init(makeInjector: @escaping @Sendable () -> SharedSimulatorButtonInjector = { SharedSimulatorButtonInjector() }) {
+    self.makeInjector = makeInjector
+  }
 
-  func acquire(udid: String) -> (coordinator: SimulatorButtonCoordinator, viewID: UInt64) {
+  func acquire(
+    udid: String,
+    epoch: String? = nil
+  ) -> (coordinator: SimulatorButtonCoordinator, injector: SharedSimulatorButtonInjector, viewID: UInt64) {
+    let normalizedEpoch = (epoch?.isEmpty == false) ? epoch : nil
     lock.lock()
-    defer { lock.unlock() }
     let id = nextViewID
     nextViewID &+= 1
+    let coordinator: SimulatorButtonCoordinator
+    let injector: SharedSimulatorButtonInjector
     if var entry = entries[udid] {
       entry.refs += 1
       entries[udid] = entry
-      return (entry.coordinator, id)
+      coordinator = entry.coordinator
+      injector = entry.injector
+    } else {
+      coordinator = SimulatorButtonCoordinator()
+      injector = makeInjector()
+      entries[udid] = (coordinator: coordinator, injector: injector, refs: 1)
     }
-    let coordinator = SimulatorButtonCoordinator()
-    entries[udid] = (coordinator: coordinator, refs: 1)
-    return (coordinator, id)
+    coordinator.registerOpenView(viewID: id, epoch: normalizedEpoch)
+    lock.unlock()
+    return (coordinator, injector, id)
   }
 
-  func release(udid: String) {
+  @discardableResult
+  func release(udid: String) -> SharedSimulatorButtonInjector? {
     lock.lock()
     defer { lock.unlock() }
-    guard var entry = entries[udid] else { return }
+    guard var entry = entries[udid] else { return nil }
     entry.refs -= 1
     if entry.refs <= 0 {
       entries[udid] = nil
-    } else {
-      entries[udid] = entry
+      return entry.injector
     }
+    entries[udid] = entry
+    return nil
   }
 
   func refCount(udid: String) -> Int {

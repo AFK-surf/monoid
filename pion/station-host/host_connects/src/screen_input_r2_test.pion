@@ -282,3 +282,10 @@ test "sim-button r2: mid-send cancel and forget_screen during down or re-press n
   v2.leave(va2.id); v2.leave(vb2.id)
   debug_assert(v2.sim_buttons.with_lock(fn(g) { !g.contains(s2) }), "re-press mid-send forget evicted gate")
 }
+
+test "sim-button r3: simulator.view handshake carries matching buttonEpoch" {
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("jpeg")])), input_int("maxWidth", 800), input_int("maxHeight", 600)]))
+  let req = base_codec::json_obj(simulator_view_fields(opts, "jpeg", "tok", "UDID-EPOCH-1"))
+  let ep = station_common::json_str_field(req, "buttonEpoch").unwrap_or("")
+  debug_assert(ep != "" && ep == sim_button_epoch(), "simulator.view request carries authoritative buttonEpoch")
+}

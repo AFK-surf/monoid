@@ -45,8 +45,9 @@ final class SimulatorView: ScreenView {
   var rotationPool: CVPixelBufferPool?
   var rotationSize = (0, 0)
   var rotationFormat: OSType = 0
-  /// Per-UDID hardware button coordinator shared across concurrent views of the same simulator.
+  /// Per-UDID hardware button coordinator and shared button injector across concurrent views of the same simulator.
   private let buttonCoordinator: SimulatorButtonCoordinator
+  private let buttonInjector: SharedSimulatorButtonInjector
   private let buttonViewID: UInt64
   private let buttonReleased = Once()
   /// The ops posted, one after another (release draining separated from cancellable non-release ops).
@@ -71,21 +72,27 @@ final class SimulatorView: ScreenView {
 
   init(channel: Channel, options: [String: Any], udid: String) {
     self.udid = udid
-    let acquired = SimulatorButtonHub.shared.acquire(udid: udid)
+    let buttonEpoch = (options["buttonEpoch"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+    let acquired = SimulatorButtonHub.shared.acquire(udid: udid, epoch: buttonEpoch)
     self.buttonCoordinator = acquired.coordinator
+    self.buttonInjector = acquired.injector
     self.buttonViewID = acquired.viewID
     super.init(channel: channel, options: options)
     limits = (maxWidth, maxHeight)
   }
 
   deinit {
-    releaseButtonHub()
+    if let removed = releaseButtonHub() {
+      Task { await removed.close() }
+    }
   }
 
-  private func releaseButtonHub() {
+  private func releaseButtonHub() -> SharedSimulatorButtonInjector? {
     if buttonReleased.take() {
-      SimulatorButtonHub.shared.release(udid: udid)
+      buttonCoordinator.unregisterOpenView(viewID: buttonViewID)
+      return SimulatorButtonHub.shared.release(udid: udid)
     }
+    return nil
   }
 
   override func start() {
@@ -95,6 +102,7 @@ final class SimulatorView: ScreenView {
       do {
         let helper = Bundle.main.resourceURL?.appendingPathComponent("stillfail-duo-hid").path ?? ""
         try await injector.setup(deviceUDID: udid, duoHelper: helper)
+        try await buttonInjector.ensureReady(deviceUDID: udid, duoHelper: helper)
         if await injector.isFoldable() {
           await followPanels()
         } else if let said = await enumerated() {
@@ -190,15 +198,17 @@ final class SimulatorView: ScreenView {
       await self.opQueue.shutdown(
         coordinator: self.buttonCoordinator,
         viewID: self.buttonViewID,
-        sendRelease: { [injector] page, usage, down in
-          await injector.sendHardwareButton(page: page, usage: usage, down: down)
+        sendRelease: { [buttonInjector] page, usage, down in
+          await buttonInjector.sendHardwareButton(page: page, usage: usage, down: down)
         },
         close: { [capture, injector] in
           await capture.stop()
           await injector.close()
         },
         releaseHub: { [self] in
-          self.releaseButtonHub()
+          if let removed = self.releaseButtonHub() {
+            await removed.close()
+          }
         }
       )
       done.signal()
@@ -389,11 +399,11 @@ final class SimulatorView: ScreenView {
           usage: hid.usage,
           epoch: stamp.epoch,
           seq: stamp.seq,
-          sendRelease: { [injector] page, usage, down in
-            await injector.sendHardwareButton(page: page, usage: usage, down: down)
+          sendRelease: { [buttonInjector] page, usage, down in
+            await buttonInjector.sendHardwareButton(page: page, usage: usage, down: down)
           },
-          sendTap: { [injector, udid] in
-            await injector.sendButton(button: name, deviceUDID: udid)
+          sendTap: { [buttonInjector, udid] in
+            await buttonInjector.sendButton(button: name, deviceUDID: udid)
           }
         )
       } else {
@@ -412,8 +422,8 @@ final class SimulatorView: ScreenView {
         down: parsed.down,
         epoch: parsed.epoch,
         seq: parsed.seq
-      ) { [injector] page, usage, down in
-        await injector.sendHardwareButton(page: page, usage: usage, down: down)
+      ) { [buttonInjector] page, usage, down in
+        await buttonInjector.sendHardwareButton(page: page, usage: usage, down: down)
       }
     case "memory_warning":
       await injector.simulateMemoryWarning()
