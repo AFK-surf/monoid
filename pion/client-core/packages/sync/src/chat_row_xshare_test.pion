@@ -62,7 +62,7 @@ test "chatRow mayShare: multi-account (A has 1 ws, B has another ws) matches Cha
     Some(x) => x
     None => panic("expected ChatView.xshare to be Some in multi-account setup")
   }
-  crx_must(j_bool(xshare, "may"), "ChatView.xshare.may should be true")
+  crx_must(xshare.may, "ChatView.xshare.may should be true")
   crx_must(j_bool(row, "mayShare"), "chatRow.mayShare must be true in multi-account setup: " + base_codec::json_stringify(row))
 }
 
@@ -99,7 +99,7 @@ test "chatRow mayShare: single-account second ws in /v1/me only (not in SQL work
     Some(x) => x
     None => panic("expected ChatView.xshare to be Some for starter")
   }
-  crx_must(j_bool(xshare_starter, "may"), "ChatView.xshare.may should be true for starter")
+  crx_must(xshare_starter.may, "ChatView.xshare.may should be true for starter")
   crx_must(j_bool(row_starter, "mayShare"), "chatRow.mayShare must be true when second ws is in /v1/me: " + base_codec::json_stringify(row_starter))
 
   let row_other = mt_expect_val_json(
@@ -110,7 +110,7 @@ test "chatRow mayShare: single-account second ws in /v1/me only (not in SQL work
     Some(x) => x
     None => panic("expected ChatView.xshare to be Some for non-starter")
   }
-  crx_must(!j_bool(xshare_other, "may"), "ChatView.xshare.may should be false for non-starter member")
+  crx_must(!xshare_other.may, "ChatView.xshare.may should be false for non-starter member")
   crx_must(!j_bool(row_other, "mayShare"), "chatRow.mayShare must be false for non-starter member: " + base_codec::json_stringify(row_other))
 }
 
@@ -168,8 +168,7 @@ test "chat.xshare forwards idleMs and ChatView.xshare reflects idleMs" {
     Some(s) => s
     None => panic("expected ChatView.xshare")
   }
-  let got_idle = match base_codec::json_get(shown, "idleMs") { Some(base_codec::Json::Num(n, _)) => n == 86400000.0; _ => false }
-  crx_must(got_idle, "ChatView.xshare must expose idleMs from thread.xshare: " + base_codec::json_stringify(shown))
+  crx_must(shown.idle_ms == Some(86400000L), "ChatView.xshare must expose idleMs from thread.xshare")
 
   // When to is empty (optimistic stop / unshared), ChatView.xshare must omit idleMs even if thread.xshare had one.
   core.xshare.asked.set(xshare_key(st, "c-idle"), XshareAsked::{ to: [], write: false, idle_ms: None, seq: 999 })
@@ -177,7 +176,7 @@ test "chat.xshare forwards idleMs and ChatView.xshare reflects idleMs" {
     Some(s) => s
     None => panic("expected ChatView.xshare for revoked")
   }
-  crx_must(base_codec::json_get(revoked, "idleMs").is_none(), "ChatView.xshare must omit idleMs when to is empty: " + base_codec::json_stringify(revoked))
+  crx_must(revoked.idle_ms.is_none(), "ChatView.xshare must omit idleMs when to is empty")
 }
 
 test "chat.xshare preserves 30d and 365d (> Int32 MAX) idleMs end-to-end without truncation" {
@@ -227,8 +226,7 @@ test "chat.xshare preserves 30d and 365d (> Int32 MAX) idleMs end-to-end without
   // Check optimistic ChatView.xshare before transport finishes
   let base_th30 = base_codec::json_obj([("home", base_codec::json_str("c-30d")), ("creator", base_codec::json_obj([("id", base_codec::json_str("alice@example.com"))]))])
   let opt30 = match core.xshare_shown(st, base_th30, Some("alice@example.com")) { Some(s) => s; None => panic("opt30") }
-  let opt30_ok = match base_codec::json_get(opt30, "idleMs") { Some(base_codec::Json::Num(n, _)) => n == 2592000000.0; _ => false }
-  crx_must(opt30_ok, "optimistic 30d idleMs must not truncate: " + base_codec::json_stringify(opt30))
+  crx_must(opt30.idle_ms == Some(2592000000L), "optimistic 30d idleMs must not truncate")
   let _ = rt.run_ready()
   crx_must(sent_bodies.length() == 1 && sent_bodies[0].contains("\"idleMs\":2592000000"), "PUT /xshare 30d body: " + sent_bodies[0])
 
@@ -255,6 +253,5 @@ test "chat.xshare preserves 30d and 365d (> Int32 MAX) idleMs end-to-end without
     ])),
   ])
   let shown365 = match core.xshare_shown(st, th365, Some("alice@example.com")) { Some(s) => s; None => panic("shown365") }
-  let shown365_ok = match base_codec::json_get(shown365, "idleMs") { Some(base_codec::Json::Num(n, _)) => n == 31536000000.0; _ => false }
-  crx_must(shown365_ok, "ChatView.xshare 365d idleMs must not truncate: " + base_codec::json_stringify(shown365))
+  crx_must(shown365.idle_ms == Some(31536000000L), "ChatView.xshare 365d idleMs must not truncate")
 }

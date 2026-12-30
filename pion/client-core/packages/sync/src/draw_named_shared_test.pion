@@ -193,14 +193,14 @@ test "a linked chat's agents made once for its record and language however many 
   }
   let k = "ws/a\u{1}c-1"
   let first = d.agents_of(k, Some(rec("claude-opus-5-5")), "zh")
-  dns_must(base_codec::json_stringify(base_codec::json_arr(first)) == "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]", "its maker")
+  dns_must(first.length() == 1 && first[0].runtime == "claude" && first[0].maker == Some("anthropic"), "its maker")
   // (thirty mentions of it, drawn twice: the very list made the first time, nothing parsed again)
   for _ in 0..<60 {
     dns_must(physical_equal(d.agents_of(k, Some(rec("claude-opus-5-5")), "zh"), first), "the list made once")
   }
   // (its agent's model moved: made anew; another language too; none for a chat with no record, nothing kept of it)
   let moved = d.agents_of(k, Some(rec("gpt-6.2")), "zh")
-  dns_must(base_codec::json_stringify(base_codec::json_arr(moved)) == "[{\"runtime\":\"claude\",\"maker\":\"openai\"}]", "its new maker")
+  dns_must(moved.length() == 1 && moved[0].runtime == "claude" && moved[0].maker == Some("openai"), "its new maker")
   dns_must(!physical_equal(d.agents_of(k, Some(rec("gpt-6.2")), "en"), moved), "made again in another language")
   dns_must(d.agents_of("ws/a\u{1}gone", None, "zh").is_empty() && !d.linked_agents.contains("ws/a\u{1}gone"), "none without a record")
   // (its key let go of by the links read again without it)

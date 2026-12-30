@@ -23,7 +23,7 @@ test "opened records keep numbers and types or return the original for the Pion 
     let a = nr_json(got)
     let b = nr_json(ref)
     om_must(protocol::json_equal(a, b) && slim_item(a) == slim_item(b), "opened row " + got)
-    om_must(protocol::json_equal(base_codec::json_arr(present::linked_chat_agents(Some(got), "zh")), base_codec::json_arr(present::linked_chat_agents(Some(ref), "zh"))), "linked agents")
+    om_must(present::linked_chat_agents(Some(got), "zh") == present::linked_chat_agents(Some(ref), "zh"), "linked agents")
   }
 }
 

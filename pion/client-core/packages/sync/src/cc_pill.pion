@@ -71,7 +71,14 @@ fn ClientCore::pill_link_shown_of(self : ClientCore, st : String) -> Option[base
       None => return None
     }
   }
-  views::link_shown(link_j, self.station_display_name(st), self.lang)
+  match views::link_shown(link_j, self.station_display_name(st), self.lang) {
+    Some(l) => {
+      let fs : Array[(String, base_codec::Json)] = [("tone", base_codec::json_str(l.tone)), ("text", base_codec::json_str(l.text))]
+      if let Some(d) = l.detail { fs.push(("detail", base_codec::json_str(d))) }
+      Some(base_codec::json_obj(fs))
+    }
+    None => None
+  }
 }
 
 fn ClientCore::pill_arm_wake(self : ClientCore, key : String, target_at : Int64, now : Int64) -> Unit {

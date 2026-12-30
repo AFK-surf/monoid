@@ -322,11 +322,6 @@ fn cp_trimmed(v : base_codec::Json, k : String) -> Option[String] {
   }
 }
 
-/// Decode a small `base_codec::Json` sub-object into a `#derive(Json)` `core_bus` struct.
-pub fn typed_from_json[T : json::FromJson](j : base_codec::Json) -> Option[T] {
-  views::tv_decode(j)
-}
-
 /// Convert a `#derive(Json)` `core_bus` struct to `base_codec::Json` (only for rare legacy sub-object bridges).
 pub fn typed_to_json[T : json::WriteJson](v : T) -> base_codec::Json {
   match base_codec::json_parse(core_bus::strip_null_fields(json::to_string(v), keep_md_in_content=true)) {
@@ -514,6 +509,37 @@ pub fn page_shown(message : base_codec::Json, agents : Array[base_codec::Json], 
     m = cj_with(m, "text", base_codec::json_str(mentions(match cj_text(m, "text") { Some(t) => t; None => "" }, p.bots, p.members)))
   }
   m
+}
+
+pub fn attachment_owner_typed(agents : ImmArray[core_bus::TypedChatAgent]) -> (Option[String], Option[String]) -> Option[String] {
+  let agent_keys = fn() -> Array[String] {
+    let keys : Array[String] = []
+    for a in agents {
+      keys.push(a.session.key)
+    }
+    keys
+  }
+  let upload_owner = managed_upload_owner(agent_keys)
+  let room_owner = session_room_owner(agent_keys)
+  fn(path : Option[String], author : Option[String]) -> Option[String] {
+    match path {
+      Some(pth) => {
+        if upload_owner(pth) is Some(k) { return Some(k) }
+        for a in agents {
+          let ws = a.session.workspace.unwrap_or("\u{0}")
+          if pth.starts_with(ws + "/") || pth.starts_with(ws + "\\") {
+            return Some(a.session.key)
+          }
+        }
+        if room_owner(pth, author) is Some(k) { return Some(k) }
+      }
+      None => ()
+    }
+    match author {
+      Some(a) => Some(a)
+      None => if agents.length() > 0 { Some(agents[0].session.key) } else { None }
+    }
+  }
 }
 
 pub fn attachment_owner(agents : Array[base_codec::Json]) -> (Option[String], Option[String]) -> Option[String] {
