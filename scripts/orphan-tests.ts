@@ -241,6 +241,18 @@ export function stepsOf(yml: string): RunStep[] {
         for (const v of parseYamlArray(inlineArr[2]!)) addMatrix(inlineArr[1]!, v);
         continue;
       }
+      const fromJsonFallback = /^([\w-]+):\s*\$\{\{\s*fromJSON\(.*\|\|\s*'(\[[^']*\])'\s*\)\s*\}\}$/.exec(trimmed);
+      if (fromJsonFallback) {
+        try {
+          const parsed = JSON.parse(fromJsonFallback[2]!);
+          if (Array.isArray(parsed)) {
+            for (const v of parsed) if (typeof v === "string") addMatrix(fromJsonFallback[1]!, v);
+          }
+        } catch {
+          // Leave matrix empty when the fallback literal is not valid JSON.
+        }
+        continue;
+      }
       const listStart = /^([\w-]+):\s*$/.exec(trimmed);
       if (listStart) {
         matrixListKey = listStart[1]!;

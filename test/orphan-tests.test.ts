@@ -181,3 +181,38 @@ test("runsOf and stepsOf read inline runs, blocks, and step-local working-direct
 `);
   assert.deepEqual(steps.map((s) => [s.workdir, s.command.trim()]), [["sub", "one"], ["other", "two"], ["sub", "three"]]);
 });
+
+test("stepsOf reads a literal JSON string-array fallback inside fromJSON matrix expressions", () => {
+  const yml = `jobs:
+  s:
+    strategy:
+      matrix:
+        part: \${{ fromJSON((github.event_name == 'workflow_dispatch' && inputs.part != 'all') && format('["{0}"]', inputs.part) || '["used","cloud"]') }}
+    steps:
+      - run: sh scripts/side.sh \${{ matrix.part }}
+`;
+  const [step] = stepsOf(yml);
+  assert.deepEqual(step!.matrix.part, ["used", "cloud"]);
+  const dispatcher = `#!/bin/sh
+parts=\${*:-used}
+for part in $parts; do
+  case $part in
+    used) node --test a/used.test.ts ;;
+    cloud) node --test a/cloud.test.ts ;;
+    steady) node --test a/steady.test.ts ;;
+  esac
+done
+`;
+  const issues = of({
+    "a/used.test.ts": "",
+    "a/cloud.test.ts": "",
+    "a/steady.test.ts": "",
+    ".github/workflows/w.yml": yml,
+    "scripts/side.sh": dispatcher,
+  });
+  assert.deepEqual(issues.map((i) => i.split(":")[0]), ["a/steady.test.ts"]);
+
+  // Dynamic matrix without a literal JSON fallback stays empty (fail-closed).
+  const dyn = `jobs:\n  s:\n    strategy:\n      matrix:\n        part: \${{ fromJSON(needs.plan.outputs.parts) }}\n    steps:\n      - run: sh scripts/side.sh \${{ matrix.part }}\n`;
+  assert.equal(stepsOf(dyn)[0]!.matrix.part, undefined);
+});
