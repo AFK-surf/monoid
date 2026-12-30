@@ -93,10 +93,11 @@ fn standing_skip_note(sw : core_bus::TypedChatSwitchStation) -> String {
 ///|
 /// Where the chat may go on (`sw`'s peer stations, the best first): the button's words (empty when no peer station is
 /// available), and what is known of the quota or auto-handoff skip reason.
-fn standing_elsewhere(sw : core_bus::TypedChatSwitchStation) -> (String, String) {
+fn standing_elsewhere(sw : core_bus::TypedChatSwitchStation, has_note~ : Bool) -> (String, String) {
   let ts = sfbase::switch_targets(sw)
   let has_jobs = match sw.active_jobs { Some(j) => j.total > 0L, Option::None => false }
-  let skip_note = standing_skip_note(sw)
+  // For a quota wait the station puts the same reason in the notice and the switch. Keep the switch as a fallback.
+  let skip_note = if has_note && (sw.reason == "limit" || sw.reason == "rate_limit") { "" } else { standing_skip_note(sw) }
   if ts.length() == 0 {
     return ("", skip_note)
   }
@@ -173,7 +174,7 @@ fn standing_ways(n : sfbase::Message, state : String, goes_on : Bool) -> Array[S
 /// the notice offers; the rest, and all of it where the agent goes on by itself, stand beside in words.
 fn standing_of(m : Option[sfbase::Message], sw : Option[core_bus::TypedChatSwitchStation], v : sfbase::ChatView) -> Standing {
   let room = match sw {
-    Some(s) => standing_elsewhere(s)
+    Some(s) => standing_elsewhere(s, has_note=m is Some(n) && n.notice_note != "")
     Option::None => ("", "")
   }
   let elsewhere = if room.0 != "" { Some(StandingAct::Elsewhere(room.0)) } else { Option::None }

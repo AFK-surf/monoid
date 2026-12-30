@@ -463,6 +463,16 @@ fn is_borrow_retry_code(code : base_codec::Json) -> Bool {
   j_bool(code, "failed") && i18n::code_valid(code)
 }
 
+/// Only these two quota messages give a reset estimate or ask the reader to retry without promising an automatic retry.
+fn quota_needs_manual_retry(code : base_codec::Json) -> Bool {
+  let args = base_codec::json_get(code, "args").unwrap_or(base_codec::Json::Null)
+  let when = base_codec::json_get(args, "when").unwrap_or(base_codec::Json::Null)
+  match j_str(when, "key") {
+    "station.rateLimit.when.resetOnly" | "station.rateLimit.when.unknown" => true
+    _ => false
+  }
+}
+
 /// How an agent stands where its last turn left it, by what that turn says: waiting to try again (`retry`), for the station
 /// that lends its account (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's calls
 /// of the hour to drop (`calls`), each gone on from by itself, or `stopped`, till a person has it go on. "" where it stands
@@ -597,6 +607,7 @@ pub fn mark_turn_notices(
   cap_choices : Array[Int64] = [],
   borrow_choices : Array[Int64] = [],
   cut_short : Array[Int64] = [],
+  manual_quota : Array[Int64] = [],
   retries_waiting~ : Bool = false,
   compacted_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
@@ -625,6 +636,9 @@ pub fn mark_turn_notices(
     }
     // (a turn cut short is not taken up again as the calls drop: only what is said to it since is)
     let state = if state == "calls" && status == "failed" && cut_short.contains(about_seq) { "stopped" } else { state }
+    // A rate_limit prefix alone also covers a quota the station will not retry.
+    let manual = manual_quota.contains(about_seq) && nv_int(turn, "retryAt").is_none()
+    let state = if state == "refill" && manual { "stopped" } else { state }
     let mut at = -1
     for i in 0..<messages.length() {
       let m = messages[i]
@@ -697,7 +711,7 @@ pub fn mark_turn_notices(
           session: key,
           state,
           at: if state == "retry" { retry_at(turn) } else { None },
-          then: if state != "stopped" { notice.then } else { None },
+          then: if state != "stopped" || manual { notice.then } else { None },
           failure: failure_key,
           dismissed,
         }),
