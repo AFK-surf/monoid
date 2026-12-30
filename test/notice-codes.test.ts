@@ -10,6 +10,7 @@
 //   then: how its agent goes on by itself; note: what else there is to know or do, or `why`, its own nested reason
 //   quotes: the words the station quotes after its own (`restAt`) are an agent's, shown apart
 //   mark: what comes before its words (a relay's ↗)
+//   hidden: true, and nothing beside it: no chat shows it (nobody needs it, and only a station from before writes it)
 // A key it does not name is said as it is (a failure one reportable).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -23,7 +24,7 @@ const TABLE: Record<string, Record<string, unknown>> = JSON.parse(readFileSync(n
 
 const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
 const RULES = new Set(["startReason", "compactReason", "codexUpdateReason"]);
-const MEMBERS = new Set(["external", "profileAction", "software", "words", "then", "note", "quotes", "mark", "openedChat", "jobAction"]);
+const MEMBERS = new Set(["external", "profileAction", "software", "words", "then", "note", "quotes", "mark", "openedChat", "hidden"]);
 
 /// The `{names}` a value takes, each once, sorted; undefined when it is not there.
 function names(value: Words[string] | undefined): string[] | undefined {
@@ -74,9 +75,9 @@ test("what the table says of a key is only what a client knows", () => {
   const wrong: string[] = [];
   for (const [key, entry] of Object.entries(TABLE)) {
     for (const m of Object.keys(entry)) if (!MEMBERS.has(m)) wrong.push(`${key}: ${m}?`);
-    const { external, profileAction, software, words, then, note, quotes, mark, openedChat, jobAction } = entry;
+    const { external, profileAction, software, words, then, note, quotes, mark, openedChat } = entry;
     if (openedChat !== undefined && openedChat !== true) wrong.push(`${key}: openedChat ${JSON.stringify(openedChat)}`);
-    if (jobAction !== undefined && jobAction !== true) wrong.push(`${key}: jobAction ${JSON.stringify(jobAction)}`);
+    if (entry.hidden !== undefined && (entry.hidden !== true || Object.keys(entry).length !== 1)) wrong.push(`${key}: hidden ${JSON.stringify(entry)}`);
     if (quotes !== undefined && quotes !== true) wrong.push(`${key}: quotes ${JSON.stringify(quotes)}`);
     if (external !== undefined && external !== true && !(typeof external === "string" && RULES.has(external))) wrong.push(`${key}: external ${JSON.stringify(external)}`);
     if (profileAction !== undefined && profileAction !== "auth" && profileAction !== "refused") wrong.push(`${key}: profileAction ${JSON.stringify(profileAction)}`);

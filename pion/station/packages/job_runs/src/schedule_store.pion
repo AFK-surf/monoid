@@ -23,7 +23,6 @@ pub struct ScheduleFired {
   command : String
   run_id : String
   manual : Bool
-  missed : Bool
 }
 
 pub let CHECK_GRACE_MS : Int64 = 120000L
@@ -263,8 +262,7 @@ fn schedule_fire_or_advance_in_tx(
     "INSERT INTO job_checks(job_id, deadline) VALUES(?1, ?2) ON CONFLICT(job_id) DO UPDATE SET deadline=MIN(COALESCE(job_checks.deadline, excluded.deadline), excluded.deadline)",
     [base_codec::json_str(job_id), sql_db::int64_to_json(deadline)],
   )?
-  let missed = slot != due_at.to_string() || now_ms - due_at > CHECK_GRACE_MS
-  Ok(FireStep::Fired(ScheduleFired::{ ..fired, run_id: run, missed }))
+  Ok(FireStep::Fired(ScheduleFired::{ ..fired, run_id: run }))
 }
 
 /// Schedule `job_id`, due as of `due_at` (its `next_run_at` as read), fired for slot `slot` at `now_ms`: the slot taken
@@ -325,6 +323,14 @@ pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64
   Ok(n > 0)
 }
 
+/// What run `run_id`'s own command said as it reported it `failed` (`stillfail-job report`). None where it did not.
+pub fn schedule_run_reported_failed(db : sql_db::Db, run_id : String) -> Result[Option[String], sql_db::SqlError] {
+  Ok(match db.first("SELECT summary FROM job_runs WHERE id = ?1 AND outcome = 'failed'", [base_codec::json_str(run_id)])? {
+    Some(r) => Some(ss_str(r, "summary"))
+    None => None
+  })
+}
+
 /// Run `run_id` of a schedule's command not started (its last still running, or it could not be): ended at once,
 /// `outcome` (`noop`, `failed`) with `summary`; a once's job over with it (1 a failed start, 0 one skipped).
 pub fn schedule_run_skipped_in_tx(t : sql_db::Db, run_id : String, outcome : String, summary : String, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
@@ -359,19 +365,24 @@ pub fn schedule_runs_cut_off_in_tx(t : sql_db::Db, now_ms : Int64) -> Result[Arr
   Ok(out)
 }
 
+/// Schedule `id`'s run is waited for no more: it said what came of it, or it never will.
 pub fn clear_job_check_deadline(t : sql_db::Db, id : String) -> Result[Unit, sql_db::SqlError] {
-  let _ = t.run("UPDATE job_checks SET deadline=NULL WHERE job_id=?1 AND deadline IS NOT NULL", [base_codec::json_str(id)])?
+  let _ = t.run(JOB_CHECK_OVER_SQL, [base_codec::json_str(id)])?
   Ok(())
 }
+
+let JOB_CHECK_OVER_SQL : String = "UPDATE job_checks SET deadline=NULL WHERE job_id=?1 AND deadline IS NOT NULL"
 
 /// What a schedule's agent is told as it is woken (its run's prompt): `<job> is due: <prompt>`.
 pub fn schedule_wake_text(name : String, job_id : String, prompt : String, manual : Bool) -> String {
   "Job \"" + name + "\" (" + job_id + ")" + (if manual { " was run by hand: " } else { " is due: " }) + prompt
 }
 
-/// What a schedule's agent is told as its command failed: `<job> failed (exit <code>): <its output's end>`.
+/// What a schedule's agent is told as its command failed: `<job> failed (exit <code>): <its output's end>`, or where it
+/// ended 0, its run reported failed: `<job> reported that it failed: <what it said>`.
 pub fn schedule_failed_text(name : String, job_id : String, exit_code : Int64, tail : String) -> String {
-  "Job \"" + name + "\" (" + job_id + ") failed (exit " + exit_code.to_string() + ")" + (if tail.trim() == "" { "." } else { ":\n" + tail.trim() })
+  let how = if exit_code == 0L { "reported that it failed" } else { "failed (exit " + exit_code.to_string() + ")" }
+  "Job \"" + name + "\" (" + job_id + ") " + how + (if tail.trim() == "" { "." } else { ":\n" + tail.trim() })
 }
 
 // A once's last fire: a wake's job over at once (exited 0); a command's left running till its command ends
@@ -404,7 +415,6 @@ fn fired_of(r : Map[String, base_codec::Json], run : String, manual : Bool) -> S
     command,
     run_id: run,
     manual,
-    missed: false,
   }
 }
 

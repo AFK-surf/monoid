@@ -1185,11 +1185,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         let mono = owner.mono_ms()
         let before = schedule_next_due_cached(db, job_check_due_cache, mono, read_due=next_job_check_due)
         let checked = match before {
-          Ok(Some(at)) if at <= checks_now => {
-            let result = expire_job_checks(db, checks_now, data, command_active=fn(id : String) -> Bool { jobs.running_once(id) })
-            say_station_said(w, db, owner, sayer, take_station_said(db))
-            result
-          }
+          Ok(Some(at)) if at <= checks_now => expire_job_checks(db, checks_now, command_active=fn(id : String) -> Bool { jobs.running_once(id) })
           Ok(_) => Ok(())
           Err(e) => Err(e)
         }

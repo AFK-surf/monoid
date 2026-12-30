@@ -860,6 +860,7 @@ fn ClientCore::local_search_messages(
     if !operators && shown.length() >= limit { break }
     let doc = views::with_search_thread(search_decode(hit.chat_json), hit.thread)
     let entry = search_decode(hit.entry_json)
+    if views::notice_hidden(entry) { continue }
     let by = self.search_message_author(entry, doc, hit.station, true, cache=Some(slack_users))
     if filters is Some(filter) && operators {
       let parent = base_codec::json_obj([

@@ -1,0 +1,50 @@
+// A notice no chat shows (`views::notice_hidden`) is found nowhere: not by the find in its chat, nor by its outline's or
+// the search of every chat's messages. On real SQLite.
+import "base_codec"
+import "effect"
+import "present"
+import "sqlite_shell"
+
+fn nhd_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("notice_hidden_test: " + msg) }
+}
+
+/// Entry 2 is a check's notice, 1 and 3 say its words too: a person's, and a notice every chat shows.
+fn nhd_chat(core : ClientCore) -> Unit {
+  cfn_seed(core, 3, cfn_agent("k", 3, 5000))
+  io_put_entry(core, 8, 1, "{\"thread\":8,\"n\":1,\"kind\":\"message\",\"ts\":\"t1\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"at\":5000,\"text\":\"nightly?\"}")
+  cfn_entry(core, 2, code="station.notice.jobCheckFailed", text="⚠️ nightly: a check failed")
+  cfn_entry(core, 3, text="⚠️ nightly: disconnected")
+}
+
+test "a notice no chat shows is not found in its chat" {
+  let core = cfn_core()
+  nhd_chat(core)
+  let params = "{\"station\":\"" + DL_ST + "\",\"thread\":8,\"query\":\"nightly\"}"
+  let found = b6a_json(present::cj_at(ch_ok(core, 90, "chat.find", params), "hits"))
+  nhd_must(found == "[{\"seq\":1,\"count\":1},{\"seq\":3,\"count\":1}]", "the find: " + found)
+  let listed : Array[String] = []
+  for day in present::cj_arr(ch_ok(core, 91, "chat.outline.find", params), "days") {
+    for item in present::cj_arr(day, "items") { listed.push(b6a_json(present::cj_at(item, "seq"))) }
+  }
+  nhd_must(!listed.contains("2") && listed.contains("1"), "the outline's: " + listed.join(","))
+}
+
+test "a notice no chat shows is not among the messages a search finds" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, sh, "nhd-search", 5)
+  let st = CF_WS + "/maple"
+  for m in [(2, ",'noticeCode',json_object('key','station.notice.jobCheckMissed')"), (4, "")] {
+    let (t, code) = m
+    mt_run(core.db, "INSERT INTO said(station,thread,seq,n,at,text) VALUES ('" + st + "'," + t.to_string() + ",1,1,1735689600000,'zebra " + t.to_string() + "')")
+    mt_run(core.db, "INSERT INTO entry(station,thread,n,json) VALUES ('" + st + "'," + t.to_string() + ",1,json_object('author','station','authorKind','ember'" + code + "))")
+  }
+  let _ = cf_made(core)
+  let first = cfp_wire(core, "{\"id\":920,\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"zebra\",\"kind\":\"message\",\"limit\":20}}")
+  ss_walk(core, rt)
+  let out = first + cfp_told(core, 920).join("")
+  nhd_must(out.contains("zebra 4") && !out.contains("zebra 2"), out)
+  core.stop()
+  sh.dispose()
+}

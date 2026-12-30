@@ -18,7 +18,6 @@ import "sql_db"
 /// `run_session`/`all_session` write one session's turns alone (`sql_db::Db::run_outflow_session`): what is kept of the
 /// other chats' outflowChats answers stands.
 pub struct StoreDb {
-  pub schedule_result : Option[(String, String, Int64) -> Result[Unit, sql_db::SqlError]]
   // What its host notes of a turn, by its id, with the write that begins it and (`true`) the one that ends it.
   pub turn_marked : Option[(String, Bool) -> Result[Unit, sql_db::SqlError]]
   pub has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]]
@@ -38,7 +37,6 @@ pub fn StoreDb::new(
   tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError],
 ) -> StoreDb {
   StoreDb::{
-    schedule_result: None,
     turn_marked: None,
     has_schemas: None,
     all,
@@ -54,15 +52,10 @@ pub fn StoreDb::new(
 /// The adapter of one connection's statements (`tx_err` as given).
 fn store_db_of(
   db : sql_db::Db,
-  schedule_result : Option[(sql_db::Db, String, String, Int64) -> Result[Unit, sql_db::SqlError]],
   turn_marked : Option[(sql_db::Db, String, Bool) -> Result[Unit, sql_db::SqlError]],
   tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError],
 ) -> StoreDb {
   StoreDb::{
-    schedule_result: match schedule_result {
-      Some(note) => Some(fn(id : String, result : String, at : Int64) -> Result[Unit, sql_db::SqlError] { note(db, id, result, at) })
-      None => None
-    },
     turn_marked: match turn_marked {
       Some(mark) => Some(fn(id : String, over : Bool) -> Result[Unit, sql_db::SqlError] { mark(db, id, over) })
       None => None
@@ -92,15 +85,14 @@ fn store_db_of(
 
 pub fn StoreDb::from_db(
   db : sql_db::Db,
-  schedule_result~ : Option[(sql_db::Db, String, String, Int64) -> Result[Unit, sql_db::SqlError]] = None,
   turn_marked~ : Option[(sql_db::Db, String, Bool) -> Result[Unit, sql_db::SqlError]] = None,
 ) -> StoreDb {
-  store_db_of(db, None, None, fn(
+  store_db_of(db, None, fn(
     body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
   ) -> Result[base_codec::Json, sql_db::SqlError] {
     db.tx_err(
       fn(tx_db : sql_db::Db) -> Result[base_codec::Json, sql_db::SqlError] {
-        body(store_db_of(tx_db, schedule_result, turn_marked, fn(
+        body(store_db_of(tx_db, turn_marked, fn(
           _nested : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
         ) -> Result[base_codec::Json, sql_db::SqlError] {
           Err(sql_db::sql_error(1, "nested tx_err not supported"))
@@ -126,7 +118,7 @@ fn turn_ended_in(
   declared : base_codec::Json, wait_seconds : base_codec::Json, of_turn : base_codec::Json,
 ) -> Result[Array[String], sql_db::SqlError] {
   let at_ms = match at { Num(n, _) => n.to_int64(); _ => 0L }
-  let jobs = job_runs::job_runs_turn_ended(job_runs::RunsDb::with_schemas(tx.all, tx.run, tx.has_schemas), str_val(id), str_val(outcome), opt_str(detail), opt_str(declared), at_ms, schedule_result=tx.schedule_result)?
+  let jobs = job_runs::job_runs_turn_ended(job_runs::RunsDb::with_schemas(tx.all, tx.run, tx.has_schemas), str_val(id), str_val(outcome), opt_str(detail), opt_str(declared), at_ms)?
   let _ = turns_run(
     tx,
     "UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?",

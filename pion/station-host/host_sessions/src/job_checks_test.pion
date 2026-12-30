@@ -5,123 +5,104 @@ import "base_codec"
 import "sql_db"
 import "station_sys"
 
-test "job checks alert once for silence and recover only on a report" (w : World) {
+test "what comes of a schedule's run is told its agent, never said in the chat, and is waited for no more" (w : World) {
   station_sys::set_world(w)
   let db = notices_store()
-  let data = scratch("job-checks")
-  let seed = db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,watch,kind,log) VALUES ('watch','live','test watch','true','.','token','running',1,1,'local','watch.log'),('schedule','live','test schedule','true','.','scheduled','running',1,0,'schedule','schedule.log')", [])
-  debug_assert(seed.is_ok(), "test jobs are stored")
-  let said = fn(id : String, outcome : String, at : Int64) {
-    debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      job_check_report_in_tx(t, id, outcome, at, data)
-    }).is_ok(), "the check report is persisted")
+  let (jobs, notices) = jsz_jobs_and_notices(db, scratch("job-checks"))
+  js_must(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,watch,kind,log) VALUES ('watch','live','ci','true','.','token','running',1,1,'local','watch.log'),('nightly','live','nightly','true','.','scheduled','running',1,0,'schedule','nightly.log')", []).is_ok(), "seed")
+  let told = [0]
+  let open = fn(at : Int64) -> String {
+    jsz_arm_check(db, "nightly", 9000L)
+    let run = db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] { job_runs::job_run_open_in_tx(t, "nightly", "schedule", at, "") }).unwrap_or("")
+    js_must(run != "" && next_job_check_due(db).unwrap_or(None) == Some(9000L), "a run is under way")
+    run
   }
-  let exited = fn(at : Int64, code : Int) {
-    debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      job_check_watch_exit_in_tx(t, "watch", code, at, data)
-    }).is_ok(), "the process exit is persisted")
+  // Its run settled: nothing in the chat, its agent told `said` ("" nothing).
+  let over = fn(why : String, said : String) -> Unit {
+    js_must(entries_count(db) == 0, why + ": nothing said in the chat")
+    js_must(next_job_check_due(db).unwrap_or(Some(0L)).is_none(), why + ": waited for no more")
+    let all = notices.pending.get("live").unwrap_or([])
+    let words = if all.length() > told[0] { all[told[0]].text } else { "" }
+    js_must(words == said && all.length() <= told[0] + 1, why + ": told " + words)
+    told[0] = all.length()
   }
-  exited(9L, 0)
-  js_must(entries_count(db) == 0, "a watch can end successfully without a report")
-  said("watch", "noop", 10L)
-  exited(11L, 0)
-  debug_assert(entries_count(db) == 0, "an explicit clean report stays quiet")
-  exited(21L, 1)
-  exited(23L, 1)
-  debug_assert(entries_count(db) == 0, "non-schedule watch exits do not alert humans")
-  said("watch", "failed", 24L)
-  said("watch", "failed", 25L)
-  debug_assert(entries_count(db) == 0, "non-schedule watch reports do not alert humans")
-  let notices = InboxNotices::new()
-  let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
-  let command = fn(code : Int, at : Int64) {
-    let run = db.tx(fn(t : sql_db::Db) -> Result[String, sql_db::SqlError] {
-      job_runs::job_run_open_in_tx(t, "schedule", "schedule", at, "")
-    }).unwrap_or("")
-    js_must(run != "", "command run installed")
-    let _ = schedule_finish_command(db, jobs, notices, "schedule", code, run, "", false)
+  let exited = fn(code : Int, at : Int64, prompt : String) -> Unit {
+    js_must(!schedule_finish_command(db, jobs, notices, "nightly", code, open(at), prompt, false), "its exit is kept")
   }
-  command(0, 29L)
-  command(1, 30L)
-  debug_assert(entries_count(db) == 0, "one ordinary failure stays quiet")
-  command(1, 31L)
-  command(1, 32L)
-  debug_assert(entries_count(db) == 1, "consecutive failures alert once")
-  match db.first("SELECT notice, change FROM entries ORDER BY n DESC LIMIT 1", []) {
-    Ok(Some(r)) => {
-      let notice_raw = text_column(r, "notice")
-      let change_raw = text_column(r, "change")
-      js_must(notice_raw.contains("\"key\":\"station.notice.jobCheckFailed\""), "failed alert code key: " + notice_raw)
-      js_must(notice_raw.contains("\"failed\":true"), "failed alert flag: " + notice_raw)
-      js_must(change_raw.contains("\"jobId\":\"schedule\""), "failed alert carries change.jobId: " + change_raw)
-    }
-    _ => panic("missing failed alert entry")
+  exited(0, 10L, "")
+  over("a run that went well", "")
+  for i in 0..<3 {
+    exited(1, 20L + i.to_int64(), "")
+    over("a failed run", "Job \"nightly\" (nightly) failed (exit 1).")
   }
-  command(0, 33L)
-  command(0, 34L)
-  debug_assert(entries_count(db) == 2, "the scheduled check recovers")
-  match db.first("SELECT notice, change FROM entries ORDER BY n DESC LIMIT 1", []) {
-    Ok(Some(r)) => {
-      let notice_raw = text_column(r, "notice")
-      js_must(notice_raw.contains("\"key\":\"station.notice.jobCheckRecovered\""), "recovered alert code key: " + notice_raw)
-      js_must(!notice_raw.contains("\"failed\":true"), "recovered alert is not failed: " + notice_raw)
-    }
-    _ => panic("missing recovered alert entry")
+  exited(0, 30L, "")
+  over("one that went well again", "")
+
+  // Its command says itself how the run went, and ends 0: a failure is told, with a prompt or without, and what it said
+  // else wakes nobody.
+  let reports = fn(outcome : String, at : Int64, prompt : String) -> Unit {
+    let run = open(at)
+    js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"" + outcome + "\",\"summary\":\"disk full\"}", at).status == 200, "its report is kept")
+    js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(Some(0L)).is_none(), "a report is waited for no more")
+    js_must(!schedule_finish_command(db, jobs, notices, "nightly", 0, run, prompt, false), "its exit is kept")
   }
-  debug_assert(db.run("UPDATE job_checks SET deadline=100 WHERE job_id='schedule'", []).is_ok(), "schedule deadline")
-  debug_assert(expire_job_checks(db, 99L, data).is_ok(), "before deadline")
-  debug_assert(entries_count(db) == 2, "a pending check is quiet before its deadline")
-  debug_assert(expire_job_checks(db, 100L, data).is_ok(), "on deadline")
-  debug_assert(expire_job_checks(db, 101L, data).is_ok(), "after deadline")
-  debug_assert(entries_count(db) == 3, "a missed run alerts once")
-  match db.first("SELECT notice, change FROM entries ORDER BY n DESC LIMIT 1", []) {
-    Ok(Some(r)) => {
-      let notice_raw = text_column(r, "notice")
-      let change_raw = text_column(r, "change")
-      js_must(notice_raw.contains("\"key\":\"station.notice.jobCheckMissed\""), "missed alert code key: " + notice_raw)
-      js_must(notice_raw.contains("\"failed\":true"), "missed alert flag: " + notice_raw)
-      js_must(change_raw.contains("\"jobId\":\"schedule\""), "missed alert carries change.jobId: " + change_raw)
-    }
-    _ => panic("missing missed alert entry")
+  for prompt in ["", "Say what changed."] {
+    reports("failed", 40L, prompt)
+    over("a failure its command reported", "Job \"nightly\" (nightly) reported that it failed:\ndisk full")
+    reports("ok", 50L, prompt)
+    over("a run its command reported ok", "")
   }
-  said("schedule", "ok", 102L)
-  said("schedule", "ok", 103L)
-  debug_assert(entries_count(db) == 4, "a late report recovers once")
-  said("watch", "failed", 104L)
-  said("watch", "failed", 105L)
-  debug_assert(entries_count(db) == 4, "non-schedule watch failure report stays quiet to humans")
-  let wake = fn(at : Int64, outcome : String, declared : Option[String]) {
-    let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      let run = job_runs::job_run_open_in_tx(t, "schedule", "schedule", at, "")?
-      let _ = t.run("UPDATE job_runs SET turn_id='wake-turn' WHERE id=?1", [base_codec::json_str(run)])?
-      let _ = job_runs::job_runs_turn_ended(job_runs::RunsDb::of(t), "wake-turn", outcome, Some("account unavailable"), declared, at, schedule_result=Some(fn(id : String, result : String, ended : Int64) -> Result[Unit, sql_db::SqlError] {
-        job_check_schedule_result(t, id, result, ended, data)
-      }))?
-      Ok(())
-    })
-    js_must(ok.is_ok(), "wake settled")
-  }
+  let woken = open(60L)
+  js_must(db.run("UPDATE job_runs SET turn_id='wake-turn' WHERE id=?1", [base_codec::json_str(woken)]).is_ok(), "a turn took it")
+  let _ = job_manage(db, jobs, "nightly", base_codec::json_obj([("action", base_codec::json_str("report")), ("outcome", base_codec::json_str("failed")), ("summary", base_codec::json_str("no answer"))]), 61L)
+  js_must(db.first("SELECT 1 FROM job_runs WHERE id=?1 AND outcome='failed' AND summary='no answer'", [base_codec::json_str(woken)]).unwrap_or(None).is_some(), "its agent reports it itself")
+  over("a failure its agent reported", "")
+
+  // One stopped wakes nobody, whatever its command said.
+  let stopped = open(70L)
+  js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"failed\",\"summary\":\"disk full\"}", 71L).status == 200, "its report is kept")
+  js_must(db.run("UPDATE jobs SET state='stopped' WHERE id='nightly'", []).is_ok(), "stopped")
+  js_must(!schedule_finish_command(db, jobs, notices, "nightly", 0, stopped, "", false), "its exit is kept")
+  over("a run stopped", "")
+  js_must(db.run("UPDATE jobs SET state='running' WHERE id='nightly'", []).is_ok(), "goes on")
+
+  // A run its agent was woken for ends with the turn that took it, however that ended.
   let cache = ScheduleDueCache::new()
-  js_must(schedule_next_due_cached(db, cache, 1L, read_due=next_job_check_due).unwrap_or(Some(0L)).is_none(), "cache starts empty")
-  js_must(db.run("UPDATE job_checks SET deadline=200 WHERE job_id='schedule'", []).is_ok(), "wake deadline")
-  js_must(schedule_next_due_cached(db, cache, 2L, read_due=next_job_check_due).unwrap_or(None) == Some(200L), "cache sees an armed deadline")
-  wake(106L, "completed", Some("all_done"))
-  js_must(schedule_next_due_cached(db, cache, 3L, read_due=next_job_check_due).unwrap_or(Some(0L)).is_none(), "successful wake clears cached deadline")
-  wake(107L, "failed", None)
-  wake(108L, "failed", None)
-  wake(109L, "failed", None)
-  js_must(entries_count(db) == 5, "failed wakes alert once")
-  wake(110L, "completed", Some("waiting"))
-  wake(111L, "completed", Some("all_done"))
-  js_must(entries_count(db) == 6, "successful wake recovers once")
-  js_must(db.first("SELECT 1 FROM job_checks WHERE job_id='watch'", []).unwrap_or(None).is_none(), "non-schedule watch writes no job_checks row")
+  js_must(schedule_next_due_cached(db, cache, 1L, read_due=next_job_check_due).unwrap_or(Some(0L)).is_none(), "nothing is waited for")
+  for i, end in [("completed", Some("all_done")), ("failed", None), ("failed", None), ("aborted", None), ("completed", Some("waiting"))] {
+    let at = 100L + i.to_int64()
+    js_must(db.run("UPDATE job_runs SET turn_id='wake-turn' WHERE id=?1", [base_codec::json_str(open(at))]).is_ok(), "a turn took it")
+    js_must(schedule_next_due_cached(db, cache, 2L * at, read_due=next_job_check_due).unwrap_or(None) == Some(9000L), "a run is waited for")
+    js_must(db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] { job_runs::job_runs_turn_ended(job_runs::RunsDb::of(t), "wake-turn", end.0, Some("account unavailable"), end.1, at) }).unwrap_or([]) == ["nightly"], "settled")
+    js_must(schedule_next_due_cached(db, cache, 2L * at + 1L, read_due=next_job_check_due).unwrap_or(Some(0L)).is_none(), "waited for no more")
+    over("a turn that ended " + end.0, "")
+  }
+
+  // One that never said how it went is let go of as its time is up.
+  let _ = open(200L)
+  js_must(expire_job_checks(db, 8999L).is_ok() && next_job_check_due(db).unwrap_or(None) == Some(9000L), "not before its time")
+  js_must(expire_job_checks(db, 9000L).is_ok(), "its time is up")
+  over("a run that never said", "")
+
+  // One whose command cannot start is told as a failed one.
+  js_must(db.run("UPDATE jobs SET cwd=?1, next_run_at=60000, schedule_json='{\"type\":\"interval\",\"everyMs\":60000}' WHERE id='nightly'", [base_codec::json_str(jobs.data_dir + "/gone")]).is_ok(), "its directory is gone")
+  let fired = db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] { job_runs::schedule_fire_in_tx(t, "nightly", 60000L, "60000", Some(120000L), 60000L) }).unwrap_or(None)
+  js_must(next_job_check_due(db).unwrap_or(None) == Some(240000L), "its run is waited for")
+  schedule_run_fired(db, jobs, notices, match fired { Some(f) => f; None => panic("not fired") })
+  let last = notices.pending.get("live").unwrap_or([])
+  js_must(last.length() == told[0] + 1 && last[told[0]].text.starts_with("Job \"nightly\" (nightly) failed (exit 1):\n"), "its agent is told it could not start")
+  over("a run that could not start", last[told[0]].text)
+
+  // Only a schedule's run is waited for.
+  js_must(job_report_at(db, jobs, "Bearer token", "{\"outcome\":\"failed\",\"summary\":\"red\"}", 300L).status == 200, "a watch reports")
+  js_must(db.first("SELECT 1 FROM job_checks WHERE job_id='watch'", []).unwrap_or(None).is_none(), "nothing kept of a watch")
+  over("a watch's failure", "")
   db.close()
 }
 
 test "schedule checks keep running commands quiet and clear revised or retired deadlines" (w : World) {
   station_sys::set_world(w)
   let db = notices_store()
-  let data = scratch("job-check-deadlines")
   let seeded = db.exec("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,watch,kind,log,schedule_json,next_run_at) VALUES('j','live','check','true','.','token','running',1,1,'schedule','job.log','{\"type\":\"interval\",\"everyMs\":60000}',60000)")
   js_must(seeded.is_ok(), "seed scheduled job")
   let at = 118000L
@@ -131,7 +112,7 @@ test "schedule checks keep running commands quiet and clear revised or retired d
   js_must(fired.is_ok(), "fire the delayed run")
   js_must(next_job_check_due(db).unwrap_or(None) == Some(240000L), "full grace past the next slot")
   let command_active = fn(id : String) -> Bool { id == "j" }
-  js_must(expire_job_checks(db, 240000L, data, command_active~).is_ok(), "active command receives more time")
+  js_must(expire_job_checks(db, 240000L, command_active~).is_ok(), "active command receives more time")
   js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(None) == Some(360000L), "long command stays quiet")
   js_must(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     job_runs::schedule_update_in_tx(t, "j", Some("{\"type\":\"interval\",\"everyMs\":120000}"), None, Some(500000L))
@@ -153,10 +134,10 @@ test "schedule checks keep running commands quiet and clear revised or retired d
     job_runs::schedule_fire_in_tx(t, "j", 700000L, "700000", None, 700000L)
   })
   js_must(once.unwrap_or(None).is_some() && next_job_check_due(db).unwrap_or(None) == Some(820000L), "arm run-once")
-  js_must(expire_job_checks(db, 820000L, data, command_active~).is_ok(), "run-once process still active after two minutes")
+  js_must(expire_job_checks(db, 820000L, command_active~).is_ok(), "run-once process still active after two minutes")
   js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(None) == Some(940000L), "active run-once sends no warning")
   js_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at) VALUES('active-check','live','job',700001); UPDATE job_runs SET turn_id='active-check' WHERE job_id='j' AND outcome='running'").is_ok(), "bind the schedule to a live turn")
-  js_must(expire_job_checks(db, 940000L, data).is_ok(), "bound active turn gets more time")
+  js_must(expire_job_checks(db, 940000L).is_ok(), "bound active turn gets more time")
   js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(None) == Some(1060000L), "active turn stays quiet")
   db.close()
 }

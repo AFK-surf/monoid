@@ -338,8 +338,9 @@ pub fn job_runs_inherit(db : RunsDb, key : String, turn : String, kind : String)
 /// failed, was stopped or cut off, `failed` with why; one saying a state, `changed` with what its agent posted since
 /// each run was taken (its newest post's first sentence; its place where it is in the session's own chat) or its
 /// `all_done` (the turn's `need`), else `noop`. One ending with no state settles nothing: the turn after it takes them.
-/// Runs a report settled are left as it said. The jobs whose runs were settled, each once.
-pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail : Option[String], declared : Option[String], now_ms : Int64, schedule_result~ : Option[(String, String, Int64) -> Result[Unit, sql_db::SqlError]] = None) -> Result[Array[String], sql_db::SqlError] {
+/// Runs a report settled are left as it said. The jobs whose runs were settled, each once; a schedule's is waited for no
+/// more (`clear_job_check_deadline`).
+pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail : Option[String], declared : Option[String], now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
   let jobs : Array[String] = []
   let error = match outcome {
     "failed" => Some(match detail { Some(d) if d != "" => d; _ => "failed" })
@@ -390,10 +391,8 @@ pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail 
     )?
     let job = row_str(r, "job_id")
     if changed > 0 {
-      if let Some(note) = schedule_result {
-        let trigger = row_str(r, "trigger_kind")
-        if trigger == "schedule" || trigger == "manual" { note(job, what.0, now_ms)? }
-      }
+      let trigger = row_str(r, "trigger_kind")
+      if trigger == "schedule" || trigger == "manual" { let _ = (db.run)(JOB_CHECK_OVER_SQL, [base_codec::json_str(job)])? }
       if !jobs.contains(job) { jobs.push(job) }
     }
   }

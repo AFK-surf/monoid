@@ -222,14 +222,6 @@ fn jobs_store_dispatch_op(
               return Some(Err("job row not stopped or token mismatch"))
             }
           }
-          let watch_also : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] =
-          if (j.watch || row.watch) && (next_state == "exited" || next_state == "failed") && prev_state == "running" {
-            Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-              job_check_watch_exit_in_tx(t, id, exit_code.unwrap_or(1), ended_at, jobs.data_dir)
-            })
-          } else {
-            None
-          }
           match station_store::update_job_state(
             db,
             id,
@@ -241,7 +233,6 @@ fn jobs_store_dispatch_op(
             Some(j.restarts.to_int64()),
             Some(j.token),
             queued=Some(0L),
-            also=watch_also,
             check_ran_at=true,
             expected_ran_at=j.ran_at,
             reject_stopped=(next_state != "stopped"),
@@ -272,14 +263,6 @@ fn jobs_store_dispatch_op(
           if row.state == "stopped" && next_state != "stopped" {
             return Some(Ok(base_codec::json_obj([("already_stopped", base_codec::json_bool(true))])))
           }
-          let watch_also : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] =
-          if row.watch && (next_state == "exited" || next_state == "failed") && prev_state == "running" {
-            Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-              job_check_watch_exit_in_tx(t, id, exit_code.unwrap_or(1), ended_at, jobs.data_dir)
-            })
-          } else {
-            None
-          }
           match station_store::update_job_state(
             db,
             id,
@@ -289,7 +272,6 @@ fn jobs_store_dispatch_op(
             Some(ended_at),
             token=Some(row.token),
             queued=Some(0L),
-            also=watch_also,
             check_ran_at=true,
             expected_ran_at=row.ran_at,
             reject_stopped=(next_state != "stopped"),

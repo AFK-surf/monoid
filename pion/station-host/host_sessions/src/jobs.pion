@@ -501,13 +501,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     if !already_in_db {
       // (how it ended, told its agent next, in the same write)
       let words = jobs.telling
-      let check_ended = j.watch && (j.state is station_jobs::JobState::Exited || j.state is station_jobs::JobState::Failed) && job_store_state(db, j.id) == "running"
-      let extra = if words == "" && !check_ended { None } else { Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        let at = host_shim::wall_ms()
-        if check_ended { job_check_watch_exit_in_tx(t, j.id, j.exit_code.unwrap_or(1), at, data)? }
-        if words == "" { Ok(()) } else { notices.ahead_in_tx(t, j.session, words, "", at) }
-      }) }
-      match persist_job_state(db, schedule, j, jobs=Some(jobs), also=extra) {
+      match persist_job_state(db, schedule, j, jobs=Some(jobs), also=if words == "" { None } else { Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { notices.ahead_in_tx(t, j.session, words, "", host_shim::wall_ms()) }) }) {
         Some(e) => { notices.ahead = None; io_eprintln(w, e) }
         None => ()
       }
@@ -879,7 +873,7 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
       let was_running = job_store_state(db, id) == "running"
       match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
         let reported = job_runs::job_run_report_in_tx(t, id, outcome, summary, now)?
-        if reported { job_check_report_in_tx(t, id, outcome, now, jobs.data_dir)? }
+        if reported { job_runs::clear_job_check_deadline(t, id)? }
         Ok(reported)
       }) {
         Ok(true) => { note_job_committed(jobs, id, prev_running=Some(was_running)); text_result("Reported " + outcome + ".", false) }
@@ -920,7 +914,7 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   let was_running = job_store_state(db, id) == "running"
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
     let reported = job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true)?
-    if reported { job_check_report_in_tx(t, id, outcome, now, jobs.data_dir)? }
+    if reported { job_runs::clear_job_check_deadline(t, id)? }
     Ok(reported)
   }) {
     // (its chat told changed: a report comes in no turn, whose end would tell it)
