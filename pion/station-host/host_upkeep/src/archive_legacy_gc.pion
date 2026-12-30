@@ -9,6 +9,29 @@ import "station_store"
 import "station_sys"
 
 let SWEEP_MAX_DIRTY_PAGES : Int = 16
+let CATALOG_SWEEP_CURSORS : Mutex[Map[String, String]] = Mutex::new(Map::new())
+let CATALOG_SWEEP_CURSORS_MAX : Int = 256
+
+fn catalog_sweep_cursor_key(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
+  delete_target_scope(t) + "\n" + ws + "\n" + origin
+}
+
+fn catalog_sweep_cursor(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
+  let k = catalog_sweep_cursor_key(t, ws, origin)
+  CATALOG_SWEEP_CURSORS.with_lock(fn(m) { m.get(k).unwrap_or("") })
+}
+
+fn catalog_set_sweep_cursor(t : station_replica::NormalizedS3Target, ws : String, origin : String, cursor : String) -> Unit {
+  let k = catalog_sweep_cursor_key(t, ws, origin)
+  CATALOG_SWEEP_CURSORS.with_lock(fn(m) {
+    if cursor == "" {
+      let _ = m.remove(k)
+    } else {
+      if !m.contains(k) && m.length() >= CATALOG_SWEEP_CURSORS_MAX { m.clear() }
+      m.set(k, cursor)
+    }
+  })
+}
 
 fn cloud_leaf_cache_root(data : String) -> String {
   if data == "" || catalog_write_locks_held() > 0 { return "" }
@@ -41,6 +64,8 @@ fn catalog_apply_sweep_buckets(
   groups : Map[String, Array[String]],
   seen : Map[String, Bool],
   max_dirty_pages : Int,
+  start_after : String = "",
+  next_cursor_out : Option[Array[String]] = None,
 ) -> Result[Bool, String] {
   let old = cat.entries("z:")?
   let existing_z : Map[String, String] = Map::new()
@@ -59,8 +84,10 @@ fn catalog_apply_sweep_buckets(
   for p in stale_by_bucket.keys() { prefix_set.set(p, true) }
   let now_str = now.to_string()
   let mut dirty_buckets = 0
+  let mut last_mutated = ""
   let mut complete = true
   for prefix in station_replica::sort_strings(prefix_set.keys()) {
+    if start_after != "" && prefix <= start_after { continue }
     let to_mark : Array[String] = []
     let to_retire : Array[String] = []
     for k in groups.get(prefix).unwrap_or([]) {
@@ -85,8 +112,10 @@ fn catalog_apply_sweep_buckets(
       cat.set("z:" + k, None)?
     }
     for zk in to_clear { cat.set(zk, None)? }
+    last_mutated = prefix
     dirty_buckets += 1
   }
+  if let Some(cur) = next_cursor_out { cur[0] = if complete { "" } else { last_mutated } }
   Ok(complete)
 }
 

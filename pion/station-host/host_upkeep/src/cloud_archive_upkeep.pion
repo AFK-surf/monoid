@@ -268,7 +268,7 @@ fn CloudArchive::recover_origin(self : CloudArchive,db : sql_db::Db,t : station_
   let cat = if station_replica::is_station(origin) {
     let read = catalog_read(Some(db),t,ws,origin)?
     reads.set(origin,read)
-    Some(Catalog::open(client,ws,origin,None,read=Some(read),sink=sink,leaf_cache_root=cloud_leaf_cache_root(self.cfg.data))?)
+    Some(Catalog::open(client,ws,origin,None,read=Some(read),sink=sink)?)
   } else { None }
   let pages = match cat { Some(c) => c.archive_pages_hash(); None => "" }
   let pass = match prior {

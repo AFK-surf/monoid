@@ -598,6 +598,7 @@ fn dcu_warm_compact(
   attempted : Map[String,Bool],
   mod_seq0 : Int,
   allow_yield : Bool = true,
+  sweep_start_after : String = "",
 ) -> Result[CompactWarmup,String] {
   let (open_cat, open_err) = dcu_open_warm_cat(arch, db, t, ws, origin)?
   let cat = match open_cat {
@@ -723,7 +724,8 @@ fn dcu_warm_compact(
   let pre_res = if !can_prewrite_compact { Ok(()) } else { fn() -> Result[Unit,String] {
     arch.mark_archives(db, snap, [], sweep_at=if sweep { Some(now) } else { None },
       cached_heads=cached_heads, prelisted=prelisted, prewrite_only=true,
-      sweep_max_dirty=if force { 0 } else { SWEEP_MAX_DIRTY_PAGES })?
+      sweep_max_dirty=if force { 0 } else { SWEEP_MAX_DIRTY_PAGES },
+      sweep_start_after=sweep_start_after, ignore_unheld=Some(all_uploaded))?
     if !sweep && !cat.root_rows.contains("v:pending") && receipts_watermark != "" {
       mark_verified = true
     }

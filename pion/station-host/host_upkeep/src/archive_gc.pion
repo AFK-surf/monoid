@@ -312,7 +312,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         }
         let mod_seq0 = catalog_mod_seq(t, pair.0, pair.1)
         let sweep_seq0 = catalog_sweep_seq(t, pair.0, pair.1)
-        let warm = match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, mod_seq0, allow_yield=allow_yield) {
+        let cursor0 = catalog_sweep_cursor(t, pair.0, pair.1)
+        let warm = match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, mod_seq0, allow_yield=allow_yield, sweep_start_after=cursor0) {
           Ok(w) => w
           Err(e) => {
             if dcu_is_cancel(self, e) { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
@@ -334,6 +335,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         let mut commit_uncertain = false
         let mut locked_cat : Option[Catalog] = None
         let mut swept_ok = false
+        let mut sweep_partial = false
+        let sweep_next_cursor : Array[String] = [""]
         let mut cmp_open_ms = 0L
         let mut cmp_mark_ms = 0L
         let mut cmp_compact_ms = 0L
@@ -422,7 +425,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
               let mark_res = self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
                 cached_heads=warm.cached_heads,prelisted=warm.prelisted,mark_stats=Some(cmp_mark_stats),
                 forbid_locked_list=cmp_contended,sweep_max_dirty=if force { 0 } else { SWEEP_MAX_DIRTY_PAGES },
-                sweep_complete_out=Some(sweep_complete))
+                sweep_complete_out=Some(sweep_complete),sweep_start_after=cursor0,
+                sweep_next_cursor_out=Some(sweep_next_cursor),ignore_unheld=Some(warm.all_uploaded))
               cmp_mark_ms = clock_monotonic_us() / 1000L - t_mark0
               if mark_res == Err(CATALOG_PRELIST_MISS) {
                 cmp_skip_reason = "prelist_miss"
@@ -465,7 +469,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
                   cat.arm_deferred_delete(st, unconf, cat.base_pending_work(), clear_on_empty=true)
                 }
               }
-              if sweep && sweep_complete[0] { swept_ok = true }
+              if sweep && sweep_complete[0] { swept_ok = true } else if sweep { sweep_partial = true }
               Ok(())
             }()
             if finish.is_err() {
@@ -523,10 +527,13 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           Err(e) => failure = Some(e)
           Ok(_) => match flush_res {
             Err(e) => failure = Some(e)
-            Ok(()) => if swept_ok {
-              if let Some(c) = locked_cat {
-                if !c.deferred_superseded {
+            Ok(()) => if let Some(c) = locked_cat {
+              if !c.deferred_superseded {
+                if swept_ok {
+                  catalog_set_sweep_cursor(t, pair.0, pair.1, "")
                   if let Err(e) = record_sweep(db, c, now) { failure = Some(e) }
+                } else if sweep_partial && sweep_next_cursor[0] != "" {
+                  catalog_set_sweep_cursor(t, pair.0, pair.1, sweep_next_cursor[0])
                 }
               }
             }
@@ -555,13 +562,16 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   forbid_locked_list : Bool = false,
   prepared_out : Option[DeleteMarkOut] = None,
   sweep_max_dirty : Int = 0,
-  sweep_complete_out : Option[Array[Bool]] = None) -> Result[Unit,String] {
+  sweep_complete_out : Option[Array[Bool]] = None,
+  sweep_start_after : String = "",
+  sweep_next_cursor_out : Option[Array[String]] = None,
+  ignore_unheld : Option[Array[String]] = None) -> Result[Unit,String] {
   let t = cat.client.target
   if let Some(ms) = mark_stats { ms.cat_pages = cat.pages.length() }
   let head_gets0 = cat.last_stats.head_gets
   let t_roots0 = clock_monotonic_us() / 1000L
   let roots_res = match sweep_at {
-    Some(at) => cat.sweep(at,cached_heads=cached_heads,prelisted=prelisted,forbid_locked_list=forbid_locked_list,max_dirty_pages=sweep_max_dirty,sweep_complete_out=sweep_complete_out)
+    Some(at) => cat.sweep(at,cached_heads=cached_heads,prelisted=prelisted,forbid_locked_list=forbid_locked_list,max_dirty_pages=sweep_max_dirty,sweep_complete_out=sweep_complete_out,sweep_start_after=sweep_start_after,sweep_next_cursor_out=sweep_next_cursor_out,ignore_unheld=ignore_unheld)
     None => live_roots(cat.client,cat.ws,cat.origin,cat,cached_heads=cached_heads)
   }
   if let Some(ms) = mark_stats {
