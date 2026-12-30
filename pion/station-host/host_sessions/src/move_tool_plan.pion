@@ -677,6 +677,12 @@ fn MoveHandle::move_single_connect(
         return failed_item("connects", item, connect_refusal_words(eff_pa_err, lang))
       }
     }
+    // `move.back` returns a routed connect while chats started on this station stay here;
+    // `connects_move.pion` `threads_of` exports those threads so the target routes them back.
+    if routed && returning {
+      awaiting_keys = []
+      break
+    }
     // Single SQLite read snapshot so `cur_keys` and `fresh_allowed` observe the exact same commit state.
     let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
       Ok(d) => d
