@@ -34,6 +34,37 @@ let MODEL_HEAD_FILL_FIELDS_SQL : String = model_head_fill_sql(true)
 let MODEL_HEAD_FILL_RAW_SQL : String = model_head_fill_sql(false)
 let MODEL_INLINE_SQL : String = model_overview_sql(false)
 let MODEL_INLINE_BATCH_SQL : String = model_overview_sql(false, batch=true)
+pub let STATION_MODEL_HEAD_PUT_SQL : String = "INSERT INTO station_model_head (address, json, profiles_n) VALUES (?1, json(jsonb(?2)), ?3) ON CONFLICT (address) DO UPDATE SET json = excluded.json, profiles_n = excluded.profiles_n WHERE station_model_head.json IS NOT excluded.json OR station_model_head.profiles_n IS NOT excluded.profiles_n"
+fn station_model_head_of(value : base_codec::Json, split : Bool) -> Option[(String, Int)] {
+  guard value is base_codec::Json::Obj(fs) else { return None }
+  let seen : Map[String, Bool] = Map::new()
+  let mut has_nul_profiles = false
+  let mut profiles_n = -1
+  let parts : Array[String] = []
+  for pair in fs {
+    let k = pair.0
+    if k.starts_with("profiles\u{0}") { has_nul_profiles = true; continue }
+    if k != "profiles" && k != "sharing" && k != "modelMakers" && k != "contextCaps" && k != "updates" && k != "schedulingEnforced" && k != "features" { continue }
+    if seen.contains(k) { return None }
+    seen.set(k, true)
+    if k == "profiles" {
+      if !split { return None }
+      match pair.1 {
+        base_codec::Json::Arr(xs) => { profiles_n = xs.length(); parts.push("\"profiles\":" + profiles_n.to_string()) }
+        _ => return None
+      }
+    } else { parts.push("\"" + k + "\":" + base_codec::json_stringify(pair.1)) }
+  }
+  if profiles_n >= 0 && has_nul_profiles { return None }
+  Some(("{" + parts.join(",") + "}", profiles_n))
+}
+fn write_station_model_head(b : sql::Burst, station : String, value : base_codec::Json, split : Bool) -> sql::SqlResult[Int] {
+  if !can_use_model_head(b.db) { return sql::SqlResult::Ok(0) }
+  match station_model_head_of(value, split) {
+    Some((head_json, profiles_n)) => b.run_typed(STATION_MODEL_HEAD_PUT_SQL, params=[sql::SqlParam::Text(station), sql::SqlParam::Text(head_json), sql::SqlParam::Int(profiles_n)])
+    None => sql::SqlResult::Ok(0)
+  }
+}
 
 fn can_use_model_head(db : sql::Sql) -> Bool {
   db.verified_tables.contains("station_model_head") && db.verified_tables.contains("station_profile") && !db.verified_tables.contains("station_overview_profiles")
