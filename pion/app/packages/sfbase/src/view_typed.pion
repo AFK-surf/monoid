@@ -353,3 +353,8 @@ pub fn view_status(v : Option[codec::Json]) -> Option[core_bus::TypedStatusView]
 pub fn view_image_near(v : Option[codec::Json]) -> Option[core_bus::TypedImageNearView] {
   match view_said("imageNear", v) { Some(core_bus::TypedView::ImageNear(x)) => Some(x); _ => Option::None }
 }
+
+/// A screen link card (`screenCard`, live, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn screen_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedScreenCardView] {
+  match view_said("screenCard", v) { Some(core_bus::TypedView::ScreenCard(x)) => Some(x); _ => Option::None }
+}
