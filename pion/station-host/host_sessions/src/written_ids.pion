@@ -308,7 +308,9 @@ fn written_ids_left(w : World, db : sql_db::Db, owner : TurnOwner, stopped : Map
 
 // None: nothing to look in, or the conversation changed since.
 fn written_look(w : World, db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Option[WrittenLook] {
-  let row = match db.first("SELECT cwd,profile,COALESCE(runtime_session_id,'') AS sid FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return None }
+  let row = match db.first("SELECT cwd,profile,COALESCE(runtime_session_id,'') AS sid,COALESCE(tui,0) AS tui FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return None }
+  // TUI transcripts carry pasted text rather than station-side `uuid`/`source_uuid`.
+  if int_column(row, "tui") == 1L { return None }
   let sid = text_column(row, "sid")
   if sid == "" { return None }
   let names : Array[(String, Int64)] = []

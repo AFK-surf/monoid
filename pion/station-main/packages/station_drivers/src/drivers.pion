@@ -409,6 +409,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
   }
   let (program, launch_args, bridge_script) : (String, Array[String], Option[String]) = if tui {
     env = env_set(env, "IS_DEMO", "1")
+    env = env_set(env, "STILLFAIL_TUI_STEER", "1")
     let tui_args : Array[String] = ["claude-tui", hook_exe, opts.runner_bin, "claude"]
     for i in 0..<args.length() {
       tui_args.push(args[i])
