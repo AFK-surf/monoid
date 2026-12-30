@@ -23,14 +23,25 @@ let COMMA_PART_BYTES : Int64 = 262144L
 // (`task.posted_file`) through the connect's station while it waits for the post.
 let RELAYED_POSTING : Mutex[Map[String, (String, ImmArray[host_connects::CommaOutFile])]] = Mutex::new(Map::new())
 
-// Whether station `id` is another station of workspace `ws` as `cloud` (`<data>/mesh/cloud.json`) says.
-fn comma_station_in(cloud : base_codec::Json, ws : String, id : String) -> Bool {
-  if id == "" || field(cloud, "station") == id { return false }
+// The stations of workspace `ws`, this one too, as `cloud` (`<data>/mesh/cloud.json`) says: none where it says nothing of them.
+fn stations_told(cloud : base_codec::Json, ws : String) -> Array[String] {
   let lists : Array[base_codec::Json] = []
   if field(cloud, "workspace") == ws { lists.push(prop(cloud, "peers")) }
   match prop(cloud, "joined") { Arr(js) => { for j in js { if field(j, "workspace") == ws { lists.push(prop(j, "peers")) } } }; _ => () }
-  for l in lists { match l { Arr(ps) => { for p in ps { if field(p, "id") == id { return true } } }; _ => () } }
-  false
+  let ids : Array[String] = []
+  for l in lists { match l { Arr(ps) => { for p in ps { ids.push(field(p, "id")) } }; _ => () } }
+  ids
+}
+
+// Whether station `id` is another station of workspace `ws` as `cloud` says.
+fn comma_station_in(cloud : base_codec::Json, ws : String, id : String) -> Bool {
+  id != "" && field(cloud, "station") != id && stations_told(cloud, ws).contains(id)
+}
+
+// Whether station `id` is none of workspace `ws` any more as `cloud` says: not so while it says nothing of its stations.
+fn station_left(cloud : base_codec::Json, ws : String, id : String) -> Bool {
+  let told = stations_told(cloud, ws)
+  told.length() > 0 && !told.contains(id)
 }
 
 fn relay_count(j : base_codec::Json, key : String) -> Option[Int64] {

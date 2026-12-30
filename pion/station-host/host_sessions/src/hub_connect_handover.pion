@@ -386,9 +386,13 @@ fn hub_handover_in_with(
   Ok(Some((req.with_request(body), hub_rows.length() > 0, station_rows.length() > 0)))
 }
 
-// Called after the destination showed the chat, also when a handover resumes after restart.
-fn hub_handover_routes(plane : host_mesh::PlaneInbox) -> ((host_upkeep::HandOut, sql_db::Db) -> Result[Unit, String]) {
-  fn(out : host_upkeep::HandOut, db : sql_db::Db) -> Result[Unit, String] {
+/// What switches the routes of a hand-over's threads as its chats go, also where it goes on after a restart. What is said in a thread whose route
+/// is this station's own goes where its chat is from the step that says it gone, though that station keeps the rest of the move waiting.
+fn hub_handover_routes(plane : host_mesh::PlaneInbox) -> host_upkeep::HandRoutes {
+  // (asked before that step: nothing waits on another thread within it)
+  let home = here_of(plane).1
+  let own = fn(out : host_upkeep::HandOut, t : sql_db::Db) -> Result[Unit, String] { handover_own_routes(out, t, if out.home != "" { out.home } else { home }) }
+  let others = fn(out : host_upkeep::HandOut, db : sql_db::Db) -> Result[Unit, String] {
     let stop = host_runtime::CancelToken::new()
     let home_fallback = if out.home != "" { out.home } else { here_of(plane).1 }
     handover_routes_with(
@@ -406,6 +410,39 @@ fn hub_handover_routes(plane : host_mesh::PlaneInbox) -> ((host_upkeep::HandOut,
       },
     )
   }
+  host_upkeep::HandRoutes::{ own, others }
+}
+
+/// The routes of a hand-over's threads that this station keeps itself, switched to where its chats go.
+fn handover_own_routes(out : host_upkeep::HandOut, t : sql_db::Db, home : String) -> Result[Unit, String] {
+  let own : Map[String, Bool] = Map::new()
+  for row in handover_threads(out, t)? {
+    let (connect, channel, thread) = row
+    if !own.contains(connect) {
+      own.set(connect, remote_connect_of(out.data, connect).is_none() && match local_connect_entry(out.data, connect) {
+        Some(entry) => connect_effective_ws(entry, home_ws_opt(home)) == out.ws && is_routed_station_connect_kind(entry.kind, entry.mode)
+        None => false
+      })
+    }
+    // (one that is another station's by now went on from there)
+    if own[connect] && handoff_own_route(t, out.here, connect, channel, thread)? == out.here {
+      route_connect_thread_db(t, out.here, connect, channel, thread, Some(out.to))?
+    }
+  }
+  Ok(())
+}
+
+/// The threads that a hand-over's chats take part in: the connect of each as this station names it, its channel and its thread.
+fn handover_threads(out : host_upkeep::HandOut, db : sql_db::Db) -> Result[Array[(String, String, String)], String] {
+  let keys = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(out.keys)))
+  let rows = match db.all("SELECT DISTINCT s.connect,t.channel,t.thread_ts FROM thread_sessions s JOIN threads t ON t.id=s.thread WHERE s.session IN (SELECT value FROM json_each(?1)) LIMIT 10001", [keys]) { Ok(r) => r; Err(e) => return Err(e.message) }
+  if rows.length() > 10000 { return Err("This chat has too many connector routes for one move") }
+  let threads : Array[(String, String, String)] = []
+  for row in rows {
+    let its = (text_column(row, "connect"), text_column(row, "channel"), text_column(row, "thread_ts"))
+    if its.0 != "" && its.1 != "" && its.2 != "" { threads.push(its) }
+  }
+  Ok(threads)
 }
 
 fn handover_routes_with(
@@ -416,15 +453,10 @@ fn handover_routes_with(
   set_hub_thread : (String, String, String, String, String, base_codec::Json) -> Result[Unit, String],
   ask_peer : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
 ) -> Result[Unit, String] {
-  let keys = base_codec::json_str(base_codec::json_stringify(station_common::json_str_arr(out.keys)))
-  let rows = match db.all("SELECT DISTINCT s.connect,t.channel,t.thread_ts FROM thread_sessions s JOIN threads t ON t.id=s.thread WHERE s.session IN (SELECT value FROM json_each(?1)) LIMIT 10001", [keys]) { Ok(r) => r; Err(e) => return Err(e.message) }
-  if rows.length() > 10000 { return Err("This chat has too many connector routes for one move") }
-  let eff_home = if out.home != "" { out.home } else { home_fallback }
-  for row in rows {
-    let local = text_column(row, "connect")
-    let channel = text_column(row, "channel")
-    let thread = text_column(row, "thread_ts")
-    if local == "" || channel == "" || thread == "" { continue }
+  // (its own went with the chats, but those of a move that an older station of here began)
+  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] { handover_own_routes(out, t, if out.home != "" { out.home } else { home_fallback }) })?
+  for row in handover_threads(out, db)? {
+    let (local, channel, thread) = row
     match remote_connect_of(out.data, local) {
       Some((station, desc)) if station == station_mesh::HUB_PEER && field(desc, "workspace") == out.ws => {
         let connect = remote_hub_wire_id(out.data, local)
@@ -454,10 +486,8 @@ fn handover_routes_with(
         ])
         let current = ask_peer(out.ws, station, read_req)?
         let cur_st = field(current, "station")
-        if cur_st == out.to { continue }
-        if cur_st != out.here {
-          return Err("This station no longer owns the Station connector thread")
-        }
+        // (that station may have switched it as it heard from here where the thread went, and another have it since)
+        if cur_st != out.here { continue }
         let cas_req = base_codec::json_obj([
           ("method", base_codec::json_str("connect.route")),
           ("workspace", base_codec::json_str(out.ws)),
@@ -468,23 +498,6 @@ fn handover_routes_with(
           ("station", base_codec::json_str(out.to)),
         ])
         let _ = ask_peer(out.ws, station, cas_req)?
-      }
-      None => match local_connect_entry(out.data, local) {
-        Some(entry) if connect_effective_ws(entry, home_ws_opt(eff_home)) == out.ws && is_routed_station_connect_kind(entry.kind, entry.mode) => {
-          let read_req = base_codec::json_obj([("read", base_codec::json_bool(true))])
-          let current = handle_connect_route_cas_or_read_db(db, out.here, local, channel, thread, read_req)?
-          let cur_st = field(current, "station")
-          if cur_st == out.to { continue }
-          if cur_st != out.here {
-            return Err("This station no longer owns the Station connector thread")
-          }
-          let cas_req = base_codec::json_obj([
-            ("expectedStation", base_codec::json_str(out.here)),
-            ("station", base_codec::json_str(out.to)),
-          ])
-          let _ = handle_connect_route_cas_or_read_db(db, out.here, local, channel, thread, cas_req)?
-        }
-        _ => ()
       }
       _ => ()
     }

@@ -283,14 +283,20 @@ test "FB-198: routes callback idempotent replay and CAS conflict rejection" (w :
   let dir_h = rc_test_dir("fb198-idem-h")
   let dir_b = rc_test_dir("fb198-idem-b")
 
-  fb198_write_config(dir_h, [
+  let connect = fn(id : String, ws : String, mode : String) -> base_codec::Json {
     base_codec::json_obj([
-      ("id", base_codec::json_str("sl-1")),
+      ("id", base_codec::json_str(id)),
       ("kind", base_codec::json_str("slack")),
-      ("workspace", base_codec::json_str("ws-1")),
-      ("mode", base_codec::json_str("multi-session")),
+      ("workspace", base_codec::json_str(ws)),
+      ("mode", base_codec::json_str(mode)),
       ("enabled", base_codec::json_bool(true)),
-    ]),
+    ])
+  }
+  fb198_write_config(dir_h, [
+    connect("sl-1", "ws-1", "multi-session"),
+    connect("sl-2", "ws-2", "multi-session"),
+    connect("sl-3", "ws-1", "single-session"),
+    connect("sl-4", "ws-1", "multi-session"),
   ])
   let db_h = fb198_seed_move_db(dir_h)
   debug_assert(
@@ -310,11 +316,12 @@ test "FB-198: routes callback idempotent replay and CAS conflict rejection" (w :
     "local idempotent replay skipped",
   )
 
-  // Local host conflict: owned by st-x -> errors.
+  // Local host: owned by st-x by then, the thread went on from there -> done, left as it is.
   debug_assert(db_h.exec("UPDATE connect_threads SET station='st-x' WHERE connect='sl-1'").is_ok(), "set owner st-x")
   debug_assert(
-    handover_routes_with(out_hb, db_h, "ws-1", fn(_, _) { panic("no hub") }, fn(_, _, _, _, _, _) { panic("no hub") }, fn(_, _, _) { panic("no peer") }).is_err(),
-    "local conflict with st-x must fail",
+    handover_routes_with(out_hb, db_h, "ws-1", fn(_, _) { panic("no hub") }, fn(_, _, _, _, _, _) { panic("no hub") }, fn(_, _, _) { panic("no peer") }).is_ok() &&
+    handoff_own_route(db_h, "st-h", "sl-1", "C1", "1.1") == Ok("st-x"),
+    "local: st-x keeps it",
   )
 
   // Remote host idempotent replay & conflict.
@@ -354,7 +361,7 @@ test "FB-198: routes callback idempotent replay and CAS conflict rejection" (w :
   )
   debug_assert(calls == 1, "idempotent replay only performs read")
 
-  // Owned by st-x -> errors.
+  // Owned by st-x by then -> done after the read, left as it is.
   debug_assert(db_h.exec("UPDATE connect_threads SET station='st-x' WHERE connect='sl-1'").is_ok(), "set owner st-x")
   debug_assert(
     handover_routes_with(
@@ -366,8 +373,35 @@ test "FB-198: routes callback idempotent replay and CAS conflict rejection" (w :
       fn(ws : String, _st : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
         handle_connect_route_db(db_h, dir_h, "st-h", Some("ws-1"), "st-b", ws, false, false, req)
       },
-    ).is_err(),
-    "remote conflict with st-x must fail",
+    ).is_ok() && handoff_own_route(db_h, "st-h", "sl-1", "C1", "1.1") == Ok("st-x"),
+    "remote: st-x keeps it",
+  )
+
+  // Not this station's to switch: another workspace's connect (sl-2), one whose threads have no routes (sl-3), and one that it knows as
+  // another station's (sl-4), which is asked for its route.
+  debug_assert(remote_connect_learn(dir_h, "sl-4", "st-k", desc).is_ok(), "st-k has sl-4")
+  debug_assert(
+    fb198_seed(db_h,
+      "INSERT INTO sessions VALUES ('s-more','ws-1',NULL,NULL); " +
+      "INSERT INTO threads VALUES (2,'slack:T1','C2','2.2'); " +
+      "INSERT INTO thread_sessions VALUES (2,'s-more','sl-2',NULL),(2,'s-more','sl-3',NULL),(2,'s-more','sl-4',NULL);",
+    ).is_ok(),
+    "seed more threads",
+  )
+  let asked : Array[String] = []
+  debug_assert(
+    handover_routes_with(
+      fb198_hand_out(w, dir_h, "st-h", "ws-1", "st-b", "ws-1", ["s-more"]),
+      db_h,
+      "ws-1",
+      fn(_, _) { panic("no hub") },
+      fn(_, _, _, _, _, _) { panic("no hub") },
+      fn(_ws : String, st : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+        asked.push(st)
+        Ok(base_codec::json_obj([("station", base_codec::json_str("st-b"))]))
+      },
+    ).is_ok() && asked == ["st-k"] && db_h.first("SELECT 1 FROM connect_threads WHERE connect<>'sl-1'", []) is Ok(None),
+    "only st-k is asked, and no route is kept here",
   )
 
   db_h.close()

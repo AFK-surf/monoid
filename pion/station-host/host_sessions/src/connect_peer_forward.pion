@@ -506,6 +506,7 @@ fn maybe_forward_connect_inbound(
         attempt: 0,
         next: RouteNext::Single,
         dropping: false,
+        been: [],
       }))
       if route is ForwardFailed {
         let _ = thread_route_finish(rkey)
@@ -782,10 +783,10 @@ fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundI
   }
 }
 
-/// Core settlement state machine shared by `settle_connect_route_in_actor` and unit tests:
-/// persists or clears `connect_threads`, fails closed without replaying locally if the pin write fails,
-/// otherwise delivers the settled local item and replays queued same-thread events in FIFO order, unless the item
-/// is routed again (a chat the scheduling policy placed here that this station then has no account for).
+/// Core settlement state machine shared by `settle_connect_route_in_actor` and unit tests: keeps the pin (one marked was
+/// written before the hand-off: it stands as a move may have left it since) or clears it, fails closed without replaying
+/// locally if that fails, else delivers the settled local item and replays queued same-thread events in FIFO order, unless
+/// the item is routed again (a chat the scheduling policy placed here that this station then has no account for).
 fn settle_connect_route_core(
   s : Scope,
   db : sql_db::Db,
@@ -805,7 +806,7 @@ fn settle_connect_route_core(
 ) -> Unit {
   if pin_st != "" {
     match db.run(
-      "INSERT OR REPLACE INTO connect_threads(connect, channel, thread_ts, station) VALUES(?1,?2,?3,?4)",
+      "INSERT OR REPLACE INTO connect_threads(connect, channel, thread_ts, station) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM connect_route_intents WHERE connect=?1 AND channel=?2 AND thread_ts=?3)",
       [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts), base_codec::json_str(pin_st)],
     ) {
       Ok(_) => ()
@@ -962,7 +963,7 @@ fn settle_connect_route_in_actor(
 /// A fresh conversation's station chosen by its route job (`Request::ConnectRouteChosen`): the thread pinned to it and
 /// marked not yet taken there in one transaction, then the job run again to hand it the message. Not written, nothing
 /// is handed and the platform is not told (it gives the message again); written but the job not run, the mark stays,
-/// so the message given again goes to that station.
+/// so the message given again goes to that station. So too for a thread that went on from its station (`followed`).
 fn connect_route_chosen_in_actor(
   w : World,
   db : sql_db::Db,
@@ -976,13 +977,11 @@ fn connect_route_chosen_in_actor(
   attempt : Int,
   now : Int64,
 ) -> Unit {
-  let job = match take_route_chosen_job(route_key) {
-    Some(j) if j.hand_to == station => j
-    _ => return
-  }
-  let failed = match route_intent_write(db, cid, ch, tts, station, attempt, now) {
+  let job = match take_route_chosen_job(route_key) { Some(j) if j.hand_to == station || j.hand_to == "" => j; _ => return }
+  let placed = if job.hand_to == "" { job.followed(db, station) } else { match route_intent_write(db, cid, ch, tts, station, attempt, now) { Ok(_) => Ok(job); Err(e) => Err(e) } }
+  let failed = match placed {
     Err(e) => Some(e)
-    Ok(_) => if submit_routed_forward(connect_pool, waits, Job::PeerConnectRoute(job)) is ForwardFailed { Some("connect.event hand-off to " + station + " dropped: both connect_pool and waits full") } else { None }
+    Ok(job) => if submit_routed_forward(connect_pool, waits, Job::PeerConnectRoute(job)) is ForwardFailed { Some("connect.event hand-off to " + station + " dropped: both connect_pool and waits full") } else { None }
   }
   match failed {
     Some(e) => {

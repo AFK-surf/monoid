@@ -531,7 +531,7 @@ test "a chat placed here that this station has no account for is placed again on
     here: "station-main", ws: "w1", connect_id: ev.connect_id, kind: "slack", existing_target: "station-gone", is_message: true, is_mention: true, auto_mode: true,
     raw_allow: [], route_key: rkey, routed_ts: ev.thread_ts, request: "null", local_item: PendingInboundItem::Direct(ev, None, QuotedSnap::none()), ev: ev, on_done: None, groups: None, plugins: None,
     policy: SchedPolicy::none(), runtime: "claude", model: "", here_refused: "",
-    unconfirmed: false, hand_to: "", attempt: 0, next: RouteNext::Single, dropping: false,
+    unconfirmed: false, hand_to: "", attempt: 0, next: RouteNext::Single, dropping: false, been: [],
   }
   // The policy placed the thread's chat here: its job is kept with the item, and the thread's turn is held.
   sched_must(thread_route_try_enter(rkey, PendingInboundItem::Direct(ev, None, QuotedSnap::none())), "the thread's turn taken")
@@ -682,7 +682,9 @@ test "refused connect chats preserve refusal reason instead of showing stationAw
   let zh_away = refused_notice_text(words_zh, cloud, "station-b", false, "")
   sched_must(zh_away.contains("现在连不上"), "empty error still falls back to stationAway: " + zh_away)
   // (a message whose thread went on as it came began no session: whoever sent it is to send it again)
-  sched_must(refused_notice_text(words_zh, cloud, "station-b", false, THREAD_WENT) == "⚠️ " + words_zh.tr("station.connect.threadWent", []), "a thread that went on, in their words")
+  for went in [THREAD_WENT, THREAD_WENT + ": station-c"] {
+    sched_must(refused_notice_text(words_zh, cloud, "station-b", false, went) == "⚠️ " + words_zh.tr("station.connect.threadWent", []), "a thread that went on, in their words: " + went)
+  }
 
   // 4. connect_refused_told_ack and group_refused_told preserve refusal reason on queued jobs.
   let pool = WaitPool::new(1, 4)

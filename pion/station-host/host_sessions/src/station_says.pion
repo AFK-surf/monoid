@@ -401,12 +401,12 @@ fn station_said_post_entry(
   }
 }
 
-// Whether `p.session` is the platform thread's own, so that thread may be told its page: begun by the thread, or that chat
-// handed here by another station (`handoff:`, under a key of its own), of this thread alone. A chat bound to a
-// single-session connect, or one also in other threads, can lead elsewhere.
+// Whether `p.session` is the platform thread's own, so that thread may be told its page: begun by it, by it again after its
+// first went on (`key_in_thread`), or handed here (`handoff:`). One also in other threads, or of a single-session connect, is not.
 fn thread_own_session(db : sql_db::Db, data : String, p : StationSaysOnly, thread : Int64) -> Bool {
   if p.session == p.connect_id + ":" + p.channel + ":" + p.thread_ts { return true }
-  if !p.session.starts_with("handoff:") || connect_mode_of(data, p.connect_id) == "single-session" { return false }
+  let its = p.session.starts_with("handoff:") || p.session.starts_with(p.connect_id + ":s-")
+  if !its || connect_mode_of(data, p.connect_id) == "single-session" { return false }
   match db.all("SELECT thread FROM thread_sessions WHERE session=?1 LIMIT 2", [base_codec::json_str(p.session)]) {
     Ok(rows) => rows.length() == 1 && int_column(rows[0], "thread") == thread
     Err(_) => false

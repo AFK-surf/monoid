@@ -516,3 +516,57 @@ test "hub_multi_alias_E: cross-workspace isolation, new-thread fallback, and can
   db_e3.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data_e3)
 }
+
+test "hub_multi_alias_F: what the Hub gives of a chat that went goes after it, and begins or reaches another here once that station left" (w : World) {
+  station_sys::set_world(w)
+  let ws = "ws-a"
+  let desc = hma_hub_desc(ws)
+  let data = rc_test_dir("hma-f")
+  let db = cei_open_db(data)
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let owner = TurnOwner::{ ..wt_test_owner(data), port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: false }) }
+  hma_write_aliases(data, [("hub-bot@hub.ws-a", "hub-bot", desc)])
+  hma_seed_session(db, data, "s-went", "hub-bot@hub.ws-a", "handed:" + ws)
+  debug_assert(
+    db.exec(
+      "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','600.1',100);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-went','hub-bot@hub.ws-a',100,NULL);" +
+      "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-went','st-b','ws-a',1,1,500);",
+    ).is_ok(),
+    "a chat that went to st-b",
+  )
+  let (engine, plane, remoting, _) = hma_open_remoting(w, data, db, owner, "st-a", ws)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, launches, Channel::new(8))
+    let mut n = 1
+    // (the stations of the workspace as this one was told, whether its bot is mentioned, and who hears it)
+    for row in [
+      ("[]", true, "st-b"),
+      ("[{\"id\":\"st-a\"},{\"id\":\"st-b\"}]", true, "st-b"),
+      ("[{\"id\":\"st-a\"}]", false, "nobody"),
+      ("[{\"id\":\"st-a\"}]", true, "another chat"),
+      ("[{\"id\":\"st-a\"}]", false, "another chat"),
+      // (that station is back: the thread is that other chat's by now, until that one goes too)
+      ("[{\"id\":\"st-a\"},{\"id\":\"st-b\"}]", false, "another chat"),
+      ("[{\"id\":\"st-a\"},{\"id\":\"st-b\"},{\"id\":\"st-c\"}]", false, "st-c"),
+    ] {
+      let (peers, mention, whose) = row
+      if whose == "st-c" { debug_assert(db.exec("INSERT INTO handed_over(session,station,ws,thread,there,at) SELECT key,'st-c','ws-a',1,1,600 FROM sessions WHERE key<>'s-went'; UPDATE sessions SET ws='handed:ws-a'").is_ok(), "that one goes") }
+      n += 1
+      let cloud = "{\"station\":\"st-a\",\"workspace\":\"" + ws + "\",\"peers\":" + peers + "}"
+      debug_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", cloud.to_bytes(), mode=384), "write cloud.json")
+      let ts = "600." + n.to_string()
+      let body = hma_msg_req("hub-bot@hub", desc, "CDEMO", "600.1", ts, "word " + ts, mention)
+      while plane.input.try_recv() is Ok(Some(_)) {}
+      remoting.connect_event(w, s, engine, owner, hma_hub_req(ws, body, plane, "ws://hub-hma.example/ws", "st-a", n.to_int64(), "hma-f-" + ts), body)
+      let mut heard = ""
+      while plane.input.try_recv() is Ok(Some(said)) { if let host_mesh::PlaneMessage::Ask(_, to, _, _, _, _) = said { heard = to } }
+      if heard == "" { heard = chr_text(db, "SELECT COALESCE((SELECT CASE WHEN d.session='s-went' THEN 'the chat that went' ELSE 'another chat' END FROM entries e JOIN deliveries d ON d.thread=e.thread AND d.n=e.n WHERE e.ts=?1),'nobody') AS v", [base_codec::json_str(ts)]) }
+      debug_assert(heard == whose, peers + ", " + ts + ": " + heard)
+    }
+    launches.close()
+  })
+  engine.close()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

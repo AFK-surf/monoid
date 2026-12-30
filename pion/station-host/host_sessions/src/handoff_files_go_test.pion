@@ -1,0 +1,298 @@
+// A chat on Slack or Feishu goes to another station with its files, and this station, that one or the one that keeps the routes of its threads
+// is away at any step of it: whatever is said in them meanwhile is for the chat, where it is, once (hub_connect_handover.pion
+// `handover_own_routes`, cross_station_handoff_fence.pion `refuse_thread_gone`).
+import "base_codec"
+import "host_connects"
+import "host_mesh"
+import "host_runtime"
+import "host_shim"
+import "host_upkeep"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+/// A station of workspace ws1: what it keeps, and who runs it.
+struct HfStation {
+  id : String
+  dir : String
+  store : station_store::Store
+  owner : TurnOwner
+  engine : SessionEngine
+  plane : host_mesh::PlaneInbox
+  remoting : Remoting
+  launches : Channel[ActorRunnerRequest]
+}
+
+fn hf_station(w : World, id : String, dir : String, store : station_store::Store) -> HfStation {
+  let cloud = "{\"workspace\":\"ws1\",\"station\":\"" + id + "\",\"peers\":[{\"id\":\"st1\"},{\"id\":\"st2\"},{\"id\":\"st9\"}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/mesh/cloud.json", cloud.to_bytes(), 384), "its workspace")
+  let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+  let owner = TurnOwner::{ ..hs_owner(dir), port: 39999, hooks: Some(ActorHooks::{ clock: None, runner_launches: Some(launches), suppress_host_daemons: true }) }
+  let engine = r2_test_engine(dir, owner.events)
+  let plane = host_mesh::PlaneInbox::new()
+  HfStation::{ id, dir, store, owner, engine, plane, remoting: open_remoting(w, engine, dir, dir, 0, store.db, waiting_jobs(dir), owner.notices, Some(plane), owner.box, owner.events, None), launches }
+}
+
+/// The turns that begin there with what waits: what each is told.
+fn HfStation::begins(self : HfStation, w : World) -> String {
+  let told : Channel[String] = Channel::new(8)
+  scope(w, fn(s : Scope) -> Unit {
+    bpr_launcher(s, self.launches, told)
+    debug_assert(deliver_pending(w, s, self.engine, self.store.db, self.owner).is_ok(), "given")
+    self.launches.close()
+  })
+  bpr_launched(told).join("; ")
+}
+
+/// The chat of thread om_1 of connect feishu-1 on st1 (`ho_store`: also in om_2), under that thread's own key, which goes to st2 with its files.
+/// st9 runs that connect and keeps the routes of its threads where `kept`, else st1 itself does.
+struct HfMove {
+  key : String
+  connect : String
+  st1 : HfStation
+  st2 : HfStation
+  st9 : HfStation
+  kept : Bool
+  ins : host_upkeep::HandIns
+  // The stations that nobody reaches now, and those that st1 alone does not.
+  away : Map[String, Bool]
+}
+
+fn hf_move(w : World, tag : String, kept : Bool) -> HfMove {
+  host_shim::set_world(w)
+  let made = fn(id : String) -> HfStation {
+    let dir = hs_dir("files-" + tag + "-" + id)
+    hs_config(dir, false, false)
+    hf_station(w, id, dir, hs_store(dir))
+  }
+  let (dir, store) = ho_store("files-" + tag)
+  let (st1, st2, st9) = (hf_station(w, "st1", dir, store), made("st2"), made("st9"))
+  ho_happens(store.db, st1.owner, "1 ( )done")
+  let connect = if kept { "feishu-1@st9" } else { "feishu-1" }
+  let (key, room) = (connect + ":oc_1:om_1", dir + "/sessions/" + connect + "/oc_1-om_1/workspace")
+  debug_assert(station_sys::mkdir_p(room) && station_sys::write_file_atomic(room + "/notes.md", "notes".to_bytes(), 384), "its files")
+  for its in ["sessions SET key", "thread_sessions SET session", "deliveries SET session", "turns SET session_key"] { jno_must_run(store.db, "UPDATE " + its + "=?1", [base_codec::json_str(key)]) }
+  jno_must_run(store.db, "UPDATE sessions SET connect=?1,workspace=?2", [base_codec::json_str(connect), base_codec::json_str(room)])
+  jno_must_run(store.db, "UPDATE threads SET home=?1 WHERE surface='chat'", [base_codec::json_str(key)])
+  if kept {
+    jno_must_run(store.db, "UPDATE thread_sessions SET connect='feishu-1@st9' WHERE connect<>''", [])
+    debug_assert(remote_connect_learn(dir, "feishu-1@st9", "st9", sched_j("{\"kind\":\"feishu\",\"workspace\":\"ws1\",\"requireMention\":true}")).is_ok(), "whose its connect is")
+    for ts in ["om_1", "om_2"] { debug_assert(route_connect_thread_db(st9.store.db, "st9", "feishu-1", "oc_1", ts, Some("st1")).is_ok(), "whose it is") }
+  }
+  let ins = host_upkeep::HandIns::{
+    data: st2.dir, here: "st2", home: "ws1", lang: hhp_words(),
+    shown: fn(_, _) { () }, hold: fn(_) { true }, release: fn(_) { () },
+    machines: fn() { Map::new() }, update_holds: Mutex::new(Map::new()),
+    in_index: Mutex::new(host_upkeep::HandInIndex::new()), stop: host_runtime::CancelToken::new(),
+  }
+  HfMove::{ key, connect, st1, st2, st9, kept, ins, away: Map::new() }
+}
+
+fn HfMove::end(self : HfMove) -> Unit {
+  self.ins.release_all_update_holds()
+  for st in [self.st1, self.st2, self.st9] {
+    st.engine.close()
+    st.store.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(st.dir)
+  }
+}
+
+/// The station that runs the connect.
+fn HfMove::keeper(self : HfMove) -> HfStation { if self.kept { self.st9 } else { self.st1 } }
+
+/// Whose thread om_1 is, by its route.
+fn HfMove::whose(self : HfMove) -> String {
+  let k = self.keeper()
+  handoff_own_route(k.store.db, k.id, "feishu-1", "oc_1", "om_1").unwrap_or("unknown")
+}
+
+/// What `from` asks of station `to` over the mesh, a day later, and what comes of it: noted in `heard` where it is a message.
+fn HfMove::asks(self : HfMove, from : String, to : String, req : base_codec::Json, heard : Array[String]) -> Result[base_codec::Json, String] {
+  let at = if to == "st1" { self.st1 } else if to == "st2" { self.st2 } else { self.st9 }
+  if self.away.contains(to) { return Err("station is offline") }
+  if field(req, "method") == "connect.route" { return handle_connect_route_db(at.store.db, at.dir, at.id, Some("ws1"), from, "ws1", false, false, req) }
+  let made = hl_hears(at.store, at.dir, at.id, from, req, host_shim::wall_ms() + 86400000L)
+  let went = thread_went_of(made)
+  heard.push(to + " " + (match went { Some(st) => "went " + st; None => made }))
+  if went is Some(_) { Err(made) } else { Ok(sched_j("{\"ok\":true,\"delivered\":" + (made != "nobody").to_string() + "}")) }
+}
+
+/// `text` is said in thread om_1, and its platform hands it to the station that runs the connect: who hears it, and what the platform is told.
+fn HfMove::says(self : HfMove, w : World, text : String, mention : Bool) -> String {
+  let k = self.keeper()
+  let ack : Channel[Bool] = Channel::new(4)
+  let ev = host_connects::ConnectInboundEvent::{ ..crr_event("om_1", "claude", mention~), connect_id: "feishu-1", surface: "feishu:feishu-1", message_ts: "om-" + text, text, ack: Some(ack) }
+  let heard : Array[String] = []
+  let chats = fn() -> String { chr_text(k.store.db, "SELECT CAST(COUNT(*) AS TEXT) AS v FROM sessions", []) }
+  let had = chats()
+  let pool = WaitPool::new(1, 8, name="files")
+  let stop = host_runtime::CancelToken::new()
+  scope(w, fn(s : Scope) -> Unit {
+    pool.start(w, s, None, with_forwards=true)
+    let here = dispatch_connect_inbound_with_cb(w, k.store.db, k.owner, k.remoting, None, Some(k.plane), pool, pool, stop, ev)
+    if here { heard.push(k.id + " " + (if chats() == had { "taken" } else { "new chat" })) }
+    let mut rounds = 0
+    while thread_route_is_active(thread_route_key("feishu-1", "oc_1", "om_1")) {
+      // (one that is held for good fails here, and does not keep the run)
+      rounds += 1
+      debug_assert(rounds < 2000, text + ": its thread's turn is over after " + heard.join(", "))
+      match k.plane.recv_next(5L) {
+        Ok(Some(host_mesh::PlaneMessage::Roster(_, reply))) => hl_roster(reply)
+        Ok(Some(host_mesh::PlaneMessage::Ask(_, to, raw, _, _, reply))) => reply.tell(match self.asks(k.id, to, sched_j(raw), heard) { Ok(said) => Ok(host_mesh::PeerAnswer::of(said, None)); Err(e) => Err(e) })
+        _ => ()
+      }
+      match k.owner.box.try_recv() {
+        Ok(Some(Request::ConnectRouteChosen(key, cid, ch, tts, at, attempt))) => connect_route_chosen_in_actor(w, k.store.db, pool, pool, key, cid, ch, tts, at, attempt, 0L)
+        Ok(Some(Request::ConnectRouteSettled(key, cid, ch, tts, at, drop, unsure))) => settle_connect_route_in_actor(w, s, k.store.db, k.dir, k.owner, k.remoting, None, Some(k.plane), pool, pool, stop, key, cid, ch, tts, at, drop, unsure~)
+        _ => ()
+      }
+    }
+    pool.stop()
+  })
+  heard.join(", ") + ": " + (match ack.try_recv() { Ok(Some(true)) => "settled"; Ok(Some(false)) => "comes again"; _ => "unsaid" })
+}
+
+fn hf_hooks() -> host_upkeep::HandoverHooks { host_upkeep::HandoverHooks::{ hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { () }, changed: fn(_) { () } } }
+
+/// The routes that go with the chats, and those that follow them, as st1 keeps them or asks for them.
+fn HfMove::routes(self : HfMove) -> host_upkeep::HandRoutes {
+  let own = fn(o : host_upkeep::HandOut, t : sql_db::Db) -> Result[Unit, String] { handover_own_routes(o, t, "ws1") }
+  let others = fn(o : host_upkeep::HandOut, db : sql_db::Db) -> Result[Unit, String] {
+    handover_routes_with(o, db, "ws1", fn(_, _) { panic("no hub") }, fn(_, _, _, _, _, _) { panic("no hub") }, fn(_ : String, station : String, req : base_codec::Json) -> Result[base_codec::Json, String] { self.asks("st1", station, req, []) })
+  }
+  host_upkeep::HandRoutes::{ own, others }
+}
+
+/// The first request of the hand-over, with whose the chat's connect is as st1 says it, and that as st2 names it.
+fn HfMove::begin(self : HfMove, req : base_codec::Json) -> Result[String, String] {
+  let its = pack_chat_connects_described(self.st1.dir, "st1", "ws1", "ws1", hhp_words(), "chat", [(self.connect, "feishu:feishu-1")])?
+  let said = base_codec::json_stringify(with_key(req, "described", base_codec::json_arr(its)))
+  match hub_handover_in_with(self.st2.dir, "st2", "ws1", host_mesh::PeerRequest::local("ws1", "st1", said, self.st2.plane), fn(_ : String) { panic("no hub") })? {
+    Some((heard, _, _)) => Ok(heard.request)
+    None => Err("no connect goes with it")
+  }
+}
+
+/// What st2 answers to `req` of the hand-over. It is away from step `stops` on, and that one's answer does not come where it ends in "'s answer".
+/// "rows": what was said as st1 asked it to show the chat goes after that.
+fn HfMove::step(self : HfMove, w : World, stops : String, req : base_codec::Json, bytes : Option[String], spool : Option[host_mesh::Spooled]) -> Result[base_codec::Json, String] {
+  let method = field(req, "method")
+  let shown = station_common::json_bool_field(req, "done") == Some(true)
+  let gone = chr_text(self.st1.store.db, "SELECT ws AS v FROM sessions", []).starts_with("handed:")
+  let what = if method == "handover.show" { if shown { "done" } else { "show" } } else if method == "handover.rows" && gone { "rows" } else { "" }
+  if what == "show" && stops == "rows" { debug_assert(self.says(w, "between", false) == "st1 taken: settled", "said meanwhile") }
+  if what != "" && what == stops { self.away.set("st2", true) }
+  if self.away.contains("st2") { return Err("station is offline") }
+  let asked = if method == "handover.begin" { self.begin(req)? } else { base_codec::json_stringify(req) }
+  let said = self.ins.answer_from(w, "st1", "ws1", asked, bytes, spool~, flushing=Some(hhp_noop_flush))
+  if what != "" && what + "'s answer" == stops { self.away.set("st2", true); return Err("station is offline") }
+  said
+}
+
+/// It goes to st2 with its files.
+fn HfMove::goes(self : HfMove, w : World, stops : String) -> Result[Unit, String] {
+  let out = host_upkeep::HandOut::{ data: self.st1.dir, here: "st1", home: "ws1", id: "hf-1", to: "st2", to_name: "st2", ws: "ws1", keys: [self.key], lang: hhp_words(), stopped_for: "", no_history: false }
+  host_upkeep::hand_over(
+    w, out, hf_hooks(),
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] { self.step(w, stops, req, bytes, None) },
+    sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] { self.step(w, stops, req, None, hhp_spooled(self.st2.dir, f)) }),
+    routes=Some(self.routes()),
+  )
+}
+
+/// st1 takes up what it still owes st2, as it starts or a while later: the step that the hand-over is at then.
+fn HfMove::settles(self : HfMove, w : World) -> String {
+  host_upkeep::settle_outs(w, self.st1.dir, "st1", "", hf_hooks(), fn(_ : String, _ : String) -> ((base_codec::Json, Option[String]) -> Result[base_codec::Json, String]) {
+    fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] { self.step(w, "", req, bytes, None) }
+  }, routes=Some(self.routes()))
+  field(handoff_read_json(self.st1.dir + "/replica/handover/out/hf-1.json").unwrap_or(base_codec::json_null()), "step")
+}
+
+/// What was said in thread om_1, as the station has it.
+fn HfStation::has(self : HfStation) -> String {
+  chr_text(self.store.db, "SELECT COALESCE((SELECT GROUP_CONCAT(v,' ') FROM (SELECT e.text AS v FROM entries e JOIN threads t ON t.id=e.thread WHERE t.thread_ts='om_1' ORDER BY e.n)),'nothing') AS v", [])
+}
+
+test "handoff_files_go: whoever is away as a chat goes with its files, what is said there meanwhile is for it, where it is, once" (w : World) {
+  station_sys::set_world(w)
+  let (own, st9) = (false, true)
+  // (who keeps the routes, what is as the chat goes, who hears a word before st1 has that settled, and whose the thread is by its route then)
+  for row in [
+    (own, "", "st2 taken: settled", "st2"),
+    (st9, "", "st2 taken: settled", "st2"),
+    // (st1 does not know yet whether it is there: it keeps what is said, and begins nothing with it)
+    (own, "show", "st1 taken: settled", "st1"),
+    (st9, "show", "st1 taken: settled", "st1"),
+    (own, "show's answer", "st1 taken: settled", "st1"),
+    (own, "its store takes no route", "st1 taken: settled", "st1"),
+    // (it is there, and the rest of the move is not done)
+    (own, "rows", "st2 taken: settled", "st2"),
+    (st9, "rows", "st1 went st2, st2 taken: settled", "st2"),
+    (own, "done's answer", "st2 taken: settled", "st2"),
+    (st9, "done's answer", "st1 went st2, st2 taken: settled", "st2"),
+    (st9, "st9", "st1 went st2, st2 taken: settled", "st2"),
+  ] {
+    let (kept, stops, hears, whose) = row
+    let what = stops + (if kept { ", kept by st9" } else { "" })
+    let m = hf_move(w, "go", kept)
+    if stops == "st9" { m.away.set("st9", true) }
+    if stops == "its store takes no route" { jno_must_run(m.st1.store.db, "CREATE TRIGGER no_way BEFORE INSERT ON connect_threads BEGIN SELECT RAISE(ABORT, 'no way'); END", []) }
+    let went = m.goes(w, stops)
+    debug_assert(went.is_ok() == (stops == ""), what + ": it goes: " + (match went { Ok(_) => "ok"; Err(e) => e }))
+    m.away.clear()
+    let said = m.says(w, "two", false)
+    debug_assert(said == hears && m.whose() == whose, what + ": said: " + said + ", whose: " + m.whose())
+    if stops == "its store takes no route" { jno_must_run(m.st1.store.db, "DROP TRIGGER no_way", []) }
+    debug_assert(m.st1.begins(w) == "", what + ": nothing begins at st1")
+    debug_assert(m.settles(w) == "done" && m.whose() == "st2", what + ": settled: " + m.whose())
+    let said = m.says(w, "three", true)
+    debug_assert(said == "st2 taken: settled", what + ": said after it: " + said)
+    let told = m.st2.begins(w)
+    let texts = if stops == "rows" { ["two", "between", "three"] } else { ["two", "three"] }
+    debug_assert(m.st2.has() == "1 " + texts.join(" "), what + ": st2 has: " + m.st2.has())
+    debug_assert(station_sys::read_file_strict(m.st2.dir + m.key.replace("feishu-1", "/sessions/feishu-1").replace(":oc_1:", "/oc_1-") + "/workspace/notes.md") is Ok(_), what + ": with its files")
+    for text in texts { debug_assert(told.split("\\n" + text + "\\n").length() == 2, what + ": st2 is told " + text + ": " + told) }
+    m.end()
+  }
+}
+
+test "handoff_files_go: what this station let through as its chat went comes again, and begins another only where that station is gone" (w : World) {
+  station_sys::set_world(w)
+  // (what is as a mention comes to st1's own connect, whose route was still its own as it looked; what becomes of it, and whose the thread is then)
+  for row in [
+    ("st2 has it", "comes again", "st2"),
+    // (no chat is left in that thread, so a message that failed would be said to have)
+    ("st2 has it, which went alone", "comes again", "st2"),
+    // (as a station from before left it: the chat gone, and its route not)
+    ("its route is behind", "comes again", "st2"),
+    ("st2 left since", "new chat", "st1"),
+    ("a placement chose st1", "new chat", "st1"),
+    // (a connect of one session has no routes)
+    ("of one session", "new chat", "st1"),
+  ] {
+    let (how, comes, whose) = row
+    let m = hf_move(w, "let", false)
+    debug_assert(m.goes(w, "").is_ok(), how + ": it goes")
+    let (db, dir, owner) = (m.st1.store.db, m.st1.dir, m.st1.owner)
+    if how.ends_with("went alone") {
+      jno_must_run(db, "DELETE FROM handed_over", [])
+      jno_must_run(db, "UPDATE thread_sessions SET left_at=?1", [sql_db::int64_to_json(host_shim::wall_ms())])
+    }
+    if !how.starts_with("st2 has it") { debug_assert(route_connect_thread_db(db, "st1", "feishu-1", "oc_1", "om_1", Some("st1")).is_ok(), how) }
+    if how == "st2 left since" { hl_peers(dir, ["st1", "st9"]) }
+    if how == "of one session" {
+      let cfg = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("its config") }
+      debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.replace("multi-session", "single-session").to_bytes(), 384), how)
+    }
+    let ack : Channel[Bool] = Channel::new(4)
+    let ev = host_connects::ConnectInboundEvent::{ ..crr_event("om_1", "claude"), connect_id: "feishu-1", surface: "feishu:feishu-1", message_ts: "om-late", text: "late", ack: Some(ack) }
+    let taken = handle_connect_inbound(Some(w), db, owner, ev, refusal=if how == "a placement chose st1" { Some([]) } else { None })
+    let live = chr_text(db, "SELECT CAST(COUNT(*) AS TEXT) AS v FROM sessions WHERE ws NOT LIKE 'handed:%'", [])
+    let made = match ack.try_recv() { Ok(Some(true)) if taken && live == "1" => "new chat"; Ok(Some(false)) if !taken && live == "0" => "comes again"; _ => "chats here: " + live }
+    debug_assert(made == comes && m.whose() == whose, how + ": " + made + ", whose: " + m.whose())
+    debug_assert(slk_drain(owner.box).length() == 0, how + ": nobody is told that it failed")
+    m.end()
+  }
+}
