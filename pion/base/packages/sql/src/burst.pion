@@ -9,6 +9,7 @@ pub struct Burst {
   mut savepoint : Option[String]
   mut savepoint_id : Int64
   soon_batch : Int64
+  mut opened_soon_batch : Int64
   mut begun_count : Int
   mut committed_count : Int
   mut soon_schedule : Option[(() -> Unit) -> (() -> Unit)]
@@ -16,7 +17,7 @@ pub struct Burst {
 }
 
 pub fn Burst::new(db : Sql) -> Burst {
-  Burst::{ db: db, open: false, savepoint: None, savepoint_id: 0L, soon_batch: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: false, savepoint: None, savepoint_id: 0L, soon_batch: 0L, opened_soon_batch: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
 /// Initialize a newly opened connection in one synchronous transaction. Inner bursts own savepoints.
@@ -54,7 +55,7 @@ fn Sql::in_install_tx[T](self : Sql, f : () -> SqlResult[T]) -> SqlResult[T] {
 
 /// Borrow a transaction from a host step or in_soon_tx. Only the owner may end it.
 pub fn Burst::in_step(db : Sql) -> Burst {
-  Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, soon_batch: if db.soon_open { db.soon_batches } else { 0L }, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
+  Burst::{ db: db, open: true, savepoint: None, savepoint_id: 0L, soon_batch: if db.soon_open { db.soon_batches } else { 0L }, opened_soon_batch: 0L, begun_count: 0, committed_count: 0, soon_schedule: None, soon_deadline_ms: None }
 }
 
 /// `f`'s writes in a transaction the host opened itself, no deferred batch, as a savepoint of it: refused, they are taken
@@ -118,7 +119,9 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
           SqlResult::Err(e) => return SqlResult::Err(e)
           SqlResult::Ok(_) => {
             self.db.soon_open = true
+            self.db.soon_tainted = false
             self.db.soon_batches += 1L
+            self.opened_soon_batch = self.db.soon_batches
             self.db.arm_soon_timer(schedule, self.soon_deadline_ms, true)
           }
         }
@@ -327,33 +330,41 @@ pub fn Burst::in_soon_tx[T](
   }
   let was_soon_open = self.db.soon_open
   let losses_before = self.db.soon_losses
+  self.opened_soon_batch = 0L
   self.soon_schedule = Some(schedule)
   self.soon_deadline_ms = deadline_ms
   self.db.in_soon_depth += 1
   let res = self.in_tx(f)
   self.db.in_soon_depth -= 1
+  let opened_batch = self.opened_soon_batch
+  self.opened_soon_batch = 0L
   self.soon_schedule = None
   self.soon_deadline_ms = None
   match res {
     SqlResult::Err(e) => {
       if self.db.soon_open {
-        if self.db.soon_losses != losses_before || self.db.full_error.is_some() || !(self.db.in_transaction() is SqlResult::Ok(true)) {
+        if ((self.db.soon_tainted || self.db.read_only) && self.db.in_soon_depth == 0) || self.db.soon_losses != losses_before || self.db.full_error.is_some() || !(self.db.in_transaction() is SqlResult::Ok(true)) {
           self.db.rollback_soon()
         } else if !was_soon_open {
-          self.db.stop_soon_timer()
-          self.db.soon_open = false
-          self.db.soon_before_commit.clear()
-          self.db.soon_flush_checks.clear()
-          self.db.savepoint_owners.clear()
-          self.db.savepoint_depth = 0
-          self.db.savepoint_undo.clear()
-          let _ = self.db.exec_now("ROLLBACK", force_tx_close=true)
+          if opened_batch == self.db.soon_batches && self.db.savepoint_owners.length() == 0 && self.db.savepoint_undo.length() == 0 && self.db.soon_before_commit.length() == 0 && !self.db.soon_tainted && !self.db.read_only {
+            self.db.stop_soon_timer()
+            self.db.soon_open = false
+            self.db.soon_tainted = false
+            self.db.soon_before_commit.clear()
+            self.db.soon_flush_checks.clear()
+            self.db.savepoint_owners.clear()
+            self.db.savepoint_depth = 0
+            self.db.savepoint_undo.clear()
+            let _ = self.db.exec_now("ROLLBACK", force_tx_close=true)
+          } else {
+            self.db.rollback_soon()
+          }
         }
       }
       SqlResult::Err(e)
     }
     SqlResult::Ok(out) =>
-    if self.db.read_only && self.db.soon_open && self.db.in_soon_depth == 0 && !self.db.in_savepoint() {
+    if (self.db.soon_tainted || self.db.read_only) && self.db.soon_open && self.db.in_soon_depth == 0 {
       self.db.rollback_soon()
       SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back on read-only transition" })
     } else {

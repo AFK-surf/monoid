@@ -118,6 +118,9 @@ fn LocalOutbox::keep_delivering(self : LocalOutbox, msg : OutboxMessage) -> Bool
     Some(base_codec::Json::Bool(false)) => return true
     _ => ()
   }
+  if self.keep_refused().is_some() || self.db.in_unsettled_tx() {
+    return false
+  }
   let was = msg.raw_json
   msg.raw_json = j_set_field(msg.raw_json, "queued", base_codec::json_bool(false))
   // (its first POST moves `after` up to what is known now, so an entry said while it waited is not it: only one kept

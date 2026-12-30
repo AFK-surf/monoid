@@ -122,6 +122,32 @@ fn LocalOutbox::notify_outbox_write(
   }
 }
 
+fn outbox_contains_message(xs : Array[OutboxMessage], target : OutboxMessage) -> Bool {
+  for x in xs {
+    if physical_equal(x, target) { return true }
+  }
+  false
+}
+
+/// Encode `m` in its re-armed `sending` shape without mutating the live `OutboxMessage`.
+fn encode_outbox_item_as_rearmed(m : OutboxMessage) -> base_codec::Json {
+  encode_outbox_item(OutboxMessage::{
+    station: m.station,
+    id: m.id,
+    client_key: m.client_key,
+    thread: m.thread,
+    author: m.author,
+    text: m.text,
+    created_at: m.created_at,
+    state: "sending",
+    seq: m.seq,
+    final_failed: m.final_failed,
+    unreached: false,
+    error: None,
+    raw_json: j_without_keys(m.raw_json, ["errorCode"]),
+  })
+}
+
 /// `station`'s `thread` outbox as held here, written (or its row deleted where it holds none), its row read again
 /// first (`outbox_set_aside_in_burst`).
 fn LocalOutbox::write_thread_outbox_in_burst(
@@ -130,6 +156,7 @@ fn LocalOutbox::write_thread_outbox_in_burst(
   station : String,
   thread : Int,
   omit~ : Option[OutboxMessage] = None,
+  encode_item~ : (OutboxMessage) -> base_codec::Json = encode_outbox_item,
 ) -> sql::SqlResult[Unit] {
   let db0 = b.db
   let (pre, pre_ok) = outbox_write_guard(db0)
@@ -146,7 +173,7 @@ fn LocalOutbox::write_thread_outbox_in_burst(
   let items : Array[base_codec::Json] = []
   self.threads.each(thread_flight_key(station, thread), fn(m : OutboxMessage) -> Unit {
     if omit is Some(skip) && physical_equal(skip, m) { return }
-    items.push(encode_outbox_item(m))
+    items.push(encode_item(m))
   })
   let run_res = if items.length() == 0 {
     b.run(sql_outbox_delete(), params=[base_codec::json_str(station), base_codec::json_int(thread)])

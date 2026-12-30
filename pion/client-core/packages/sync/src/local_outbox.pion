@@ -177,6 +177,7 @@ pub struct LocalOutbox {
   /// The threads with a refusal kept in memory whose write failed (`keep_refused_send`): nothing more of theirs goes
   /// till it is written, and their pages are told which sends it holds (`refused_keys`).
   refusal_dirty : OutboxByStation[Bool]
+  mut rearming : Bool
   mut first_flight_seq : Int
   in_flight_overlays : OutboxByStation[(Int64, Int)]
   station_epochs : Map[String, Int64]
@@ -308,6 +309,7 @@ pub fn LocalOutbox::new(
     delivering_threads: OutboxByStation::new(),
     in_flight_pending: OutboxByStation::new(),
     refusal_dirty: OutboxByStation::new(),
+    rearming: false,
     first_flight_seq: 0,
     in_flight_overlays: OutboxByStation::new(),
     station_epochs: Map::new(),
@@ -1329,53 +1331,46 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
   })
 }
 
-/// Re-arm transient `unreached` failed messages only when persistence succeeds (never `final_failed` or answered failures).
+/// Re-arm transient `unreached` failed messages only after persistence succeeds (never `final_failed` or answered failures).
 fn LocalOutbox::rearm_unreached(self : LocalOutbox, messages : Array[OutboxMessage]) -> Unit {
-  if self.keep_refused().is_some() {
-    return
-  }
-  let snaps : Array[(OutboxMessage, String, base_codec::Json, Bool, Option[String])] = []
+  if self.rearming || self.keep_refused().is_some() || self.db.in_unsettled_tx() { return }
+  let candidates : Array[OutboxMessage] = []
   let threads : Array[(String, Int)] = []
   let seen : Map[String, Bool] = Map::new()
   for m in messages {
     if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
-      snaps.push((m, m.state, m.raw_json, m.unreached, m.error))
-      self.set_message_state(m, "sending")
-      m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
-      m.unreached = false
-      m.error = None
+      candidates.push(m)
       let fk = thread_flight_key(m.station, m.thread)
-      if seen.get(fk).is_none() {
-        seen.set(fk, true)
-        threads.push((m.station, m.thread))
-      }
+      if seen.get(fk).is_none() { seen.set(fk, true); threads.push((m.station, m.thread)) }
     }
   }
-  if threads.length() == 0 {
-    return
+  if threads.length() == 0 { return }
+  let enc = fn(m : OutboxMessage) -> base_codec::Json {
+    if outbox_contains_message(candidates, m) { encode_outbox_item_as_rearmed(m) } else { encode_outbox_item(m) }
   }
-  let burst = sql::Burst::new(self.db)
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    for i in 0..<threads.length() {
-      match self.write_thread_outbox_in_burst(b, threads[i].0, threads[i].1) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => ()
+  self.rearming = true
+  let res = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for t in threads {
+      if self.write_thread_outbox_in_burst(b, t.0, t.1, encode_item=enc) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
       }
     }
     sql::SqlResult::Ok(())
-  }) {
-    sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(e) => {
-      for s in snaps {
-        let (m, prev_state, prev_raw, prev_unreached, prev_err) = s
-        self.set_message_state(m, prev_state)
-        m.raw_json = prev_raw
-        m.unreached = prev_unreached
-        m.error = prev_err
+  })
+  self.rearming = false
+  match res {
+    sql::SqlResult::Ok(_) =>
+    {
+      for m in candidates {
+        if self.holds_message(m) && m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
+          self.set_message_state(m, "sending")
+          m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
+          m.unreached = false
+          m.error = None
+        }
       }
-      let cb = self.on_error
-      cb("sql_error", e.to_string())
     }
+    sql::SqlResult::Err(e) => { (self.on_error)("sql_error", e.to_string()) }
   }
 }
 
