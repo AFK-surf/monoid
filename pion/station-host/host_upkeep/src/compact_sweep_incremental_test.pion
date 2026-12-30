@@ -193,8 +193,9 @@ test "compact_sweep_incremental: wall2 bounded 16-bucket sweep marks, retires, a
     "batch 1 expected <=1 locked C1 GET and 0 idx PUTs, got gets=" + locked_p1_gets.to_string() + " puts=" + locked_idx_puts.to_string())
   let (_, _, swept_after_b1) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
   debug_assert(swept_after_b1.is_none(), "batch 1 must not advance swept_at")
-  debug_assert(catalog_sweep_cursor(t, "ws", CA_ORIGIN) == prefixes[15],
-    "batch 1 must set cursor to B0f, got " + catalog_sweep_cursor(t, "ws", CA_ORIGIN))
+  let cur_b1 = live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(cur_b1 == catalog_bucket_route_hi(prefixes[15]),
+    "batch 1 must set cursor to hi(B0f), got " + cur_b1)
 
   // Verify exactly 16 of the 25 dirty buckets mutated (16 orphans marked, 0 stale cleared yet since prefixes[0..16] are orphans).
   let v1 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
@@ -217,7 +218,7 @@ test "compact_sweep_incremental: wall2 bounded 16-bucket sweep marks, retires, a
     "batch 2 expected <=1 locked C1 GET and 0 idx PUTs, got gets=" + locked_p1_gets.to_string() + " puts=" + locked_idx_puts.to_string())
   let (_, _, swept_after_b2) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
   debug_assert(swept_after_b2 == Some(now), "batch 2 must update swept_at to now")
-  debug_assert(catalog_sweep_cursor(t, "ws", CA_ORIGIN) == "", "batch 2 must clear sweep cursor")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == "", "batch 2 must clear sweep cursor")
   let v2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
   for op in new_orphans { debug_assert(live_ok(v2.get("z:" + op)) == Some(now.to_string()), "all 20 orphans marked") }
   for zk in stale_zs { debug_assert(live_ok(v2.get(zk)).is_none(), "all 5 stale z: cleared") }
@@ -250,7 +251,7 @@ test "compact_sweep_incremental: wall2 bounded 16-bucket sweep marks, retires, a
   live_ok(cloud_retire.compact(rig.db, now2, false, workspace="ws"))
   let (_, _, swept_r1) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
   debug_assert(swept_r1 == Some(now), "retire batch 1 must not advance swept_at")
-  debug_assert(catalog_sweep_cursor(t, "ws", CA_ORIGIN) == prefixes[15], "retire batch 1 sets cursor to B0f")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == catalog_bucket_route_hi(prefixes[15]), "retire batch 1 sets cursor to hi(B0f)")
   let mut alive_r1 = 0
   for op in new_orphans { if rig.bucket.objects.contains(op) { alive_r1 += 1 } }
   for cp in clean_orphans { if rig.bucket.objects.contains(cp) { alive_r1 += 1 } }
@@ -260,7 +261,7 @@ test "compact_sweep_incremental: wall2 bounded 16-bucket sweep marks, retires, a
   live_ok(cloud_retire.compact(rig.db, now2, false, workspace="ws"))
   let (_, _, swept_r2) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
   debug_assert(swept_r2 == Some(now2), "retire batch 2 must advance swept_at to now2")
-  debug_assert(catalog_sweep_cursor(t, "ws", CA_ORIGIN) == "", "retire batch 2 clears cursor")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == "", "retire batch 2 clears cursor")
   for op in new_orphans {
     debug_assert(!rig.bucket.objects.contains(op), "orphan deleted: " + op)
     debug_assert(del_counts.get(op).unwrap_or(0) == 1, "orphan deleted once: " + op)
@@ -377,9 +378,9 @@ test "compact_sweep_incremental: p1-1 tail bucket Bf does not starve under B00..
   live_ok(seed_cat.commit([], now - 1000L))
   cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, pending_legacy=0, pending_compaction=1")
 
-  // Round 1 mutates B00..B0f (16 buckets), sets cursor to B0f, leaves aged Bf alive and swept_at unset.
+  // Round 1 mutates B00..B0f (16 buckets), sets cursor to hi(B0f), leaves aged Bf alive and swept_at unset.
   live_ok(rig.cloud().compact(rig.db, now, false, workspace="ws"))
-  debug_assert(catalog_sweep_cursor(t, "ws", CA_ORIGIN) == "B0f", "round 1 cursor must be B0f")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == catalog_bucket_route_hi("B0f"), "round 1 cursor must be hi(B0f)")
   let (_, _, s1) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
   debug_assert(s1.is_none(), "round 1 must not advance swept_at")
   debug_assert(rig.bucket.objects.contains(bf_orphan), "round 1 leaves Bf orphan until round 2")
@@ -390,7 +391,7 @@ test "compact_sweep_incremental: p1-1 tail bucket Bf does not starve under B00..
   }
   live_ok(rig.cloud().compact(rig.db, now, false, workspace="ws"))
   debug_assert(!rig.bucket.objects.contains(bf_orphan), "round 2 must retire and delete tail Bf orphan")
-  debug_assert(catalog_sweep_cursor(t, "ws", CA_ORIGIN) == "", "round 2 clears sweep cursor")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == "", "round 2 clears sweep cursor")
   let (_, _, s2) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
   debug_assert(s2 == Some(now), "round 2 advances swept_at")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
@@ -407,7 +408,9 @@ test "compact_sweep_incremental: p1-2 recover_origin rejects deleted remote mani
   let real_root = station_sys::realpath(rig.root).unwrap_or("")
   missing_receipt(rig, "s-rec")
 
-  // Seed an older readable manifest under origin_old (uploaded_at=9L).
+  // Seed an older readable manifest under origin_old (sealed_at=9L) using the real chat digest and sizes.
+  let real_chat_raw = "{\"t\":\"sessions\",\"r\":{\"key\":\"s-rec\",\"created_at\":7}}\n".to_bytes()
+  let real_chat_comp = live_ok(ca_zstd_all(real_chat_raw))
   let cloud_old = ca_archive(CloudArchiveConfig::{ ..rig.cloud().cfg, origin: origin_old, formerly: fn() { [] } })
   let cat_old = live_ok(cloud_old.catalog(rig.db, t, "ws", origin_old))
   let rec_old = old_fixture(rig, cat_old, "s-rec", [])
@@ -415,7 +418,8 @@ test "compact_sweep_incremental: p1-2 recover_origin rejects deleted remote mani
     ws: "ws", origin: origin_old, archive_id: rec_old.archive_id, conversation_key: "s-rec", members: ["s-rec"],
     threads: [], sealed_at: 9L, max_archived_at: 8L, max_entry_n_json: base_codec::json_obj([]), attachments: [],
     transcripts: [], chat_key: station_replica::cloud_chat_key(cat_old.base, rec_old.archive_id),
-    chat_sha256: crypto::sha256_hex("".to_bytes()), chat_raw_size: 0L, chat_comp_size: 0L, chat_rows: 1L,
+    chat_sha256: crypto::sha256_hex(real_chat_raw), chat_raw_size: real_chat_raw.length().to_int64(),
+    chat_comp_size: real_chat_comp.length().to_int64(), chat_rows: 1L,
   }
   live_ok(cat_old.set("a:" + rec_old.archive_id, Some(station_replica::cloud_manifest_to_json(m_old))))
   live_ok(cat_old.commit([], 9L))
@@ -430,7 +434,8 @@ test "compact_sweep_incremental: p1-2 recover_origin rejects deleted remote mani
     ws: "ws", origin: origin_new, archive_id: rec_new.archive_id, conversation_key: "s-rec", members: ["s-rec"],
     threads: [], sealed_at: 20L, max_archived_at: 8L, max_entry_n_json: base_codec::json_obj([]), attachments: [],
     transcripts: [], chat_key: station_replica::cloud_chat_key(cat_new.base, rec_new.archive_id),
-    chat_sha256: crypto::sha256_hex("".to_bytes()), chat_raw_size: 0L, chat_comp_size: 0L, chat_rows: 1L,
+    chat_sha256: crypto::sha256_hex(real_chat_raw), chat_raw_size: real_chat_raw.length().to_int64(),
+    chat_comp_size: real_chat_comp.length().to_int64(), chat_rows: 1L,
   }
   let a_rows : Map[String, String] = Map::new()
   a_rows.set("a:" + rec_new.archive_id, station_replica::cloud_manifest_to_json(m_new))
@@ -458,6 +463,20 @@ test "compact_sweep_incremental: p1-2 recover_origin rejects deleted remote mani
   let rs = live_ok(catalog_sql(station_store::cloud_receipts(rig.db, "s-rec")))
   debug_assert(rs.length() == 1 && rs[0].origin == origin_old,
     "expected recovery from origin_old, got len=" + rs.length().to_string() + (if rs.length() > 0 { " origin=" + rs[0].origin } else { "" }))
+  // Read back the recovered chat strictly and verify full zstd + SHA-256 + content match.
+  let verify_cat = live_ok(cloud_old.catalog(rig.db, t, "ws", origin_old))
+  let m_got = live_ok(verify_cat.manifest("a:" + rs[0].archive_id, live_ok(verify_cat.get("a:" + rs[0].archive_id)).unwrap_or("")))
+  let src = CloudSource::{
+    replay_owners: [origin_old], client: cloud_old.client_of(t), sink: live_ok(cloud_old.sink_of(t)),
+    key: verify_cat.key, catalog: Some(verify_cat), reopened: false, manifest: m_got, origin: origin_old,
+  }
+  let read_out = StringBuilder::new()
+  live_ok(cloud_chat_read(src, verify_cat.ctx(station_replica::cloud_chat_logical(rs[0].archive_id)), CLOUD_RANGE_BYTES, true, fn(_, plain) {
+    read_out.write_string(plain.to_string())
+    Ok(())
+  }))
+  debug_assert(read_out.to_string().to_bytes() == real_chat_raw, "recovered chat readback must match original bytes")
+  verify_cat.release_caches()
   rig.db.close()
   ca_cleanup(rig.root)
 }
@@ -497,7 +516,7 @@ test "compact_sweep_incremental: p1-3 legacy v1 head with 16 dirty buckets adopt
   debug_assert(locked_idx_puts == 0, "legacy v1 head with 16 dirty buckets must adopt prewrites with 0 locked idx PUTs, got " + locked_idx_puts.to_string())
   let (_, _, swept_at) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
   debug_assert(swept_at == Some(now), "expected swept_at advanced to now")
-  debug_assert(catalog_sweep_cursor(t, "ws", CA_ORIGIN) == "", "expected sweep cursor cleared")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == "", "expected sweep cursor cleared")
   let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
   for op in orphans {
     debug_assert(live_ok(vc.get("z:" + op)) == Some(now.to_string()), "real orphan marked: " + op)
@@ -631,7 +650,195 @@ test "compact_sweep_incremental: p2-2 split page early-aborts before second chil
   let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
   csi_assert_no_orphan_idx(vc, rig.bucket.objects, pw_paths, "split-early-abort")
   vc.release_caches()
+
+  // Also verify the real cloud.compact path automatically deletes the unadopted first split child and retries cleanly.
+  let mut real_in_side = false
+  let mut real_injected = false
+  let mut real_attempt1_puts = 0
+  let real_pw_paths : Array[String] = []
+  let cloud_real = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let resp = base_send(method, url, h, body)
+    if !real_in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      if !real_injected {
+        real_attempt1_puts += 1
+        real_pw_paths.push(key)
+        real_injected = true
+        real_in_side = true
+        let _ = cmcp_side_mutate_b0(rig, t, "csi-split-real-abort")
+        real_in_side = false
+      }
+    }
+    resp
+  }, fn() {})
+  live_ok(cloud_real.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(real_injected && real_attempt1_puts == 1, "real compact injected mod_seq change after 1st split child PUT")
+  let vc2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  csi_assert_no_orphan_idx(vc2, rig.bucket.objects, real_pw_paths, "split-real-compact-cleanup")
+  debug_assert(live_ok(vc2.get(z_key)) == Some(rig.now_ref[0].to_string()), "real compact marked orphan after split retry")
+  vc2.release_caches()
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_sweep_incremental: r3-p1-1 empty B10 page collapse does not skip B1f orphan" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let t = rig.cloud().targets(true)[0]
+  let now = 1700000000000L
+  rig.now_ref[0] = now
+  let prefixes = csi_all_31_b_prefixes()
+  let seed_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  // Build B00..B0e (15 leaves, 1 unmarked orphan each) and B10 (sole leaf under B1, 1 stale z: row).
+  for i in 0..<15 {
+    let pfx = prefixes[i]
+    let _ = csi_put_orphan(rig, seed_cat, pfx, "r3-head")
+    let pad_rows : Map[String, String] = Map::new()
+    let mut k_pad = ""
+    let mut p_idx = 0
+    while k_pad == "" {
+      let cand = "x:" + crypto::sha256_hex(("r3-pad-" + pfx + "-" + p_idx.to_string()).to_bytes()).slice(0, 32)
+      p_idx += 1
+      if catalog_route(cand).starts_with(pfx) { k_pad = cand }
+    }
+    pad_rows.set(k_pad, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    let pw = live_ok(catalog_pack_page(catalog_encode("P1", pad_rows)))
+    seed_cat.set_page(pfx, live_ok(seed_cat.write_page("P1", pw)))
+  }
+  let mut stale_b10 = ""
+  let mut idx = 0
+  while stale_b10 == "" {
+    let h = crypto::sha256_hex(("r3-b10-stale-" + idx.to_string()).to_bytes())
+    idx += 1
+    let cand = seed_cat.base + "/objects/cas/" + h + ".enc"
+    if catalog_route("z:" + cand).starts_with("B10") { stale_b10 = "z:" + cand }
+  }
+  let b10_rows : Map[String, String] = Map::new()
+  b10_rows.set(stale_b10, (now - 1000L).to_string())
+  let b10_wire = live_ok(catalog_pack_page(catalog_encode("P1", b10_rows)))
+  seed_cat.set_page("B10", live_ok(seed_cat.write_page("P1", b10_wire)))
+  let mut b1f_orphan = ""
+  idx = 0
+  while b1f_orphan == "" {
+    let h = crypto::sha256_hex(("r3-b1f-orphan-" + idx.to_string()).to_bytes())
+    idx += 1
+    let cand = seed_cat.base + "/objects/cas/" + h + ".enc"
+    if catalog_route("z:" + cand).starts_with("B1f") { b1f_orphan = cand }
+  }
+  live_ok(ca_s3_put(seed_cat.client, b1f_orphan, "r3-b1f".to_bytes()))
+  seed_cat.root_dirty = true
+  live_ok(seed_cat.commit([], now - 1000L))
+  seed_cat.release_caches()
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, pending_legacy=0, pending_compaction=1")
+
+  // Batch 1 marks B00..B0e (15) and clears stale_b10 (16), collapsing empty B10, without marking B1f or advancing swept_at.
+  live_ok(rig.cloud().compact(rig.db, now, false, workspace="ws"))
+  let (_, _, s1) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(s1.is_none(), "r3-p1-1 batch 1 must not advance swept_at")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == catalog_bucket_route_hi("B10"),
+    "r3-p1-1 batch 1 cursor must be hi(B10)")
+  let v1 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(!v1.pages.contains("B10"), "empty B10 page removed after batch 1")
+  debug_assert(v1.bucket("z:" + b1f_orphan) == "B1", "B1f folds into B1 after B10 removal, got " + v1.bucket("z:" + b1f_orphan))
+  debug_assert(live_ok(v1.get(stale_b10)).is_none(), "stale B10 cleared")
+  debug_assert(live_ok(v1.get("z:" + b1f_orphan)).is_none(), "B1f deferred to batch 2")
+  v1.release_caches()
+
+  // Batch 2 must NOT skip folded B1; it must mark B1f, clear cursor, and advance swept_at.
+  live_ok(rig.cloud().compact(rig.db, now, false, workspace="ws"))
+  let (_, _, s2) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(s2 == Some(now), "r3-p1-1 batch 2 must advance swept_at")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == "", "r3-p1-1 batch 2 clears cursor")
+  let v2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(v2.get("z:" + b1f_orphan)) == Some(now.to_string()), "B1f orphan must be marked after B10 collapse")
+  v2.release_caches()
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_sweep_incremental: r3-p1-2 no-op reserve=false open during unlocked DELETE preserves cursor" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, _, _) = csi_seed_31_catalog(rig, false)
+  let prefixes = csi_all_31_b_prefixes()
+  let now = rig.now_ref[0]
+  let seed_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  for i in 0..<16 {
+    let _ = csi_put_orphan(rig, seed_cat, prefixes[i], "r3-noop-r1")
+  }
+  let bf_orphan = csi_put_orphan(rig, seed_cat, prefixes[30], "r3-noop-bf")
+  live_ok(seed_cat.set("z:" + bf_orphan, Some((now - 86400001L).to_string())))
+  live_ok(seed_cat.commit([], now - 1000L))
+  seed_cat.release_caches()
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, pending_legacy=0, pending_compaction=1")
+
+  let base_send = rig.bucket.send("kept")
+  let mut injected_noop = false
+  let mut epoch_before = 0L
+  let mut epoch_after = 0L
+  let cloud_noop = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
+    let resp = base_send(method, url, h, body)
+    if !injected_noop && catalog_write_locks_held() == 0 && (method == "DELETE" || (method == "POST" && url.contains("?delete"))) {
+      injected_noop = true
+      epoch_before = catalog_pending_epoch(t, "ws", CA_ORIGIN)
+      let cur_cat = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+      let cur_pin = match cur_cat.state { Some(s) => s.pin; None => panic("missing pin") }
+      let acc = live_ok(catalog_access(rig.db, t, "ws", CA_ORIGIN, CA_ORIGIN, [], rig.cloud().cfg.backup))
+      let rep = (acc.replay)(t, "ws", CA_ORIGIN)
+      let cur_flag = live_ok(catalog_sql(read_catalog_pending(rig.db, t, "ws", CA_ORIGIN)))
+      live_ok((rep.sync)(cur_pin, cur_flag, false))
+      epoch_after = catalog_pending_epoch(t, "ws", CA_ORIGIN)
+      cur_cat.release_caches()
+    }
+    resp
+  }, fn() {})
+
+  live_ok(cloud_noop.compact(rig.db, now, false, workspace="ws"))
+  debug_assert(injected_noop, "injected no-op reserve=false sync during unlocked DELETE")
+  debug_assert(epoch_after == epoch_before,
+    "no-op reserve=false sync must not bump CATALOG_PENDING_EPOCH: before=" + epoch_before.to_string() + " after=" + epoch_after.to_string())
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == catalog_bucket_route_hi("B0f"),
+    "batch 1 cursor must survive concurrent no-op open")
+
+  // Churn head buckets B00..B0f again; round 2 must resume after hi(B0f) and retire tail Bf.
+  let seed2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  for i in 0..<16 {
+    let _ = csi_put_orphan(rig, seed2, prefixes[i], "r3-noop-r2")
+  }
+  seed2.release_caches()
+  live_ok(rig.cloud().compact(rig.db, now, false, workspace="ws"))
+  debug_assert(!rig.bucket.objects.contains(bf_orphan), "round 2 must retire and delete tail Bf orphan")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == "", "round 2 clears cursor")
+  let (_, _, s2) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(s2 == Some(now), "round 2 advances swept_at")
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_sweep_incremental: r3-p2-1 257 sweep cursors persist in SQLite across reopen" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new_disk()
+  let t0 = rig.cloud().targets(false)[0]
+  let db_path = rig.root + "/stillfail.db"
+  let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  for i in 0..<257 {
+    let tscope = "scope-" + i.to_string()
+    let origin = "origin-" + i.to_string()
+    let cur = catalog_bucket_route_pad("B" + lcs_hex1(i % 16), "f")
+    cb_run(rig.db, "INSERT INTO cloud_fence_pins(scope,owner,epoch,revision,hash,ledger,target_scope,ws,origin,target_id) VALUES('pin-" + i.to_string() + "','" + origin + "',1,1,'" + hash + "',NULL,'" + tscope + "','ws','" + origin + "','" + t0.id + "')")
+    cb_run(rig.db, "INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,sweep_cursor) SELECT target_scope,ws,origin,target_id,'" + cur + "' FROM cloud_fence_pins WHERE target_scope='" + tscope + "' AND ws='ws' AND origin='" + origin + "' AND hash='" + hash + "'")
+  }
+  rig.db.close()
+
+  let db2 = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic("reopen db: " + e.message) }
+  let r0 = live_ok(catalog_sql(db2.first("SELECT sweep_cursor FROM cloud_catalog_upkeep WHERE target_scope='scope-0' AND ws='ws' AND origin='origin-0'", [])))
+  let r256 = live_ok(catalog_sql(db2.first("SELECT sweep_cursor FROM cloud_catalog_upkeep WHERE target_scope='scope-256' AND ws='ws' AND origin='origin-256'", [])))
+  debug_assert(match r0 { Some(r) => text_of(r, "sweep_cursor") == catalog_bucket_route_pad("B0", "f"); None => false }, "scope-0 cursor preserved across reopen")
+  debug_assert(match r256 { Some(r) => text_of(r, "sweep_cursor") == catalog_bucket_route_pad("B0", "f"); None => false }, "scope-256 cursor preserved across reopen")
+  debug_assert(cb_count(db2, "SELECT count(*) AS c FROM cloud_catalog_upkeep WHERE sweep_cursor<>''") == 257, "all 257 cursors persisted without eviction")
+  db2.close()
   ca_cleanup(rig.root)
 }

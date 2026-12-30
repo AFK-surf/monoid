@@ -9,28 +9,21 @@ import "station_store"
 import "station_sys"
 
 let SWEEP_MAX_DIRTY_PAGES : Int = 16
-let CATALOG_SWEEP_CURSORS : Mutex[Map[String, String]] = Mutex::new(Map::new())
-let CATALOG_SWEEP_CURSORS_MAX : Int = 256
 
-fn catalog_sweep_cursor_key(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
-  delete_target_scope(t) + "\n" + ws + "\n" + origin
+fn catalog_bucket_route_pad(prefix : String, fill : String) -> String {
+  let base = if prefix == "" { "B" } else { prefix }
+  let sb = StringBuilder::new()
+  sb.write_string(base)
+  for _ in base.length()..<65 { sb.write_string(fill) }
+  sb.to_string()
 }
 
-fn catalog_sweep_cursor(t : station_replica::NormalizedS3Target, ws : String, origin : String) -> String {
-  let k = catalog_sweep_cursor_key(t, ws, origin)
-  CATALOG_SWEEP_CURSORS.with_lock(fn(m) { m.get(k).unwrap_or("") })
+fn catalog_bucket_route_lo(prefix : String) -> String {
+  catalog_bucket_route_pad(prefix, "0")
 }
 
-fn catalog_set_sweep_cursor(t : station_replica::NormalizedS3Target, ws : String, origin : String, cursor : String) -> Unit {
-  let k = catalog_sweep_cursor_key(t, ws, origin)
-  CATALOG_SWEEP_CURSORS.with_lock(fn(m) {
-    if cursor == "" {
-      let _ = m.remove(k)
-    } else {
-      if !m.contains(k) && m.length() >= CATALOG_SWEEP_CURSORS_MAX { m.clear() }
-      m.set(k, cursor)
-    }
-  })
+fn catalog_bucket_route_hi(prefix : String) -> String {
+  catalog_bucket_route_pad(prefix, "f")
 }
 
 fn cloud_leaf_cache_root(data : String) -> String {
@@ -87,11 +80,15 @@ fn catalog_apply_sweep_buckets(
   let mut last_mutated = ""
   let mut complete = true
   for prefix in station_replica::sort_strings(prefix_set.keys()) {
-    if start_after != "" && prefix <= start_after { continue }
+    let lo = catalog_bucket_route_lo(prefix)
+    let hi = catalog_bucket_route_hi(prefix)
+    if start_after != "" && hi <= start_after { continue }
+    let cross = start_after != "" && lo <= start_after
     let to_mark : Array[String] = []
     let to_retire : Array[String] = []
     for k in groups.get(prefix).unwrap_or([]) {
       let mark = "z:" + k
+      if cross && catalog_route(mark) <= start_after { continue }
       match existing_z.get(mark) {
         None => to_mark.push(mark)
         Some(v) => if now - base_codec::parse_int64_str(v).unwrap_or(now) >= 86400000L {
@@ -99,7 +96,12 @@ fn catalog_apply_sweep_buckets(
         }
       }
     }
-    let to_clear = stale_by_bucket.get(prefix).unwrap_or([])
+    let raw_clear = stale_by_bucket.get(prefix).unwrap_or([])
+    let to_clear : Array[String] = if !cross { raw_clear } else {
+      let kept : Array[String] = []
+      for zk in raw_clear { if catalog_route(zk) > start_after { kept.push(zk) } }
+      kept
+    }
     if to_mark.length() == 0 && to_retire.length() == 0 && to_clear.length() == 0 { continue }
     if max_dirty_pages > 0 && dirty_buckets >= max_dirty_pages {
       complete = false
@@ -112,7 +114,7 @@ fn catalog_apply_sweep_buckets(
       cat.set("z:" + k, None)?
     }
     for zk in to_clear { cat.set(zk, None)? }
-    last_mutated = prefix
+    last_mutated = hi
     dirty_buckets += 1
   }
   if let Some(cur) = next_cursor_out { cur[0] = if complete { "" } else { last_mutated } }
@@ -355,13 +357,29 @@ fn sweep_due(db : sql_db::Db,cat : Catalog,now : Int64) -> Result[Bool,String] {
   match last { None => Ok(true); Some(at) => Ok(now<at || now-at>=86400000L) }
 }
 
+fn read_sweep_cursor(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Result[String, String] {
+  let row = catalog_sql(db.first("SELECT sweep_cursor FROM cloud_catalog_upkeep WHERE target_scope=?1 AND ws=?2 AND origin=?3",
+    [base_codec::json_str(delete_target_scope(t)), base_codec::json_str(ws), base_codec::json_str(origin)]))?
+  Ok(match row { Some(r) => text_of(r, "sweep_cursor"); None => "" })
+}
+
 fn record_sweep(db : sql_db::Db,cat : Catalog,now : Int64) -> Result[Unit,String] {
   let t = cat.client.target
   let hash = if cat.committed_hash!="" { cat.committed_hash } else { match cat.state { Some(s) => s.pin.hash; None => return Err(catalog_bad) } }
-  let _ = catalog_sql(db.run("INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,swept_at) " +
-    "SELECT target_scope,ws,origin,target_id,?1 FROM cloud_fence_pins WHERE target_scope=?2 AND ws=?3 AND origin=?4 AND hash=?5 " +
-    "ON CONFLICT(target_scope,ws,origin) DO UPDATE SET swept_at=excluded.swept_at",
+  let _ = catalog_sql(db.run("INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,swept_at,sweep_cursor) " +
+    "SELECT target_scope,ws,origin,target_id,?1,'' FROM cloud_fence_pins WHERE target_scope=?2 AND ws=?3 AND origin=?4 AND hash=?5 " +
+    "ON CONFLICT(target_scope,ws,origin) DO UPDATE SET swept_at=excluded.swept_at,sweep_cursor=''",
     [sql_db::int64_to_json(now),base_codec::json_str(delete_target_scope(t)),base_codec::json_str(cat.ws),base_codec::json_str(cat.origin),base_codec::json_str(hash)]))?
+  Ok(())
+}
+
+fn record_sweep_cursor(db : sql_db::Db, cat : Catalog, cursor : String) -> Result[Unit, String] {
+  let t = cat.client.target
+  let hash = if cat.committed_hash != "" { cat.committed_hash } else { match cat.state { Some(s) => s.pin.hash; None => return Err(catalog_bad) } }
+  let _ = catalog_sql(db.run("INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,sweep_cursor) " +
+    "SELECT target_scope,ws,origin,target_id,?1 FROM cloud_fence_pins WHERE target_scope=?2 AND ws=?3 AND origin=?4 AND hash=?5 " +
+    "ON CONFLICT(target_scope,ws,origin) DO UPDATE SET sweep_cursor=excluded.sweep_cursor",
+    [base_codec::json_str(cursor), base_codec::json_str(delete_target_scope(t)), base_codec::json_str(cat.ws), base_codec::json_str(cat.origin), base_codec::json_str(hash)]))?
   Ok(())
 }
 

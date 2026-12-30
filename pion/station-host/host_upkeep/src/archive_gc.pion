@@ -312,7 +312,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         }
         let mod_seq0 = catalog_mod_seq(t, pair.0, pair.1)
         let sweep_seq0 = catalog_sweep_seq(t, pair.0, pair.1)
-        let cursor0 = catalog_sweep_cursor(t, pair.0, pair.1)
+        let cursor0 = match read_sweep_cursor(db, t, pair.0, pair.1) { Ok(v) => v; Err(e) => { failure = Some(e); break } }
         let warm = match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, mod_seq0, allow_yield=allow_yield, sweep_start_after=cursor0) {
           Ok(w) => w
           Err(e) => {
@@ -530,10 +530,9 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             Ok(()) => if let Some(c) = locked_cat {
               if !c.deferred_superseded {
                 if swept_ok {
-                  catalog_set_sweep_cursor(t, pair.0, pair.1, "")
                   if let Err(e) = record_sweep(db, c, now) { failure = Some(e) }
                 } else if sweep_partial && sweep_next_cursor[0] != "" {
-                  catalog_set_sweep_cursor(t, pair.0, pair.1, sweep_next_cursor[0])
+                  if let Err(e) = record_sweep_cursor(db, c, sweep_next_cursor[0]) { failure = Some(e) }
                 }
               }
             }
