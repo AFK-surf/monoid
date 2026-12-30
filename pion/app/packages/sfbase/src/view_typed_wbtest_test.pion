@@ -849,3 +849,33 @@ test "drive_place_view is keep=24 show_kept=true, respects lasting=false, preser
   }
   if drive_place_view(Option::None) is Some(_) || drive_place_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "fonts_view reads native mark, last_said, and wire JSON, and rejects invalid shapes" {
+  let raw = "{\"fetching\":{\"noto-sans-sc\":0.42,\"inter\":1},\"failed\":{\"lxgw-wenkai\":\"http 503\"},\"kept\":[\"inter\"],\"share\":{\"1/face-400.gz\":{\"got\":82000,\"bytes\":164000}},\"shareFailed\":{\"1/a.webp\":\"bad hash\"}}"
+  guard fonts_view(Some(tt_codec(raw))) is Some(f) else { panic("wire fonts not decoded") }
+  if f.fetching_of("noto-sans-sc") != Some(0.42) || f.fetching_of("inter") != Some(1.0) ||
+  f.failed_of("lxgw-wenkai") != Some("http 503") || !f.is_kept("inter") || f.is_kept("other") ||
+  f.share_of("1/face-400.gz") != Some(core_bus::TypedFontShare::{ got: 82000L, bytes: 164000L }) ||
+  f.share_failed_of("1/a.webp") != Some("bad hash") {
+    panic("fonts fields mismatch")
+  }
+  let mark = codec::Json::String("fonts mark 1")
+  guard core_bus::view_read("fonts", raw) is Some(view) else { panic("fonts view_read") }
+  if core_bus::view_is_sensitive(view) { panic("fonts must not be sensitive") }
+  guard dl_marked(mark, view, fn() { fonts_view(Some(mark)) }) == Some(f) else { panic("fonts native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "fonts", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = fonts_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(f) else { panic("fonts last_said mismatch") }
+  for s in [
+    "{}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{}}",
+    "{\"fetching\":{\"a\":\"bad\"},\"failed\":{},\"kept\":[],\"share\":{},\"shareFailed\":{}}",
+    "{\"fetching\":{},\"failed\":{},\"kept\":[],\"share\":{\"k\":{\"got\":1.5,\"bytes\":2}},\"shareFailed\":{}}",
+  ] {
+    if fonts_view(Some(tt_codec(s))) is Some(_) { panic("invalid fonts accepted: " + s) }
+  }
+  if fonts_view(Option::None) is Some(_) || fonts_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

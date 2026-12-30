@@ -1534,3 +1534,67 @@ test "drivePlace off-bus normalizes to Value + unkeyed Delta and View<->Null (no
     _ => rv_must(false, "native bus must receive TypedView::DrivePlace")
   }
 }
+
+test "router views: fonts normalizes keyed and unkeyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("fonts", false), "fonts must normalize unkeyed")
+  rv_must(wire_delta_view("fonts", true), "fonts must normalize keyed")
+  let make_fonts = fn(progress : Double, kept : Array[String], got : Int64, share_failed : Array[core_bus::TypedFontMessage]) -> core_bus::TypedView {
+    core_bus::TypedView::Fonts(core_bus::TypedFontsView::{
+      fetching: core_bus::Rows::of([core_bus::TypedFontFetching::{ id: "lxgw-wenkai", progress }]),
+      failed: core_bus::Rows::of([]),
+      kept: core_bus::Rows::of(kept),
+      share: core_bus::Rows::of([
+        core_bus::TypedFontShareEntry::{ key: "1/face-400.gz", share: core_bus::TypedFontShare::{ got, bytes: 2000L } },
+      ]),
+      share_failed: core_bus::Rows::of(share_failed),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_fonts(0.25, ["inter"], 500L, [core_bus::TypedFontMessage::{ id: "1/a.webp", message: "previous hash mismatch detail kept long enough for delta" }])]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "fonts" }, fn(_) { () })
+  let want_before = "{\"fetching\":{\"lxgw-wenkai\":0.25},\"failed\":{},\"kept\":[\"inter\"],\"share\":{\"1/face-400.gz\":{\"got\":500,\"bytes\":2000}},\"shareFailed\":{\"1/a.webp\":\"previous hash mismatch detail kept long enough for delta\"}}"
+  let want_after = "{\"fetching\":{\"lxgw-wenkai\":0.5},\"failed\":{},\"kept\":[\"inter\"],\"share\":{\"1/face-400.gz\":{\"got\":1500,\"bytes\":2000}},\"shareFailed\":{\"1/a.webp\":\"previous hash mismatch detail kept long enough for delta\"}}"
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"fonts\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing fonts wire response for id " + id.to_string())
+    }
+  }
+  // unkeyed
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "fonts unkeyed must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "fonts unkeyed first frame mismatch: " + wire1)
+  cur[0] = make_fonts(0.5, ["inter"], 1500L, [core_bus::TypedFontMessage::{ id: "1/a.webp", message: "previous hash mismatch detail kept long enough for delta" }])
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "fonts unkeyed delta replay mismatch")
+    }
+    other => rv_must(false, "fonts unkeyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed
+  cur[0] = make_fonts(0.25, ["inter"], 500L, [core_bus::TypedFontMessage::{ id: "1/a.webp", message: "previous hash mismatch detail kept long enough for delta" }])
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "fonts keyed must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "fonts keyed first frame mismatch: " + wire2)
+  cur[0] = make_fonts(0.5, ["inter"], 1500L, [core_bus::TypedFontMessage::{ id: "1/a.webp", message: "previous hash mismatch detail kept long enough for delta" }])
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "fonts keyed delta replay mismatch")
+    }
+    other => rv_must(false, "fonts keyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // native bus stays TypedView::Fonts
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "fonts", params: [] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Fonts(v))) => {
+      rv_must(v.fetching_of("lxgw-wenkai") == Some(0.5) && v.is_kept("inter") && v.share_of("1/face-400.gz") == Some(core_bus::TypedFontShare::{ got: 1500L, bytes: 2000L }) && v.share_failed_of("1/a.webp") == Some("previous hash mismatch detail kept long enough for delta"), "native fonts mismatch")
+    }
+    _ => rv_must(false, "native bus must receive TypedView::Fonts")
+  }
+}

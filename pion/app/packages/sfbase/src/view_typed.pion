@@ -435,3 +435,8 @@ pub fn files_tabs_view(v : Option[codec::Json]) -> Option[core_bus::TypedFilesTa
 pub fn drive_place_view(v : Option[codec::Json]) -> Option[core_bus::TypedDrivePlace] {
   match view_said("drivePlace", v) { Some(core_bus::TypedView::DrivePlace(x)) => Some(x); _ => Option::None }
 }
+
+/// Font file downloads and share-look assets (`fonts`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn fonts_view(v : Option[codec::Json]) -> Option[core_bus::TypedFontsView] {
+  match view_said("fonts", v) { Some(core_bus::TypedView::Fonts(x)) => Some(x); _ => Option::None }
+}
