@@ -450,7 +450,32 @@ test "station_model_head: write-through covers updates/skip_primary/clear_fields
   smh_compare(db, [s2], "s2 after updates delete byte-exact")
   // Re-adding updates via skip_primary=true must match cold/backfill key order byte-for-byte.
   ch_must(pcb_ok(wt_put(s2, base_codec::json_stringify(ov2_u), true, true, Some(ed_u))) > 0, "s2 updates re-add")
+  ch_must(smh_row(db, s2).is_some(), "s2 head present after updates re-add")
   smh_compare(db, [s2], "s2 after updates re-add byte-exact")
+  // Key-order regression (would fail if fields-only reused station_model_head_of instead of SQL jsonb_set):
+  // initial snapshot has `updates` before `sharing`; delete then re-add with `updates` appended last.
+  let ord = "ws:ord/st"
+  let ord_val = dk_parse("{\"profiles\":[],\"updates\":[],\"sharing\":true}")
+  ch_must(pcb_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    store::upsert_overview_with_parts(b, ord, ord_val, "{\"profiles\":0,\"updates\":[],\"sharing\":true}", Map::new(), None, None, sql_station_overview_upsert(), split=true)
+  })) > 0, "ord seed")
+  let ord_del : Map[String, Option[base_codec::Json]] = Map::new()
+  ord_del.set("updates", None)
+  ch_must(pcb_ok(wt_put(ord, "{\"profiles\":[],\"sharing\":true}", true, true, Some(ord_del))) > 0, "ord delete updates")
+  match smh_row(db, ord) {
+    Some((j, 0)) => ch_must(!j.contains("\"updates\""), "ord head dropped updates: " + j)
+    other => panic("ord head missing or bad profiles_n after delete: " + (match other { Some((j, n)) => j + ":" + n.to_string(); None => "None" }))
+  }
+  smh_compare(db, [ord], "ord after updates delete byte-exact")
+  let ord_add : Map[String, Option[base_codec::Json]] = Map::new()
+  ord_add.set("updates", Some(base_codec::json_arr([])))
+  ch_must(pcb_ok(wt_put(ord, "{\"profiles\":[],\"sharing\":true,\"updates\":[]}", true, true, Some(ord_add))) > 0, "ord re-add updates last")
+  match smh_row(db, ord) {
+    Some((j, 0)) => ch_must(j == "{\"profiles\":0,\"updates\":[],\"sharing\":true}", "ord keeps updates before sharing: " + j)
+    other => panic("ord head missing or bad profiles_n after re-add: " + (match other { Some((j, n)) => j + ":" + n.to_string(); None => "None" }))
+  }
+  smh_compare(db, [ord], "ord after updates re-add byte-exact")
+  mt_run(db, "DELETE FROM station_model_head WHERE address = ?", params=[base_codec::json_str(ord)])
   // s2 non-updates field with skip_primary=true leaves existing head untouched (need_model_head == false).
   let s2_before = smh_row(db, s2)
   let ed_disk : Map[String, Option[base_codec::Json]] = Map::new()
