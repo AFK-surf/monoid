@@ -374,6 +374,7 @@ fn handoff_connect_insert_row_in_tx(
   allow_fref~ : Bool = true,
   remap_target~ : Bool = true,
   fref_id~ : String = "",
+  flush_pending~ : Bool = true,
 ) -> Result[Unit, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let tid_s = tid.to_string()
@@ -471,7 +472,7 @@ fn handoff_connect_insert_row_in_tx(
     }
     note_src_max(entry_n_map, src_n)
     let msg_ts = field(row, "ts")
-    if field(row, "kind") == "message" && msg_ts != "" && inserted_n > 0L {
+    if flush_pending && field(row, "kind") == "message" && msg_ts != "" && inserted_n > 0L {
       let _ = ix(flush_pending_edits_for_ts_in_tx(t, tid, msg_ts, inserted_n, handoff_json_i64(row, "at", 0L)))?
     }
     if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
@@ -707,7 +708,7 @@ fn handoff_handle_connect_rows(
         continue
       }
       for r in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, ins_entries=ins_e, ins_letters=ins_l, changed_reads=chg_r, changed_mentions=chg_m, track_viewers=track_v, fref_id=handoff_id)?
+        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, ins_entries=ins_e, ins_letters=ins_l, changed_reads=chg_r, changed_mentions=chg_m, track_viewers=track_v, fref_id=handoff_id, flush_pending=false)?
       }
     }
     if track_v {

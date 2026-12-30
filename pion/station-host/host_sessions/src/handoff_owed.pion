@@ -199,6 +199,9 @@ fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
     if base_codec::json_get(rec, "deltaStagedEdits") is Some(Arr(_)) {
       r = with_key(r, "deltaStagedEdits", prop(rec, "deltaStagedEdits"))
     }
+    if base_codec::json_get(rec, "deltaEditVersions") is Some(Arr(_)) {
+      r = with_key(r, "deltaEditVersions", prop(rec, "deltaEditVersions"))
+    }
     if base_codec::json_get(rec, "confirmedHandoffIds") is Some(Arr(_)) {
       r = with_key(r, "confirmedHandoffIds", prop(rec, "confirmedHandoffIds"))
     }
@@ -376,6 +379,9 @@ fn handoff_threads_go(
         let delta_edits = if again { values(prop(rec, "deltaStagedEdits")) } else { [] }
         for ed in handoff_connect_read_staged_edits(t, key)? { delta_edits.push(ed) }
         next = with_key(next, "deltaStagedEdits", base_codec::json_arr(delta_edits))
+        let delta_vers = if again { values(prop(rec, "deltaEditVersions")) } else { [] }
+        for dv in handoff_connect_read_edit_versions_in_tx(t, key)? { delta_vers.push(dv) }
+        next = with_key(next, "deltaEditVersions", base_codec::json_arr(delta_vers))
         let conf_ids = match handoff_record(handoff_in_path(owner.data, key))? {
           Some(in_rec) => handoff_connect_collect_confirmed_ids(handoff_connect_reconcile_in_record_in_db(t, key, in_rec))
           None => []

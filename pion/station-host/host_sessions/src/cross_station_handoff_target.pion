@@ -652,17 +652,17 @@ fn handoff_handle_activate(
     let a = with_key(j, "activatedByOrigin", base_codec::json_bool(true))
     if preserved { with_key(a, "historyConfirmed", base_codec::json_bool(true)) } else { a }
   }
+  let cids : Array[String] = []
+  for c in values(prop(request, "confirmedHandoffIds")) { if c is Str(s) && s != "" { cids.push(s) } }
   // P1-A + P2-1: idempotent no-op ONLY after origin itself has already activated (and for preserved connect,
   // confirmed full history!). Prevents post-activation injection while still letting origin catch up.
   if meta is Some(m) && chain_hop_match.is_none() && has_all(m, handoff_is_preserved_connect(m)) {
     handoff_settle_prepared(owner, named)
-    return if handoff_is_preserved_connect(m) && handoff_ws_of(db, named)? == Some(ws) { handoff_connect_ensure_replayed_and_reply(db, owner, named, m) } else { Ok(said(named)) }
+    return if handoff_is_preserved_connect(m) && handoff_ws_of(db, named)? == Some(ws) { handoff_connect_merge_cids_and_reply(db, owner, data, named, m, cids) } else { Ok(said(named)) }
   }
   let msgs = values(prop(request, "triggeringMessages"))
   let (session_key, rec, at) = match handoff_taker_of(db, data, peer, ws, named, values(prop(request, "threads")), req_handoff_id=handoff_id)? { Some(one) => one; None => return Err("unknown handoff session") }
   let rec_pres = !(rec is Null) && handoff_is_preserved_connect(rec)
-  let cids : Array[String] = []
-  if rec_pres { for c in values(prop(request, "confirmedHandoffIds")) { if c is Str(s) && s != "" { cids.push(s) } } }
   let record = match at {
     None => if rec is Null { None } else {
       let base = with_all(with_key(rec, "state", base_codec::json_str("active")), rec_pres)
@@ -671,7 +671,7 @@ fn handoff_handle_activate(
     Some(i) => {
       let hops = values(prop(rec, "chain"))
       if has_all(hops[i], rec_pres) {
-        return if rec_pres && handoff_ws_of(db, session_key)? == Some(ws) { handoff_connect_ensure_replayed_and_reply(db, owner, session_key, rec) } else { Ok(said(session_key)) }
+        return if rec_pres && handoff_ws_of(db, session_key)? == Some(ws) { handoff_connect_merge_cids_and_reply(db, owner, data, session_key, rec, cids) } else { Ok(said(session_key)) }
       }
       hops[i] = with_all(hops[i], rec_pres)
       let base = with_key(rec, "chain", base_codec::json_arr(hops))
@@ -703,7 +703,7 @@ fn handoff_handle_activate(
   let arrived_hid = if preserve_session { match at { Some(i) => field(values(prop(rec, "chain"))[i], "handoffId"); None => field(rec, "handoffId") } } else { "" }
   if preserve_session {
     if let Some((done_e, done_l)) = handoff_connect_load_hop_done(db, field(rec, "handoffId"), arrived_hid)? {
-      return handoff_connect_finish_hop_done(db, owner, data, session_key, record, at, done_e, done_l)
+      return handoff_connect_finish_hop_done(db, owner, data, session_key, record, at, done_e, done_l, cids~)
     }
   }
   handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
@@ -721,13 +721,14 @@ fn handoff_handle_activate(
         hop_opt~, dst_e_map~, dst_l_map~, fref_id=arrived_hid,
       )?
       handoff_connect_verify_watermarks_in_tx(t, session_key, req_wms, tmap, hop_opt, fe, fl)?
-      handoff_connect_activate_edits_in_tx(t, data, session_key, rec, record.unwrap_or(rec), arrived_hid, at.is_none(), cids, tmap, hop_opt, values(prop(request, "deltaStagedEdits")), touched)?
+      handoff_connect_merge_edit_versions_in_tx(t, session_key, tmap, hop_opt, values(prop(request, "deltaEditVersions")))?
+      handoff_connect_activate_edits_in_tx(t, data, session_key, rec, record.unwrap_or(rec), arrived_hid, at.is_none(), cids, tmap, hop_opt, values(prop(request, "deltaStagedEdits")), touched, now_ms~)?
       final_entry_map = fe
       final_letter_map = fl
     }
     for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told, reset_stale=preserve_session && !use_chain_lookup, skip_edit=preserve_session))? }
     if preserve_session {
-      handoff_connect_save_hop_done_in_tx(t, field(rec, "handoffId"), arrived_hid, session_key, final_entry_map, final_letter_map)?
+      handoff_connect_save_all_confirmed_in_tx(t, session_key, handoff_connect_update_record_maps(record, at, final_entry_map, final_letter_map))?
     }
     Ok(())
   })?

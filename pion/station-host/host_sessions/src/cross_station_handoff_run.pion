@@ -744,7 +744,7 @@ fn execute_cross_station_handoff_with(
             return called_off("native thread ownership changed during handoff", "", to_id)
           }
           let known_ext : Map[Int64, Bool] = Map::new()
-          for et in job.threads { known_ext.set(et.thread_id, true) }
+          for et in job.threads { if et.thread_id > 0L { known_ext.set(et.thread_id, true) } }
           let live_ext_map : Map[Int64, Bool] = Map::new()
           for eid in live_ext {
             live_ext_map.set(eid, true)
@@ -821,6 +821,7 @@ fn try_submit_cross_station_handoff(
   allow_active_jobs_leave~ : Bool = false,
 ) -> Result[Int64, String] {
   if owner.failover.handoff_in_flight.contains(key) { return Err("handoff already in progress for this session") }
+  if owner.failover.slack_writes_in_flight.get(key).unwrap_or(0) > 0 { return Err("slack write in flight; retry shortly") }
   if !move_turn && (station_moving_here(owner, key) || owner.rooms.is_exclusive(key)) { return Err("session is already moving") }
   if (reason == "manual" || (reason == "model_change" && !active_turn && !defer_transfer)) && owner.active.contains(key) { return Err("session is currently running a turn") }
   let mut jobs_block = ""

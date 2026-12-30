@@ -328,7 +328,7 @@ test "cross_station_handoff_connect_history: (r11-p0-4,p1-5) connect_done reconc
   chh_must(handoff_connect_finish_hop_done(db_c, owner_c, dir_c, key, Some(rec_c), None, Map::new(), Map::new()).is_ok(), "P1 #5: retry finish_hop_done ok")
   let after_ok = match handoff_record(handoff_in_path(dir_c, key)) { Ok(Some(m)) => m; _ => panic("after_ok") }
   chh_must(handoff_connect_history_confirmed(after_ok), "P1 #5: in-*.json written after replay succeeded")
-  chh_must(handoff_connect_ensure_replayed_and_reply(db_c, owner_c, key, rec_c).is_ok(), "P1 #5: ensure_replayed_and_reply ok")
+  chh_must(handoff_connect_merge_cids_and_reply(db_c, owner_c, dir_c, key, rec_c, []).is_ok(), "P1 #5: merge_cids_and_reply ok")
   chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM handed_in WHERE session=?1 AND state='connect_edit'", [base_codec::json_str(key)]) == 0L, "P1 #5: connect_edit drained")
   chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND text IN ('B1-edit','B2-edit')", [sql_db::int64_to_json(tid_c)]) == 2L, "P1 #5: B1 and B2 present once each on C")
 

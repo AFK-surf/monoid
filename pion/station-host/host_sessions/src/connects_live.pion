@@ -1128,15 +1128,21 @@ fn run_connect_api_job(w : World, job : ConnectApiJob, forwards~ : Option[PeerFo
 
 // What the call came to, told to its agent: what it wrote kept first, and the files it names fetched if asked for.
 fn connect_api_answer(w : World, job : ConnectApiJob, res : Result[String, String]) -> Unit {
+  let is_slack_write = job.is_slack && host_connects::is_slack_write_method(job.method_arg) && job.slack_channel != ""
   let body = match res {
     Ok(resp) => {
-      if job.is_slack && host_connects::is_slack_write_method(job.method_arg) && job.slack_channel != "" {
+      if is_slack_write {
         record_slack_write_outcome(w, job, tool_params(job.params_raw), resp)
       }
       let final_resp = if job.is_slack && job.save_files { save_slack_api_files(w, job, resp) } else { resp }
       text_result(final_resp, false)
     }
     Err(e) => text_result(e, true)
+  }
+  if is_slack_write {
+    if let Some(b) = job.box {
+      if b.send(Request::SlackWriteDone(job.session)) { wake() }
+    }
   }
   let rpc = RpcResult::{
     jsonrpc: "2.0",
@@ -1202,7 +1208,13 @@ fn record_slack_write_outcome(w : World, job : ConnectApiJob, pjson : base_codec
         station_store::open_thread(t, create_surf, where_ch, root, match creator { Str(c) => Some(c); _ => None }, now)?
       }
     }
-    let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
+    let handed = match t.first("SELECT ws FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(job.session)])? {
+      Some(sr) => text_column(sr, "ws").starts_with("handed:")
+      None => false
+    }
+    if !handed {
+      let _ = station_store::join_thread(t, tid, job.session, job.connect_id, now)?
+    }
     if job.method_arg == "chat.postMessage" && result_ts != "" {
       let msg = station_store::NewMessage::{
         thread: tid,

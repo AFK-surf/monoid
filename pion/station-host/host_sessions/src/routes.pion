@@ -114,6 +114,7 @@ pub enum Request {
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
   HandoffPreparedVerified(String, String, Bool, Bool, String)
   HandoffActivateDone(String, String, Bool)
+  SlackWriteDone(String)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)
   TarLockAcquired(Int64, Result[station_sys::FlockHandle, String])

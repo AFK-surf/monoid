@@ -1707,11 +1707,12 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         }
       }
     }
+    let origin_sess = if message { field(item, "originSession").trim() } else { "" }
     let has_direct_alias = remote_hub_aliases(self.data,req.workspace,connect).length() > 0
     let alias = if imported.is_some() && !relayed {
       None
     } else {
-      match remote_hub_alias_for_thread(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread,relayed~) {
+      match remote_hub_alias_for_thread(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread,relayed~,origin_session=origin_sess) {
         Ok(a) => a
         Err(e) => {
           if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
@@ -1729,13 +1730,19 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
     hub_resolved_local = Some(local)
     let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(home),base_codec::json_str(req.workspace)]
+    if origin_sess != "" { args.push(base_codec::json_str(origin_sess)) }
     let has_hi = self.db.has_schema("table", "handed_in").unwrap_or(false)
     let left_or_went = if has_hi {
       "(m.left_at IS NULL OR EXISTS (SELECT 1 FROM handed_in w WHERE w.handoff='connect_went:' || m.thread || ':' || m.session AND w.state='connect_went'))"
     } else {
       "m.left_at IS NULL"
     }
-    let (target, relay_sess, relay_came_from, relay_began_on) = match self.db.first("SELECT h.station, m.session, s.came_from, s.began_on FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND " + left_or_went + " AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 AND NOT EXISTS (SELECT 1 FROM thread_sessions o JOIN sessions so ON so.key=o.session WHERE o.thread=m.thread AND o.connect=m.connect AND o.left_at IS NULL AND COALESCE(so.ws,'') NOT LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM handed_over g WHERE g.session=o.session)) ORDER BY h.at DESC LIMIT 1",args) {
+    let relay_filter = if origin_sess != "" {
+      " AND m.session=?6"
+    } else {
+      " AND NOT EXISTS (SELECT 1 FROM thread_sessions o JOIN sessions so ON so.key=o.session WHERE o.thread=m.thread AND o.connect=m.connect AND o.left_at IS NULL AND COALESCE(so.ws,'') NOT LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM handed_over g WHERE g.session=o.session))"
+    }
+    let (target, relay_sess, relay_came_from, relay_began_on) = match self.db.first("SELECT h.station, m.session, s.came_from, s.began_on FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session JOIN sessions s ON s.key=m.session WHERE m.connect=?1 AND " + left_or_went + " AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5" + relay_filter + " ORDER BY h.at DESC LIMIT 1",args) {
       Ok(Some(row)) => (text_column(row,"station"), text_column(row,"session"), text_column(row,"came_from"), text_column(row,"began_on"))
       Ok(None) => ("", "", "", "")
       Err(e) => {
@@ -1805,10 +1812,12 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         base_codec::json_str(home),
         base_codec::json_str(req.workspace),
       ]
+      if origin_sess != "" { prov_args.push(base_codec::json_str(origin_sess)) }
+      let prov_sess_filter = if origin_sess != "" { " AND m.session = ?6" } else { "" }
       match self.db.all(
         "SELECT m.session, s.came_from, s.began_on FROM thread_sessions m JOIN threads t ON t.id = m.thread JOIN sessions s ON s.key = m.session " +
         "WHERE m.connect = ?1 AND m.left_at IS NULL AND t.channel = ?2 AND t.thread_ts = ?3 " +
-        "AND (COALESCE(s.ws, ?4) = ?5 OR s.ws = 'coming:' || ?5)",
+        "AND (COALESCE(s.ws, ?4) = ?5 OR s.ws = 'coming:' || ?5)" + prov_sess_filter,
         prov_args,
       ) {
         Ok(rows) => {

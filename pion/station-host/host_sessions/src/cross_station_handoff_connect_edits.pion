@@ -8,91 +8,10 @@ import "station_store"
 let HANDOFF_CONNECT_EDIT_STATE : String = "connect_edit"
 let HANDOFF_CONNECT_DONE_STATE : String = "connect_done"
 let HANDOFF_CONNECT_WENT_STATE : String = "connect_went"
-let HANDOFF_PENDING_EDIT_STATE : String = "pending_edit"
-let HANDOFF_PENDING_EDIT_MAX_PER_MSG : Int = 8
 
 fn handoff_connect_edit_key(handoff_id : String) -> String { "connect_edit:" + handoff_id }
 fn handoff_connect_done_key(rec_hid : String, arrived_hid : String) -> String { "connect_done:" + rec_hid + ":" + arrived_hid }
 fn handoff_connect_went_key(tid : Int64, session_key : String) -> String { "connect_went:" + tid.to_string() + ":" + session_key }
-fn handoff_pending_edit_key(tid : Int64, ts : String) -> String { "pending_edit:" + tid.to_string() + ":" + ts }
-
-/// Durably stashes an edit whose target message (`kind='message' AND ts=?`) has not arrived yet,
-/// sorted ascending by `eventAt` and capped at `HANDOFF_PENDING_EDIT_MAX_PER_MSG` per `(tid, ts)`.
-fn stash_pending_edit_in_tx(
-  t : sql_db::Db,
-  tid : Int64,
-  ts : String,
-  author : String,
-  text : String,
-  at : Int64,
-  event_at : Int64,
-  session_key~ : String = "",
-) -> Result[Unit, sql_db::SqlError] {
-  if tid <= 0L || ts == "" { return Ok(()) }
-  let pkey = handoff_pending_edit_key(tid, ts)
-  let prev = if t.has_schema("table", "handed_in")? {
-    match station_store::handed_in(t, pkey)? {
-      Some(h) => values(prop(h.record, "edits"))
-      None => []
-    }
-  } else {
-    []
-  }
-  let sort_ea = if event_at > 0L { event_at } else { at }
-  for ex in prev {
-    if field(ex, "author") == author && field(ex, "text") == text && handoff_json_i64(ex, "eventAt", 0L) == event_at {
-      return Ok(())
-    }
-  }
-  let item = base_codec::json_obj([
-    ("author", base_codec::json_str(author)),
-    ("text", base_codec::json_str(text)),
-    ("at", sql_db::int64_to_json(at)),
-    ("eventAt", sql_db::int64_to_json(event_at)),
-  ])
-  let sorted : Array[base_codec::Json] = []
-  let mut inserted = false
-  for ex in prev {
-    let ex_ea = handoff_json_i64(ex, "eventAt", 0L)
-    let ex_sort = if ex_ea > 0L { ex_ea } else { handoff_json_i64(ex, "at", 0L) }
-    if !inserted && sort_ea < ex_sort { sorted.push(item); inserted = true }
-    sorted.push(ex)
-  }
-  if !inserted { sorted.push(item) }
-  let capped : Array[base_codec::Json] = []
-  let start = if sorted.length() > HANDOFF_PENDING_EDIT_MAX_PER_MSG { sorted.length() - HANDOFF_PENDING_EDIT_MAX_PER_MSG } else { 0 }
-  for i in start..<sorted.length() { capped.push(sorted[i]) }
-  let rec = base_codec::json_obj([
-    ("tid", sql_db::int64_to_json(tid)),
-    ("ts", base_codec::json_str(ts)),
-    ("edits", base_codec::json_arr(capped)),
-  ])
-  station_store::handed_in_keep(t, pkey, session_key, HANDOFF_PENDING_EDIT_STATE, record=rec)
-}
-
-/// Flushes any `pending_edit` entries waiting for `(tid, ts)` inside the same tx that inserts message `entry_n`.
-fn flush_pending_edits_for_ts_in_tx(t : sql_db::Db, tid : Int64, ts : String, entry_n : Int64, now : Int64) -> Result[Bool, sql_db::SqlError] {
-  if tid <= 0L || ts == "" || !t.has_schema("table", "handed_in")? { return Ok(false) }
-  let pkey = handoff_pending_edit_key(tid, ts)
-  let edits = match station_store::handed_in(t, pkey)? {
-    Some(h) => values(prop(h.record, "edits"))
-    None => return Ok(false)
-  }
-  let _ = t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='pending_edit'", [base_codec::json_str(pkey)])?
-  if edits.length() == 0 { return Ok(false) }
-  let orig = match t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)])? {
-    Some(r) => r
-    None => return Ok(false)
-  }
-  let mut applied = false
-  for ed in edits {
-    let ea = handoff_json_i64(ed, "eventAt", 0L)
-    if edit_message_in_tx(t, tid, orig, field(ed, "text"), now, author=field(ed, "author"), event_at=ea)? {
-      applied = true
-    }
-  }
-  Ok(applied)
-}
 
 /// Reconciles `in_rec` (and its `chain`) against SQLite `connect_done` rows as the single source of truth.
 fn handoff_connect_reconcile_in_record_in_db(db : sql_db::Db, key : String, in_rec : base_codec::Json) -> base_codec::Json {
@@ -149,23 +68,6 @@ fn handoff_connect_reconcile_in_record_ro(data : String, key : String, in_rec : 
   out
 }
 
-/// Ensures any lingering `connect_edit` rows are replayed when all hops are confirmed before returning.
-fn handoff_connect_ensure_replayed_and_reply(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  session_key : String,
-  meta_rec : base_codec::Json,
-) -> Result[base_codec::Json, String] {
-  if handoff_connect_all_confirmed(meta_rec) {
-    let touched : Array[Int64] = []
-    handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-      handoff_connect_replay_staged_edits_in_tx(t, field(meta_rec, "handoffId"), touched, drop_unmatched=true)
-    })?
-    for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
-  }
-  Ok(handoff_connect_preserved_active_reply(db, session_key))
-}
-
 fn handoff_connect_save_hop_done_in_tx(
   t : sql_db::Db,
   rec_hid : String,
@@ -196,9 +98,64 @@ fn handoff_connect_clear_done_for_session_in_tx(t : sql_db::Db, session_key : St
   Ok(())
 }
 
-/// Finishes a `connect_done` replay hit: persists the updated `in-*.json`, replays any staged edits
-/// that became eligible once all hops confirmed (e.g., `BC` committed while `AB` was unconfirmed,
-/// then `AB` confirmed before `BC` retried), notifies rows, and returns the preserved active reply.
+/// Persists `connect_done` for `rec_with_maps` itself (if confirmed) AND every confirmed hop in its `chain`
+/// in one transaction so piggybacked confirmations survive `in-*.json` write crashes.
+fn handoff_connect_save_all_confirmed_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  rec_opt : Option[base_codec::Json],
+) -> Result[Unit, String] {
+  let rec = match rec_opt { Some(r) => r; None => return Ok(()) }
+  let rec_hid = field(rec, "handoffId")
+  if rec_hid == "" { return Ok(()) }
+  if handoff_connect_history_confirmed(rec) {
+    handoff_connect_save_hop_done_in_tx(t, rec_hid, rec_hid, session_key, handoff_n_map_load(prop(rec, "entryNMap")), handoff_n_map_load(prop(rec, "letterNMap")))?
+  }
+  for h in values(prop(rec, "chain")) {
+    let hid = field(h, "handoffId")
+    if hid != "" && handoff_connect_history_confirmed(h) {
+      let em = if base_codec::json_get(h, "resolvedEntryNMap") is Some(Obj(_)) { prop(h, "resolvedEntryNMap") } else { prop(h, "entryNMap") }
+      let lm = if base_codec::json_get(h, "resolvedLetterNMap") is Some(Obj(_)) { prop(h, "resolvedLetterNMap") } else { prop(h, "letterNMap") }
+      handoff_connect_save_hop_done_in_tx(t, rec_hid, hid, session_key, handoff_n_map_load(em), handoff_n_map_load(lm))?
+    }
+  }
+  Ok(())
+}
+
+/// Merges newly arrived `confirmedHandoffIds` on already-confirmed fast paths or `connect_done` replays,
+/// persists any newly confirmed `connect_done` rows, replays staged edits once all hops confirm,
+/// writes `in-*.json`, notifies rows, and returns the preserved active reply.
+fn handoff_connect_merge_cids_and_reply(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  session_key : String,
+  cur_rec : base_codec::Json,
+  cids : Array[String],
+  force_write~ : Bool = false,
+) -> Result[base_codec::Json, String] {
+  let prev_cids = handoff_connect_collect_confirmed_ids(cur_rec)
+  let updated = handoff_connect_confirm_chain_hops(cur_rec, cids, field(cur_rec, "here"))
+  let next_cids = handoff_connect_collect_confirmed_ids(updated)
+  let changed = force_write || next_cids.length() != prev_cids.length()
+  let touched : Array[Int64] = []
+  let all_conf = handoff_connect_all_confirmed(updated)
+  if changed || all_conf {
+    handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+      if changed { handoff_connect_save_all_confirmed_in_tx(t, session_key, Some(updated))? }
+      if all_conf { handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true, session_key~)? }
+      Ok(())
+    })?
+    if changed && !handoff_write_json(handoff_in_path(data, session_key), updated) {
+      return Err("the handoff could not be kept on the target station")
+    }
+    for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
+  }
+  Ok(handoff_connect_preserved_active_reply(db, session_key))
+}
+
+/// Finishes a `connect_done` replay hit: persists the updated `in-*.json` and any newly confirmed
+/// piggybacked `cids`, replays staged edits once all hops confirm, notifies rows, and replies.
 fn handoff_connect_finish_hop_done(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -208,22 +165,15 @@ fn handoff_connect_finish_hop_done(
   at : Option[Int],
   done_e : Map[String, Int64],
   done_l : Map[String, Int64],
+  cids~ : Array[String] = [],
 ) -> Result[base_codec::Json, String] {
   let done_rec = handoff_connect_update_record_maps(record, at, done_e, done_l)
-  if done_rec is Some(r) && handoff_connect_all_confirmed(r) {
-    let touched : Array[Int64] = []
-    handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-      handoff_connect_replay_staged_edits_in_tx(t, field(r, "handoffId"), touched, drop_unmatched=true)
-    })?
-    if !handoff_write_json(handoff_in_path(data, session_key), r) {
-      return Err("the handoff could not be kept on the target station")
-    }
-    for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
-  } else if done_rec is Some(r) && !handoff_write_json(handoff_in_path(data, session_key), r) {
-    return Err("the handoff could not be kept on the target station")
+  let reply = match done_rec {
+    Some(r) => handoff_connect_merge_cids_and_reply(db, owner, data, session_key, r, cids, force_write=true)?
+    None => handoff_connect_preserved_active_reply(db, session_key)
   }
   handoff_settle_prepared(owner, session_key)
-  Ok(handoff_connect_preserved_active_reply(db, session_key))
+  Ok(reply)
 }
 
 /// Returns `(session_key, handoff_id)` if thread `tid` has a preserved connect session whose history
@@ -264,22 +214,24 @@ fn handoff_connect_unconfirmed_for_thread_in_tx(
   Ok(None)
 }
 
-fn handoff_connect_edit_same(a : base_codec::Json, tid : Int64, ts : String, author : String, text : String, at : Int64, origin_hop : String) -> Bool {
+fn handoff_connect_edit_same(a : base_codec::Json, tid : Int64, ts : String, author : String, text : String, at : Int64, origin_hop : String, event_at : Int64) -> Bool {
   handoff_json_i64(a, "tid", 0L) == tid &&
   field(a, "ts") == ts &&
   field(a, "author") == author &&
   field(a, "text") == text &&
   handoff_json_i64(a, "at", 0L) == at &&
-  field(a, "originHop") == origin_hop
+  field(a, "originHop") == origin_hop &&
+  handoff_json_i64(a, "eventAt", 0L) == event_at
 }
 
-fn handoff_connect_edit_json(tid : Int64, ts : String, author : String, text : String, at : Int64, origin_hop : String, delivered_by : String) -> base_codec::Json {
+fn handoff_connect_edit_json(tid : Int64, ts : String, author : String, text : String, at : Int64, origin_hop : String, delivered_by : String, event_at : Int64) -> base_codec::Json {
   base_codec::json_obj([
     ("tid", sql_db::int64_to_json(tid)),
     ("ts", base_codec::json_str(ts)),
     ("author", base_codec::json_str(author)),
     ("text", base_codec::json_str(text)),
     ("at", sql_db::int64_to_json(at)),
+    ("eventAt", sql_db::int64_to_json(event_at)),
     ("originHop", base_codec::json_str(origin_hop)),
     ("deliveredBy", base_codec::json_str(delivered_by)),
   ])
@@ -299,17 +251,35 @@ fn handoff_connect_stash_edit_in_tx(
   at : Int64,
   origin_hop~ : String = "",
   delivered_by~ : String = "",
+  event_at~ : Int64 = 0L,
 ) -> Result[Unit, sql_db::SqlError] {
   let ekey = handoff_connect_edit_key(handoff_id)
   let prev = match station_store::handed_in(t, ekey)? {
     Some(h) => values(prop(h.record, "edits"))
     None => []
   }
-  for ex in prev {
-    if handoff_connect_edit_same(ex, tid, ts, author, text, at, origin_hop) { return Ok(()) }
+  if event_at > 0L {
+    for ex in prev {
+      if handoff_json_i64(ex, "tid", 0L) == tid &&
+      field(ex, "ts") == ts &&
+      field(ex, "author") == author &&
+      field(ex, "text") == text &&
+      field(ex, "originHop") == origin_hop &&
+      handoff_json_i64(ex, "eventAt", 0L) == event_at {
+        return Ok(())
+      }
+    }
+  } else if origin_hop == "" {
+    if prev.length() > 0 && handoff_connect_edit_same(prev[prev.length() - 1], tid, ts, author, text, at, origin_hop, 0L) {
+      return Ok(())
+    }
+  } else {
+    for ex in prev {
+      if handoff_connect_edit_same(ex, tid, ts, author, text, at, origin_hop, 0L) { return Ok(()) }
+    }
   }
   let eff_deliv = if delivered_by != "" { delivered_by } else { origin_hop }
-  prev.push(handoff_connect_edit_json(tid, ts, author, text, at, origin_hop, eff_deliv))
+  prev.push(handoff_connect_edit_json(tid, ts, author, text, at, origin_hop, eff_deliv, event_at))
   station_store::handed_in_keep(t, ekey, session_key, HANDOFF_CONNECT_EDIT_STATE, record=base_codec::json_obj([("edits", base_codec::json_arr(prev))]))
 }
 
@@ -335,6 +305,7 @@ fn handoff_connect_read_staged_edits(db : sql_db::Db, session_key : String) -> R
         ("author", prop(ed, "author")),
         ("text", prop(ed, "text")),
         ("at", prop(ed, "at")),
+        ("eventAt", sql_db::int64_to_json(handoff_json_i64(ed, "eventAt", 0L))),
         ("originHop", base_codec::json_str(field(ed, "originHop"))),
       ]))
     }
@@ -359,13 +330,14 @@ fn handoff_connect_read_staged_edits(db : sql_db::Db, session_key : String) -> R
           let ts = field(rec, "ts")
           if tid <= 0L || ts == "" { continue }
           for ed in values(prop(rec, "edits")) {
-            let ea = handoff_json_i64(ed, "eventAt", handoff_json_i64(ed, "at", 0L))
+            let ea = handoff_json_i64(ed, "eventAt", 0L)
             out.push(base_codec::json_obj([
               ("sourceThreadId", sql_db::int64_to_json(tid)),
               ("ts", base_codec::json_str(ts)),
               ("author", prop(ed, "author")),
               ("text", prop(ed, "text")),
-              ("at", sql_db::int64_to_json(ea)),
+              ("at", sql_db::int64_to_json(handoff_json_i64(ed, "at", 0L))),
+              ("eventAt", sql_db::int64_to_json(ea)),
               ("originHop", base_codec::json_str("")),
             ]))
           }
@@ -395,9 +367,15 @@ fn handoff_connect_sort_edits(rec : base_codec::Json, edits : Array[base_codec::
   let out : Array[base_codec::Json] = []
   for ed in edits {
     let rank = handoff_connect_edit_hop_rank(rec, field(ed, "originHop"))
+    let ea = handoff_json_i64(ed, "eventAt", 0L)
     let mut pos = out.length()
     for i in 0..<out.length() {
-      if rank < handoff_connect_edit_hop_rank(rec, field(out[i], "originHop")) { pos = i; break }
+      let cur_rank = handoff_connect_edit_hop_rank(rec, field(out[i], "originHop"))
+      let cur_ea = handoff_json_i64(out[i], "eventAt", 0L)
+      if rank < cur_rank || (rank == cur_rank && ea > 0L && cur_ea > 0L && ea < cur_ea) {
+        pos = i
+        break
+      }
     }
     if pos == out.length() {
       out.push(ed)
@@ -446,7 +424,7 @@ fn handoff_connect_ingest_prepare_staged_edits_in_tx(
     if dst_tid <= 0L { continue }
     let orig_hop = field(ed, "originHop")
     let eff_hop = if orig_hop != "" { orig_hop } else { rec_hid }
-    ix(handoff_connect_stash_edit_in_tx(t, rec_hid, session_key, dst_tid, field(ed, "ts"), field(ed, "author"), field(ed, "text"), handoff_json_i64(ed, "at", 0L), origin_hop=eff_hop, delivered_by=rec_hid))?
+    ix(handoff_connect_stash_edit_in_tx(t, rec_hid, session_key, dst_tid, field(ed, "ts"), field(ed, "author"), field(ed, "text"), handoff_json_i64(ed, "at", 0L), origin_hop=eff_hop, delivered_by=rec_hid, event_at=handoff_json_i64(ed, "eventAt", 0L)))?
   }
   Ok(())
 }
@@ -502,12 +480,13 @@ fn handoff_connect_apply_activate_staged_edits_in_tx(
     let author = field(ed, "author")
     let text = field(ed, "text")
     let at = handoff_json_i64(ed, "at", 0L)
+    let ea = handoff_json_i64(ed, "eventAt", 0L)
     let mut dup = false
     for ex in kept {
-      if handoff_connect_edit_same(ex, dst_tid, ts, author, text, at, eff_hop) { dup = true; break }
+      if handoff_connect_edit_same(ex, dst_tid, ts, author, text, at, eff_hop, ea) { dup = true; break }
     }
     if !dup {
-      kept.push(handoff_connect_edit_json(dst_tid, ts, author, text, at, eff_hop, arrived_hid))
+      kept.push(handoff_connect_edit_json(dst_tid, ts, author, text, at, eff_hop, arrived_hid, ea))
     }
   }
   let sorted = handoff_connect_sort_edits(rec_after, kept)
@@ -575,9 +554,10 @@ fn handoff_connect_reclaim_own_out_edits_in_tx(
     let author = field(ed, "author")
     let text = field(ed, "text")
     let at = handoff_json_i64(ed, "at", 0L)
+    let ea = handoff_json_i64(ed, "eventAt", 0L)
     let mut dup = false
     for j in 0..<cur_edits.length() {
-      if handoff_connect_edit_same(cur_edits[j], dst_tid, ts, author, text, at, eff_hop) {
+      if handoff_connect_edit_same(cur_edits[j], dst_tid, ts, author, text, at, eff_hop, ea) {
         if field(cur_edits[j], "deliveredBy") != out_hid {
           cur_edits[j] = with_key(cur_edits[j], "deliveredBy", base_codec::json_str(out_hid))
           changed = true
@@ -587,7 +567,7 @@ fn handoff_connect_reclaim_own_out_edits_in_tx(
       }
     }
     if !dup {
-      cur_edits.push(handoff_connect_edit_json(dst_tid, ts, author, text, at, eff_hop, out_hid))
+      cur_edits.push(handoff_connect_edit_json(dst_tid, ts, author, text, at, eff_hop, out_hid, ea))
       changed = true
     }
   }
@@ -656,7 +636,7 @@ fn handoff_connect_settle_returned_in_record(
   let updated = handoff_connect_confirm_chain_hops(in_rec, cids, field(in_rec, "here"))
   if handoff_connect_all_confirmed(updated) {
     handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-      handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true)
+      handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true, session_key=key)
     })?
     if !handoff_write_json(fpath, updated) { return Err("failed to update returned chain confirmation") }
     for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [key]) }
@@ -680,12 +660,13 @@ fn handoff_connect_activate_edits_in_tx(
   hop_opt : Option[base_codec::Json],
   delta_edits : Array[base_codec::Json],
   touched : Array[Int64],
+  now_ms~ : Int64 = 0L,
 ) -> Result[Unit, String] {
   let rec_hid = field(rec_before, "handoffId")
   handoff_connect_apply_activate_staged_edits_in_tx(t, rec_hid, session_key, rec_before, rec_after, arrived_hid, is_direct, confirmed_ids, tmap, hop_opt, delta_edits)?
   handoff_connect_reclaim_own_out_edits_in_tx(t, data, session_key, rec_before)?
   if handoff_connect_all_confirmed(rec_after) {
-    handoff_connect_replay_staged_edits_in_tx(t, rec_hid, touched, drop_unmatched=true)?
+    handoff_connect_replay_staged_edits_in_tx(t, rec_hid, touched, drop_unmatched=true, session_key~, now_ms~)?
   }
   Ok(())
 }
@@ -706,7 +687,7 @@ fn handoff_connect_self_activate_settle(
   let updated = handoff_connect_confirm_chain_hops(began, [], field(began, "here"))
   if handoff_connect_all_confirmed(updated) {
     handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-      handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true)
+      handoff_connect_replay_staged_edits_in_tx(t, field(updated, "handoffId"), touched, drop_unmatched=true, session_key~)
     })?
     if !handoff_write_json(handoff_in_path(data, session_key), updated) {
       return Err("failed to write self-activated handoff record")
@@ -727,11 +708,19 @@ fn handoff_connect_replay_staged_edits_in_tx(
   only_tid~ : Int64 = 0L,
   only_local~ : Bool = false,
   drop_unmatched~ : Bool = true,
+  session_key~ : String = "",
+  now_ms~ : Int64 = 0L,
 ) -> Result[Unit, String] {
-  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
-  let ekey = handoff_connect_edit_key(handoff_id)
-  let sess = match ix(station_store::handed_in(t, ekey))? { Some(h) => h.session; None => return Ok(()) }
-  let edits = match ix(station_store::handed_in(t, ekey))? { Some(h) => values(prop(h.record, "edits")); None => return Ok(()) }
+  if !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let ekey = if handoff_id != "" { handoff_connect_edit_key(handoff_id) } else { "" }
+  let e_rec = if ekey != "" { ix(station_store::handed_in(t, ekey))? } else { None }
+  let sess = match e_rec { Some(h) => h.session; None => "" }
+  let eff_sess = if session_key != "" { session_key } else { sess }
+  // Flush local `pending_edit` rows only once all hops confirm and `deltaEditVersions` has merged.
+  if drop_unmatched && eff_sess != "" {
+    handoff_connect_flush_session_pending_edits_in_tx(t, eff_sess, touched, now_ms)?
+  }
+  let edits = match e_rec { Some(h) => values(prop(h.record, "edits")); None => return Ok(()) }
   let kept : Array[base_codec::Json] = []
   for ed in edits {
     let tid = handoff_json_i64(ed, "tid", 0L)
@@ -740,20 +729,21 @@ fn handoff_connect_replay_staged_edits_in_tx(
     let ts = field(ed, "ts")
     if tid <= 0L || ts == "" { continue }
     let ed_at = handoff_json_i64(ed, "at", 0L)
-    let orig = match ix(t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)]))? {
+    let ed_ea = handoff_json_i64(ed, "eventAt", 0L)
+    let orig = match ix(t.first("SELECT n, ts, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid), base_codec::json_str(ts)]))? {
       Some(r) => r
       None => {
         if drop_unmatched {
-          ix(stash_pending_edit_in_tx(t, tid, ts, field(ed, "author"), field(ed, "text"), ed_at, 0L, session_key=sess))?
+          ix(stash_pending_edit_in_tx(t, tid, ts, field(ed, "author"), field(ed, "text"), ed_at, ed_ea, session_key=sess))?
         } else {
           kept.push(ed)
         }
         continue
       }
     }
-    // Causal hop order already governs staged edit replay; pass `event_at=0L` so cross-station clock skew
-    // (e.g. target clock behind origin's) never drops a later hop's edit.
-    if ix(edit_message_in_tx(t, tid, orig, field(ed, "text"), ed_at, author=field(ed, "author"), event_at=0L))? {
+    // Hub edits (`eventAt > 0`) obey dedicated monotonic `connect_edit_ver`; non-Hub edits (`eventAt == 0`)
+    // follow causal hop order so cross-station clock skew never drops a later hop's edit.
+    if ix(edit_message_in_tx(t, tid, orig, field(ed, "text"), ed_at, author=field(ed, "author"), event_at=ed_ea))? {
       if !touched.contains(tid) { touched.push(tid) }
     }
   }

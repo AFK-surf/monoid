@@ -83,15 +83,16 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let has = as_edited(row, last, "attachments")
   let brings = !matches_null(files) && matches_null(has)
   let eff_at = if event_at > 0L { event_at } else { now }
+  let msg_ts = text_column(row, "ts")
   let mut next_text = text
-  if event_at > 0L {
-    let latest_at = match t.first("SELECT MAX(at) AS latest_at FROM entries WHERE thread=?1 AND target=?2 AND kind='edit'", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n)])? {
-      Some(r) => station_store::json_i64(sql_db::row_val(r, "latest_at")).unwrap_or(0L)
-      None => 0L
-    }
-    if latest_at > event_at {
+  if event_at > 0L && msg_ts != "" {
+    let prev_ver = load_connect_edit_ver_in_tx(t, tid, msg_ts)?
+    if prev_ver > event_at {
       if !brings { return Ok(false) }
       next_text = text_column(last.unwrap_or(row), "text")
+    } else if event_at > prev_ver {
+      // Advance even when `!brings && current_text == next_text` (e.g. A -> B -> A where E2="A" lands first).
+      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at)?
     }
   }
   if !brings && text_column(last.unwrap_or(row), "text") == next_text { return Ok(false) }
@@ -165,15 +166,14 @@ fn edit_inbound_in_db(
       }
       // During an unconfirmed preserved handoff window (`coming:<ws>` or self-activated without `historyConfirmed`),
       // durably stash inbound edits so they replay right after origin's tail edits land inside `activate`.
-      let eff_at = if event_at > 0L { event_at } else { now }
       if data != "" && stage_ws != "" {
         if let Some((sk, hid)) = handoff_connect_unconfirmed_for_thread_in_tx(t, data, ev.connect_id, tid, stage_ws, cid_head)? {
-          handoff_connect_stash_edit_in_tx(t, hid, sk, tid, ev.message_ts, ev.author, ev.text, eff_at)?
+          handoff_connect_stash_edit_in_tx(t, hid, sk, tid, ev.message_ts, ev.author, ev.text, now, event_at~)?
           return Ok(true)
         }
       }
       let orig = match t.first(
-        "SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1",
+        "SELECT n, ts, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' ORDER BY n DESC LIMIT 1",
         [sql_db::int64_to_json(tid), base_codec::json_str(ev.message_ts)],
       )? {
         Some(r) => r
