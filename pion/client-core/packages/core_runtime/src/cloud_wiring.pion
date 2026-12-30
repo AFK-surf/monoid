@@ -1105,7 +1105,7 @@ fn runtime_not_beta(sess : RuntimeSession, sub : String, seq : Int64) -> Result[
   let res = sess.core.accept_account_me(sync::empty_account_me(sub), session_now(sess, sub).unwrap_or(""), req_seq=seq, now_ms=unsafe { pion_core_wall_now_ms() }, tombstone=true, beta_refused=true)
   match res {
     Ok(true) => {
-      emit_me_changes(sess, sliced=true)
+      emit_me_changes(sess, sliced=false)
       let _ = reconcile_station_autodial(sess)
       login_sessions_me_came(sess)
     }

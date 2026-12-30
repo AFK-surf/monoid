@@ -65,7 +65,7 @@ fn ClientCore::signed_in_here(self : ClientCore, sub : String) -> Bool {
 /// Whether workspace `ws` is one of the mounted account's own (`workspaces.owner(ws)` the account): readable and known
 /// of its `/v1/me` or view, never one merely not refused.
 pub fn ClientCore::vault_ws_owned(self : ClientCore, ws : String) -> Bool {
-  ws.length() > 0 && self.can_read_workspace(ws) && self.membership.known_workspaces().contains(ws)
+  ws.length() > 0 && self.can_read_workspace(ws) && self.membership.is_known_workspace(ws)
 }
 
 /// Whether what is kept of workspace `ws`'s vaults may be read for a page or a call now: one of the account's own,
@@ -73,11 +73,6 @@ pub fn ClientCore::vault_ws_owned(self : ClientCore, ws : String) -> Bool {
 /// that key is confirmed.
 fn ClientCore::vault_ws_shown(self : ClientCore, ws : String) -> Bool {
   self.vault_ws_owned(ws) && self.can_read_confirmed_key(ws, "workspace:" + ws)
-}
-
-/// Same as `vault_ws_shown`, for a `ws` already enumerated from `self.membership.known_workspaces()`.
-fn ClientCore::vault_ws_shown_known(self : ClientCore, ws : String) -> Bool {
-  ws.length() > 0 && self.can_read_workspace(ws) && self.can_read_confirmed_key(ws, "workspace:" + ws)
 }
 
 /// The vault's generation a call goes by (`vaultGen` of its workspace and vault, else of its workspace).

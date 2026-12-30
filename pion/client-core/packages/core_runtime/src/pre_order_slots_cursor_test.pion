@@ -141,7 +141,7 @@ test "PR-E P1-B: dual-account slots_changed skips unchanged, slices changed, and
   slots_changed(dev, sliced=true, me_changed=true)
   let c_wait = dev.refreshes.cloud_in_waiting
   let c_left = dev.refreshes.left()
-  pre_must(c_wait && dev.refreshes.cloud_items.length() == 1 && c_left == 2, "changed slots_changed(sliced=true, me_changed=true) enqueues usageRecap + 1 cloud_batch token, cloud_in_waiting=" + c_wait.to_string() + " left=" + c_left.to_string() + " items=" + dev.refreshes.cloud_items.length().to_string())
+  pre_must(c_wait && dev.refreshes.cloud_items.length() == 1 && c_left == 1, "changed slots_changed(sliced=true, me_changed=true) enqueues 1 cloud_batch token (no usageRecap sub), cloud_in_waiting=" + c_wait.to_string() + " left=" + c_left.to_string() + " items=" + dev.refreshes.cloud_items.length().to_string())
   let mut turns = 0
   while frame_refreshes_left([dev]) && turns < 200 { let _ = drain_and_emit(dev); turns += 1 }
   pre_must(!frame_refreshes_left([dev]), "changed slots_changed drained cleanly")

@@ -778,7 +778,7 @@ pub fn ClientCore::new(
     peek_readers,
     peek_db: None,
     station_searches: station_searches,
-    cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [] },
+    cloud_me_changes: CloudMeChanges::{ account: false, workspaces: [], list_changed: false },
     ui_config_changed_ws: [],
     links_recaused: [],
     archives: Map::new(),

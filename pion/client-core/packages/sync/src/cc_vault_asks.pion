@@ -314,7 +314,7 @@ fn ClientCore::vault_asks_found(self : ClientCore, takes : Option[(String) -> Bo
   let now_s = self.rt.now() / 1000L
   let skew = now_s + VAULT_ASK_SKEW_S
   for ws in self.membership.known_workspaces() {
-    if !self.vault_ws_shown_known(ws) {
+    if !self.vault_ws_shown(ws) {
       continue
     }
     match takes {
@@ -588,7 +588,7 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
   let known_ws_buf = StringBuilder::new()
   for other in self.membership.known_workspaces() {
     known_ws_buf.write_string(other)
-    known_ws_buf.write_string(if self.vault_ws_shown_known(other) { ":1\u{1}" } else { ":0\u{1}" })
+    known_ws_buf.write_string(if self.vault_ws_shown(other) { ":1\u{1}" } else { ":0\u{1}" })
   }
   let known_ws_sig = known_ws_buf.to_string()
   if !ro {

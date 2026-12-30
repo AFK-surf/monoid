@@ -56,12 +56,12 @@ test "PR-E P1-D: W=64 workspaces vault_ws_shown_known matches vault_ws_shown and
   let mut shown_count = 0
   let mut hidden_count = 0
   for ws in known {
-    let a = core.vault_ws_shown(ws)
-    let b = core.vault_ws_shown_known(ws)
+    let a = core.membership.known_workspaces().contains(ws)
+    let b = core.membership.is_known_workspace(ws)
     if a != b {
-      panic("mismatch for " + ws + ": vault_ws_shown=" + a.to_string() + " known=" + b.to_string())
+      panic("mismatch for " + ws + ": known_workspaces().contains=" + a.to_string() + " is_known_workspace=" + b.to_string())
     }
-    if b { shown_count += 1 } else { hidden_count += 1 }
+    if core.vault_ws_shown(ws) { shown_count += 1 } else { hidden_count += 1 }
   }
   if hidden_count == 0 {
     panic("expected some unconfirmed/hidden workspaces among 64")

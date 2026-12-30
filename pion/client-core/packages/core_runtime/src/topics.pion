@@ -14,17 +14,17 @@ fn emit_refresh_for(
     let (name, only) = told
     emit_topic_refresh(sess, name, only=only)
   }
-  emit_archive_ui_config_changes(sess)
+  let _ = emit_archive_ui_config_changes(sess)
 }
 
 /// The archive pages made of something else now (a station named, added or gone, whose archive the viewer may see:
 /// `ClientCore::archive_moved`) read again, and the searches of each workspace whose `ui_config.chats_mine_only` turned
 /// (they show the viewer's own alone there): only then, never as every cloud commit.
-fn emit_archive_ui_config_changes(sess : RuntimeSession) -> Unit {
+fn emit_archive_ui_config_changes(sess : RuntimeSession) -> Bool {
   emit_topic_refresh(sess, "archive", only=fn(topic : protocol::Topic) -> Bool { sess.core.archive_moved(topic) })
   let flipped = sess.core.take_ui_config_changed_ws()
   if flipped.length() == 0 {
-    return
+    return false
   }
   let shown = sess.core.workspace
   let in_flipped = fn(topic : protocol::Topic) -> Bool {
@@ -39,6 +39,7 @@ fn emit_archive_ui_config_changes(sess : RuntimeSession) -> Unit {
   emit_topic_refresh(sess, "chatSearch", only=fn(topic : protocol::Topic) -> Bool {
     in_flipped(topic) || (topic.param("elsewhere") is Some(base_codec::Json::Bool(true)))
   })
+  true
 }
 
 /// The account's default `(station, workspace)` moved while it stays mounted (the device's workspace in view taken up
@@ -76,7 +77,8 @@ fn me_changes_only(wss : Map[String, Bool]) -> (protocol::Topic) -> Bool {
 /// Reconcile only pages that can read an effective /v1/me change. Aggregate topics read every owned workspace.
 fn emit_me_changes(sess : RuntimeSession, sliced : Bool = false) -> Unit {
   let changes = sess.core.take_cloud_me_changes()
-  emit_archive_ui_config_changes(sess)
+  let ui_config_changed = emit_archive_ui_config_changes(sess)
+  let me_changed = changes.account || changes.workspaces.length() > 0 || changes.list_changed || ui_config_changed
   if changes.account {
     if sliced {
       for name in sync::topics_for_refresh(sync::RefreshCause::AccountRecordChanged) {
@@ -87,8 +89,11 @@ fn emit_me_changes(sess : RuntimeSession, sliced : Bool = false) -> Unit {
     }
   }
   // (another account's workspaces moved: their owners decided again, `recomputeOwners`)
-  slots_changed(sess, sliced=sliced)
+  slots_changed(sess, sliced=sliced, me_changed=me_changed)
   if changes.workspaces.length() == 0 {
+    if !me_changed {
+      return
+    }
     // (the list is said `loaded` once a `/v1/me` of the account committed, whatever it held: an account in no
     // workspace, or one whose list came the same as kept, is said loaded now, never left loading; `workspaces.ts`
     // reads `me` as it changes)

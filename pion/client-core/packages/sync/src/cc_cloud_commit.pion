@@ -11,6 +11,7 @@ import "views"
 pub struct CloudMeChanges {
   pub account : Bool
   pub workspaces : Array[String]
+  pub list_changed : Bool
 }
 
 /// The workspaces whose chat lists turned to or from the viewer's own chats alone since last asked (`ui_config` or the
@@ -40,7 +41,7 @@ fn ClientCore::note_mine_only_turned(self : ClientCore, ws : String, was : Bool)
 
 pub fn ClientCore::take_cloud_me_changes(self : ClientCore) -> CloudMeChanges {
   let changes = self.cloud_me_changes
-  self.cloud_me_changes = CloudMeChanges::{ account: false, workspaces: [] }
+  self.cloud_me_changes = CloudMeChanges::{ account: false, workspaces: [], list_changed: false }
   changes
 }
 
@@ -457,7 +458,7 @@ pub fn ClientCore::commit_cloud_me(
     Some(old) => !present::cj_eq(present::cj_without(old, "workspaces"), present::cj_without(effective_me_json, "workspaces"))
     None => true
   }
-  self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws }
+  self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws, list_changed: account_changed || changed_ws.length() > 0 || !me_same || tombstone }
 
   // SQLite transaction committed atomically! Now update in-memory caches, cred/auth gens, and roles.
   // (whether each workspace's lists show the viewer's own chats alone, before its `ui_config` and role are taken)
@@ -654,6 +655,7 @@ pub fn ClientCore::commit_cloud_me(
     }
     None => ()
   }
+  let had_me_error = self.membership.cloud_me_error.is_some()
   self.membership.cloud_me_error = None
   if skipped_removal {
     match self.on_me_reconcile_needed {
@@ -679,6 +681,23 @@ pub fn ClientCore::commit_cloud_me(
     }
     self.personal_retry_awaiting_roster()
   }
+  let list_changed = account_changed ||
+  changed_ws.length() > 0 ||
+  !me_same ||
+  tombstone ||
+  had_me_error ||
+  rejoin_pending.length() > 0 ||
+  rejoined.length() > 0 ||
+  paused_ws.length() > 0 ||
+  resumed_ws.length() > 0 ||
+  newly_readable_ws.length() > 0 ||
+  cred_refresh_ws.length() > 0 ||
+  ws_refresh_ws.length() > 0 ||
+  self.ui_config_changed_ws.length() > 0 ||
+  self.device_access.touched ||
+  self.device_access.sso_blocked.length() > 0 ||
+  self.device_access.sso_opened.length() > 0
+  self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws, list_changed }
   Ok(true)
 }
 

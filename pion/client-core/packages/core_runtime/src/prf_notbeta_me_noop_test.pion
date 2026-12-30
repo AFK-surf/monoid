@@ -1,0 +1,197 @@
+// PR-F regression tests:
+// - P1-1: Terminal `403 not_beta` synchronously emits `workspaces` refusal before RPC response
+//   even when `app_waits`/`open_waiting` is set and a backlog sits in `sess.refreshes`.
+// - P1-2: Real `/v1/me` 200 no-op callback enqueues 0 refreshes, performs 0 view evaluations, and
+//   emits 0 wire frames across dual accounts; boundary cases (cold start, error recovery,
+//   workspace order swap, ownership move) still trigger refreshes.
+
+import "base_codec"
+import "protocol"
+import "store"
+import "sync"
+
+fn prf_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    unsafe { pion_rt_test_set_queued(0L, 0L) }
+    panic("prf check failed: " + msg)
+  }
+}
+
+fn prf_find_str(haystack : String, needle : String) -> Int {
+  let n = needle.length()
+  if n == 0 || haystack.length() < n { return -1 }
+  for i in 0..=(haystack.length() - n) {
+    if haystack.slice(i, i + n) == needle { return i }
+  }
+  -1
+}
+
+fn prf_me_json_with_beta(sub : String, wss : Array[String], beta : Bool) -> String {
+  let items : Array[String] = []
+  for i in 0..<wss.length() {
+    items.push("{\"id\":\"" + wss[i] + "\",\"name\":\"W" + i.to_string() + "\",\"role\":\"owner\",\"created_at\":1000,\"stations\":0,\"members\":1}")
+  }
+  let beta_s = if beta { "true" } else { "false" }
+  "{\"user\":{\"sub\":\"" + sub + "\",\"email\":\"" + sub + "@example.com\",\"beta\":" + beta_s + "},\"workspaces\":[" + items.join(",") + "]}"
+}
+
+// ── P1-1: Terminal 403 not_beta synchronous ordering ──
+
+test "PR-F P1-1: 403 not_beta emits workspaces beta refusal strictly before RPC reply under backlog" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  let req0 = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(c) => c; None => panic("no init /v1/me") }
+  h.reply(req0, 200, prf_me_json_with_beta("u-a", [IT_WS1], true))
+  let _ = drain_and_emit(sess)
+
+  send(h, sess, "{\"id\":401,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  let _ = drain_and_emit(sess)
+  prf_must(emitted("\"beta\":true") >= 1 || emitted("\"id\":401,") >= 1, "expected initial beta=true workspaces frame")
+
+  // Queue backlog and force yielding condition ON.
+  refresh_later(sess, "status")
+  unsafe { pion_rt_test_set_queued(1L, 1L) }
+  unsafe { pion_rt_test_emitted_clear() }
+
+  // Foreground live cloud.sync receives 403 not_beta.
+  send(h, sess, "{\"id\":402,\"call\":\"cloud.sync\",\"params\":{}}")
+  let _ = h.rt.run_ready()
+  let req1 = match h.take_fetch(IT_ORIGIN + "/v1/me") { Some(c) => c; None => panic("no sync /v1/me") }
+  h.reply(req1, 403, "{\"error\":\"not_beta\"}")
+  let _ = h.rt.run_ready()
+
+  // NO manual drain before asserting wire order!
+  let wire = emitted_text()
+  unsafe { pion_rt_test_set_queued(0L, 0L) }
+  let sub_at = prf_find_str(wire, "\"id\":401,")
+  let rpc_at = prf_find_str(wire, "\"id\":402,")
+  prf_must(sub_at >= 0, "expected workspaces update for sub 401 on wire: " + wire)
+  prf_must(rpc_at >= 0, "expected RPC reply for call 402 on wire: " + wire)
+  prf_must(sub_at < rpc_at, "expected workspaces update BEFORE RPC reply, sub=" + sub_at.to_string() + " rpc=" + rpc_at.to_string() + " wire=" + wire)
+  let sub_frame = wire.slice(sub_at, rpc_at)
+  prf_must(sub_frame.contains("\"beta\":false") || sub_frame.contains("\"blocked\""), "expected refusal state (beta:false or blocked) in workspaces frame before RPC reply, got: " + sub_frame)
+  stop_runtime_session(sess)
+}
+
+// ── P1-2: Real /v1/me 200 no-op across dual accounts ──
+
+test "PR-F P1-2: dual-account identical /v1/me 200 callback enqueues 0 refreshes, 0 evals, 0 frames" {
+  let x = Mcx::new()
+  x.step(Mc::OpenSlots)
+  x.step(Mc::ReadMe)
+  x.settle_all(8)
+  let dev = x.dev()
+  let other = dev.slots.others[0]
+
+  let _ = x.subscribe("{\"topic\":\"workspaces\"}")
+  let _ = x.subscribe("{\"topic\":\"joinable\"}")
+  let _ = x.subscribe("{\"topic\":\"lockPrompts\"}")
+  let _ = drain_and_emit(dev)
+  let _ = drain_and_emit(other)
+  let _ = x.take_frames()
+
+  let sub_a = dev.core.db_account_sub.unwrap_or("")
+  let me_a_raw = match store::get_account_doc(dev.db, "me") {
+    sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+    _ => panic("expected existing account_doc me on dev")
+  }
+  let me_a = match sync::parse_cloud_me_strict(me_a_raw) { Ok(m) => m; Err(e) => panic(e) }
+  let cs_a = match dev.cloud { Some(c) => c; None => panic("no cloud on dev") }
+  let cb_a = match cs_a.on_me_fetched_res { Some(f) => f; None => panic("no on_me_fetched_res on dev") }
+  let _ = sub_a
+
+  // 1st 200 establishes baseline and drains completely.
+  let seq1 = dev.core.membership.cloud_commit_seq() + 1L
+  match cb_a(me_a, seq1) {
+    Ok(true) => ()
+    _ => panic("expected Ok(true) on baseline me 200")
+  }
+  while frame_refreshes_left([dev, other]) {
+    let _ = drain_and_emit(dev)
+    let _ = drain_and_emit(other)
+  }
+  let _ = x.take_frames()
+
+  // 2nd identical 200 with incremented req_seq must enqueue 0 refreshes and emit 0 frames on BOTH slots.
+  let seq2 = seq1 + 1L
+  match cb_a(me_a, seq2) {
+    Ok(true) => ()
+    _ => panic("expected Ok(true) on identical me 200")
+  }
+  let frames = x.take_frames()
+  prf_must(dev.refreshes.left() == 0, "dev queue must stay 0 on identical /v1/me, got " + dev.refreshes.left().to_string())
+  prf_must(other.refreshes.left() == 0, "other queue must stay 0 on identical /v1/me, got " + other.refreshes.left().to_string())
+  prf_must(frames.length() == 0, "identical /v1/me must emit 0 wire frames, got " + frames.length().to_string())
+}
+
+// ── P1-2: Boundary keep-alive cases ──
+
+test "PR-F P1-2: cold start, error recovery, workspace order swap, and ownership move still refresh" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  send(h, sess, "{\"id\":501,\"subscribe\":{\"topic\":\"workspaces\"}}")
+  let _ = drain_and_emit(sess)
+
+  let cs = match sess.cloud { Some(c) => c; None => panic("no cloud") }
+  let cb = match cs.on_me_fetched_res { Some(f) => f; None => panic("no on_me_fetched_res") }
+  let sub = sess.core.db_account_sub.unwrap_or("u-a")
+  let parse_me = fn(s : String) -> sync::CloudMe {
+    let j = match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(e) => panic(e)
+    }
+    match sync::parse_cloud_me_strict(j) { Ok(m) => m; Err(e) => panic(e) }
+  }
+  let me12 = parse_me(prf_me_json_with_beta(sub, [IT_WS1, IT_WS2], true))
+  let me21 = parse_me(prf_me_json_with_beta(sub, [IT_WS2, IT_WS1], true))
+
+  // (a) Cold start first packet: DB has same-content me row but cloud_me_loaded == false.
+  let seq1 = sess.core.membership.cloud_commit_seq() + 1L
+  let _ = sess.core.commit_cloud_me(me12, req_seq=seq1, now_ms=1000L)
+  let _ = sess.core.take_cloud_me_changes()
+  sess.core.membership.cloud_me_loaded = false
+  sess.refreshes.let_go()
+  let seq2 = seq1 + 1L
+  let _ = cb(me12, seq2)
+  prf_must(frame_refreshes_left([sess]), "(a) cold start first packet must enqueue workspaces refresh")
+  while frame_refreshes_left([sess]) { let _ = drain_and_emit(sess) }
+
+  // (b) Error recovery: cloud_me_error set then same-content 200 arrives.
+  let err = protocol::CoreError::{ code: "cloud", message: "boom" }
+  let _ = sess.core.set_cloud_me_error(Some(err))
+  sess.refreshes.let_go()
+  let seq3 = seq2 + 1L
+  let _ = cb(me12, seq3)
+  prf_must(frame_refreshes_left([sess]), "(b) error recovery with identical /v1/me must enqueue workspaces refresh")
+  while frame_refreshes_left([sess]) { let _ = drain_and_emit(sess) }
+
+  // (c) Workspace order swap: [ws1, ws2] -> [ws2, ws1].
+  sess.refreshes.let_go()
+  let seq4 = seq3 + 1L
+  let _ = cb(me21, seq4)
+  prf_must(frame_refreshes_left([sess]), "(c) workspace order swap must enqueue refreshes")
+  while frame_refreshes_left([sess]) { let _ = drain_and_emit(sess) }
+
+  // (d) Ownership move in dual-account scene still bumps auth gen synchronously.
+  stop_runtime_session(sess)
+  let x = Mcx::new()
+  x.step(Mc::OpenSlots)
+  x.step(Mc::ReadMe)
+  x.settle_all(8)
+  let dev = x.dev()
+  let _ = x.subscribe("{\"topic\":\"workspaces\"}")
+  let _ = drain_and_emit(dev)
+  let ws_keys = dev.slots.owners_seen.keys()
+  prf_must(ws_keys.length() > 0, "(d) expected owned workspace")
+  let moved_ws = ws_keys[0]
+  let ws_topic = protocol::Topic::{ name: "workspace", params: [("scope", base_codec::json_str(moved_ws))] }
+  let gen_before = dev.core.auth.auth_gen_of(ws_topic)
+  dev.slots.owners_seen.set(moved_ws, "stale-owner")
+  slots_changed(dev, sliced=true, me_changed=false)
+  prf_must(dev.core.auth.auth_gen_of(ws_topic) > gen_before, "(d) ownership move must bump auth gen synchronously")
+  prf_must(frame_refreshes_left([dev]), "(d) ownership move must enqueue refresh")
+}
