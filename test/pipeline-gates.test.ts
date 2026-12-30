@@ -4113,7 +4113,10 @@ test("pion-ui: replay and realsize cover the motion shards once and keep the sma
   assert.ok(save >= 0 && motion > save);
   const step = steps[motion]!;
   assert.equal(step.if, "github.event_name != 'schedule'");
-  assert.match(step.run!, /ci_run_replay_motion\.sh "\$MOTION_SHARD"$/);
+  assert.match(
+    step.run!,
+    /^\[ -n "\$BUILD_ONLY" \] \|\| sh pion\/app\/scripts\/ci_run_replay_motion\.sh "\$MOTION_SHARD"(?: \$\{replay_reach_args\[@\]\+"\$\{replay_reach_args\[@\]\}"\})?$/m,
+  );
   const assigned = (event: string, ui_suites: string, ui_realsize = "") => {
     const outputs = { ui_suites, ui_realsize };
     const runs = (name: string) => evalWorkflowJob(pionUi, name, { "pion-ui-cold-cas": "skipped" }, { event, outputs });

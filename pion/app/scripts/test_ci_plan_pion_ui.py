@@ -3195,6 +3195,74 @@ class WorkflowConditionsTest(unittest.TestCase):
             for line in re.findall(r"^        if: (.*needs\.plan\.outputs.*)$", block, re.M):
                 self.assertTrue(line.startswith("needs.plan.result != 'success' || "), f"{name}: {line}")
 
+    def test_pion_app_stage1a_reach_invariants(self) -> None:
+        from ci_plan_pion_ui import _APP_SCRIPT_GROUPS
+        self.assertEqual(
+            _APP_SCRIPT_GROUPS["pion/app/scripts/ci_core_reach.py"],
+            ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+        )
+        for job_name, artifact_prefix, build_only_out, run_step_id, write_step_id in (
+            ("pion-app-sfapp-smoke", "app-smoke-reach-linux-x64-", "ui_smoke_build_only", "run-smoke", "run-smoke"),
+            ("pion-app-realsize", "app-realsize-reach-linux-x64-", "ui_suites_build_only", "run-realsize", "run-replay-motion"),
+        ):
+            block = self.blocks[job_name]
+            job_head = block.split("    steps:\n", 1)[0]
+            self.assertIn("timeout-minutes: 3", job_head, job_name)
+            self.assertIn("permissions:\n      actions: read\n      contents: read", job_head, job_name)
+
+            # Zero new Actions cache steps referencing reach bundles.
+            steps = _steps_text(block)
+            for st in steps:
+                if "uses: actions/cache/" in st:
+                    self.assertNotIn("reach", st, job_name)
+
+            # Background take-bundle starts early with timeout -k 1 15 and skips BUILD_ONLY via env/run.
+            take_steps = [st for st in steps if "ci_core_reach.py take-bundle" in st]
+            self.assertEqual(len(take_steps), 1, job_name)
+            ts = take_steps[0]
+            self.assertIn(f"needs.plan.outputs.{build_only_out} == 'true' && '--build-only' || ''", ts, job_name)
+            self.assertIn('if [ -n "$BUILD_ONLY" ]; then', ts, job_name)
+            self.assertIn("timeout -k 1 15", ts, job_name)
+            self.assertIn(artifact_prefix, ts, job_name)
+            self.assertNotIn("needs.plan.outputs", re.search(r"^if: (.+)$", ts, re.M).group(1) if re.search(r"^if: (.+)$", ts, re.M) else "", job_name)
+
+            # Upload uses 1-day artifact (overwrite: true), gated on merge_group or push:main, run_attempt == 1, keep_reach.
+            upload_steps = [st for st in steps if "uses: actions/upload-artifact@" in st]
+            self.assertEqual(len(upload_steps), 1, job_name)
+            up = upload_steps[0]
+            self.assertIn("retention-days: 1", up, job_name)
+            self.assertIn("overwrite: true", up, job_name)
+            self.assertIn(f"name: {artifact_prefix}", up, job_name)
+            cond = re.search(r"^        if: (.+)$", up, re.M).group(1)
+            self.assertIn("merge_group", cond, job_name)
+            self.assertIn("refs/heads/main", cond, job_name)
+            self.assertIn("github.run_attempt == 1", cond, job_name)
+            self.assertIn(f"steps.{write_step_id}.outputs.keep_reach == 'true'", cond, job_name)
+            self.assertNotIn("needs.plan.outputs", cond, job_name)
+
+            # heal-manifests runs before tests; keep_reach is only set when BUILD_ONLY is empty.
+            run_step = next(st for st in steps if f"id: {run_step_id}\n" in st)
+            self.assertIn("ci_core_reach.py heal-manifests", run_step, job_name)
+            write_step = next(st for st in steps if f"id: {write_step_id}\n" in st)
+            self.assertIn('keep_reach=true', write_step, job_name)
+            self.assertIn('BUILD_ONLY', write_step, job_name)
+
+        # sfstorybook must NEVER receive --write-reach-dir or --affected-from-dir.
+        smoke_run = next(st for st in _steps_text(self.blocks["pion-app-sfapp-smoke"]) if "id: run-smoke\n" in st)
+        self.assertIn("sfapp_reach_args", smoke_run)
+        sfstorybook_block = smoke_run.split("PID_STILLFAIL=$!", 1)[1].split("PID_SFSTORYBOOK=$!", 1)[0]
+        self.assertNotIn("write-reach-dir", sfstorybook_block)
+        self.assertNotIn("affected-from-dir", sfstorybook_block)
+        self.assertNotIn("sfapp_reach_args", sfstorybook_block)
+
+        # sfreplay_flows stays strictly AFTER Save realsize CAS and before Upload.
+        rs_steps = _steps_text(self.blocks["pion-app-realsize"])
+        idx_save = next(i for i, st in enumerate(rs_steps) if st.startswith("name: Save realsize CAS"))
+        idx_replay = next(i for i, st in enumerate(rs_steps) if "id: run-replay-motion\n" in st)
+        idx_upload = next(i for i, st in enumerate(rs_steps) if "uses: actions/upload-artifact@" in st)
+        self.assertLess(idx_save, idx_replay)
+        self.assertLess(idx_replay, idx_upload)
+
     def test_pion_ui_check_reuses_cold_cas_and_keeps_save_budget_reachable(self) -> None:
         block = self.blocks["pion-ui-check"]
         self.assertIn("needs: [plan, pion-ui-cold-cas]", block)

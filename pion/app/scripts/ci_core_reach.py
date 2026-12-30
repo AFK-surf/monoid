@@ -39,7 +39,9 @@ run: the same sources compiled in the run that left it. In doubt it tests as wit
 """
 from __future__ import annotations
 
+from dataclasses import dataclass
 import hashlib
+import shutil
 import json
 import os
 import platform
@@ -73,6 +75,137 @@ UI_CHECK_SF_FILES = (
     "sf/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
 )
 UI_CHECK_BUNDLE_FILES = ("meta.json", "app16.json", "ui_other4.json", *UI_CHECK_SF_FILES)
+APP_ASSETS_NATIVE = (
+    "pion/app/packages/sfapp_assets_native/src/inter.gz",
+    "pion/app/packages/sfapp_assets_native/src/share_400.gz",
+    "pion/app/packages/sfapp_assets_native/src/share_600.gz",
+)
+APP_REPLAY_TRACES = (
+    "pion/app/e2e/traces/*.trace",
+    "pion/app/e2e/tapes/*.trace",
+)
+APP_SMOKE_NAME = re.compile(r"app-smoke-reach-linux-x64-[0-9a-f]{40}")
+APP_SMOKE_FILES = ("meta.json", "sfapp/default.json")
+APP_REALSIZE_NAME = re.compile(r"app-realsize-reach-linux-x64-[0-9a-f]{40}")
+APP_REALSIZE_MAIN_FILES = (
+    "realsize/default.json",
+    "realsize/INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json",
+    "realsize/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
+)
+APP_REALSIZE_REPLAY_FILES = (
+    "replay_flows/INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json",
+    "replay_flows/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
+)
+APP_REALSIZE_SNAPSHOTS = (*APP_REALSIZE_MAIN_FILES, *APP_REALSIZE_REPLAY_FILES)
+APP_REALSIZE_FILES = ("meta.json", *APP_REALSIZE_SNAPSHOTS)
+
+
+@dataclass(frozen=True)
+class ExternalRule:
+    """External non-.pion files whose SHA-256 digests gate one or more bundle outputs.
+
+    Entries in `paths` are either exact repo-relative file paths or single-directory globs
+    ending with `/*.<ext>` (for example `pion/app/e2e/traces/*.trace`). When a rule fails:
+    - if `snapshot_rel` and `strip_packages` are set, remove those packages from that snapshot;
+    - if `drop_files` is set, omit those snapshot files from the prepared baseline directory.
+    """
+    paths: tuple[str, ...]
+    note: str
+    snapshot_rel: str | None = None
+    strip_packages: tuple[str, ...] = ()
+    drop_files: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class BundleSpec:
+    kind: str
+    label: str
+    name_re: re.Pattern[str]
+    files: tuple[str, ...]
+    rules: tuple[ExternalRule, ...]
+    allow_main_push: bool = False
+    workflow: str = mq.WORKFLOW_PATH
+
+    @property
+    def external_patterns(self) -> tuple[str, ...]:
+        seen: dict[str, None] = {}
+        for rule in self.rules:
+            for pat in rule.paths:
+                seen[pat] = None
+        return tuple(seen)
+
+
+UI_CHECK_SPEC = BundleSpec(
+    kind="ui-check",
+    label="ui-check",
+    name_re=UI_CHECK_NAME,
+    files=UI_CHECK_BUNDLE_FILES,
+    rules=(
+        ExternalRule(
+            paths=UI_CHECK_TRACES,
+            note="external trace digest changed or missing: stripped sfreplay, sf_smoke from app16.json baseline",
+            snapshot_rel="app16.json",
+            strip_packages=("sfreplay", "sf_smoke"),
+        ),
+        ExternalRule(
+            paths=(UI_CHECK_TEXTREC,),
+            note="external textrec digest changed or missing: stripped sfscreens from app16.json baseline",
+            snapshot_rel="app16.json",
+            strip_packages=("sfscreens",),
+        ),
+    ),
+    allow_main_push=False,
+)
+APP_SMOKE_SPEC = BundleSpec(
+    kind="app-smoke",
+    label="app-smoke",
+    name_re=APP_SMOKE_NAME,
+    files=APP_SMOKE_FILES,
+    rules=(
+        ExternalRule(
+            paths=(UI_CHECK_TEXTREC,),
+            note="external textrec digest changed or missing: dropped sfapp/default.json baseline",
+            drop_files=("sfapp/default.json",),
+        ),
+        ExternalRule(
+            paths=APP_ASSETS_NATIVE,
+            note="external sfapp_assets_native digest changed or missing: dropped sfapp/default.json baseline",
+            drop_files=("sfapp/default.json",),
+        ),
+    ),
+    allow_main_push=True,
+)
+APP_REALSIZE_SPEC = BundleSpec(
+    kind="app-realsize",
+    label="app-realsize",
+    name_re=APP_REALSIZE_NAME,
+    files=APP_REALSIZE_FILES,
+    rules=(
+        ExternalRule(
+            paths=APP_ASSETS_NATIVE,
+            note="external sfapp_assets_native digest changed or missing: dropped realsize and replay_flows baselines",
+            drop_files=APP_REALSIZE_SNAPSHOTS,
+        ),
+        ExternalRule(
+            paths=APP_REPLAY_TRACES,
+            note="external e2e trace/tape digest changed, added, or missing: dropped replay_flows baselines",
+            drop_files=APP_REALSIZE_REPLAY_FILES,
+        ),
+    ),
+    allow_main_push=True,
+)
+BUNDLE_SPECS: dict[str, BundleSpec] = {
+    spec.kind: spec for spec in (UI_CHECK_SPEC, APP_SMOKE_SPEC, APP_REALSIZE_SPEC)
+}
+
+
+def _spec_for_name(name: str) -> BundleSpec | None:
+    for spec in BUNDLE_SPECS.values():
+        if spec.name_re.fullmatch(name):
+            return spec
+    return None
+
+
 HOST_NAME = re.compile(r"(?:host-sessions-reach-(?:darwin-arm64|linux-x64)|station-host-macos-reach-darwin-arm64)-[0-9a-f]{64}")
 HOST_WORKFLOW = ".github/workflows/pipeline.yml"
 TAKE_SECONDS = 12.0
@@ -413,6 +546,21 @@ def _is_queue_run(run: dict, repo: str, sha: str, workflow: str) -> bool:
             and (run["head_repository"] or {}).get("full_name") == repo)
 
 
+def _is_trusted_app_run(run: dict, repo: str, sha: str, workflow: str) -> bool:
+    """A first run of `sha` on the merge queue or pushed to `main` (never a PR, fork, other workflow, retry, or
+    failed run). It may still be running: app reach bundles are uploaded only after all tests pass and validate."""
+    ev = run.get("event")
+    trusted_event = ev == "merge_group" or (
+        ev == "push" and type(run.get("head_branch")) is str and run["head_branch"] == "main"
+    )
+    return (type(run.get("run_attempt")) is int and run["run_attempt"] == 1
+            and trusted_event
+            and run["head_sha"] == sha
+            and (run["status"], run["conclusion"]) in (("completed", "success"), ("in_progress", None), ("queued", None))
+            and str(run["path"]).split("@")[0] == workflow
+            and (run["head_repository"] or {}).get("full_name") == repo)
+
+
 def take(dest: Path, repo: str, sha: str, made_on: str, token: str, api: str, *, host: str | None = None,
          get=mq._gh_json, download=mq._gh_download) -> tuple[int, str] | None:
     """Return the run whose snapshot is now at `dest`, and its commit: `sha`, or the nearest behind it. `host` names a
@@ -525,31 +673,74 @@ def evict_reachless_manifests(cache_dir: Path) -> int:
     return evicted
 
 
-def ui_check_trace_digests(root: Path) -> dict[str, str]:
-    """SHA-256 of every external non-.pion file read by pion-ui-check tests."""
+def _is_glob_pattern(pat: str) -> bool:
+    return "*" in pat
+
+
+def _match_glob_rel(rel: str, pat: str) -> bool:
+    """Match a single-directory `<dir>/*.<ext>` glob against a normalized repo-relative path."""
+    prefix, sep, suffix = pat.partition("/*")
+    if not sep or "*" in prefix or "*" in suffix or not rel.startswith(prefix + "/"):
+        return False
+    name = rel[len(prefix) + 1:]
+    return bool(name) and "/" not in name and name.endswith(suffix)
+
+
+def _expand_external_digests(root: Path, patterns: tuple[str, ...]) -> dict[str, str]:
+    """SHA-256 of every existing repo file matching `patterns` (exact paths or single-dir `<dir>/*.<ext>` globs)."""
     out: dict[str, str] = {}
-    for rel in UI_CHECK_EXTERNAL:
-        p = root / rel
-        if p.is_file():
-            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    for pat in patterns:
+        if _is_glob_pattern(pat):
+            prefix, sep, suffix = pat.partition("/*")
+            if not sep or "*" in prefix or "*" in suffix:
+                raise ValueError(f"unsupported external glob pattern: {pat!r}")
+            d = root / prefix
+            if not d.is_dir():
+                continue
+            for p in sorted(d.iterdir()):
+                if p.is_file() and p.name.endswith(suffix):
+                    out[f"{prefix}/{p.name}"] = hashlib.sha256(p.read_bytes()).hexdigest()
+        else:
+            p = root / pat
+            if p.is_file():
+                out[pat] = hashlib.sha256(p.read_bytes()).hexdigest()
     return out
 
 
-def ui_check_write_meta(bundle_dir: Path, root: Path) -> None:
-    """Record external file digests into bundle_dir/meta.json (atomic replace)."""
-    meta = {"format": "reach-bundle-v1", "external": ui_check_trace_digests(root)}
+def _rule_matches(rule: ExternalRule, saved_ext: dict, curr_ext: dict) -> bool:
+    for pat in rule.paths:
+        if _is_glob_pattern(pat):
+            saved_keys = {k for k in saved_ext if isinstance(k, str) and _match_glob_rel(k, pat)}
+            curr_keys = {k for k in curr_ext if isinstance(k, str) and _match_glob_rel(k, pat)}
+            if not curr_keys or saved_keys != curr_keys:
+                return False
+            if any(saved_ext.get(k) != curr_ext.get(k) for k in curr_keys):
+                return False
+        elif pat not in curr_ext or saved_ext.get(pat) != curr_ext.get(pat):
+            return False
+    return True
+
+
+def bundle_external_digests(spec: BundleSpec, root: Path) -> dict[str, str]:
+    """SHA-256 of every external non-.pion file read by `spec`'s tests."""
+    return _expand_external_digests(root, spec.external_patterns)
+
+
+def bundle_write_meta(spec: BundleSpec, bundle_dir: Path, root: Path) -> None:
+    """Record external file digests for `spec` into bundle_dir/meta.json (atomic replace)."""
+    meta = {"format": "reach-bundle-v1", "external": bundle_external_digests(spec, root)}
     tmp = bundle_dir / "meta.json.tmp"
     tmp.write_text(json.dumps(meta, sort_keys=True))
     os.replace(tmp, bundle_dir / "meta.json")
 
 
-def ui_check_bundle_check(bundle_dir: Path) -> dict:
-    """Validate that a ui-check reach bundle holds meta.json and every verified snapshot."""
+def bundle_check(spec: BundleSpec, bundle_dir: Path) -> dict:
+    """Validate that a reach bundle matching `spec` holds meta.json and every verified snapshot."""
     meta_path = bundle_dir / "meta.json"
     meta = json.loads(meta_path.read_bytes())
     if not isinstance(meta, dict) or meta.get("format") != "reach-bundle-v1" or not isinstance(meta.get("external"), dict):
         raise ValueError("invalid reach-bundle-v1 meta.json")
-    for rel in UI_CHECK_BUNDLE_FILES:
+    for rel in spec.files:
         if rel == "meta.json":
             continue
         p = bundle_dir / rel
@@ -559,50 +750,67 @@ def ui_check_bundle_check(bundle_dir: Path) -> dict:
     return meta
 
 
-def ui_check_prepare_baseline(src_dir: Path, dst_dir: Path, root: Path) -> list[str]:
-    """Copy verified ui-check reach snapshots from src_dir into dst_dir.
-    - If any external trace digest is missing or changed, strip `sfreplay` and its
-      dependent `sf_smoke` from dst_dir/app16.json so both re-run.
-    - If `pion/app/screens/text-mac.textrec` is missing or changed, strip
-      `sfscreens` from dst_dir/app16.json so it re-runs."""
+def bundle_prepare_baseline(spec: BundleSpec, src_dir: Path, dst_dir: Path, root: Path) -> list[str]:
+    """Copy verified reach snapshots for `spec` from `src_dir` into `dst_dir`, applying external-file rules."""
     notes: list[str] = []
-    meta = ui_check_bundle_check(src_dir)
+    meta = bundle_check(spec, src_dir)
     saved_ext = meta.get("external", {})
-    curr_ext = ui_check_trace_digests(root)
-    strip: set[str] = set()
-    traces_ok = all(
-        rel in curr_ext and saved_ext.get(rel) == curr_ext.get(rel) for rel in UI_CHECK_TRACES
-    )
-    if not traces_ok:
-        strip.update(("sfreplay", "sf_smoke"))
-        notes.append("external trace digest changed or missing: stripped sfreplay, sf_smoke from app16.json baseline")
-    textrec_ok = UI_CHECK_TEXTREC in curr_ext and saved_ext.get(UI_CHECK_TEXTREC) == curr_ext.get(UI_CHECK_TEXTREC)
-    if not textrec_ok:
-        strip.add("sfscreens")
-        notes.append("external textrec digest changed or missing: stripped sfscreens from app16.json baseline")
+    curr_ext = bundle_external_digests(spec, root)
+    strip_by_rel: dict[str, set[str]] = {}
+    dropped: set[str] = set()
+    for rule in spec.rules:
+        if _rule_matches(rule, saved_ext, curr_ext):
+            continue
+        notes.append(rule.note)
+        if rule.snapshot_rel and rule.strip_packages:
+            strip_by_rel.setdefault(rule.snapshot_rel, set()).update(rule.strip_packages)
+        if rule.drop_files:
+            dropped.update(rule.drop_files)
     if dst_dir.exists():
-        import shutil
         shutil.rmtree(dst_dir)
-    (dst_dir / "sf").mkdir(parents=True, exist_ok=True)
-    for rel in UI_CHECK_BUNDLE_FILES:
-        if rel == "meta.json":
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for rel in spec.files:
+        if rel == "meta.json" or rel in dropped:
             continue
         raw = (src_dir / rel).read_bytes()
-        if rel == "app16.json" and strip:
+        strip = strip_by_rel.get(rel)
+        if strip:
             snap = _parse_snap(raw)
             snap["packages"] = [p for p in snap["packages"] if p.get("package") not in strip]
             if not snap["packages"]:
-                raise ValueError("app16.json had no package left after stripping external-input packages")
+                raise ValueError(f"{rel} had no package left after stripping external-input packages")
             raw = json.dumps(snap, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        (dst_dir / rel).write_bytes(raw)
+        target = dst_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
     (dst_dir / "meta.json").write_bytes((src_dir / "meta.json").read_bytes())
     return notes
 
 
-def _unpack_bundle(archive: Path, digest: str, dest: Path) -> None:
+def ui_check_trace_digests(root: Path) -> dict[str, str]:
+    """SHA-256 of every external non-.pion file read by pion-ui-check tests."""
+    return bundle_external_digests(UI_CHECK_SPEC, root)
+
+
+def ui_check_write_meta(bundle_dir: Path, root: Path) -> None:
+    """Record external file digests into bundle_dir/meta.json (atomic replace)."""
+    bundle_write_meta(UI_CHECK_SPEC, bundle_dir, root)
+
+
+def ui_check_bundle_check(bundle_dir: Path) -> dict:
+    """Validate that a ui-check reach bundle holds meta.json and every verified snapshot."""
+    return bundle_check(UI_CHECK_SPEC, bundle_dir)
+
+
+def ui_check_prepare_baseline(src_dir: Path, dst_dir: Path, root: Path) -> list[str]:
+    """Copy verified ui-check reach snapshots from src_dir into dst_dir."""
+    return bundle_prepare_baseline(UI_CHECK_SPEC, src_dir, dst_dir, root)
+
+
+def _unpack_bundle(archive: Path, digest: str, dest: Path, *, spec: BundleSpec = UI_CHECK_SPEC) -> None:
     if digest != "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest():
         raise ValueError("the archive does not have its recorded digest")
-    allow = set(UI_CHECK_BUNDLE_FILES)
+    allow = set(spec.files)
     total = 0
     with zipfile.ZipFile(archive) as z:
         entries = z.infolist()
@@ -623,12 +831,17 @@ def _unpack_bundle(archive: Path, digest: str, dest: Path) -> None:
             target = dest / name
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(raw)
-    ui_check_bundle_check(dest)
+    bundle_check(spec, dest)
 
 
 def take_bundle(dest: Path, repo: str, sha: str, name: str, token: str, api: str, *,
+                spec: BundleSpec | None = None,
                 get=mq._gh_json, download=mq._gh_download) -> tuple[int, str] | None:
-    """Fetch the newest matching merge_group ui-check reach bundle artifact behind `sha`."""
+    """Fetch the newest matching trusted reach bundle artifact behind `sha`."""
+    resolved = spec or _spec_for_name(name)
+    if resolved is None:
+        raise ValueError(f"unknown reach bundle name: {name!r}")
+    is_trusted = _is_trusted_app_run if resolved.allow_main_push else _is_queue_run
     deadline = time.monotonic() + TAKE_SECONDS
     listed = get(api, f"/repos/{repo}/actions/artifacts?name={name}&per_page=100", token, deadline)
     of: dict[str, list[dict]] = {}
@@ -642,18 +855,17 @@ def take_bundle(dest: Path, repo: str, sha: str, name: str, token: str, api: str
         commits.append(at)
         for artifact in of.get(at, ()):
             run = get(api, f"/repos/{repo}/actions/runs/{int(artifact['workflow_run']['id'])}", token, deadline)
-            if not _is_queue_run(run, repo, at, mq.WORKFLOW_PATH):
+            if not is_trusted(run, repo, at, resolved.workflow):
                 continue
             dest.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
                 archive, made, said = Path(tmp, "bundle.zip"), Path(tmp, "bundle"), Path(tmp, "commits")
                 made.mkdir()
                 download(artifact["archive_download_url"], token, archive, deadline)
-                _unpack_bundle(archive, artifact["digest"], made)
+                _unpack_bundle(archive, artifact["digest"], made, spec=resolved)
                 said.write_text("".join(f"{c}\n" for c in commits))
                 os.replace(said, dest.with_suffix(".commits"))
                 if dest.exists():
-                    import shutil
                     shutil.rmtree(dest)
                 os.rename(made, dest)
             return run["id"], at
@@ -720,18 +932,40 @@ def main(argv: list[str]) -> int:
             print(f"ui-check reach: baseline ignored ({type(e).__name__}: {e})")
             return 1
         return 0
-    if command == "take-bundle" and len(said) == 1 and UI_CHECK_NAME.fullmatch(said[0]):
+    if command == "bundle-meta" and len(said) == 1 and path in BUNDLE_SPECS:
+        bundle_write_meta(BUNDLE_SPECS[path], Path(said[0]), Path.cwd())
+        return 0
+    if command == "bundle-check" and len(said) == 1 and path in BUNDLE_SPECS:
+        spec = BUNDLE_SPECS[path]
+        try:
+            bundle_check(spec, Path(said[0]))
+        except (OSError, ValueError) as e:
+            print(f"{spec.label} reach bundle invalid: {type(e).__name__}: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if command == "bundle-prepare" and len(said) == 2 and path in BUNDLE_SPECS:
+        spec = BUNDLE_SPECS[path]
+        try:
+            for note in bundle_prepare_baseline(spec, Path(said[0]), Path(said[1]), Path.cwd()):
+                print(f"{spec.label} reach: {note}")
+        except (OSError, ValueError) as e:
+            print(f"{spec.label} reach: baseline ignored ({type(e).__name__}: {e})")
+            return 1
+        return 0
+    if command == "take-bundle" and len(said) == 1 and (spec := _spec_for_name(said[0])) is not None:
         env = os.environ
+        source = "trusted" if spec.allow_main_push else "merge queue's"
         try:
             took = take_bundle(Path(path), env["GITHUB_REPOSITORY"], _start(env["GITHUB_EVENT_NAME"], env["GITHUB_SHA"]),
-                               said[0], env["GITHUB_TOKEN"], env.get("GITHUB_API_URL", "https://api.github.com"))
+                               said[0], env["GITHUB_TOKEN"], env.get("GITHUB_API_URL", "https://api.github.com"),
+                               spec=spec)
         except Exception as e:
-            print(f"ui-check reach: cannot take the merge queue's bundle ({type(e).__name__}: {e})")
+            print(f"{spec.label} reach: cannot take the {source} bundle ({type(e).__name__}: {e})")
             return 0
         if took is None:
-            print(f"ui-check reach: the merge queue left no bundle of the last {COMMITS} commits")
+            print(f"{spec.label} reach: no {source} bundle found in the last {COMMITS} commits")
         else:
-            print(f"ui-check reach: bundle of merge queue run {took[0]}, which tested {took[1]}")
+            print(f"{spec.label} reach: bundle of run {took[0]}, which tested {took[1]}")
         return 0
     if command == "inputs" and not said:
         try:

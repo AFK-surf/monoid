@@ -515,7 +515,7 @@ _APP_SCRIPT_GROUPS: dict[str, tuple[str, ...]] = {
     "pion/app/scripts/ci-win-cas-pack.sh": ("ui_check", "host_win"),
     "pion/app/scripts/ci-win-prepare-invar.sh": ("ui_check", "host_win"),
     "pion/app/scripts/ci-win-unpack-cold-cas.sh": ("ui_check", "host_win"),
-    "pion/app/scripts/ci_core_reach.py": ("ui_check", "client_core_test"),
+    "pion/app/scripts/ci_core_reach.py": ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
     "pion/app/scripts/ci_core_tests.py": ("ui_check", "client_core_test"),
     "pion/app/scripts/ci_mq_artifact.py": ("ui_check", "web_build", "host", "host_win", "client_core_test"),
     "pion/app/scripts/ci_run_replay_motion.sh": ("ui_check", "ui_suites"),
