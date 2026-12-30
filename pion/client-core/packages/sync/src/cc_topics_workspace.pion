@@ -124,10 +124,7 @@ pub fn ClientCore::set_cloud_me_error(self : ClientCore, err : Option[protocol::
 
 /// The `workspace` topic.
 fn ClientCore::evaluate_workspace_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws = match topic.param("workspace") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws = topic.param_str("workspace").unwrap_or(self.workspace)
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -163,10 +160,7 @@ fn ClientCore::scoped_stations_topic(self : ClientCore, id : Int64, topic : prot
   if id != 0L {
     self.overview_cache.stations_runs += 1
   }
-  let ws = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws = topic.param_str("scope").unwrap_or(self.workspace)
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || (ws.length() > 0 && !self.can_read_workspace(ws)) {
     return Some(protocol::CoreEvent::Value(id, base_codec::json_arr([]), None))
   }
@@ -470,10 +464,7 @@ fn ClientCore::evaluate_board_drafts_topic(self : ClientCore, id : Int64, topic 
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     return Some(protocol::CoreEvent::Value(id, views::project_board_drafts([], ""), None))
   }
-  let ws = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let ws = topic.param_str("scope").unwrap_or("")
   match self.board_drafts_value(ws) {
     Ok(v) => Some(protocol::CoreEvent::Value(id, v, None))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
@@ -932,10 +923,7 @@ fn ClientCore::profile_rows_cached(
 }
 
 fn ClientCore::profiles_scope(self : ClientCore, t : protocol::Topic) -> String {
-  match t.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  t.param_str("scope").unwrap_or(self.workspace)
 }
 
 fn pr_same_strings(a : Array[String], b : Array[String]) -> Bool {
@@ -1293,10 +1281,7 @@ fn ClientCore::overview_said(self : ClientCore, ws_scope : String) -> String {
 
 /// The `profilesOverview` topic.
 fn ClientCore::evaluate_profiles_overview_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws_scope = topic.param_str("scope").unwrap_or(self.workspace)
   // (the accounts as the list makes them of the rows each station's part keeps, `workspaceProfiles`, of the stations
   // the workspace says and whether each is up: none while they are not read; every workspace's, where none is named)
   // (and the stations their members name: made once of the list kept, as long as it stands)
@@ -1359,21 +1344,15 @@ fn listed_stations(items : Array[base_codec::Json]) -> Array[String] {
 /// The `modelCache` topic (`views.ts`' `modelCache`, `present`'s `model_caches`): of the last hours each station of the
 /// scope up said (`cc_profile_pace.pion`, read as it is shown), none where none is held yet.
 fn ClientCore::evaluate_model_cache_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let span = match topic.param("span") {
-    Some(base_codec::Json::Str(s)) if s == "h6" || s == "h24" || s == "d7" => s
-    _ => "h24"
-  }
-  let scope_ws = match topic.param("scope") { Some(base_codec::Json::Str(s)) => s; _ => self.workspace }
+  let span = match topic.param_str("span") { Some("h6") => "h6"; Some("d7") => "d7"; _ => "h24" }
+  let scope_ws = topic.param_str("scope").unwrap_or(self.workspace)
   let rows = self.model_cache_view(scope_ws, span)
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::ModelCache(rows)))
 }
 
 /// The `settings` topic.
 fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws_scope = topic.param_str("scope").unwrap_or(self.workspace)
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_confirmed_key(ws_scope, "workspace:" + ws_scope))
   match views::project_settings(self.db, if scope_ok { ws_scope } else { "" }, viewer_sub=self.viewer_sub) {
     sql::SqlResult::Ok(j) => {
@@ -1393,10 +1372,7 @@ fn ClientCore::evaluate_settings_topic(self : ClientCore, id : Int64, topic : pr
 
 /// The `stationUpdates` topic.
 fn ClientCore::evaluate_station_updates_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_scope = match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  let ws_scope = topic.param_str("scope").unwrap_or(self.workspace)
   let scope_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated() && (ws_scope.length() == 0 || self.can_read_workspace(ws_scope))
   match views::project_station_updates(
     self.db,

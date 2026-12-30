@@ -9,13 +9,9 @@ import "views"
 
 /// The `lock` topic.
 fn ClientCore::evaluate_lock_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let req_ws = match topic.param("workspace") {
-    Some(base_codec::Json::Str(s)) => s
-    _ =>
-    match topic.param("scope") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => self.workspace
-    }
+  let req_ws = match topic.param_str("workspace") {
+    Some(s) => s
+    None => topic.param_str("scope").unwrap_or(self.workspace)
   }
   if !self.can_read_workspace(req_ws) || (req_ws.length() > 0 && req_ws != self.workspace && self.membership.role_of(req_ws).is_none()) {
     let empty_inp = views::SafeModeInput::{
@@ -80,10 +76,7 @@ fn lock_view_shaped(v : base_codec::Json) -> base_codec::Json {
 
 /// The `vaults` topic (`vaultsView`), through `VaultsView`'s shape: what does not fit it is refused, never sent as it is.
 fn ClientCore::evaluate_vaults_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws = match topic.param("workspace") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.workspace }
-    _ => self.workspace
-  }
+  let ws = topic.param_nonempty_str("workspace").unwrap_or(self.workspace)
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
@@ -100,25 +93,16 @@ fn ClientCore::evaluate_vaults_topic(self : ClientCore, id : Int64, topic : prot
 /// The `vaultItems` and `vaultUses` topics (`itemsView`, `usesView`). The vault is always encrypted: its items are
 /// read only through the vault's key, never a plain account document.
 fn ClientCore::evaluate_vault_items_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws = match topic.param("workspace") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.workspace }
-    _ => self.workspace
-  }
+  let ws = topic.param_nonempty_str("workspace").unwrap_or(self.workspace)
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
   if self.vault_lock_unread(ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  let vault_id = match topic.param("vault") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  let vault_id = topic.param_str("vault").unwrap_or("")
   if topic.name == "vaultUses" {
-    let item_id = match topic.param("item") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    }
+    let item_id = topic.param_str("item").unwrap_or("")
     return match self.vault_uses_view(ws, vault_id, item_id) {
       Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::VaultUses(v)))
       Err(e) => Some(protocol::CoreEvent::Err(id, e))
@@ -199,10 +183,7 @@ fn ClientCore::own_pairing_prompts(self : ClientCore) -> Array[views::LockPairin
 
 /// The `notices` topic.
 fn ClientCore::evaluate_notices_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let ws_filter : Option[String] = match topic.param("workspace") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-    _ => None
-  }
+  let ws_filter : Option[String] = topic.param_nonempty_str("workspace")
   let items = match ws_filter {
     Some(_) => self.notices_items(ws_filter)
     // (of no workspace: every account's workspaces', each its owner's)

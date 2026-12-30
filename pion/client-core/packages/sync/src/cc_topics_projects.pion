@@ -9,10 +9,7 @@ import "store"
 import "views"
 
 fn topic_text(topic : protocol::Topic, name : String) -> String {
-  match topic.param(name) {
-    Some(base_codec::Json::Str(s)) => s
-    _ => ""
-  }
+  topic.param_str(name).unwrap_or("")
 }
 
 /// The addresses of `ws_scope`'s stations whose chats this viewer may read now; None where the workspace is not.

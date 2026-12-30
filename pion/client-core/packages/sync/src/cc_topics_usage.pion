@@ -71,9 +71,9 @@ fn usage_effective_now(raw_now : Int64, max_day_ms : Option[Int64]) -> Int64 {
 }
 
 fn usage_topic_int(topic : protocol::Topic, key : String) -> Option[Int] {
-  match topic.param(key) {
-    Some(base_codec::Json::Num(n, _)) => Some(n.to_int())
-    _ => None
+  match topic.param_num(key) {
+    Some(n) => Some(n.to_int())
+    None => None
   }
 }
 
@@ -82,10 +82,7 @@ fn usage_topic_days(topic : protocol::Topic) -> Int {
 }
 
 fn usage_topic_str(topic : protocol::Topic, key : String, non_empty : Bool = true) -> Option[String] {
-  match topic.param(key) {
-    Some(base_codec::Json::Str(s)) if !non_empty || s.length() > 0 => Some(s)
-    _ => None
-  }
+  if non_empty { topic.param_nonempty_str(key) } else { topic.param_str(key) }
 }
 
 fn usage_topic_session(topic : protocol::Topic) -> Option[String] {
@@ -128,10 +125,7 @@ fn ClientCore::usage_profile_accounts(self : ClientCore, ws_scope : String, need
 }
 
 fn usage_topic_bool(topic : protocol::Topic, key : String) -> Bool {
-  match topic.param(key) {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
+  topic.param_bool(key).unwrap_or(false)
 }
 
 fn usage_lru_put[V](cache : Map[String, V], key : String, entry : V) -> Unit {
@@ -1128,14 +1122,11 @@ fn ClientCore::chat_jobs_changed(self : ClientCore, owners : JobOwners) -> (prot
 
 /// The `chatJobs` topic.
 fn ClientCore::evaluate_chat_jobs_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  let mut st = match topic.param("station") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { s } else { self.station }
-    _ => self.station
-  }
+  let mut st = topic.param_nonempty_str("station").unwrap_or(self.station)
   let mut th_opt : Option[Int] = usage_topic_int(topic, "thread")
-  let mut sess_opt : Option[String] = match topic.param("session") {
-    Some(base_codec::Json::Str(s)) => if s.length() > 0 { Some(s) } else { None }
-    _ => usage_topic_str(topic, "key")
+  let mut sess_opt : Option[String] = match topic.param_str("session") {
+    Some(s) => if s.length() > 0 { Some(s) } else { None }
+    None => usage_topic_str(topic, "key")
   }
   if th_opt.is_none() && sess_opt.is_none() {
     return Some(protocol::CoreEvent::Waiting(id))

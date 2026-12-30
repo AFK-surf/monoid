@@ -241,12 +241,14 @@ fn clp_parse_query(topic : protocol::Topic) -> Result[ClpQuery, String] {
 }
 
 fn clp_max_bytes(topic : protocol::Topic) -> Int {
-  match topic.param("maxBytes") {
-    Some(base_codec::Json::Num(n, _)) if n == n => {
+  match topic.param_num("maxBytes") {
+    Some(n) => if n == n {
       let v = n.to_int()
       if v < CLP_MIN_MAX_BYTES { CLP_MIN_MAX_BYTES } else if v > CLP_HARD_MAX_BYTES { CLP_HARD_MAX_BYTES } else { v }
+    } else {
+      CLP_DEFAULT_MAX_BYTES
     }
-    _ => CLP_DEFAULT_MAX_BYTES
+    None => CLP_DEFAULT_MAX_BYTES
   }
 }
 
@@ -802,26 +804,11 @@ fn ClientCore::evaluate_chat_list_plugin_topic(
   let snap_ver = opened_chat_gen(self.db)
   let (start_offset, cursor_reset) = clp_resolve_cursor(q.cursor, qfp, snap_ver)
   let reset_opt : Option[Bool] = if cursor_reset { Some(true) } else { None }
-  let include_meta = match topic.param("includeMeta") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-  let include_title = match topic.param("includeTitle") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-  let include_stations = match topic.param("includeStations") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-  let include_people = match topic.param("includePeople") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
-  let include_folders = match topic.param("includeFolders") {
-    Some(base_codec::Json::Bool(b)) => b
-    _ => false
-  }
+  let include_meta = topic.param_bool("includeMeta").unwrap_or(false)
+  let include_title = topic.param_bool("includeTitle").unwrap_or(false)
+  let include_stations = topic.param_bool("includeStations").unwrap_or(false)
+  let include_people = topic.param_bool("includePeople").unwrap_or(false)
+  let include_folders = topic.param_bool("includeFolders").unwrap_or(false)
   let max_bytes = clp_max_bytes(topic)
   let mine_only_policy = self.membership.chats_mine_only(ws)
   let mine_forced = mine_only_policy || q.q_scope == "mine"
