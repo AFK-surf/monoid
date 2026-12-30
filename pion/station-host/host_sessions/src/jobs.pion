@@ -911,21 +911,21 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
 }
 
 // `stillfail-job report [--outcome …] <words>` (`POST /jobs/report`, its token the job's as notify's): what came of its
-// run, `{outcome?, summary, run?}` or its words as they are (job_manage's `report`). A schedule's command is taken at its
-// word of which run it is, and wakes its agent as it says that it failed, told in the write that keeps it, unless its
-// agent knows (`job_run_failed_first_in_tx`) or it was stopped.
+// run, `{outcome?, summary}` or its words as they are (job_manage's `report`). A schedule's command says which run it is
+// with its token, and wakes its agent as it says that it failed, told in the write that keeps it, unless its agent knows
+// (`job_run_failed_first_in_tx`) or it was stopped.
 fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, notices~ : Option[InboxNotices] = None, told~ : (String) -> Unit = fn(_) {}) -> host_http::Reply {
-  if body.length() > station_jobs::JOB_REPORT_BODY_LIMIT { return reply(400,"{\"error\":\"length limit exceeded\"}") }
-  let token = if auth.starts_with("Bearer ") { auth.slice(7,auth.length()) } else { "" }
+  if body.length() > station_jobs::JOB_NOTIFY_BODY_LIMIT { return reply(400,"{\"error\":\"length limit exceeded\"}") }
+  let (token, run) = station_jobs::job_bearer(auth)
   let row = match db.first("SELECT id, session_key, name, state, kind = 'schedule' AND COALESCE(command, '') <> '' AS scheduled FROM jobs WHERE token=? AND token!=''",[base_codec::json_str(token)]) {
     Ok(Some(r)) => r
     Ok(None) => return reply(400,"{\"error\":\"unknown job token\"}")
     Err(e) => return reply(409,e.message)
   }
   let parsed = match base_codec::json_parse(body) { Ok(Obj(f)) => Some(base_codec::json_obj(f)); _ => None }
-  let (outcome, summary, run) = match parsed {
-    Some(j) => (match field(j,"outcome") { "" => "changed"; o => o }, field(j,"summary").trim(), field(j,"run"))
-    None => ("changed", body.trim(), "")
+  let (outcome, summary) = match parsed {
+    Some(j) => (match field(j,"outcome") { "" => "changed"; o => o }, field(j,"summary").trim())
+    None => ("changed", body.trim())
   }
   if !job_runs::job_run_outcome_ok(outcome) { return reply(400,"{\"error\":\"outcome is changed, ok, noop or failed\"}") }
   if summary == "" { return reply(400,"{\"error\":\"empty report\"}") }
@@ -974,7 +974,7 @@ fn job_notice_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
       None => return reply(answer.status,base_codec::json_stringify(answer.body))
     }
   }
-  let token = auth.slice(7,auth.length())
+  let (token, _) = station_jobs::job_bearer(auth)
   let text = station_store::job_notice_text(body)
   let was_running = job_store_state(db, job_id) == "running"
   let result = db.tx(fn(t : sql_db::Db) -> Result[(Bool,String,Bool),sql_db::SqlError] {

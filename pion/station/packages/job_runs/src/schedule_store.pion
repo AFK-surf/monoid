@@ -323,19 +323,13 @@ pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64
   Ok(n > 0)
 }
 
-// A job's marks past its newest `?2` let go.
-let JOB_RUN_TOLD_TRIM : String = "DELETE FROM job_run_told WHERE job_id = ?1 AND rowid NOT IN (SELECT rowid FROM job_run_told WHERE job_id = ?1 ORDER BY rowid DESC LIMIT ?2)"
-
 /// Whether nobody was told yet that run `run_id` of job `job_id` failed, marked as told in the caller's write: its command
 /// may say so itself, more than once, and end with a failing code too, before a restart or after one, and its agent hears
-/// of it once. Kept apart from its row, which the job's later runs may push out while it goes on. One of no run ("") has
-/// no mark: it is told each time.
+/// of it once. The mark stays as long as the job: later runs push the run's row out while its command may still speak, and
+/// a mark is little beside the turn each telling makes. One of no run ("") has no mark: it is told each time.
 pub fn job_run_failed_first_in_tx(t : sql_db::Db, job_id : String, run_id : String) -> Result[Bool, sql_db::SqlError] {
   if run_id == "" { return Ok(true) }
-  let job = base_codec::json_str(job_id)
-  if t.run("INSERT OR IGNORE INTO job_run_told (job_id, run_id) VALUES (?1, ?2)", [job, base_codec::json_str(run_id)])? == 0 { return Ok(false) }
-  let _ = t.run(JOB_RUN_TOLD_TRIM, [job, base_codec::json_int(JOB_RUNS_KEEP)])?
-  Ok(true)
+  Ok(t.run("INSERT OR IGNORE INTO job_run_told (job_id, run_id) VALUES (?1, ?2)", [base_codec::json_str(job_id), base_codec::json_str(run_id)])? > 0)
 }
 
 /// Run `run_id` of a schedule's command not started (its last still running, or it could not be): ended at once,

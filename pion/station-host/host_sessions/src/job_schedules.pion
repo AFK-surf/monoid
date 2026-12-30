@@ -868,9 +868,8 @@ fn schedules_stop_of(db : sql_db::Db, jobs : station_jobs::JobManager, session :
 // What a schedule's command says with `stillfail-job notify` (JobManager::notify_said's, for a job the manager does not
 // keep): its job and words, none where the token is no running schedule's or nothing is said.
 fn schedule_notify_said(db : sql_db::Db, auth : String, body : String) -> Option[(String, String)] {
-  if !auth.starts_with("Bearer ") || body.length() > station_jobs::JOB_NOTIFY_BODY_LIMIT { return None }
-  let token = auth.slice(7, auth.length())
-  if token == "" { return None }
+  let (token, _) = station_jobs::job_bearer(auth)
+  if token == "" || body.length() > station_jobs::JOB_NOTIFY_BODY_LIMIT { return None }
   let id = match db.first("SELECT id FROM jobs WHERE token = ?1 AND kind = 'schedule' AND state IN ('running', 'paused')", [base_codec::json_str(token)]) {
     Ok(Some(r)) => text_column(r, "id")
     _ => return None

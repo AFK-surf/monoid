@@ -255,10 +255,11 @@ fn js_heard_notify(lfd : Int64) -> (String, String) {
   (bearer, raw.slice(head_end + 4, raw.length()))
 }
 
-test "a schedule's command's real stillfail-job notify reaches its agent by its token, then its run ends ok" (w : World) {
+// Schedule `notifier`'s command `command` run for real: what it says heard as the station's door hears it (`hears`: its
+// `Authorization` and its words), then its end. How its run stands, and what its agent was told.
+fn js_ran(w : World, command : String, prompt : String, hears : (sql_db::Db, station_jobs::JobManager, InboxNotices, String, String) -> host_http::Reply) -> (String, Array[String]) {
   station_sys::set_world(w)
   host_shim::set_world(w)
-  if station_sys::os_name() == "win32" { return }
   let cli = match station_sys::env_get("STILLFAIL_CLI") {
     Some(p) if p != "" && station_sys::stat_raw_err(p).is_ok() => p
     _ => panic("STILLFAIL_CLI does not name the station's stillfail-cli (node scripts/native.ts run cli -- ...)")
@@ -273,16 +274,13 @@ test "a schedule's command's real stillfail-job notify reaches its agent by its 
   js_must(jobs.install_command(cli, false), "install stillfail-job")
   let t0 = host_shim::wall_ms()
   let spec = match job_runs::parse_schedule(w, "every 1h", "UTC", "command", t0) { Ok(s) => s; Err(e) => panic(e) }
-  let id = match schedule_insert(db, jobs, "", "live", "notifier", "stillfail-job notify \"half way\"", dir, job_runs::schedule_json(spec), "", job_runs::next_run_after(w, spec, t0), t0) { Ok(Some(i)) => i; _ => panic("made") }
+  let id = match schedule_insert(db, jobs, "", "live", "notifier", command, dir, job_runs::schedule_json(spec), prompt, job_runs::next_run_after(w, spec, t0), t0) { Ok(Some(i)) => i; _ => panic("made") }
   let f = match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] { job_runs::schedule_trigger_in_tx(t, id, t0) }) { Ok(Some(f)) => f; _ => panic("run by hand") }
   schedule_run_fired(db, jobs, notices, f)
   js_must(jobs.running_once(id), "its command runs")
   let (bearer, words) = js_heard_notify(lfd)
-  js_must(words == "half way", "its words: " + words)
-  js_must(job_notice_at(db, jobs, "Bearer " + bearer, words, t0 + 1L, notices=Some(notices)).status == 200, "heard by its token")
-  let told = notices.pending.get("live").unwrap_or([])
-  js_must(told.length() == 1 && told[0].text.contains("half way"), "its agent told")
-  // (its end, as the actor takes it: ok, quiet)
+  js_must(hears(db, jobs, notices, "Bearer " + bearer, words).status == 200, "heard by its token: " + words)
+  // (its end, as the actor takes it)
   let deadline = host_shim::now_ms() + 10000L
   let mut ended = false
   while !ended && host_shim::now_ms() < deadline {
@@ -296,13 +294,38 @@ test "a schedule's command's real stillfail-job notify reaches its agent by its 
     for e in jobs.take_once_exited() { let _ = schedule_once_exited(db, jobs, notices, e); ended = true }
   }
   js_must(ended, "its command ended")
-  match db.first("SELECT outcome, exit_code FROM job_runs WHERE id = ?1", [base_codec::json_str(f.run_id)]) {
-    Ok(Some(r)) => js_must(text_column(r, "outcome") == "ok" && int_column(r, "exit_code") == 0L, "its run ok, not " + text_column(r, "outcome") + " " + int_column(r, "exit_code").to_string())
+  let run = match db.first("SELECT outcome, exit_code FROM job_runs WHERE id = ?1", [base_codec::json_str(f.run_id)]) {
+    Ok(Some(r)) => text_column(r, "outcome") + " " + int_column(r, "exit_code").to_string()
     _ => panic("no run")
   }
   host_native::sock_close(lfd)
   host_native::release_shell()
   db.close()
+  let told : Array[String] = []
+  for n in notices.pending.get("live").unwrap_or([]) { told.push(n.text.replace(id, "notifier")) }
+  (run, told)
+}
+
+test "a schedule's command's real stillfail-job notify reaches its agent by its token, then its run ends ok" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let (run, told) = js_ran(w, "stillfail-job notify \"half way\"", "", fn(db, jobs, notices, auth, words) {
+    js_must(words == "half way", "its words: " + words)
+    job_notice_at(db, jobs, auth, words, host_shim::wall_ms(), notices=Some(notices))
+  })
+  js_must(told.length() == 1 && told[0].contains("half way"), "its agent told " + told.join("\n--\n"))
+  js_must(run == "ok 0", "its run ok, not " + run)
+}
+
+test "a failure a schedule's command reports for real is its run's, told once, though its script passes on no more than it always did" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  let alone = "env -i PATH=\"$PATH\" STILLFAIL_JOB_TOKEN=\"$STILLFAIL_JOB_TOKEN\" STILLFAIL_JOB_NOTIFY=\"$STILLFAIL_JOB_NOTIFY\" "
+  for c in [("", 1, ""), (alone, 1, ""), (alone, 0, ""), (alone, 0, "Say what changed.")] {
+    let (passed, code, prompt) = c
+    let command = passed + "stillfail-job report --outcome failed disk full; exit " + code.to_string()
+    let (run, told) = js_ran(w, command, prompt, fn(db, jobs, notices, auth, words) { job_report_at(db, jobs, auth, words, host_shim::wall_ms(), notices=Some(notices)) })
+    js_must(told == ["Job \"notifier\" (notifier) reported that it failed:\ndisk full"], command + ": told " + told.join("\n--\n"))
+    js_must(run.starts_with("failed "), command + ": its run is " + run)
+  }
 }
 
 test "round 3: an interval made a once is settled by its own time alone; one held while its group ends; a failing row held back, the rest fired; a move back's stop answered the same" (w : World) {

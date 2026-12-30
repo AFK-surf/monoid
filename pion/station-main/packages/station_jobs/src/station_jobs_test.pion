@@ -1996,24 +1996,27 @@ test "FB-188: relaunch discards stale pre-boot 143 exit files and relaunches non
   }
 }
 
-// The runs `env` says a command is, however the name is written.
-fn run_names(env : Array[String]) -> Array[String] {
-  let out : Array[String] = []
-  for e in env {
-    if station_common::str_has_prefix(station_common::ascii_lower(e), "stillfail_job_run=") { out.push(e) }
-  }
-  out
-}
-
-test "a schedule's command is told which run it is, any other job none" {
-  let (backend, _, spawned, _) = make_test_backend(["PATH=/usr/bin:/bin", "STILLFAIL_JOB_RUN=stale"])
+test "a schedule's command says which run it is with its job's token, any other job the token alone" {
+  let (backend, _, spawned, _) = make_test_backend(["PATH=/usr/bin:/bin", "STILLFAIL_JOB_TOKEN=stale"])
   let jm = JobManager::new("/data", MemFs::new().to_port(), backend, "http://127.0.0.1:4750/jobs/notify", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
   let req = JobStartRequest::{ session: "chat:s1", name: "nightly", command: "true", cwd: "/work", port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }
   let rec = match jm.start(req, 1L) { Ok(j) => j; Err(e) => panic(e) }
   expect(jm.run_once(rec, "run-7", "", false).is_ok(), "run once")
   expect(spawned.length() == 2, "both started: " + spawned.length().to_string())
-  expect(run_names(spawned[0].env.unwrap_or([])).length() == 0, "a job started as it is")
-  expect(run_names(spawned[1].env.unwrap_or([])) == ["STILLFAIL_JOB_RUN=run-7"], "its run")
+  let tokens = fn(i : Int) -> Array[String] {
+    let out : Array[String] = []
+    for e in spawned[i].env.unwrap_or([]) { if e.starts_with("STILLFAIL_JOB_TOKEN=") { out.push(e) } }
+    out
+  }
+  expect(tokens(0) == ["STILLFAIL_JOB_TOKEN=" + rec.token], "a job started as it is: " + tokens(0).join(" "))
+  expect(tokens(1) == ["STILLFAIL_JOB_TOKEN=" + rec.token + ".run-7"], "its run: " + tokens(1).join(" "))
+  for c in [("Bearer t", "t", ""), ("Bearer t.run-7", "t", "run-7"), ("Bearer .run-7", "", "run-7"), ("t.run-7", "", ""), ("", "", "")] {
+    expect(job_bearer(c.0) == (c.1, c.2), "whose word: " + c.0)
+  }
+  match jm.notify_said("Bearer " + rec.token + ".run-7", "half way".to_bytes()) {
+    Ok(said) => expect(said == (rec.id, "half way"), "heard as its job's")
+    Err(_) => panic("not heard")
+  }
 }
 
 test "build_env on Windows matches Path/port/stillfail_* case-insensitively without duplicating PATH" {
@@ -2025,7 +2028,6 @@ test "build_env on Windows matches Path/port/stillfail_* case-insensitively with
     "PATH=C:\\duplicate\\should_be_dropped",
     "port=9999",
     "stillfail_job_id=stale",
-    "stillfail_job_run=stale",
     "STILLFAIL_PEER_HTTP=http://stale",
     "HOME=C:\\Users\\alice",
   ])
@@ -2088,7 +2090,6 @@ test "build_env on Windows matches Path/port/stillfail_* case-insensitively with
   expect(got_path == "PATH=C:\\data\\jobs\\bin;C:\\Program Files\\nodejs;C:\\Windows\\System32", "PATH keeps Windows Path entries with ; separator: " + got_path)
   expect(port_count == 1 && got_port == "PORT=18765", "port= replaced by PORT=18765: " + got_port)
   expect(job_id_count == 1, "stale stillfail_job_id stripped")
-  expect(run_names(env).length() == 0, "stale stillfail_job_run stripped")
 
   // Missing PATH on Windows uses bin_dir alone without POSIX /usr/local/bin fallback.
   let (empty_backend, _, _, _) = make_test_backend(["HOME=C:\\Users\\alice"])

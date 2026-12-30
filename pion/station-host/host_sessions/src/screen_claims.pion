@@ -58,10 +58,9 @@ fn screen_refused(error : String) -> host_http::Reply {
 // `POST /jobs/screen`: asked of the #jobs program, answered when it says (None), or refused at once.
 fn Remoting::screen_asked(self : Remoting, auth : String, body : String, done : host_http::Pending) -> Option[host_http::Reply] {
   if body.to_bytes().length() > SCREEN_BODY_MOST { return Some(screen_refused("length limit exceeded")) }
-  let token = if auth.starts_with("Bearer ") { auth.slice(7,auth.length()) } else { "" }
   let (ask,pid) = match screen_ask_of(body) { Some(a) => a; None => return Some(screen_refused("take <pid> or give <pid>")) }
   let hosts = match self.hosts { Some(h) => h; None => return Some(reply(503,"{\"error\":\"station stopping\"}")) }
-  let _ = hosts.jobs.screen_asked(token,ask,pid,fn(r : Result[base_codec::Json,String]) -> Unit {
+  let _ = hosts.jobs.screen_asked(station_jobs::job_bearer(auth).0,ask,pid,fn(r : Result[base_codec::Json,String]) -> Unit {
     let _ = done.send(match r { Ok(v) => reply(200,base_codec::json_stringify(v)); Err(e) => screen_refused(e) })
   })
   None

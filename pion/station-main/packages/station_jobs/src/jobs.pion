@@ -12,8 +12,6 @@ pub let JOB_LOGS_KEPT_MS : Int64 = 1209600000.to_int64() // 14 days
 pub let JOB_FILES_ORPHAN_MS : Int64 = 3600000.to_int64() // 1 hour
 pub let JOB_LOG_LINES_DEFAULT : Int = 50
 pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
-/// A report's: as many words as before it named its run, and that.
-pub let JOB_REPORT_BODY_LIMIT : Int = JOB_NOTIFY_BODY_LIMIT + 64
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
 pub let JOB_COMMAND_NAME : String = "stillfail-job"
@@ -856,8 +854,8 @@ fn JobManager::persist_job(self : JobManager, job : JobRecord, notify : Bool = t
   }
 }
 
-/// What job `job`'s command finds in its environment, with the run it is (`run`, a schedule's), so that what it reports is
-/// said of that run however late.
+/// What job `job`'s command finds in its environment. Which run a schedule's is (`run`) stands in the token it speaks with
+/// (`job_bearer`), so whatever speaks for it says it too, however late.
 pub fn JobManager::build_env(self : JobManager, job : JobRecord, run~ : String = "") -> Array[String] {
   let bin_dir = nodepath::join(self.fs.sep, [self.jobs_dir, "bin"])
   let is_win = self.fs.sep == "\\"
@@ -877,7 +875,6 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord, run~ : String =
       if is_win { kl == lower_name } else { k == upper_name }
     }
     if match_key("STILLFAIL_JOB_ID", "stillfail_job_id")
-    || match_key("STILLFAIL_JOB_RUN", "stillfail_job_run")
     || match_key("STILLFAIL_JOB_TOKEN", "stillfail_job_token")
     || match_key("STILLFAIL_JOB_NOTIFY", "stillfail_job_notify")
     || match_key("STILLFAIL_JOB_SCREEN", "stillfail_job_screen")
@@ -908,8 +905,7 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord, run~ : String =
     env.push("PATH=" + fallback)
   }
   env.push("STILLFAIL_JOB_ID=" + job.id)
-  if run != "" { env.push("STILLFAIL_JOB_RUN=" + run) }
-  env.push("STILLFAIL_JOB_TOKEN=" + job.token)
+  env.push("STILLFAIL_JOB_TOKEN=" + job.token + (if run == "" { "" } else { "." + run }))
   env.push("STILLFAIL_JOB_NOTIFY=" + self.notify_url)
   if self.notify_url.length() > 0 {
     let peer_url = if station_common::str_has_suffix(self.notify_url, "/jobs/notify") {

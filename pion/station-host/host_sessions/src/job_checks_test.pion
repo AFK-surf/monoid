@@ -48,7 +48,7 @@ test "what comes of a schedule's run is told its agent, never said in the chat, 
   // what it said else wakes nobody.
   let reports = fn(outcome : String, at : Int64, prompt : String) -> Unit {
     let run = open(at)
-    js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"" + outcome + "\",\"summary\":\"disk full\",\"run\":\"" + run + "\"}", at, notices=Some(notices)).status == 200, "its report is kept")
+    js_must(job_report_at(db, jobs, "Bearer scheduled." + run, "{\"outcome\":\"" + outcome + "\",\"summary\":\"disk full\"}", at, notices=Some(notices)).status == 200, "its report is kept")
     js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(Some(0L)).is_none(), "a report is waited for no more")
     js_must(notices.pending.get("live").unwrap_or([]).length() == told[0] + (if outcome == "failed" { 1 } else { 0 }), "told as it is said")
     js_must(!schedule_finish_command(db, jobs, notices, "nightly", 0, run, prompt, false), "its exit is kept")
@@ -69,7 +69,7 @@ test "what comes of a schedule's run is told its agent, never said in the chat, 
   for i, end in [(true, 0), (true, 143), (false, 143)] {
     let stopped = open(70L + i.to_int64())
     js_must(db.run("UPDATE jobs SET state='stopped' WHERE id='nightly'", []).is_ok(), "stopped")
-    if end.0 { js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"failed\",\"summary\":\"disk full\",\"run\":\"" + stopped + "\"}", 75L, notices=Some(notices)).status == 200, "its report is kept") }
+    if end.0 { js_must(job_report_at(db, jobs, "Bearer scheduled." + stopped, "{\"outcome\":\"failed\",\"summary\":\"disk full\"}", 75L, notices=Some(notices)).status == 200, "its report is kept") }
     js_must(!schedule_finish_command(db, jobs, notices, "nightly", end.1, stopped, "", false), "its exit is kept")
     over("a run stopped", "")
     js_must(db.run("UPDATE jobs SET state='running' WHERE id='nightly'", []).is_ok(), "goes on")
@@ -138,9 +138,8 @@ test "schedule checks keep running commands quiet and clear revised or retired d
   js_must(db.run("UPDATE jobs SET state='exited' WHERE id='j'", []).is_ok(), "job exits")
   js_must(next_job_check_due(db).unwrap_or(Some(0L)).is_none(), "exit clears the deadline")
   js_must(db.exec("DROP TRIGGER job_checks_stop; CREATE TRIGGER job_checks_stop AFTER UPDATE OF state ON jobs WHEN NEW.state IN ('paused','stopped') BEGIN UPDATE job_checks SET deadline=NULL WHERE job_id=NEW.id; END").is_ok(), "old trigger")
-  js_must(db.exec("DROP TABLE job_run_told").is_ok(), "a store from before")
   js_must(station_store::ensure_job_runs(db).is_ok() && job_runs::job_checks_stop_current(db).unwrap_or(false), "hot-open upgrades the old trigger")
-  js_must(db.has_schema("table", "job_run_told").unwrap_or(false), "and what is kept of the runs told of")
+  js_must(db.exec("DROP TABLE job_run_told").is_ok() && station_store::ensure_job_runs(db).is_ok() && db.has_schema("table", "job_run_told").unwrap_or(false), "and gives a store from before what it keeps of the runs told of")
 
   js_must(db.exec("UPDATE jobs SET state='running', schedule_json='{\"type\":\"once\",\"atMs\":700000}', next_run_at=700000, last_slot=NULL WHERE id='j'").is_ok(), "set a run-once command")
   let once = db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] {
@@ -192,8 +191,8 @@ fn jch_run(db : sql_db::Db, run : String) -> String {
 
 // The command of `night`'s run `run` says what came of it, as its `stillfail-job report` does ("" one that names none).
 fn jch_report(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, run : String, outcome : String, at : Int64, said~ : String = "disk full") -> Unit {
-  let body = "{\"outcome\":\"" + outcome + "\",\"summary\":\"" + said + "\"" + (if run == "" { "" } else { ",\"run\":\"" + run + "\"" }) + "}"
-  js_must(job_report_at(db, jobs, "Bearer night", body, at, notices=Some(notices)).status == 200, "its report is kept")
+  let body = "{\"outcome\":\"" + outcome + "\",\"summary\":\"" + said + "\"}"
+  js_must(job_report_at(db, jobs, "Bearer night" + (if run == "" { "" } else { "." + run }), body, at, notices=Some(notices)).status == 200, "its report is kept")
 }
 
 let JCH_FAILED : String = "Job \"night\" (night) reported that it failed:\ndisk full"
@@ -234,7 +233,7 @@ test "a schedule's command that reports its run failed wakes its agent once, wha
       }
       let run = jch_fire(db, 120000L)
       if had == "words of the command" {
-        js_must(job_notice_at(db, jobs, "Bearer night", "half way", 120001L, notices=Some(notices)).status == 200, why + "it says something first")
+        js_must(job_notice_at(db, jobs, "Bearer night." + run, "half way", 120001L, notices=Some(notices)).status == 200, why + "it says something first")
       }
       let others = jch_others(db, run)
       js_must((others == "") == (had == "nothing"), why + others)
@@ -336,7 +335,7 @@ test "a failure a schedule's command reports is told once though its run is long
 
 test "a failure a schedule's command reports of no run of its job settles none and keeps none from being told" (w : World) {
   station_sys::set_world(w)
-  // (one begun before the station told its command which run it is names none, and is told each time)
+  // (one begun before its token said which run it is names none, and is told each time)
   for named in ["", "another job's", "gone"] {
     for end in [("", 1), ("", 0), (JCH_PROMPT, 0)] {
       let why = "names " + named + ", then exit " + end.1.to_string() + ": "
@@ -373,39 +372,21 @@ test "a failure a schedule's command reports of no run of its job settles none a
   db.close()
 }
 
-test "of the runs a job's agent was told had failed the newest are known, and they go with the job" (w : World) {
+test "a run a job's agent was told had failed is known as long as the job is there, however many come after it" (w : World) {
   station_sys::set_world(w)
   let (db, _, _) = jch_night("")
   jsz_seed_sched(db, "noon", "live", "{\"type\":\"interval\",\"everyMs\":60000}", Some(60000L), command="true")
   js_must(db.exec("PRAGMA foreign_keys = ON").is_ok(), "as the station's store")
   let first = fn(job : String, run : Int) -> Bool { db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::job_run_failed_first_in_tx(t, job, "r" + run.to_string()) }).unwrap_or(false) }
-  let known = fn(job : String) -> Int { db.all("SELECT 1 FROM job_run_told WHERE job_id=?1", [base_codec::json_str(job)]).unwrap_or([]).length() }
   js_must(first("noon", 0), "the other's")
-  for i in 0..=job_runs::JOB_RUNS_KEEP { js_must(first("night", i) && !first("night", i), "told once: " + i.to_string()) }
-  js_must(known("night") == job_runs::JOB_RUNS_KEEP && !first("night", 1) && first("night", 0), "its newest: " + known("night").to_string())
-  js_must(!first("noon", 0), "the other's stays")
-  js_must(db.run("DELETE FROM jobs WHERE id='night'", []).is_ok() && known("night") == 0 && known("noon") == 1, "gone with it")
+  for i in 0..=job_runs::JOB_RUNS_KEEP { js_must(first("night", i), "told: " + i.to_string()) }
+  for i in 0..=job_runs::JOB_RUNS_KEEP { js_must(!first("night", i), "known: " + i.to_string()) }
+  js_must(db.run("DELETE FROM jobs WHERE id='night'", []).is_ok(), "the job is gone")
+  js_must(db.all("SELECT job_id FROM job_run_told", []).unwrap_or([]).length() == 1 && !first("noon", 0), "what is kept of it with it, the other's stays")
   db.close()
 }
 
-test "a report of a schedule's command may be as long as before it named its run" (w : World) {
-  station_sys::set_world(w)
-  let (db, jobs, notices) = jch_night("")
-  let run = jch_fire(db, 60000L)
-  let send = fn(over : Int, of : String) -> Int {
-    let body = StringBuilder()
-    body.write_string("{\"outcome\":\"failed\",\"summary\":\"")
-    for _i in 0..<(station_jobs::JOB_NOTIFY_BODY_LIMIT - 33 + over) { body.write_string("a") }
-    body.write_string("\"" + of + "}")
-    job_report_at(db, jobs, "Bearer night", body.to_string(), 60001L, notices=Some(notices)).status
-  }
-  js_must(send(100, "") == 400 && jch_run(db, run) == "running: ", "longer is refused")
-  js_must(send(0, ",\"run\":\"" + run + "\"") == 200, "as long is kept")
-  js_must(jch_run(db, run).starts_with("failed: aaa") && jch_told(notices).length() == 1, "and told")
-  db.close()
-}
-
-test "a failure a schedule's command reported that the store cannot keep is told nobody, and nothing told after it is lost for it" (w : World) {
+test "a failure of a schedule's command that the store cannot keep is told nobody, and nothing told after it is lost for it" (w : World) {
   station_sys::set_world(w)
   for next in [JCH_FAILED, "something else"] {
     let (db, jobs, notices) = jch_night("")
@@ -414,8 +395,8 @@ test "a failure a schedule's command reported that the store cannot keep is told
     // (the store finds that it cannot only as it commits)
     let late = "CREATE TABLE late_of(id INTEGER PRIMARY KEY); CREATE TABLE late(id INTEGER REFERENCES late_of(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER no_way AFTER INSERT ON station_notices BEGIN INSERT INTO late VALUES(1); END"
     js_must(db.exec("PRAGMA foreign_keys = ON").is_ok() && db.exec(late).is_ok(), "a store that cannot commit it")
-    let body = "{\"outcome\":\"failed\",\"summary\":\"disk full\",\"run\":\"" + run + "\"}"
-    js_must(job_report_at(db, jobs, "Bearer night", body, 60001L, notices=Some(notices)).status == 409, "its report is refused")
+    js_must(job_report_at(db, jobs, "Bearer night." + run, "{\"outcome\":\"failed\",\"summary\":\"disk full\"}", 60001L, notices=Some(notices)).status == 409, "its report is refused")
+    js_must(schedule_finish_command(db, jobs, notices, "night", 1, run, "", false), "its exit is not kept, and comes again")
     js_must(jch_told(notices).length() == 0, "nobody is told")
     js_must(jch_run(db, run) == "running: ", "its run goes on")
     js_must(db.exec("DROP TRIGGER no_way").is_ok() && notices.push(db, "live", next, 60002L).unwrap_or(false), "told after it: " + next)
