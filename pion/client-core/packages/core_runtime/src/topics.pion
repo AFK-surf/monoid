@@ -62,12 +62,29 @@ fn rebind_default_if_placeholder(sess : RuntimeSession, ws : String) -> Unit {
   }
 }
 
+fn me_changes_only(wss : Map[String, Bool]) -> (protocol::Topic) -> Bool {
+  fn(topic : protocol::Topic) -> Bool {
+    if topic.name == "joinable" || topic.name == "workspaces" || topic.name == "chatRow" || topic.name == "chat" { return true }
+    match protocol::topic_scope_of(topic) {
+      protocol::TopicScope::Workspace(ws) | protocol::TopicScope::VaultWorkspace(ws) | protocol::TopicScope::Vault(ws, _) =>
+      wss.contains(ws)
+      _ => true
+    }
+  }
+}
+
 /// Reconcile only pages that can read an effective /v1/me change. Aggregate topics read every owned workspace.
-fn emit_me_changes(sess : RuntimeSession) -> Unit {
+fn emit_me_changes(sess : RuntimeSession, sliced : Bool = false) -> Unit {
   let changes = sess.core.take_cloud_me_changes()
   emit_archive_ui_config_changes(sess)
   if changes.account {
-    emit_refresh_for(sess, sync::RefreshCause::AccountRecordChanged)
+    if sliced {
+      for name in sync::topics_for_refresh(sync::RefreshCause::AccountRecordChanged) {
+        refresh_cloud_commit_later(sess, name)
+      }
+    } else {
+      emit_refresh_for(sess, sync::RefreshCause::AccountRecordChanged)
+    }
   }
   // (another account's workspaces moved: their owners decided again, `recomputeOwners`)
   slots_changed(sess)
@@ -75,7 +92,22 @@ fn emit_me_changes(sess : RuntimeSession) -> Unit {
     // (the list is said `loaded` once a `/v1/me` of the account committed, whatever it held: an account in no
     // workspace, or one whose list came the same as kept, is said loaded now, never left loading; `workspaces.ts`
     // reads `me` as it changes)
-    emit_topic_refresh(sess, "workspaces")
+    if sliced {
+      refresh_cloud_commit_later(sess, "workspaces")
+    } else {
+      emit_topic_refresh(sess, "workspaces")
+    }
+    return
+  }
+  if sliced {
+    for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {
+      if name == "joinable" || name == "workspaces" || name == "chatRow" || name == "chat" {
+        refresh_cloud_commit_later(sess, name)
+      } else {
+        refresh_cloud_commit_later(sess, name, wss=Some(changes.workspaces), me_scoped=true)
+      }
+    }
+    refresh_cloud_commit_later(sess, "workspaceMarks")
     return
   }
   for name in sync::topics_for_refresh(sync::RefreshCause::CloudCommit) {

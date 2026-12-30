@@ -123,6 +123,7 @@ struct FrameRefresh {
   /// `chatListPluginData` by (exact parity with `sync::refresh_scoped(CloudCommit, ...)`), coalesced across
   /// consecutive uncommitted commits.
   cloud_workspaces : Option[Map[String, Bool]]
+  cloud_me_workspaces : Option[Map[String, Bool]]
   /// When true, evaluate `sess.core.archive_moved(topic)` at execution time without capturing `sess` in a closure.
   archive_moved : Bool
   /// Placeholder token for the coalesced `cloud_items` FIFO (at most one lives in `waiting[head..]`).
@@ -154,6 +155,7 @@ struct FrameRefreshes {
   mut cloud_head : Int
   cloud_queued : Map[String, Bool]
   cloud_topic_ws : Map[String, Option[Map[String, Bool]]]
+  cloud_topic_me_ws : Map[String, Map[String, Bool]]
   mut cloud_in_waiting : Bool
   mut epoch : Int64
   /// While an app's message is taken: where what it said again begins in `waiting` (what waited before it is a wake's
@@ -180,6 +182,7 @@ fn FrameRefreshes::new() -> FrameRefreshes {
     cloud_head: 0,
     cloud_queued: Map::new(),
     cloud_topic_ws: Map::new(),
+    cloud_topic_me_ws: Map::new(),
     cloud_in_waiting: false,
     epoch: 0L,
     own_from: -1,
@@ -268,6 +271,7 @@ fn FrameRefreshes::let_go(self : FrameRefreshes) -> Unit {
   self.cloud_head = 0
   self.cloud_queued.clear()
   self.cloud_topic_ws.clear()
+  self.cloud_topic_me_ws.clear()
   self.cloud_in_waiting = false
   if self.own_from > 0 {
     self.own_from = 0
@@ -279,7 +283,7 @@ fn cloud_batch_token() -> FrameRefresh {
   FrameRefresh::{
     lists: None, sliced: None, place_only: false, name: "", only: None, changed_keys: None, header_only: false,
     touched_threads: None, unresolved_chat_ids: None, focus_targets: None, deferred_only: false, dirty_pages: false,
-    only_sub_ids: None, skip_core_deltas: false, why: None, gave: 0, gave_from: 0L, cloud_workspaces: None,
+    only_sub_ids: None, skip_core_deltas: false, why: None, gave: 0, gave_from: 0L, cloud_workspaces: None, cloud_me_workspaces: None,
     archive_moved: false, cloud_batch: true, cloud_from_batch: false,
   }
 }
@@ -295,7 +299,7 @@ fn FrameRefreshes::ensure_cloud_token(self : FrameRefreshes) -> Unit {
 fn is_unfiltered_whole_refresh(r : FrameRefresh, name : String) -> Bool {
   !r.cloud_batch && !r.cloud_from_batch && r.name == name && r.lists.is_none() && r.only.is_none() && r.changed_keys.is_none() && !r.header_only &&
   r.touched_threads.is_none() && r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() &&
-  !r.deferred_only && !r.dirty_pages && r.cloud_workspaces.is_none() && !r.archive_moved &&
+  !r.deferred_only && !r.dirty_pages && r.cloud_workspaces.is_none() && r.cloud_me_workspaces.is_none() && !r.archive_moved &&
   (name == "chats" || (r.only_sub_ids.is_none() && !r.skip_core_deltas)) && !r.place_only
 }
 
@@ -347,13 +351,14 @@ fn FrameRefreshes::pop_next_cloud_refresh(self : FrameRefreshes) -> Option[Frame
   self.cloud_head += 1
   self.cloud_queued.remove(if is_arch { "\u{01}archive" } else { name })
   let scope_map = if is_arch { None } else { match self.cloud_topic_ws.get(name) { Some(m) => { self.cloud_topic_ws.remove(name); m }; None => None } }
+  let me_scope_map = if is_arch { None } else { match self.cloud_topic_me_ws.get(name) { Some(m) => { self.cloud_topic_me_ws.remove(name); Some(m) }; None => None } }
   if self.cloud_head >= self.cloud_items.length() { self.cloud_items.clear(); self.cloud_head = 0 }
   else if self.cloud_head >= FRAME_REFRESHES_MOST || self.cloud_head * 2 >= self.cloud_items.length() {
     let left : Array[(String, Bool)] = []
     for i in self.cloud_head..<self.cloud_items.length() { left.push(self.cloud_items[i]) }
     self.cloud_items.clear(); for it in left { self.cloud_items.push(it) }; self.cloud_head = 0
   }
-  Some(FrameRefresh::{ ..cloud_batch_token(), name, cloud_workspaces: scope_map, archive_moved: is_arch, cloud_batch: false, cloud_from_batch: true })
+  Some(FrameRefresh::{ ..cloud_batch_token(), name, cloud_workspaces: scope_map, cloud_me_workspaces: me_scope_map, archive_moved: is_arch, cloud_batch: false, cloud_from_batch: true })
 }
 
 /// More waiting than this are made at once, the app's messages or not: what waits stays bounded under a flood of them.
@@ -408,6 +413,7 @@ fn refresh_later(
     gave: 0,
     gave_from: 0L,
     cloud_workspaces: None,
+    cloud_me_workspaces: None,
     archive_moved: false,
     cloud_batch: false,
     cloud_from_batch: false,
@@ -441,6 +447,7 @@ fn refresh_cloud_commit_later(
   name : String,
   wss : Option[Array[String]] = None,
   archive_moved : Bool = false,
+  me_scoped : Bool = false,
 ) -> Unit {
   let q = sess.refreshes
   if q.epoch != sess.core.account_epoch {
@@ -456,31 +463,32 @@ fn refresh_cloud_commit_later(
   if q.cloud_queued.contains(key) {
     if !archive_moved {
       match wss {
-        None => q.cloud_topic_ws.set(name, None)
-        Some(ws_list) => match q.cloud_topic_ws.get(name) {
-          Some(None) => ()
-          Some(Some(existing)) => {
-            for ws in ws_list { existing.set(ws, true) }
-          }
-          None => {
-            let m : Map[String, Bool] = Map::new()
-            for ws in ws_list { m.set(ws, true) }
-            q.cloud_topic_ws.set(name, Some(m))
-          }
+        None => { q.cloud_topic_ws.set(name, None); q.cloud_topic_me_ws.remove(name) }
+        Some(ws_list) => if q.cloud_topic_ws.get(name) is Some(None) { () } else if me_scoped {
+          let m = q.cloud_topic_me_ws.get(name).unwrap_or(Map::new())
+          for ws in ws_list { m.set(ws, true) }
+          q.cloud_topic_me_ws.set(name, m)
+        } else {
+          let m = match q.cloud_topic_ws.get(name) { Some(Some(e)) => e; _ => Map::new() }
+          for ws in ws_list { m.set(ws, true) }
+          q.cloud_topic_ws.set(name, Some(m))
         }
       }
     }
     q.ensure_cloud_token()
     return
   }
-  let scope_map = if archive_moved { None } else {
+  q.cloud_queued.set(key, true)
+  if !archive_moved {
     match wss {
-      Some(ws_list) => { let m : Map[String, Bool] = Map::new(); for ws in ws_list { m.set(ws, true) }; Some(m) }
-      None => None
+      None => q.cloud_topic_ws.set(name, None)
+      Some(ws_list) => {
+        let m : Map[String, Bool] = Map::new()
+        for ws in ws_list { m.set(ws, true) }
+        if me_scoped { q.cloud_topic_me_ws.set(name, m) } else { q.cloud_topic_ws.set(name, Some(m)) }
+      }
     }
   }
-  q.cloud_queued.set(key, true)
-  if !archive_moved { q.cloud_topic_ws.set(name, scope_map) }
   q.cloud_items.push((name, archive_moved))
   q.ensure_cloud_token()
 }
@@ -522,8 +530,13 @@ fn run_frame_refresh(
     unresolved_chat_ids=r.unresolved_chat_ids,
     only=if r.archive_moved {
       fn(topic : protocol::Topic) -> Bool { sess.core.archive_moved(topic) }
-    } else if r.cloud_workspaces is Some(wss) {
-      cloud_commit_only(r.name, wss)
+    } else if r.cloud_workspaces.is_some() || r.cloud_me_workspaces.is_some() {
+      match (r.cloud_workspaces, r.cloud_me_workspaces) {
+        (Some(c), Some(m)) => { let cf = cloud_commit_only(r.name, c); let mf = me_changes_only(m); fn(t : protocol::Topic) -> Bool { cf(t) || mf(t) } }
+        (Some(c), None) => cloud_commit_only(r.name, c)
+        (None, Some(m)) => me_changes_only(m)
+        (None, None) => fn(_topic) { true }
+      }
     } else {
       match r.lists { Some(l) => l.filter(sess); None => r.only.unwrap_or(fn(_topic) { true }) }
     },
@@ -556,7 +569,7 @@ fn run_frame_refresh(
   if r.lists.is_none() && whole is Some(names) && rest.is_none() && !sess.stopped && sess.refreshes.epoch == sess.core.account_epoch &&
   r.only.is_none() && r.changed_keys.is_none() && !r.header_only && r.touched_threads.is_none() &&
   r.unresolved_chat_ids.is_none() && r.focus_targets.is_none() && !r.deferred_only && !r.dirty_pages &&
-  r.only_sub_ids.is_none() && !r.skip_core_deltas && r.cloud_workspaces.is_none() && !r.archive_moved {
+  r.only_sub_ids.is_none() && !r.skip_core_deltas && r.cloud_workspaces.is_none() && r.cloud_me_workspaces.is_none() && !r.archive_moved {
     names.push(r.name)
   }
   rest

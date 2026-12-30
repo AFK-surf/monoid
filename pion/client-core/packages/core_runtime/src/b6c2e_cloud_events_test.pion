@@ -697,6 +697,9 @@ test "B6c-2e removed station: unlinked workspace with open stations subscription
   b6c2e_cloud_event(h, "{\"type\":\"workspace\",\"id\":\"" + IT_WS1 + "\"}")
   rcw_must(h.fetches_of(rct_ws_url()) == 1, "watched stations subscription must still trigger workspace GET; pending=" + h.fetches_of(rct_ws_url()).to_string())
   answer_workspace(h, IT_WS1, [IT_ST1])
+  let mut drain_steps = 0
+  while frame_refreshes_left([sess]) && drain_steps < 200 { let _ = drain_and_emit(sess); drain_steps += 1 }
+  rcw_must(!frame_refreshes_left([sess]), "refreshes drained within bound")
   rcw_must(!rct_held(sess).contains(IT_ST2) && rct_held(sess).contains(IT_ST1), "stored workspace doc drops removed station for watched workspace")
   rcw_must(emitted("\"op\":\"drop\"") > 0 || (emitted(IT_ST1) > 0 && emitted(IT_ST2) == 0), "live stations subscription drops removed station")
 }
