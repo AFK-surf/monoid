@@ -55,6 +55,32 @@ fn LocalOutbox::epochs_of_pending(self : LocalOutbox, pends : Array[PendingChatO
   out
 }
 
+fn put_pending_row_in_burst(b : sql::Burst, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station), sql::SqlParam::Text(pending_row_json(op))]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
+}
+
+fn stage_pending_queue(op : PendingChatOp, entry : base_codec::Json, retry_requested : Bool) -> (PendingChatOp, Bool) {
+  let asked_again = retry_requested && op.failed.is_some()
+  let all : Array[base_codec::Json] = []
+  for q in op.queue {
+    all.push(q)
+  }
+  if asked_again {
+    all.push(entry)
+    (PendingChatOp::{ ..op, failed: None, failed_code: None, making: true, unsent: false, queue: queue_marked(all, "sending", None, false) }, true)
+  } else {
+    let marked = match op.failed {
+      Some(f) => queue_marked([entry], "failed", Some(f), op.unsent, code=op.failed_code)
+      None => queue_marked([entry], "sending", None, false)
+    }
+    all.push(marked[0])
+    (PendingChatOp::{ ..op, queue: all }, false)
+  }
+}
+
 fn LocalOutbox::keep_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
   match self.keep_refused() {
     Some(e) => return sql::SqlResult::Err(e)
@@ -62,10 +88,7 @@ fn LocalOutbox::keep_pending(self : LocalOutbox, op : PendingChatOp) -> sql::Sql
   }
   let (db0, ep0) = (self.db, self.station_epoch(op.station))
   match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station), sql::SqlParam::Text(pending_row_json(op))]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
+    put_pending_row_in_burst(b, op)
   }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) =>

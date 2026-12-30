@@ -1213,3 +1213,78 @@ test "outbox fresh_tx [21]: pending_queue and pending_discard stage copies so cl
   let _ = sh2
   ob2.db.close()
 }
+
+test "outbox fresh_tx [22]: pending_queue and pending_discard preserve failed state written during flush_soon" {
+  // (a) pending_queue (no again)
+  let rt = effect::Runtime::new()
+  let (ob, sh, _, _) = loft_real_outbox(rt, "loft-pq-403")
+  ob.set_online(false)
+  let ask = base_codec::json_obj([("prompt", base_codec::json_str("hello"))])
+  loft_must(ob.ask_new_chat(rt, "new:pq-403", ask, 10L, "st1", dispatch=false) is Ok(()), "ask pq-403")
+  let op = match ob.pending_of("new:pq-403") {
+    Some(o) => o
+    None => panic("missing pq-403")
+  }
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('pq403_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pq403")
+  ob.db.on_soon_before_commit("fail-pq403", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.pending_failed(op, "forbidden", false)
+    sql::SqlResult::Ok(())
+  })
+  let m1 = base_codec::json_obj([("idem", base_codec::json_str("pq-403-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("hi"))])
+  loft_must(ob.pending_queue("new:pq-403", m1, 11L) is Ok(Some(_)), "pending_queue must succeed using live op")
+  loft_must(op.failed == Some("forbidden") && !op.making && !op.unsent, "live op must stay failed/!making/!unsent")
+  match ob.pending_row_from_db("st1", "new:pq-403") {
+    Some(row) => loft_must(row.failed == Some("forbidden") && !row.making && !row.unsent && row.queue.length() == 1, "disk row must stay failed/!making/!unsent")
+    None => panic("missing pq-403 disk row")
+  }
+  let _ = sh
+  ob.db.close()
+
+  // (b) pending_discard (non-empty kept branch preserves failed/!making/!unsent)
+  let rt2 = effect::Runtime::new()
+  let (ob2, sh2, _, _) = loft_real_outbox(rt2, "loft-pd-403")
+  ob2.set_online(false)
+  loft_must(ob2.ask_new_chat(rt2, "new:pd-403", ask, 10L, "st1", dispatch=false) is Ok(()), "ask pd-403")
+  let op2 = match ob2.pending_of("new:pd-403") {
+    Some(o) => o
+    None => panic("missing pd-403")
+  }
+  let dm1 = base_codec::json_obj([("idem", base_codec::json_str("pd-403-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("one"))])
+  let dm2 = base_codec::json_obj([("idem", base_codec::json_str("pd-403-2")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("two"))])
+  loft_must(ob2.pending_queue("new:pd-403", dm1, 11L) is Ok(Some(_)), "queue pd-403-1")
+  loft_must(ob2.pending_queue("new:pd-403", dm2, 12L) is Ok(Some(_)), "queue pd-403-2")
+  loft_must(ob2.db.run_soon("INSERT INTO meta VALUES ('pd403_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pd403")
+  ob2.db.on_soon_before_commit("fail-pd403", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob2.pending_failed(op2, "forbidden", false)
+    sql::SqlResult::Ok(())
+  })
+  loft_must(ob2.pending_discard("new:pd-403", "pd-403-1") is Ok(false), "pending_discard keeps remaining msg")
+  loft_must(op2.failed == Some("forbidden") && !op2.making && !op2.unsent && op2.queue.length() == 1, "live op2 must stay failed/!making/!unsent")
+  match ob2.pending_row_from_db("st1", "new:pd-403") {
+    Some(row) => loft_must(row.failed == Some("forbidden") && !row.making && !row.unsent && row.queue.length() == 1, "disk row2 must stay failed/!making/!unsent")
+    None => panic("missing pd-403 disk row")
+  }
+  let _ = sh2
+  ob2.db.close()
+
+  // (c) pending_discard (last msg discarded after failure in flush_soon deletes row and returns Ok(true))
+  let rt3 = effect::Runtime::new()
+  let (ob3, sh3, _, _) = loft_real_outbox(rt3, "loft-pd-gone-403")
+  ob3.set_online(false)
+  loft_must(ob3.ask_new_chat(rt3, "new:pd-gone", ask, 10L, "st1", dispatch=false) is Ok(()), "ask pd-gone")
+  let op3 = match ob3.pending_of("new:pd-gone") {
+    Some(o) => o
+    None => panic("missing pd-gone")
+  }
+  let gm1 = base_codec::json_obj([("idem", base_codec::json_str("pd-gone-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("only"))])
+  loft_must(ob3.pending_queue("new:pd-gone", gm1, 11L) is Ok(Some(_)), "queue pd-gone-1")
+  loft_must(ob3.db.run_soon("INSERT INTO meta VALUES ('pdg_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pdg")
+  ob3.db.on_soon_before_commit("fail-pdg", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob3.pending_failed(op3, "forbidden", false)
+    sql::SqlResult::Ok(())
+  })
+  loft_must(ob3.pending_discard("new:pd-gone", "pd-gone-1") is Ok(true), "pending_discard must delete failed last-msg row")
+  loft_must(ob3.pending_of("new:pd-gone").is_none() && ob3.pending_row_from_db("st1", "new:pd-gone").is_none(), "pd-gone removed from memory and disk")
+  let _ = sh3
+  ob3.db.close()
+}

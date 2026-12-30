@@ -1114,32 +1114,27 @@ pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : ba
   fields.push(("after", base_codec::json_int(0)))
   fields.push(("createdAt", base_codec::json_int64(now)))
   let entry = base_codec::json_obj(fields)
-  let asked_again = match again {
-    Some(_) => op.failed.is_some()
-    None => false
-  }
-  let staged = if asked_again {
-    let all : Array[base_codec::Json] = []
-    for q in op.queue {
-      all.push(q)
+  let (db0, ep0) = (self.db, self.station_epoch(op.station))
+  let (staged, asked_again) = match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[(PendingChatOp, Bool)] {
+    match self.keep_refused() {
+      Some(e) => return sql::SqlResult::Err(e)
+      None => ()
     }
-    all.push(entry)
-    PendingChatOp::{ ..op, failed: None, failed_code: None, making: true, unsent: false, queue: queue_marked(all, "sending", None, false) }
-  } else {
-    let marked = match op.failed {
-      Some(f) => queue_marked([entry], "failed", Some(f), op.unsent, code=op.failed_code)
-      None => queue_marked([entry], "sending", None, false)
+    match self.pending_of(op.client_key) {
+      Some(cur) if physical_equal(cur, op) && cur.made.is_none() => ()
+      _ => return sql::SqlResult::Err(shell::ShellError::{ message: "outbox pending changed" })
     }
-    let all : Array[base_codec::Json] = []
-    for q in op.queue {
-      all.push(q)
+    let (staged, asked_again) = stage_pending_queue(op, entry, again.is_some())
+    match put_pending_row_in_burst(b, staged) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok((staged, asked_again))
     }
-    all.push(marked[0])
-    PendingChatOp::{ ..op, queue: all }
-  }
-  match self.keep_pending(staged) {
+  }) {
     sql::SqlResult::Err(e) => return Err(e)
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(res) => res
+  }
+  if !self.same_outbox_ctx(db0, op.station, ep0) {
+    return Err(shell::ShellError::{ message: "outbox station cleared" })
   }
   op.failed = staged.failed
   op.failed_code = staged.failed_code
@@ -1180,37 +1175,49 @@ pub fn LocalOutbox::pending_discard(self : LocalOutbox, key : String, id : Strin
     Some(e) => return Err(e)
     None => ()
   }
-  let kept : Array[base_codec::Json] = []
-  let dropped : Array[base_codec::Json] = []
-  for i in 0..<op.queue.length() {
-    if j_str(op.queue[i], "id") != id {
-      kept.push(op.queue[i])
-    } else {
-      dropped.push(op.queue[i])
-    }
-  }
-  let gone = kept.length() == 0 && op.failed.is_some()
+  let (db0, ep0) = (self.db, self.station_epoch(op.station))
   // (written first; held as written only once it is, and its files let go of only then: `pendingDiscard`'s `release`)
-  if gone {
-    let (db0, ep0) = (self.db, self.station_epoch(op.station))
-    match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] { delete_pending_row_in_burst(b, op) }) {
-      sql::SqlResult::Err(e) => return Err(e)
-      sql::SqlResult::Ok(_) => {
-        if !self.same_outbox_ctx(db0, op.station, ep0) { return Ok(false) }
-        let _ = self.remove_queued_pending(op.station, op.client_key)
+  let (kept, dropped, gone) = match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Option[(Array[base_codec::Json], Array[base_codec::Json], Bool)]] {
+    match self.keep_refused() {
+      Some(e) => return sql::SqlResult::Err(e)
+      None => ()
+    }
+    match self.pending_of(op.client_key) {
+      Some(cur) if physical_equal(cur, op) && cur.made.is_none() => ()
+      _ => return sql::SqlResult::Ok(None)
+    }
+    let kept : Array[base_codec::Json] = []
+    let dropped : Array[base_codec::Json] = []
+    for i in 0..<op.queue.length() {
+      if j_str(op.queue[i], "id") != id {
+        kept.push(op.queue[i])
+      } else {
+        dropped.push(op.queue[i])
       }
     }
+    let gone = kept.length() == 0 && op.failed.is_some()
+    let written = if gone {
+      delete_pending_row_in_burst(b, op)
+    } else {
+      put_pending_row_in_burst(b, PendingChatOp::{ ..op, queue: kept })
+    }
+    match written {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(Some((kept, dropped, gone)))
+    }
+  }) {
+    sql::SqlResult::Err(e) => return Err(e)
+    sql::SqlResult::Ok(None) => return Ok(false)
+    sql::SqlResult::Ok(Some(res)) => res
+  }
+  if !self.same_outbox_ctx(db0, op.station, ep0) { return Ok(false) }
+  if gone {
+    let _ = self.remove_queued_pending(op.station, op.client_key)
     op.queue = kept
   } else {
-    let staged = PendingChatOp::{ ..op, queue: kept }
-    match self.keep_pending(staged) {
-      sql::SqlResult::Err(e) => return Err(e)
-      sql::SqlResult::Ok(_) => {
-        op.queue = kept
-        self.count_queue(dropped, -1)
-        self.pending_activity(op)
-      }
-    }
+    op.queue = kept
+    self.count_queue(dropped, -1)
+    self.pending_activity(op)
   }
   for d in dropped {
     (self.on_uploads_sent)(upload_ids_of(d))
