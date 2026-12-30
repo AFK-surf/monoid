@@ -821,3 +821,82 @@ test "router views: imageNear goes Value without view tag then Delta on off-bus 
     _ => rv_must(false, "native bus must receive TypedView::ImageNear")
   }
 }
+
+test "router views: connection normalizes unkeyed to Value+Delta against fixed wire JSON and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let empty = core_bus::TypedView::Connection(core_bus::TypedConnectionView::{
+    tone: None, text: None, detail: None, items: core_bus::Rows::of([]),
+  })
+  let busy = core_bus::TypedView::Connection(core_bus::TypedConnectionView::{
+    tone: Some("busy"),
+    text: Some("Reconnecting"),
+    detail: Some("Trying relay"),
+    items: core_bus::Rows::of([core_bus::TypedStatusItem::{ state: "slow", text: "Cloud", detail: "2s" }]),
+  })
+  let back = core_bus::TypedView::Connection(core_bus::TypedConnectionView::{
+    tone: Some("back"),
+    text: Some("Connected"),
+    detail: None,
+    items: core_bus::Rows::of([]),
+  })
+  let want0 = rv_parse_json("{\"items\":[]}")
+  let want1 = rv_parse_json("{\"tone\":\"busy\",\"text\":\"Reconnecting\",\"detail\":\"Trying relay\",\"items\":[{\"state\":\"slow\",\"text\":\"Cloud\",\"detail\":\"2s\"}]}")
+  let want2 = rv_parse_json("{\"tone\":\"back\",\"text\":\"Connected\",\"items\":[]}")
+  let cur = [empty]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "connection", params: [("station", base_codec::json_str("ws1/st1"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "connection" }, fn(_) { () })
+  // 1. Off-bus unkeyed first frame is Value without `"view"` tag and matches independent fixed JSON.
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "first wire connection mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+      rv_must(wire.contains("\"value\":{\"items\":[]}"), "empty connection omits tone/text/detail: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for connection")
+  }
+  // 2. Identical refresh stays silent.
+  rv_must(r.refresh_sub(1L) is None, "identical connection refresh must stay silent")
+  // 3. Updating to busy emits Delta that replays onto want0 to produce exact independent want1.
+  cur[0] = busy
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want1), "busy delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on connection busy update")
+  }
+  // 4. Transitioning to back removes detail and clears items via Delta.
+  cur[0] = back
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want1, ops)
+      rv_must(json_equal(replayed, want2), "back delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on connection back update")
+  }
+  // 5. Clearing back to empty removes tone/text via Delta.
+  cur[0] = empty
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want2, ops)
+      rv_must(json_equal(replayed, want0), "clear delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on connection clear")
+  }
+  // 6. Native bus (`typed_whole`) keeps TypedView::Connection.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::Connection(v))) => rv_must(v.tone is None && v.items.length() == 0, "native first TypedView::Connection")
+    _ => rv_must(false, "expected native TypedView::Connection first")
+  }
+  cur[0] = busy
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::Connection(v))) => rv_must(v.tone == Some("busy") && v.detail == Some("Trying relay") && v.items.length() == 1, "native update stays TypedView::Connection")
+    _ => rv_must(false, "expected native TypedView::Connection update")
+  }
+}

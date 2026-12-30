@@ -1404,3 +1404,70 @@ test "screenCard as sent is ScreenCard: online, peek, gone, outdated, and remote
   if core_bus::view_read("screenCard", "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":-1,\"height\":0}") is Some(_) { panic("negative width accepted") }
   if core_bus::view_read("screenCard", "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":4294967296,\"height\":0}") is Some(_) { panic("over-u32 width accepted") }
 }
+
+test "connection as sent is ConnectionView: empty, busy/trouble with detail & items, explicit null, and invalid rejection" {
+  let check_shape = fn(v : core_bus::TypedConnectionView, what : String) {
+    ans_is("ConnectionView", "connection", core_bus::TypedView::Connection(v), what)
+  }
+  let empty = views::pill_nothing()
+  check_shape(empty, "empty")
+  if core_bus::view_text(core_bus::TypedView::Connection(empty)).1 != "{\"items\":[]}" {
+    panic("empty connection wire mismatch")
+  }
+  let busy = core_bus::TypedConnectionView::{
+    tone: Some("busy"),
+    text: Some("Reconnecting"),
+    detail: Some("Trying relay"),
+    items: core_bus::Rows::of([core_bus::TypedStatusItem::{ state: "slow", text: "Cloud", detail: "2s" }]),
+  }
+  check_shape(busy, "busy with detail and items")
+  let busy_wire = core_bus::view_text(core_bus::TypedView::Connection(busy)).1
+  let busy_want = "{\"tone\":\"busy\",\"text\":\"Reconnecting\",\"detail\":\"Trying relay\",\"items\":[{\"state\":\"slow\",\"text\":\"Cloud\",\"detail\":\"2s\"}]}"
+  if busy_wire != busy_want { panic("busy wire mismatch: " + busy_wire) }
+  // Real ClientCore evaluator emits CoreEvent::View(_, TypedView::Connection(_)).
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  match core.evaluate_connection_topic(9L, protocol::Topic::{ name: "connection", params: [("station", base_codec::json_str("ws/st1"))] }) {
+    Some(protocol::CoreEvent::View(9L, core_bus::TypedView::Connection(cv))) => {
+      if cv.tone is Some(_) || cv.text is Some(_) || cv.detail is Some(_) || cv.items.length() != 0 {
+        panic("unexpected initial connection view from evaluator")
+      }
+      check_shape(cv, "evaluator empty")
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Connection)")
+  }
+  // Explicit null optional fields decode to None and omit on encode.
+  guard core_bus::view_read("connection", "{\"tone\":null,\"text\":null,\"detail\":null,\"items\":[]}") is Some(core_bus::TypedView::Connection(null_cv)) else {
+    panic("explicit null optionals rejected")
+  }
+  if core_bus::view_text(core_bus::TypedView::Connection(null_cv)).1 != "{\"items\":[]}" {
+    panic("null optionals not omitted on encode")
+  }
+  // Missing required `items` and wrong types are rejected.
+  if core_bus::view_read("connection", "{\"tone\":\"busy\"}") is Some(_) { panic("missing items accepted") }
+  if core_bus::view_read("connection", "{\"tone\":42,\"items\":[]}") is Some(_) { panic("non-string tone accepted") }
+  if core_bus::view_read("connection", "{\"items\":[{\"state\":\"slow\",\"text\":\"x\"}]}") is Some(_) { panic("missing item detail accepted") }
+  // Direct `views::pill_raw` with the same two `TypedStatusItem` rows (including empty text `""`):
+  // (a) `trouble` link drops items and preserves non-empty `detail`;
+  // (b) `busy` link keeps both rows in order, preserving `detail` and empty string `""`.
+  let two_items = core_bus::Rows::of([
+    core_bus::TypedStatusItem::{ state: "slow", text: "", detail: "wait 1" },
+    core_bus::TypedStatusItem::{ state: "trouble", text: "Cloud", detail: "503" },
+  ])
+  let raw_status = core_bus::TypedStatusView::{ state: Some("slow"), text: Some("Cloud"), items: two_items, lines: Some(core_bus::Rows::of([])) }
+  guard views::pill_raw(Some(core_bus::TypedLinkShown::{ tone: "trouble", text: "down", detail: Some("why") }), Some(raw_status)) is Some((tr_cv, tr_lasted)) && !tr_lasted else {
+    panic("expected trouble pill_raw")
+  }
+  let tr_wire = core_bus::view_text(core_bus::TypedView::Connection(tr_cv)).1
+  if tr_wire != "{\"tone\":\"trouble\",\"text\":\"down\",\"detail\":\"why\",\"items\":[]}" {
+    panic("trouble pill_raw wire mismatch: " + tr_wire)
+  }
+  guard views::pill_raw(Some(core_bus::TypedLinkShown::{ tone: "busy", text: "retrying", detail: Some("why") }), Some(raw_status)) is Some((bu_cv, bu_lasted)) && !bu_lasted else {
+    panic("expected busy pill_raw")
+  }
+  let bu_wire = core_bus::view_text(core_bus::TypedView::Connection(bu_cv)).1
+  let bu_want = "{\"tone\":\"busy\",\"text\":\"retrying\",\"detail\":\"why\",\"items\":[{\"state\":\"slow\",\"text\":\"\",\"detail\":\"wait 1\"},{\"state\":\"trouble\",\"text\":\"Cloud\",\"detail\":\"503\"}]}"
+  if bu_wire != bu_want {
+    panic("busy pill_raw wire mismatch: " + bu_wire)
+  }
+}

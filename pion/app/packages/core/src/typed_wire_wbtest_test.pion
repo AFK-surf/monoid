@@ -112,6 +112,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::AdbCard(_)) => "adbCard;" + head.stringify()
     Some(core_bus::TypedView::ImageNear(_)) => "imageNear;" + head.stringify()
     Some(core_bus::TypedView::ScreenCard(_)) => "screenCard;" + head.stringify()
+    Some(core_bus::TypedView::Connection(_)) => "connection;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1227,6 +1228,53 @@ test "screenCard typed view: native view_mark head round-trips through typed_of 
   }
   if core_bus::view_read("screenCard", "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":-1,\"height\":0}") is Some(_) { panic("negative width accepted") }
   if core_bus::view_read("screenCard", "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":4294967296}") is Some(_) { panic("over-u32 height accepted") }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "connection is typed on the bus: native view_mark round-trips through typed_of and view_text" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let params = collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])
+  let s = client.subscribe("connection", params=params)
+  let raw = "{\"tone\":\"busy\",\"text\":\"Reconnecting\",\"detail\":\"Trying relay\",\"items\":[{\"state\":\"slow\",\"text\":\"Cloud\",\"detail\":\"2s\"}]}"
+  guard core_bus::view_read("connection", raw) is Some(core_bus::TypedView::Connection(snap)) else { panic("bad connection view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Connection(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("connection not taken") }
+  guard s.value is Some(head) else { panic("no connection value") }
+  if tw_rows(s.value) != "connection;" + head.stringify() { panic("tw_rows connection") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::Connection(v)) => {
+      if !physical_equal(v, snap) || v.tone != Some("busy") || v.text != Some("Reconnecting") || v.detail != Some("Trying relay") || v.items.length() != 1 {
+        panic("connection mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Connection(v))
+      if tname != "connection" || wire != raw {
+        panic("connection wire mismatch: " + wire)
+      }
+      if !core_bus::same_view(core_bus::view_read("connection", wire), Some(core_bus::TypedView::Connection(v))) {
+        panic("connection wire round-trip")
+      }
+    }
+    _ => panic("connection not found by head")
+  }
+  let empty = core_bus::TypedConnectionView::{ tone: None, text: None, detail: None, items: core_bus::Rows::of([]) }
+  let mark2 = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Connection(empty)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark2, Option::None) { panic("connection empty replacement not taken") }
+  guard s.value is Some(head2) else { panic("no connection replacement") }
+  match typed_of(head2) {
+    Some(core_bus::TypedView::Connection(v2)) => {
+      if v2.tone is Some(_) || v2.text is Some(_) || v2.detail is Some(_) || v2.items.length() != 0 {
+        panic("connection replacement wrong")
+      }
+      if core_bus::view_text(core_bus::TypedView::Connection(v2)).1 != "{\"items\":[]}" {
+        panic("connection empty wire wrong")
+      }
+    }
+    _ => panic("connection replacement not found by head")
+  }
   tw_off()
   serve_end()
   client.reset()

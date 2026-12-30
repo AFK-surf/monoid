@@ -79,6 +79,7 @@ pub enum TypedView {
   Status(TypedStatusView)
   ImageNear(TypedImageNearView)
   ScreenCard(TypedScreenCardView)
+  Connection(TypedConnectionView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -606,6 +607,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Status(x), TypedView::Status(y)) => x == y
     (TypedView::ImageNear(x), TypedView::ImageNear(y)) => x == y
     (TypedView::ScreenCard(x), TypedView::ScreenCard(y)) => x == y
+    (TypedView::Connection(x), TypedView::Connection(y)) => x == y
     _ => false
   }
 }
