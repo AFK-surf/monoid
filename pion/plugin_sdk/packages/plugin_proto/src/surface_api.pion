@@ -102,6 +102,7 @@ pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
     "views.chat_list" => [alpha(1L, 1L)]
     // (`v1alpha2` adds what a member's app asks a chat's plugin, `OP_CHAT_ASK`, and is shown by it, `ChatShow`)
     "chat" => [alpha(1L, 1L), alpha(1L, 2L)]
+    // (C2 `ConnectDriver v2` adds `alpha(1L, 2L)` once host execution lands; keep `v1alpha1` only here so old drivers refuse v2)
     "connect" | "provider.credentials" | "provider.signal" | "provider.stt" | "provider.runtime" => [alpha(1L, 1L)]
     _ => []
   }
@@ -278,8 +279,16 @@ pub fn chat_shows(m : Manifest) -> Bool {
   api_version_cmp(api_version_of(m, "chat"), SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Alpha, pre: 2L }) >= 0
 }
 
+/// Whether `m`'s connect surface is `v1alpha2` or later (structured events, connect HTTP with timeouts/files/media staging,
+/// and extended connect ops).
+pub fn connect_v2(m : Manifest) -> Bool {
+  m.contributes.connect.is_some() &&
+  api_version_cmp(api_version_of(m, "connect"), SurfaceApiVersion::{ major: 1L, minor: 0L, stage: ApiStage::Alpha, pre: 2L }) >= 0
+}
+
 /// `effect_allowed_in`, and beside it what a view of `m`'s API version adds: its own HTTP requests and its person's
-/// sign-in (`views_reach_out`), and what a tool of a plugin with a chat's surface (`contributes.chat`) may do over that
+/// sign-in (`views_reach_out`), what a `v1alpha2` connect adds (`EmitConnectEvent`, `ConnectHttp`), and what a tool of
+/// a plugin with a chat's surface (`contributes.chat`) may do over that
 /// surface's sockets: send, and set its timers (where the calling chat is not bound to the plugin its host refuses both).
 pub fn effect_allowed_for(m : Manifest, c : OpClass, e : Effect) -> Bool {
   if effect_allowed_in(c, e) {
@@ -288,6 +297,7 @@ pub fn effect_allowed_for(m : Manifest, c : OpClass, e : Effect) -> Bool {
   match (c, e) {
     (OpClass::Ui, Effect::HttpRequest(_, _, _, _, _, _, _)) | (OpClass::Ui, Effect::UiSignin(_, _, _)) => views_reach_out(m)
     (OpClass::Tool, Effect::WsSend(_, _, _, _, _)) | (OpClass::Tool, Effect::SetTimer(_, _)) => m.contributes.chat.is_some()
+    (OpClass::Connect, Effect::EmitConnectEvent(_, _)) | (OpClass::Connect, Effect::ConnectHttp(_, _)) => connect_v2(m)
     _ => false
   }
 }
