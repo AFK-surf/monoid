@@ -1797,3 +1797,71 @@ test "router views: folders and folder normalize to Value without view tag and u
     }
   }
 }
+
+test "router views: filePeek goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_fp = fn(line_at : Int64, line_text : String, size : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::FilePeek(core_bus::TypedFilePeekView::{
+      kind: "text",
+      path: "/Users/lin/proj/src/main.pion",
+      name: "main.pion",
+      size,
+      mtime: 1791000000000L,
+      mime_type: "text/plain",
+      lines: Some(core_bus::TypedFilePeekLines::{
+        start: 1L,
+        text: core_bus::Rows::of([line_text, "let y = 2", "let z = 3"]),
+        at: Some(line_at),
+      }),
+      image: None,
+      entries: None,
+      count: None,
+      time: Some(core_bus::Fields::of([core_bus::TypedStampEntry::{
+        key: "mtime",
+        stamp: core_bus::TypedStamp::{ at: 1791000000000.0, ago: "5m ago", full: "10/26 11:00", until: "", past: true },
+      }])),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_fp(1L, "let x = 1 // padding for delta", 120L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "filePeek" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"filePeek\",\"station\":\"ws1/st1\",\"key\":\"s-c1\",\"path\":\"src/main.pion\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let want_before = "{\"kind\":\"text\",\"path\":\"/Users/lin/proj/src/main.pion\",\"name\":\"main.pion\",\"size\":120,\"mtime\":1791000000000,\"type\":\"text/plain\",\"lines\":{\"start\":1,\"text\":[\"let x = 1 // padding for delta\",\"let y = 2\",\"let z = 3\"],\"at\":1},\"time\":{\"mtime\":{\"at\":1791000000000.0,\"ago\":\"5m ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  let want_after = "{\"kind\":\"text\",\"path\":\"/Users/lin/proj/src/main.pion\",\"name\":\"main.pion\",\"size\":124,\"mtime\":1791000000000,\"type\":\"text/plain\",\"lines\":{\"start\":1,\"text\":[\"let x = 2 // padding for delta\",\"let y = 2\",\"let z = 3\"],\"at\":1},\"time\":{\"mtime\":{\"at\":1791000000000.0,\"ago\":\"5m ago\",\"full\":\"10/26 11:00\",\"until\":\"\",\"past\":true}}}"
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false filePeek first frame must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "keyed=false filePeek first frame mismatch: " + wire1)
+  cur[0] = make_fp(1L, "let x = 2 // padding for delta", 124L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=false filePeek delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false filePeek expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  cur[0] = make_fp(1L, "let x = 1 // padding for delta", 120L)
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true filePeek first frame must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "keyed=true filePeek first frame mismatch: " + wire2)
+  cur[0] = make_fp(1L, "let x = 2 // padding for delta", 124L)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=true filePeek delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true filePeek expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "filePeek", params: [("station", base_codec::json_str("ws1/st1")), ("key", base_codec::json_str("s-c1")), ("path", base_codec::json_str("src/main.pion"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::FilePeek(v))) => rv_must(v.name == "main.pion" && v.size == 124L && v.lines is Some(ls) && ls.at == Some(1L), "native filePeek mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::FilePeek")
+  }
+}

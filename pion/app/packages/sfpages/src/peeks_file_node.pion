@@ -1,5 +1,5 @@
-import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "sfbase"
@@ -27,30 +27,27 @@ enum FileShows {
 ///|
 /// What a file's card holds (file_card's) in `parent`: the file `path` (at `line`) that session `session` of station
 /// `station` names, as `read` reads it (`filePeek`, held by whoever holds the card): in its bones while it is read and
-/// the picture it names comes (@sfbase.file_peek_picture_told: told as it comes, asked as the file is read, never as a
+/// the picture it names comes (@sfbase.file_peek_picture_typed_told: told as it comes, asked as the file is read, never as a
 /// binding runs), why not where it is refused, else as it is read.
 // a hover card as nodes: held by its tests, not used by the app yet
 // mbt-attr: #warnings("-unused_value")
 
 fn file_card_node(parent : view::View, src : sfbase::Source, station : String, session : String, path : String, line : Option[Int], read : signals::Computed[sfbase::TopicState]) -> Unit {
-  let value = fn() -> Option[codec::Json] {
-    match read.get().value {
-      v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => v
-      _ => Option::None
-    }
+  let value = fn() -> Option[core_bus::TypedFilePeekView] {
+    sfbase::file_peek_view(read.get().value)
   }
   // (the picture it names asked as it is read, as that changes; told to what reads it as it comes)
   parent.reacts(value, fn(v) {
-    if v is Some(_) {
-      sfbase::file_peek_picture_ask(src, station, session, path, line, v)
+    if v is Some(fv) {
+      sfbase::file_peek_picture_typed_ask(src, station, session, path, line, fv)
     }
   })
   // (its picture's key: "" while it comes, "!" none)
   let picture_key = fn() {
-    { let subject = (value()); match subject {
-      Option::Some(_) => { let v = subject; sfbase::file_peek_picture_told(src, station, session, path, line, v) }
+    match value() {
+      Option::Some(fv) => sfbase::file_peek_picture_typed_told(src, station, session, path, line, fv)
       Option::None => ""
-    } }
+    }
   }
   let shows = fn() {
     if value() is Some(_) && picture_key() != "" {
@@ -66,7 +63,6 @@ fn file_card_node(parent : view::View, src : sfbase::Source, station : String, s
     match s {
       FileShows::Shown => file_shown_node(b, fn() { sfbase::picture_drawn(picture_key()) }, value)
       // (while it is read: a made-up file's, in its bones)
-      // (while it is read: a made-up file's, in its bones)
       .Bones => sf::waiting_node(b, fn(bones) { file_shown_node(bones, fn() { "" }, fn() { file_sample(path) }) }, loc="src/sfpages/peeks_file_node.pion@stillfail")
       FileShows::Refused =>
       sfbase::peek_rich_node(b, fn(rich) {
@@ -80,37 +76,76 @@ fn file_card_node(parent : view::View, src : sfbase::Source, station : String, s
 
 ///|
 /// The made-up file a file's card's bones are made of while it is read (file_card's): named as `path`, five lines.
-fn file_sample(path : String) -> Option[codec::Json] {
-  Some(codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("text")), ("name", codec::Json::String(base_of(path))), ("path", codec::Json::String(path)), ("size", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("lines", codec::Json::Object(collections::ordered_map_from_array([("start", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::Array(collections::arr_map([24, 32, 18, 28, 12], fn(n) { codec::Json::String(sf::sample_words(n)) })))])))])))
+fn file_sample(path : String) -> Option[core_bus::TypedFilePeekView] {
+  let words = collections::arr_map([24, 32, 18, 28, 12], fn(n) { sf::sample_words(n) })
+  Some(core_bus::TypedFilePeekView::{
+    kind: "text",
+    path,
+    name: base_of(path),
+    size: 1L,
+    mtime: 0L,
+    mime_type: "text/plain",
+    lines: Some(core_bus::TypedFilePeekLines::{ start: 1L, text: core_bus::Rows::of(words), at: Option::None }),
+    image: Option::None,
+    entries: Option::None,
+    count: Option::None,
+    time: Option::None,
+  })
+}
+
+fn file_peek_mtime_ago(v : Option[core_bus::TypedFilePeekView]) -> String {
+  match v {
+    Some(fv) =>
+    match fv.time {
+      Some(fields) => {
+        for entry in fields.items {
+          if entry.key == "mtime" { return entry.stamp.ago }
+        }
+        ""
+      }
+      Option::None => ""
+    }
+    Option::None => ""
+  }
 }
 
 ///|
 /// A file as the core read it (`v`, file_shown's) in `parent`: its head; a text's lines, an image's picture (`picture`:
 /// its image's key, "" none) or a directory's first entries; its foot.
-fn file_shown_node(parent : view::View, picture : () -> String, v : () -> Option[codec::Json]) -> Unit {
-  let kind = fn() { settings::text(v(), "kind") }
+fn file_shown_node(parent : view::View, picture : () -> String, v : () -> Option[core_bus::TypedFilePeekView]) -> Unit {
+  let kind = fn() { match v() { Some(fv) => fv.kind; Option::None => "" } }
   let dir = fn() { kind() == "dir" }
-  let lines = fn() { settings::field(v(), "lines") }
-  let at = fn() {
-    match settings::field(lines(), "at") {
-      Some(codec::Json::Number(n, _)) => Some(n.to_int())
-      _ => Option::None
+  let lines = fn() -> Option[core_bus::TypedFilePeekLines] {
+    match v() { Some(fv) => fv.lines; Option::None => Option::None }
+  }
+  let at = fn() -> Option[Int] {
+    match lines() {
+      Some(ls) => match ls.at { Some(n) => Some(n.to_int()); Option::None => Option::None }
+      Option::None => Option::None
+    }
+  }
+  let name = fn() { match v() { Some(fv) => fv.name; Option::None => "" } }
+  let path = fn() { match v() { Some(fv) => fv.path; Option::None => "" } }
+  let entries = fn() -> Array[String] {
+    match v() {
+      Some(fv) => match fv.entries { Some(es) => es.items.to_array(); Option::None => [] }
+      Option::None => []
     }
   }
   sfbase::peek_rich_node(parent, fn(rich) {
     file_head_node(rich, fn() {
-      settings::text(v(), "name") +
+      name() +
       (match at() {
         Some(n) => ":" + n.to_string()
         Option::None => ""
       })
-    }, dir, fn() { settings::text(v(), "path") }, fn() { settings::text(settings::field(settings::field(v(), "time"), "mtime"), "ago") })
+    }, dir, path, fn() { file_peek_mtime_ago(v()) })
     // (what it shows of itself: a text's lines, an image's picture, a directory's entries, or none)
     let body = fn() {
       match kind() {
-        "text" if settings::items(lines(), "text").length() > 0 => 1
+        "text" if (match lines() { Some(ls) => ls.text.items.length() > 0; Option::None => false }) => 1
         "image" if picture() != "" => 2
-        "dir" if settings::items(v(), "entries").length() > 0 => 3
+        "dir" if entries().length() > 0 => 3
         _ => 0
       }
     }
@@ -118,25 +153,21 @@ fn file_shown_node(parent : view::View, picture : () -> String, v : () -> Option
     rich.show(fn() { body() != 0 }, fn(s) {
       s.pick(body, fn(b, k) {
         match k {
-          1 => file_lines_node(b, lines, at, fn() { settings::text(v(), "name") })
-          // (its picture all in its box, fading in once it is decoded for the room it is given, the hover's ground under
-          // it till then: an old view's picture's bg)
+          1 => file_lines_node(b, lines, at, name)
           // (its picture all in its box, fading in once it is decoded for the room it is given, the hover's ground under
           // it till then: an old view's picture's bg)
           2 => sfbase::peek_file_picture_node(b, picture)
-          3 => file_entries_node(b, fn() { settings::items(v(), "entries") })
+          3 => file_entries_node(b, entries)
           _ => ()
         }
       }, loc="src/sfpages/peeks_file_node.pion@stillfail")
     }, loc="src/sfpages/peeks_file_node.pion@stillfail")
     let what = fn() {
       if dir() {
-        sf::t("web-main.preview.items", args=[("count", sfbase::count(v(), "count").to_string())])
+        let count = match v() { Some(fv) => fv.count.unwrap_or(0L); Option::None => 0L }
+        sf::t("web-main.preview.items", args=[("count", count.to_string())])
       } else {
-        let size = sf::file_size(match settings::field(v(), "size") {
-          Some(codec::Json::Number(n, _)) => n
-          _ => 0.0
-        })
+        let size = sf::file_size(match v() { Some(fv) => fv.size.to_double(); Option::None => 0.0 })
         if kind() == "binary" {
           size + " · " + sf::t("web-main.preview.binary")
         } else {
@@ -144,7 +175,7 @@ fn file_shown_node(parent : view::View, picture : () -> String, v : () -> Option
         }
       }
     }
-    file_foot_node(rich, fn() { settings::text(v(), "path") }, what)
+    file_foot_node(rich, path, what)
   }, loc="src/sfpages/peeks_file_node.pion@stillfail")
 }
 
@@ -159,14 +190,9 @@ fn file_head_node(parent : view::View, name : () -> String, dir : () -> Bool, pa
 /// Its lines (file_lines's, @sfbase.peek_file_lines_node) in `parent`: each numbered from `lines`' start, the one at `at`
 /// marked, in the colours the core says of the language `name`'s (code.ink, as a preview colours it: code_ink_node),
 /// plain till it has.
-fn file_lines_node(parent : view::View, lines : () -> Option[codec::Json], at : () -> Option[Int], name : () -> String) -> Unit {
-  let words = fn() {
-    collections::arr_map(settings::items(lines(), "text"), fn(l) {
-      match l {
-        codec::Json::String(t) => t
-        _ => ""
-      }
-    })
+fn file_lines_node(parent : view::View, lines : () -> Option[core_bus::TypedFilePeekLines], at : () -> Option[Int], name : () -> String) -> Unit {
+  let words = fn() -> Array[String] {
+    match lines() { Some(ls) => ls.text.items.to_array(); Option::None => [] }
   }
   let lang = fn() {
     let (_, _, lang) = sfbase::preview_kind(name())
@@ -185,20 +211,13 @@ fn file_lines_node(parent : view::View, lines : () -> Option[codec::Json], at : 
       }
     }
   }
-  sfbase::peek_file_lines_node(parent, fn() { sfbase::count(lines(), "start") }, words, at, colored, loc="src/sfpages/peeks_file_node.pion@stillfail")
+  sfbase::peek_file_lines_node(parent, fn() { match lines() { Some(ls) => ls.start.to_int(); Option::None => 0 } }, words, at, colored, loc="src/sfpages/peeks_file_node.pion@stillfail")
 }
 
 ///|
 /// A directory's first entries (file_entries's, @sfbase.peek_file_entries_node) in `parent`, by their names.
-fn file_entries_node(parent : view::View, entries : () -> Array[codec::Json]) -> Unit {
-  sfbase::peek_file_entries_node(parent, fn() {
-    collections::arr_map(entries(), fn(e) {
-      match e {
-        String(t) => t
-        _ => ""
-      }
-    })
-  }, loc="src/sfpages/peeks_file_node.pion@stillfail")
+fn file_entries_node(parent : view::View, entries : () -> Array[String]) -> Unit {
+  sfbase::peek_file_entries_node(parent, entries, loc="src/sfpages/peeks_file_node.pion@stillfail")
 }
 
 ///|

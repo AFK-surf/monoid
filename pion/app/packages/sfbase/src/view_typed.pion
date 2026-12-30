@@ -376,6 +376,11 @@ pub fn message_peek_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedMe
   match view_said("messagePeek", v) { Some(core_bus::TypedView::MessagePeek(x)) => Some(x); _ => Option::None }
 }
 
+/// A file's peek card (`filePeek`, live, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn file_peek_view(v : Option[codec::Json]) -> Option[core_bus::TypedFilePeekView] {
+  match view_said("filePeek", v) { Some(core_bus::TypedView::FilePeek(x)) => Some(x); _ => Option::None }
+}
+
 /// How a workspace's members' devices reach its stations (`workspaceWays`, live) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn workspace_ways_view(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceWaysView] {
   match view_said("workspaceWays", v) { Some(core_bus::TypedView::WorkspaceWays(x)) => Some(x); _ => Option::None }
