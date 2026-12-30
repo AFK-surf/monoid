@@ -74,6 +74,7 @@ pub enum TypedView {
   SttSession(TypedSttSessionView)
   ChatSubchats(TypedChatSubchatsView)
   TerminalCard(TypedTerminalCardView)
+  AdbCard(TypedAdbCardView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -596,6 +597,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::SttSession(x), TypedView::SttSession(y)) => x == y
     (TypedView::ChatSubchats(x), TypedView::ChatSubchats(y)) => x == y
     (TypedView::TerminalCard(x), TypedView::TerminalCard(y)) => x == y
+    (TypedView::AdbCard(x), TypedView::AdbCard(y)) => x == y
     _ => false
   }
 }

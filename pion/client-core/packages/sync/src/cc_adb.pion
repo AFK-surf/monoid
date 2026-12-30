@@ -6,6 +6,7 @@
 // where several run, the primary's core writes every account's (`cc_adb_slots.pion`).
 //
 import "base_codec"
+import "core_bus"
 import "effect"
 import "form"
 import "i18n"
@@ -1364,5 +1365,5 @@ fn ClientCore::evaluate_adb_share_topic(self : ClientCore, id : Int64, _topic : 
 
 /// The `adbCard` topic (`Adb.card`): on a core that cannot lend, that only the Android app can.
 fn ClientCore::evaluate_adb_card_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
-  Some(protocol::CoreEvent::Value(id, self.adb_card_value(topic_text(topic, "station")), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::AdbCard(self.adb_card_typed(topic_text(topic, "station")))))
 }

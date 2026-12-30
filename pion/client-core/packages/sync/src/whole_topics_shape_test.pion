@@ -928,3 +928,40 @@ test "terminalCard as sent is TerminalCard: online, typing, gone, and remote" {
     "{\"id\":\"t9\",\"title\":\"t9\",\"line\":\"\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"\"}",
   )
 }
+
+test "adbCard as sent is AdbCard: unlendable, off, elsewhere, connecting, and connected" {
+  let sent = fn(v : core_bus::TypedAdbCardView, what : String, want : String) {
+    ans_is("AdbCard", "adbCard", core_bus::TypedView::AdbCard(v), what, full=true)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::AdbCard(v))
+    if tname != "adbCard" || wire != want {
+      panic("adbCard wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  sent(
+    core_bus::TypedAdbCardView::{ title: "Shared debugging", line: "Android only", sharing: false, lendable: false },
+    "unlendable",
+    "{\"title\":\"Shared debugging\",\"line\":\"Android only\",\"sharing\":false,\"lendable\":false}",
+  )
+  sent(
+    core_bus::TypedAdbCardView::{ title: "Shared debugging", line: "Not shared", sharing: false, lendable: true },
+    "off",
+    "{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":false,\"lendable\":true}",
+  )
+  sent(
+    core_bus::TypedAdbCardView::{ title: "Shared debugging", line: "Shared elsewhere", sharing: false, lendable: true },
+    "elsewhere",
+    "{\"title\":\"Shared debugging\",\"line\":\"Shared elsewhere\",\"sharing\":false,\"lendable\":true}",
+  )
+  sent(
+    core_bus::TypedAdbCardView::{ title: "Shared debugging", line: "Connecting", sharing: true, lendable: true },
+    "connecting",
+    "{\"title\":\"Shared debugging\",\"line\":\"Connecting\",\"sharing\":true,\"lendable\":true}",
+  )
+  sent(
+    core_bus::TypedAdbCardView::{ title: "Shared debugging", line: "Connected", sharing: true, lendable: true },
+    "connected",
+    "{\"title\":\"Shared debugging\",\"line\":\"Connected\",\"sharing\":true,\"lendable\":true}",
+  )
+  if core_bus::view_read("adbCard", "{}") is Some(_) { panic("empty adbCard accepted") }
+  if core_bus::view_read("adbCard", "{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":false}") is Some(_) { panic("missing lendable accepted") }
+}
