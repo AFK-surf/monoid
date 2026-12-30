@@ -264,14 +264,23 @@ function escapeXml(value: string): string {
 }
 
 function hasCompleteListXml(xml: string): boolean {
-  if (!/<ListBucketResult(?:\s|>)/i.test(xml) || !/<\/ListBucketResult>\s*$/i.test(xml)) return false;
-  const keyOpens = (xml.match(/<Key(?:\s|>)/gi) ?? []).length;
+  const rootOpens = (xml.match(/<ListBucketResult(?:\s[^>]*)?>/gi) ?? []).length;
+  const rootCloses = (xml.match(/<\/ListBucketResult>/gi) ?? []).length;
+  if (rootOpens !== 1 || rootCloses !== 1 || !/<\/ListBucketResult>\s*$/i.test(xml)) return false;
+  const truncOpens = (xml.match(/<IsTruncated(?:\s[^>]*)?>/gi) ?? []).length;
+  const truncCloses = (xml.match(/<\/IsTruncated>/gi) ?? []).length;
+  if (truncOpens !== 1 || truncCloses !== 1) return false;
+  const contentsOpens = (xml.match(/<Contents(?:\s[^>]*)?>/gi) ?? []).length;
+  const contentsCloses = (xml.match(/<\/Contents>/gi) ?? []).length;
+  const keyOpens = (xml.match(/<Key(?:\s[^>]*)?>/gi) ?? []).length;
   const keyCloses = (xml.match(/<\/Key>/gi) ?? []).length;
-  if (keyOpens !== keyCloses) return false;
-  const contentsOpens = (xml.match(/<Contents(?:\s|>)/gi) ?? []).length;
-  if (contentsOpens !== keyOpens) return false;
-  const countMatch = /<KeyCount>([\s\S]*?)<\/KeyCount>/i.exec(xml);
-  if (countMatch) {
+  if (contentsOpens !== contentsCloses || contentsOpens !== keyOpens || keyOpens !== keyCloses) return false;
+  const countOpens = (xml.match(/<KeyCount(?:\s[^>]*)?>/gi) ?? []).length;
+  const countCloses = (xml.match(/<\/KeyCount>/gi) ?? []).length;
+  if (countOpens !== countCloses || countOpens > 1) return false;
+  if (countOpens === 1) {
+    const countMatch = /<KeyCount(?:\s[^>]*)?>([\s\S]*?)<\/KeyCount>/i.exec(xml);
+    if (!countMatch) return false;
     const rawCount = countMatch[1]!.trim();
     if (!/^\d+$/.test(rawCount) || Number(rawCount) !== keyOpens) return false;
   }
@@ -280,7 +289,7 @@ function hasCompleteListXml(xml: string): boolean {
 
 /** Strips the tenant `${workspace}/` prefix from ListObjectsV2 XML and fails closed on any foreign key or truncated XML. */
 function rewriteListXml(xml: string, workspace: string): string | null {
-  if (!hasCompleteListXml(xml) || !/<IsTruncated>(?:true|false)<\/IsTruncated>/i.test(xml)) return null;
+  if (!hasCompleteListXml(xml) || !/<IsTruncated(?:\s[^>]*)?>(?:true|false)<\/IsTruncated>/i.test(xml)) return null;
   const tenantPrefix = `${workspace}/`;
   let leaked = false;
 
@@ -291,9 +300,9 @@ function rewriteListXml(xml: string, workspace: string): string | null {
     return null;
   };
 
-  let out = xml.replace(/<Name>([\s\S]*?)<\/Name>/g, () => `<Name>${escapeXml(workspace)}</Name>`);
+  let out = xml.replace(/<Name(?:\s[^>]*)?>([\s\S]*?)<\/Name>/gi, () => `<Name>${escapeXml(workspace)}</Name>`);
 
-  out = out.replace(/<Key>([\s\S]*?)<\/Key>/g, (_m, inner: string) => {
+  out = out.replace(/<Key(?:\s[^>]*)?>([\s\S]*?)<\/Key>/gi, (_m, inner: string) => {
     const stripped = stripTenant(inner, false);
     if (stripped === null) {
       leaked = true;
@@ -302,7 +311,7 @@ function rewriteListXml(xml: string, workspace: string): string | null {
     return `<Key>${stripped}</Key>`;
   });
 
-  out = out.replace(/<StartAfter>([\s\S]*?)<\/StartAfter>/g, (_m, inner: string) => {
+  out = out.replace(/<StartAfter(?:\s[^>]*)?>([\s\S]*?)<\/StartAfter>/gi, (_m, inner: string) => {
     if (inner === "") return "<StartAfter></StartAfter>";
     const stripped = stripTenant(inner, true);
     if (stripped === null) {
@@ -312,7 +321,7 @@ function rewriteListXml(xml: string, workspace: string): string | null {
     return `<StartAfter>${stripped}</StartAfter>`;
   });
 
-  out = out.replace(/<Prefix>([\s\S]*?)<\/Prefix>/g, (_m, inner: string) => {
+  out = out.replace(/<Prefix(?:\s[^>]*)?>([\s\S]*?)<\/Prefix>/gi, (_m, inner: string) => {
     const stripped = stripTenant(inner, true);
     if (stripped === null) {
       leaked = true;
@@ -326,7 +335,7 @@ function rewriteListXml(xml: string, workspace: string): string | null {
 
 function parseListPage(xml: string, workspace: string): { keys: string[]; isTruncated: boolean; nextToken: string | null } | null {
   if (!hasCompleteListXml(xml)) return null;
-  const truncMatch = /<IsTruncated>(true|false)<\/IsTruncated>/i.exec(xml);
+  const truncMatch = /<IsTruncated(?:\s[^>]*)?>(true|false)<\/IsTruncated>/i.exec(xml);
   if (!truncMatch) return null;
   const isTruncated = truncMatch[1]!.toLowerCase() === "true";
   const tenantPrefix = `${workspace}/`;
@@ -336,13 +345,7 @@ function parseListPage(xml: string, workspace: string): { keys: string[]; isTrun
     if (!decoded.startsWith(tenantPrefix)) return null;
     keys.push(decoded.slice(tenantPrefix.length));
   }
-  const contentsCount = (xml.match(/<Contents(?:\s|>)/gi) ?? []).length;
-  if (contentsCount !== keys.length) return null;
-  const countMatch = /<KeyCount>([\s\S]*?)<\/KeyCount>/i.exec(xml);
-  if (countMatch && (!/^\d+$/.test(countMatch[1]!.trim()) || Number(countMatch[1]!.trim()) !== keys.length)) {
-    return null;
-  }
-  const tokenMatch = /<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml);
+  const tokenMatch = /<NextContinuationToken(?:\s[^>]*)?>([\s\S]*?)<\/NextContinuationToken>/i.exec(xml);
   const nextToken = tokenMatch ? unescapeXml(tokenMatch[1]!) : null;
   return { keys, isTruncated, nextToken };
 }
@@ -803,7 +806,7 @@ async function handleFencePublish(request: Request, dir: DurableObjectStub<Direc
     return reply({ error: "body_sha256_mismatch" }, 400);
   }
 
-  const nowMs = clock.now();
+  let nowMs = clock.now();
   let prep: Awaited<ReturnType<Directory["replicaPrepareFencePublish"]>>;
   try {
     prep = await dir.replicaPrepareFencePublish(tokenHash, domain, key, source, body.byteLength, bodySha, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs);
@@ -813,6 +816,7 @@ async function handleFencePublish(request: Request, dir: DurableObjectStub<Direc
   if (prep.needsReconcile) {
     const errRes = await reconcileFenceFromR2(r2, dir, prep.workspace, key, prep.expectedLockOpId, prep.expectedCurEtag, nowMs);
     if (errRes) return errRes;
+    nowMs = clock.now();
     try {
       prep = await dir.replicaPrepareFencePublish(tokenHash, domain, key, source, body.byteLength, bodySha, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs, true);
     } catch (error) {
@@ -927,7 +931,7 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
   }
 
   const fenceKey = `${base}/fence.enc`;
-  const nowMs = clock.now();
+  let nowMs = clock.now();
   let lock: Awaited<ReturnType<Directory["replicaBeginGcDelete"]>>;
   try {
     lock = await dir.replicaBeginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, pin, root.value, nowMs);
@@ -937,6 +941,7 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
   if (lock.needsReconcile) {
     const errRes = await reconcileFenceFromR2(r2, dir, lock.workspace, fenceKey, lock.expectedLockOpId, lock.expectedCurEtag, nowMs);
     if (errRes) return errRes;
+    nowMs = clock.now();
     try {
       lock = await dir.replicaBeginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, pin, root.value, nowMs, true);
     } catch (error) {
@@ -947,6 +952,7 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
 
   const { workspace, opId, snapshotGen, startedAtSec } = lock;
   const lockExpiresAtSec = startedAtSec + FENCE_GC_LOCK_SEC;
+  const minNeededSec = Math.ceil(DELETE_BATCH_TIMEOUT_MS / 1000);
   const deleted: string[] = [];
   const errors: { key: string; code: string; message: string }[] = [];
   try {
@@ -954,15 +960,16 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
       const client = r2Client(r2);
       for (let i = 0; i < uniqueKeys.length; i += S3_DELETE_BATCH_SIZE) {
         if (i === 0) {
-          if (Math.floor(clock.now() / 1000) >= lockExpiresAtSec) {
+          if (Math.floor(clock.now() / 1000) + minNeededSec >= lockExpiresAtSec) {
             for (const rem of uniqueKeys) {
-              errors.push({ key: rem, code: "LockLost", message: "GC lock expired before first batch delete" });
+              errors.push({ key: rem, code: "LockLost", message: "GC lock margin insufficient before first batch delete" });
             }
             break;
           }
         } else {
-          const renewed = await dir.replicaRenewGcLock(workspace, fenceKey, opId, clock.now());
-          if (!renewed.ok) {
+          const renewNowMs = clock.now();
+          const renewed = await dir.replicaRenewGcLock(workspace, fenceKey, opId, renewNowMs);
+          if (!renewed.ok || Math.floor(clock.now() / 1000) + minNeededSec >= Math.floor(renewNowMs / 1000) + FENCE_GC_LOCK_SEC) {
             for (const rem of uniqueKeys.slice(i)) {
               errors.push({ key: rem, code: "LockLost", message: "GC lock lost before batch delete" });
             }
@@ -1136,7 +1143,7 @@ export async function reconcileReplicaState(env: Env, limit = 20): Promise<void>
         if (/^\d+$/.test(lenRaw) && etag) {
           const actualSize = Number(lenRaw);
           const restoredSha = row.target_size === actualSize ? row.target_sha256 : null;
-          await dir.replicaCommitObjectPut(row.workspace, row.id, row.key, restoredSha, actualSize, etag, nowMs);
+          await dir.replicaCommitObjectPut(row.workspace, row.id, row.key, restoredSha, actualSize, etag, nowMs, true);
         } else {
           await dir.replicaRetryStaleInflight(row.id, nowSec + RECONCILE_RETRY_BACKOFF_SEC);
         }

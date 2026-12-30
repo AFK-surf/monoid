@@ -807,14 +807,25 @@ export class DirectoryReplica {
     });
   }
 
-  /** Finalizes an in-flight control PUT only if the workspace and `opId` reservation still exist. */
-  commitObjectPut(workspace: string, opId: string, key: string, sha256: string | null, size: number, etag: string, nowMs: number): void {
+  /**
+   * Finalizes an in-flight control PUT only if the workspace and `opId` reservation still exist.
+   * During reconciliation (`isReconcile = true`), preserves the existing object's `sha256` whenever
+   * the R2 `etag` is unchanged (proving the new write never replaced the prior object).
+   */
+  commitObjectPut(workspace: string, opId: string, key: string, sha256: string | null, size: number, etag: string, nowMs: number, isReconcile = false): void {
     this.#db.ctx.storage.transactionSync(() => {
       if (!this.#workspaceExists(workspace)) return;
       const inflight = this.#db.one("SELECT delta_bytes FROM replica_inflight_puts WHERE id = ? AND workspace = ?", opId, workspace);
       if (!inflight) return;
+      let effectiveSha = sha256;
+      if (isReconcile) {
+        const existing = this.#db.one("SELECT etag, sha256 FROM replica_objects WHERE workspace = ? AND key = ?", workspace, key);
+        if (existing && existing.etag === etag) {
+          effectiveSha = (existing.sha256 as string | null) ?? null;
+        }
+      }
       this.#releaseInflight(workspace, opId);
-      this.#upsertCommittedObject(workspace, key, size, sha256, etag, Math.floor(nowMs / 1000));
+      this.#upsertCommittedObject(workspace, key, size, effectiveSha, etag, Math.floor(nowMs / 1000));
     });
   }
 
@@ -1165,8 +1176,10 @@ export class DirectoryReplica {
         const exp = row.expires_at as number | null;
         const gen = row.generation as number;
         if (exp !== null && exp + PRESIGN_GRACE_SEC > startedAtSec) {
+          const nextGen = this.#nextGen();
           this.#db.run(
-            "UPDATE replica_objects SET state = 'presigned', etag = NULL, next_check_at = 0 WHERE workspace = ? AND key = ? AND generation = ?",
+            "UPDATE replica_objects SET state = 'presigned', etag = NULL, generation = ?, next_check_at = 0 WHERE workspace = ? AND key = ? AND generation = ?",
+            nextGen,
             workspace,
             key,
             gen,

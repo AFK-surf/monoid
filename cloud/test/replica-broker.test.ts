@@ -4,8 +4,10 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
 import { AwsClient } from "aws4fetch";
+import { clock } from "../src/auth.ts";
 import {
   DirectoryReplica,
+  FENCE_GC_LOCK_SEC,
   formatFencePinHeader,
   isCleanRelKey,
   parseReplicaR2,
@@ -1738,6 +1740,201 @@ test("R3: GC grace uses startedAtSec, pending-503 publish survives DO move, cont
       assert.equal((await dir2.sqlRows("SELECT reserved_bytes FROM replica_workspace_totals WHERE workspace = ?", ws))[0]!.reserved_bytes, 0);
     } finally {
       await h2.close();
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("R4: fresh clock after reconcile, 30s GC lease margin, downgrade bumps generation, unchanged-ETag keeps sha256, strict XML tags", async () => {
+  const r2 = createFakeR2();
+  const h = await harness({ replicaR2: R2_JSON, push: (req) => r2.respond(req) });
+  try {
+    const admin = h.as(await h.login("alice"), "admin");
+    const bob = h.as(await h.login("bob"));
+    const ws = await createWorkspace(bob, "BobR4");
+    await grantReplicaLimits(admin, ws, 5, 200);
+    const { token } = await issueBrokerToken(bob, ws);
+    const directory = await h.object("DIRECTORY", "primary");
+
+    const f1 = enc("r4-fence");
+    const f1Sha = sha256Hex(f1);
+    const pin1: FencePin = { owner: OWNER_1, epoch: 1, revision: 1, hash: f1Sha, ledger: LEDGER_1 };
+    const pub1 = await h.fetch("/v1/replica/fence/publish", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-sf-domain": ws, "x-sf-source": SOURCE_A, "x-sf-base": BASE_A, "x-sf-key": FENCE_KEY_A,
+        "x-sf-body-sha256": f1Sha, "x-sf-next-pin": formatFencePinHeader(pin1), "x-sf-next-root": ROOT_1,
+        "if-none-match": "*",
+      },
+      body: f1,
+    });
+    assert.equal(pub1.status, 200);
+    const etag1 = pub1.headers.get("etag")!;
+
+    // 1. finishGcDelete downgrade to 'presigned' bumps generation so stale cron HEAD 200 CAS fails.
+    const genKey = `${BASE_A}/gen-bump.enc`;
+    const genSha = sha256Hex("gen-data");
+    await seedObject(directory, ws, genKey, 64, genSha, '"g-1"', { gen: 10, state: "committed", expiresAt: NOW_SEC + 100 });
+    const gSnap = await directory.replicaBeginGcDelete(sha256Hex(token), ws, FENCE_KEY_A, SOURCE_A, etag1, pin1, ROOT_1, NOW_MS);
+    assert.equal(gSnap.needsReconcile, false);
+    if (!gSnap.needsReconcile) {
+      await directory.replicaFinishGcDelete(ws, FENCE_KEY_A, gSnap.opId, [genKey], gSnap.snapshotGen, gSnap.startedAtSec);
+      const afterDown = (await directory.sqlRows("SELECT state, etag, generation FROM replica_objects WHERE workspace = ? AND key = ?", ws, genKey))[0]!;
+      assert.equal(afterDown.state, "presigned");
+      assert.equal(afterDown.etag, null);
+      assert.ok((afterDown.generation as number) > 10, "downgrade must bump generation");
+      // Stale cron HEAD 200 carrying old generation=10 must be ignored.
+      await directory.replicaConfirmPresign(ws, genKey, 10, NOW_SEC + 100, 64, '"stale-head"', NOW_SEC);
+      const afterStale = (await directory.sqlRows("SELECT state, etag FROM replica_objects WHERE workspace = ? AND key = ?", ws, genKey))[0]!;
+      assert.deepEqual(afterStale, { state: "presigned", etag: null });
+    }
+
+    // 2. Equal-length overwrite AAAA -> BBBB returning 503 with unchanged ETag keeps sha256("AAAA").
+    const eqKey = "eq-overwrite.probe";
+    const bodyA = enc("AAAA");
+    const shaA = sha256Hex(bodyA);
+    const bodyB = enc("BBBB");
+    const shaB = sha256Hex(bodyB);
+    const putA = await h.fetch(`/v1/replica/probe?domain=${ws}&key=${eqKey}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "if-none-match": "*", "x-sf-body-sha256": shaA },
+      body: bodyA,
+    });
+    assert.equal(putA.status, 200);
+    const etagA = putA.headers.get("etag")!;
+    r2.setPutOverride((k) => (k.endsWith(eqKey) ? { status: 503, body: "pre-commit-503" } : null));
+    const putB = await h.fetch(`/v1/replica/probe?domain=${ws}&key=${eqKey}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "if-match": etagA, "x-sf-body-sha256": shaB },
+      body: bodyB,
+    });
+    assert.equal(putB.status, 503);
+    r2.setPutOverride(null);
+    await directory.sqlRun("UPDATE replica_inflight_puts SET created_at = ? WHERE workspace = ? AND key = ?", NOW_SEC - 200, ws, eqKey);
+    await runCron(h);
+    const eqRow = (await directory.sqlRows("SELECT size, etag, sha256 FROM replica_objects WHERE workspace = ? AND key = ?", ws, eqKey))[0]!;
+    assert.deepEqual(eqRow, { size: 4, etag: etagA, sha256: shaA });
+
+    // 3. Strict XML tags: unclosed </KeyCount>, unclosed </Contents>, and <Key attr="1"> consistency.
+    for (const badXml of [
+      `<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>1</ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${ws}/a</Key></ListBucketResult>`,
+      `<ListBucketResult><IsTruncated>false</IsTruncated><IsTruncated>false</IsTruncated></ListBucketResult>`,
+    ]) {
+      r2.setListOverride(() => ({ status: 200, body: badXml, headers: { "content-type": "application/xml" } }));
+      assert.equal((await h.fetch(`/v1/replica/list?domain=${ws}&prefix=`, { headers: { authorization: `Bearer ${token}` } })).status, 502);
+    }
+    r2.setListOverride(() => ({
+      status: 200,
+      body: `<ListBucketResult><IsTruncated>false</IsTruncated><KeyCount>1</KeyCount><Contents><Key attr="1">${ws}/${BASE_A}/p1</Key></Contents></ListBucketResult>`,
+      headers: { "content-type": "application/xml" },
+    }));
+    const attrRes = await h.fetch(`/v1/replica/list?domain=${ws}&prefix=`, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(attrRes.status, 200);
+    assert.match(await attrRes.text(), new RegExp(`<Key>${BASE_A}/p1</Key>`));
+    r2.setListOverride(null);
+
+    // 4. Fresh clock.now() after reconcileFenceFromR2 & 30s lease margin guard on GC batch 0.
+    const origClock = clock.now;
+    const origFetch = globalThis.fetch;
+    try {
+      const seenNowMs: number[] = [];
+      let tick = 1_700_000_000_000;
+      let batchCalls = 0;
+      (clock as { now: () => number }).now = () => tick;
+      globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
+        const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+        if (method === "HEAD") {
+          tick += 40_000; // slow HEAD advances clock by 40s
+          return new Response(null, { status: 404 });
+        }
+        batchCalls += 1;
+        return new Response("<DeleteResult/>", { status: 200, headers: { "content-type": "application/xml" } });
+      };
+      const fakeEnv: any = {
+        REPLICA_R2_JSON: R2_JSON,
+        DIRECTORY: {
+          getByName: () => ({
+            replicaBeginGcDelete: (_t: string, _d: string, _k: string, _s: string, _im: string, _p: FencePin, _r: string | null, ms: number, reconciled?: boolean) => {
+              seenNowMs.push(ms);
+              if (!reconciled) {
+                return { needsReconcile: true, workspace: ws, expectedLockOpId: null, expectedCurEtag: null };
+              }
+              // Return a lock whose remaining lease is only 29s (< 30s DELETE_BATCH_TIMEOUT_MS).
+              return {
+                needsReconcile: false,
+                workspace: ws,
+                opId: "op-short-lease",
+                snapshotGen: 1,
+                startedAtSec: Math.floor(ms / 1000) - (FENCE_GC_LOCK_SEC - 29),
+              };
+            },
+            replicaReconcileFence: () => {},
+            replicaFinishGcDelete: () => {},
+          }),
+        },
+      };
+      const gcRes = await handleReplicaRequest(
+        new Request("https://relay.example/v1/replica/gc/delete", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`, "content-type": "application/json",
+            "x-sf-domain": ws, "x-sf-source": SOURCE_A, "x-sf-base": BASE_A,
+            "if-match": etag1, "x-sf-pin": formatFencePinHeader(pin1), "x-sf-root": ROOT_1,
+          },
+          body: JSON.stringify({ domain: ws, keys: [`${BASE_A}/margin-key`] }),
+        }),
+        fakeEnv,
+        new URL("https://relay.example/v1/replica/gc/delete"),
+      );
+      assert.equal(gcRes.status, 200);
+      assert.deepEqual(seenNowMs, [1_700_000_000_000, 1_700_000_040_000], "retry must pass fresh clock.now() after slow HEAD");
+      assert.equal(batchCalls, 0, "must NOT send batch 0 when remaining lease < 30s");
+      const gcJson = (await gcRes.json()) as { deleted: string[]; errors: { key: string; code: string }[] };
+      assert.equal(gcJson.deleted.length, 0);
+      assert.equal(gcJson.errors[0]!.code, "LockLost");
+
+      // Also verify handleFencePublish passes fresh clock.now() on retry after slow HEAD.
+      const pubSeenNowMs: number[] = [];
+      tick = 1_700_000_100_000;
+      const pubEnv: any = {
+        REPLICA_R2_JSON: R2_JSON,
+        DIRECTORY: {
+          getByName: () => ({
+            replicaPrepareFencePublish: (_t: string, _d: string, _k: string, _s: string, _sz: number, _sh: string, _inm: string | null, _im: string | null, _ep: FencePin | null, _er: string | null, ms: number, reconciled?: boolean) => {
+              pubSeenNowMs.push(ms);
+              if (!reconciled) return { needsReconcile: true, workspace: ws, expectedLockOpId: null, expectedCurEtag: null };
+              throw new DirectoryError(412, "fence_conflict");
+            },
+            replicaReconcileFence: () => {},
+          }),
+        },
+      };
+      const f2 = enc("r4-f2");
+      const f2Sha = sha256Hex(f2);
+      const pin2: FencePin = { owner: OWNER_2, epoch: 2, revision: 2, hash: f2Sha, ledger: LEDGER_1 };
+      const pubRetry = await handleReplicaRequest(
+        new Request("https://relay.example/v1/replica/fence/publish", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${token}`,
+            "x-sf-domain": ws, "x-sf-source": SOURCE_A, "x-sf-base": BASE_A, "x-sf-key": FENCE_KEY_A,
+            "x-sf-body-sha256": f2Sha, "x-sf-expected-pin": formatFencePinHeader(pin1), "x-sf-expected-root": ROOT_1,
+            "x-sf-next-pin": formatFencePinHeader(pin2), "x-sf-next-root": ROOT_2,
+            "if-match": etag1,
+          },
+          body: f2,
+        }),
+        pubEnv,
+        new URL("https://relay.example/v1/replica/fence/publish"),
+      );
+      assert.equal(pubRetry.status, 412);
+      assert.deepEqual(pubSeenNowMs, [1_700_000_100_000, 1_700_000_140_000]);
+    } finally {
+      (clock as { now: () => number }).now = origClock;
+      globalThis.fetch = origFetch;
     }
   } finally {
     await h.close();

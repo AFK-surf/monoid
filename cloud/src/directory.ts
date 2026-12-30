@@ -1325,8 +1325,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#replica.beginObjectPut(tokenHash, domain, key, sha256, size, nowMs);
   }
 
-  replicaCommitObjectPut(workspace: string, opId: string, key: string, sha256: string | null, size: number, etag: string, nowMs: number) {
-    return this.#replica.commitObjectPut(workspace, opId, key, sha256, size, etag, nowMs);
+  replicaCommitObjectPut(workspace: string, opId: string, key: string, sha256: string | null, size: number, etag: string, nowMs: number, isReconcile = false) {
+    return this.#replica.commitObjectPut(workspace, opId, key, sha256, size, etag, nowMs, isReconcile);
   }
 
   replicaAbortObjectPut(workspace: string, opId: string) {
