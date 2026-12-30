@@ -763,3 +763,52 @@ test "sttSession as sent is SttSessionView: empty, segments with u32 boundary, a
     "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"你好世界\",\"final\":true}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}",
   )
 }
+
+test "chat subchats as sent are ChatSubchatsView: empty, placed order parity with OpenedChat, and flat search excerpt" {
+  let check_shape = fn(v : core_bus::TypedChatSubchatsView, what : String) {
+    let view = core_bus::TypedView::ChatSubchats(v)
+    let sent = cst_parse(core_bus::view_text(view).1)
+    let shaped = present::as_shaped("ChatSubchatsView", sent)
+    if shaped is base_codec::Json::Null { panic(what + " is not a ChatSubchatsView: " + base_codec::json_stringify(sent)) }
+    // `TypedSubchatHit` preserves `TypedOpenedChat`'s wire key order (asserted by `chat_opened_summary_test`),
+    // which differs from `shapes_gen.pion`'s `SubchatHit` declaration order, so compare keys/values ignoring order.
+    if !protocol::json_equal(shaped, sent) {
+      panic(what + " differs from ChatSubchatsView: " + base_codec::json_stringify(sent) + " / " + base_codec::json_stringify(shaped))
+    }
+    guard core_bus::view_read("chatSubchats", base_codec::json_stringify(sent)) is Some(back) && core_bus::same_view(Some(back), Some(view)) else {
+      panic(what + " round-trip failed")
+    }
+  }
+  check_shape(core_bus::TypedChatSubchatsView::{ items: core_bus::Rows::of([]), words: core_bus::Rows::of([]), reading: false }, "empty")
+  let opened = core_bus::TypedOpenedChat::{
+    station: "ws1/st1", session: "sub-1", title: "Sub One",
+    station_name: Some("Alpha"), station_emoji: Some("⚡"), station_icon: Some("glyph:laptop:teal"),
+    agents: Some(core_bus::Rows::of([core_bus::TypedChatRowAgent::{ runtime: "codex", agent_text: "Codex", maker: Some(core_bus::TypedMaker::{ id: "openai" }) }])),
+    mark: Some("run"), tone: Some("busy"), state_text: Some("Working"),
+    state_lead: Some("wait"), state_lead_text: Some("Waiting"), state_rest: Some("on test"),
+    last: Some(core_bus::TypedChatRowMessage::{ seq: 5L, by: Some(core_bus::TypedChatLastBy::{ mine: false }), preview: "hello world" }),
+    archived: Some(false), note: Some("note"), led: Some(true), since: Some(1790000000000L),
+  }
+  let plain_hit = core_bus::TypedSubchatHit::of(opened, None, None)
+  let (_, plain_hit_wire) = core_bus::view_text(core_bus::TypedView::ChatSubchats(core_bus::TypedChatSubchatsView::{
+    items: core_bus::Rows::of([plain_hit]), words: core_bus::Rows::of([]), reading: false,
+  }))
+  let opened_wire = core_bus::strip_null_fields(json::to_string(opened))
+  let want_plain = "{\"items\":[" + opened_wire + "],\"words\":[],\"reading\":false}"
+  if plain_hit_wire != want_plain {
+    panic("plain subchat hit must match TypedOpenedChat byte-for-byte:\ngot:  " + plain_hit_wire + "\nwant: " + want_plain)
+  }
+  let marks = core_bus::Rows::of([core_bus::TypedTextMark::{ from: 6, to: 11 }])
+  let found_hit = core_bus::TypedSubchatHit::of(opened, Some("hello world"), Some(marks))
+  let full = core_bus::TypedChatSubchatsView::{ items: core_bus::Rows::of([found_hit]), words: core_bus::Rows::of(["world"]), reading: true }
+  check_shape(full, "full with flat foundText and foundMarks")
+  let (_, full_wire) = core_bus::view_text(core_bus::TypedView::ChatSubchats(full))
+  let want_marks = base_codec::json_stringify(present::excerpt_marks_json([(6, 11)]))
+  if !full_wire.contains("\"foundText\":\"hello world\",\"foundMarks\":" + want_marks) {
+    panic("foundMarks must match excerpt_marks_json: " + full_wire + " vs " + want_marks)
+  }
+  let min_raw = "{\"items\":[]}"
+  guard core_bus::view_read("chatSubchats", min_raw) is Some(core_bus::TypedView::ChatSubchats(min_v)) else { panic("minimal chatSubchats failed") }
+  if min_v.items.length() != 0 || min_v.words.length() != 0 || min_v.reading { panic("minimal defaults wrong") }
+  if core_bus::view_read("chatSubchats", "{}") is Some(_) { panic("missing items accepted") }
+}

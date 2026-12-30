@@ -71,6 +71,7 @@ pub enum TypedView {
   AgentRates(TypedAgentRatesView)
   Releases(TypedReleasesView)
   SttSession(TypedSttSessionView)
+  ChatSubchats(TypedChatSubchatsView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -590,6 +591,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::AgentRates(x), TypedView::AgentRates(y)) => x == y
     (TypedView::Releases(x), TypedView::Releases(y)) => x == y
     (TypedView::SttSession(x), TypedView::SttSession(y)) => x == y
+    (TypedView::ChatSubchats(x), TypedView::ChatSubchats(y)) => x == y
     _ => false
   }
 }

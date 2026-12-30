@@ -537,3 +537,107 @@ test "router views: profileModels normalizes unkeyed to Value+Delta, deltas keye
     _ => rv_must(false, "expected native TypedView::ProfileModels update")
   }
 }
+
+fn rv_cs_hit(station : String, session : String, title : String, found_text : Option[String] = None) -> core_bus::TypedSubchatHit {
+  let marks = match found_text {
+    Some(_) => Some(core_bus::Rows::of([core_bus::TypedTextMark::{ from: 0, to: 4 }]))
+    None => None
+  }
+  core_bus::TypedSubchatHit::of(core_bus::TypedOpenedChat::{
+    station, session, title,
+    station_name: Some("Station A"), station_emoji: None, station_icon: None,
+    agents: None, mark: None, tone: None,
+    state_text: None, state_lead: None, state_lead_text: None, state_rest: None,
+    last: None, archived: None, note: None, led: Some(true), since: None,
+  }, found_text, marks)
+}
+
+fn rv_cs(items : Array[core_bus::TypedSubchatHit], words : Array[String], reading : Bool) -> core_bus::TypedView {
+  core_bus::TypedView::ChatSubchats(core_bus::TypedChatSubchatsView::{
+    items: core_bus::Rows::of(items),
+    words: core_bus::Rows::of(words),
+    reading,
+  })
+}
+
+fn rv_cs_topic() -> Topic {
+  Topic::{ name: "chatSubchats", params: [("station", base_codec::json_str("ws1/st1")), ("thread", base_codec::json_int(7)), ("q", base_codec::json_str(""))] }
+}
+
+test "router views: chatSubchats normalizes unkeyed to Value+Delta, deltas keyed by station+session, and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let rows0 = fn() { [rv_cs_hit("ws1/st1", "s-shared", "Alpha"), rv_cs_hit("ws1/st2", "s-shared", "Beta"), rv_cs_hit("ws1/st2", "s3", "Gamma")] }
+  let cur = [rv_cs(rows0(), [], false)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "chatSubchats" }, fn(_) { () })
+  // 1. Non-keyed first frame is Value without `"view"` tag.
+  let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.handle(CoreRequest::Subscribe(1L, rv_cs_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, j0), "unkeyed first value")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first")
+  }
+  // 2. Identical update is silent.
+  cur[0] = rv_cs(rows0(), [], false)
+  rv_must(r.refresh_sub(1L) is None, "identical unkeyed update is silent")
+  // 3. Changing only `reading` emits Delta (not full page Value).
+  cur[0] = rv_cs(rows0(), [], true)
+  let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply_keyed(j0, ops), j1), "unkeyed reading delta matches")
+    _ => rv_must(false, "expected unkeyed Delta when only reading changes")
+  }
+  // 4. Keyed subscription emits incremental Delta keyed by `["station", "session"]` across stations sharing a session ID.
+  rv_must(r.handle(CoreRequest::Subscribe(2L, rv_cs_topic(), true, None, None, SubGen::none())) is Some(CoreEvent::Value(2L, _, None)), "keyed first Value")
+  let rows2 = fn() { [rv_cs_hit("ws1/st1", "s-shared", "Alpha"), rv_cs_hit("ws1/st2", "s-shared", "Beta excerpt", found_text=Some("Beta hit")), rv_cs_hit("ws1/st2", "s3", "Gamma")] }
+  cur[0] = rv_cs(rows2(), ["beta"], true)
+  let j2 = rv_parse_json(core_bus::view_text(cur[0]).1)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply_keyed(j1, ops)
+      rv_must(json_equal(replayed, j2), "keyed station+session delta matches")
+      let want_key = base_codec::json_arr([base_codec::json_str("station"), base_codec::json_str("session")])
+      let want_path = base_codec::json_arr([base_codec::json_str("items")])
+      let mut saw_items_op = false
+      for op in ops {
+        if json_equal(base_codec::json_get(op, "path").unwrap_or(base_codec::Json::Null), want_path) {
+          rv_must(json_equal(base_codec::json_get(op, "key").unwrap_or(base_codec::Json::Null), want_key), "items op key must be [station, session]: " + base_codec::json_stringify(op))
+          saw_items_op = true
+        }
+      }
+      rv_must(saw_items_op, "expected keyed op on items: " + base_codec::json_stringify(base_codec::json_arr(ops)))
+      match base_codec::json_get(replayed, "items") {
+        Some(base_codec::Json::Arr(items)) => {
+          let field_is = fn(row : base_codec::Json, key : String, want : String) -> Bool {
+            json_equal(base_codec::json_get(row, key).unwrap_or(base_codec::Json::Null), base_codec::json_str(want))
+          }
+          rv_must(items.length() == 3, "expected 3 items after replay")
+          rv_must(field_is(items[0], "station", "ws1/st1") && field_is(items[0], "session", "s-shared") && field_is(items[0], "title", "Alpha") && base_codec::json_get(items[0], "foundText").is_none(), "other station row sharing s-shared must remain unchanged")
+          rv_must(field_is(items[1], "station", "ws1/st2") && field_is(items[1], "session", "s-shared") && field_is(items[1], "foundText", "Beta hit"), "modified ws1/st2 s-shared row must update")
+          rv_must(field_is(items[2], "session", "s3") && field_is(items[2], "title", "Gamma"), "s3 must remain unchanged")
+        }
+        _ => rv_must(false, "expected items array after replay")
+      }
+      let op_wire = base_codec::json_stringify(base_codec::json_arr(ops))
+      rv_must(op_wire.contains("\"ws1/st2\"") && op_wire.contains("\"s-shared\"") && op_wire.contains("\"foundText\"") && !op_wire.contains("\"ws1/st1\"") && !op_wire.contains("\"s3\""), "keyed delta touches only ws1/st2 s-shared: " + op_wire)
+    }
+    _ => rv_must(false, "expected keyed Delta on hit update")
+  }
+  // 5. Native bus (`typed_whole`) keeps `TypedView::ChatSubchats` intact.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, rv_cs_topic(), false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ChatSubchats(v))) => rv_must(v.reading && v.items.length() == 3 && v.items.items[1].found_text == Some("Beta hit"), "native first TypedView")
+    _ => rv_must(false, "expected native TypedView::ChatSubchats first")
+  }
+  cur[0] = rv_cs(rows2(), ["beta"], false)
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ChatSubchats(v))) => rv_must(!v.reading, "native update stays TypedView")
+    _ => rv_must(false, "expected native TypedView::ChatSubchats update")
+  }
+}

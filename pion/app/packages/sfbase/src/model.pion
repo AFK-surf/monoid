@@ -168,33 +168,6 @@ pub struct OpenedChat {
 }
 
 ///|
-/// A single `OpenedChat` object from JSON.
-pub fn opened_item_of(o : Option[codec::Json]) -> OpenedChat {
-  OpenedChat::{
-    chat: ChatRef::{
-      station: settings::text(o, "station"),
-      session: settings::text(o, "session"),
-      title: settings::text(o, "title"),
-      station_name: settings::text(o, "stationName"),
-    },
-    mark: settings::text(o, "mark"),
-    state_lead: settings::text(o, "stateLead"),
-    state_text: settings::text(o, "stateText"),
-    archived: settings::flag(o, "archived"),
-    note: settings::text(o, "note"),
-    led: settings::flag(o, "led"),
-    tone: settings::text(o, "tone"),
-    state_lead_text: settings::text(o, "stateLeadText"),
-    state_rest: settings::text(o, "stateRest"),
-    last: settings::text(settings::field(o, "last"), "preview"),
-    station_emoji: settings::text(o, "stationEmoji"),
-    station_icon: settings::text(o, "stationIcon"),
-    agents: collections::arr_map(settings::items(o, "agents"), row_agent_of),
-    since: match settings::field(o, "since") { Some(codec::Json::Number(n, _)) => Some(n); _ => Option::None },
-  }
-}
-
-///|
 /// A sub-chat or opened chat matched by `chatSubchats`: its `OpenedChat` fields plus optional single-line message
 /// excerpt (`found_text` / `found_marks`) when matched by message body.
 
@@ -233,33 +206,91 @@ pub fn subchats_all_params(r : ChatRef) -> collections::OrderedMap[String, codec
 ///|
 struct SubchatsAllRead {
   raw : codec::Json
-  read : Array[(codec::Json, OpenedChat)]
+  typed : Option[core_bus::TypedChatSubchatsView]
+  read : Array[(core_bus::TypedSubchatHit, OpenedChat)]
   opened : Array[OpenedChat]
 }
 
-fn subchat_item_key(j : codec::Json) -> String {
-  settings::text(Some(j), "station") + "\u{1}" + settings::text(Some(j), "session")
+fn subchat_hit_key(h : core_bus::TypedSubchatHit) -> String {
+  h.station + "\u{1}" + h.session
+}
+
+fn subchat_hits_again(
+  items : ImmArray[core_bus::TypedSubchatHit],
+  was : Array[(core_bus::TypedSubchatHit, OpenedChat)],
+) -> Array[(core_bus::TypedSubchatHit, OpenedChat)] {
+  let n = was.length()
+  let most = 2 * n + 16
+  let mut looked = 0
+  let mut at = 0
+  let passed : Array[Int] = []
+  let by : signals::Ref[Option[collections::OrderedMap[String, (core_bus::TypedSubchatHit, OpenedChat)]]] = signals::ref_new(Option::None)
+  collections::arr_map(items.to_array(), fn(h) {
+    if looked < most {
+      for q in at..<n {
+        looked += 1
+        if physical_equal(was[q].0, h) || was[q].0 == h {
+          for s in at..<q {
+            passed.push(s)
+          }
+          at = q + 1
+          return was[q]
+        }
+        if looked >= most {
+          break
+        }
+      }
+      for s in passed {
+        looked += 1
+        if physical_equal(was[s].0, h) || was[s].0 == h {
+          return was[s]
+        }
+      }
+      if looked < most {
+        return (h, ct_opened(h.as_opened()))
+      }
+    }
+    let index = match by.v {
+      Some(m) => m
+      Option::None => {
+        let m : collections::OrderedMap[String, (core_bus::TypedSubchatHit, OpenedChat)] = collections::ordered_map_new()
+        for p in was {
+          m.set(subchat_hit_key(p.0), p)
+        }
+        by.v = Some(m)
+        m
+      }
+    }
+    match collections::ordered_map_get_mapkey(index, subchat_hit_key(h)) {
+      Some(p) => if physical_equal(p.0, h) || p.0 == h { p } else { (h, ct_opened(h.as_opened())) }
+      Option::None => (h, ct_opened(h.as_opened()))
+    }
+  })
 }
 
 fn subchats_all_read_work(v : codec::Json, was : Option[SubchatsAllRead]) -> SubchatsAllRead {
   match was {
-    Some(prev) if physical_equal(prev.raw, v) => return prev
-    _ => ()
+    Some(prev) => if physical_equal(prev.raw, v) { return prev }
+    Option::None => ()
   }
-  match v {
-    codec::Json::Object(_) => ()
-    _ => {
-      return SubchatsAllRead::{ raw: v, read: [], opened: [] }
+  let tv = match chat_subchats_of(Some(v)) {
+    Some(x) => x
+    Option::None => return SubchatsAllRead::{ raw: v, typed: Option::None, read: [], opened: [] }
+  }
+  match was {
+    Some(prev) => match prev.typed {
+      Some(pt) => if physical_equal(pt, tv) { return prev }
+      Option::None => ()
     }
+    Option::None => ()
   }
-  let jsons = settings::items(Some(v), "items")
   let prev_read = match was {
     Some(prev) => prev.read
     Option::None => []
   }
-  let read = made_again(jsons, prev_read, subchat_item_key, fn(j) { opened_item_of(Some(j)) })
+  let read = subchat_hits_again(tv.items.items, prev_read)
   match was {
-    Some(prev) if read.length() == prev.read.length() => {
+    Some(prev) => if read.length() == prev.read.length() {
       let mut same = true
       for i in 0..<read.length() {
         if !physical_equal(read[i].0, prev.read[i].0) {
@@ -271,10 +302,10 @@ fn subchats_all_read_work(v : codec::Json, was : Option[SubchatsAllRead]) -> Sub
         return prev
       }
     }
-    _ => ()
+    Option::None => ()
   }
   let opened = collections::arr_map(read, fn(p) { p.1 })
-  SubchatsAllRead::{ raw: v, read, opened }
+  SubchatsAllRead::{ raw: v, typed: Some(tv), read, opened }
 }
 
 ///|
@@ -289,25 +320,18 @@ pub fn opened_list_now(src : Source, r : ChatRef, fallback : Array[OpenedChat]) 
 ///|
 /// Parses a `chatSubchats` topic value into `SubchatsSearchView`.
 pub fn subchats_search_view(v : Option[codec::Json]) -> Option[SubchatsSearchView] {
-  match v {
-    Some(codec::Json::Object(_)) => {
-      let hits = collections::arr_map(settings::items(v, "items"), fn(j) {
-        let o = Some(j)
+  match chat_subchats_of(v) {
+    Some(tv) => {
+      let hits = collections::arr_map(tv.items.items.to_array(), fn(h) {
         SubchatHit::{
-          opened: opened_item_of(o),
-          found_text: settings::text(o, "foundText"),
-          found_marks: marks_of(o, "foundMarks"),
+          opened: ct_opened(h.as_opened()),
+          found_text: h.found_text.unwrap_or(""),
+          found_marks: match h.found_marks { Some(ms) => marks_typed(ms.items); None => [] },
         }
       })
-      let words = collections::arr_map(settings::items(v, "words"), fn(w) {
-        match w {
-          codec::Json::String(s) => s
-          _ => ""
-        }
-      })
-      Some(SubchatsSearchView::{ items: hits, words: words, reading: settings::flag(v, "reading") })
+      Some(SubchatsSearchView::{ items: hits, words: tv.words.items.to_array(), reading: tv.reading })
     }
-    _ => Option::None
+    Option::None => Option::None
   }
 }
 

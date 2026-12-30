@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -99,6 +99,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::AgentRates(v) => ("agentRates", json::to_string(v))
     TypedView::Releases(v) => ("releases", json::to_string(v))
     TypedView::SttSession(v) => ("sttSession", json::to_string(v))
+    TypedView::ChatSubchats(v) => ("chatSubchats", strip_null_fields(json::to_string(v)))
     _ => ("", "")
   }
 }
@@ -195,6 +196,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "agentRates" => read_as(text, fn(v : TypedAgentRatesView) -> TypedView { TypedView::AgentRates(v) }, unread)
     "releases" => read_as(text, fn(v : TypedReleasesView) -> TypedView { TypedView::Releases(v) }, unread)
     "sttSession" => read_as(text, fn(v : TypedSttSessionView) -> TypedView { TypedView::SttSession(v) }, unread)
+    "chatSubchats" => read_as(text, fn(v : TypedChatSubchatsView) -> TypedView { TypedView::ChatSubchats(v) }, unread)
     _ => None
   }
 }
