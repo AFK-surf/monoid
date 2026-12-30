@@ -1,0 +1,1244 @@
+// A station's screens (`screens`), as the core makes it and the app reads it, whole (`view_pipe.pion`).
+// Names, key order, defaults, and optionals match `shared/shapes/devices.ts` and `shapes_gen.pion`
+// (`ScreensView`, `ScreenItem`, `WaitingPhone`, `ScreenPresence`, `ScreenAccess`, `ScreenDrop`,
+// `ScreenPanel`, `ScreenChrome`, `ScreenChromeSize`, `ScreenChromeRect`, `ScreenChromeButton`,
+// `ScreenChat`) 1:1.
+
+import "json"
+
+#derive(Eq)
+pub struct TypedScreenAccess {
+  pub capture : Bool
+  pub control : Bool
+  pub message : Option[String]
+  pub app : Option[String]
+  pub path : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedScreenChat {
+  pub id : String
+  pub title : String
+  pub link : String
+}
+
+#derive(Eq)
+pub struct TypedScreenChromeSize {
+  pub width : Double
+  pub height : Double
+}
+
+#derive(Eq)
+pub struct TypedScreenChromeRect {
+  pub x : Double
+  pub y : Double
+  pub width : Double
+  pub height : Double
+}
+
+#derive(Eq)
+pub struct TypedScreenChromeButton {
+  pub name : String
+  pub x : Double
+  pub y : Double
+  pub width : Double
+  pub height : Double
+  pub dx : Double
+  pub dy : Double
+  pub front : Bool
+  pub page : Option[Double]
+  pub usage : Option[Double]
+}
+
+#derive(Eq)
+pub struct TypedScreenChrome {
+  pub key : String
+  pub width : Double
+  pub height : Double
+  pub frame : TypedScreenChromeSize
+  pub body : Option[TypedScreenChromeRect]
+  pub screen : TypedScreenChromeRect
+  pub corners : Rows[Double]
+  pub buttons : Rows[TypedScreenChromeButton]
+}
+
+#derive(Eq)
+pub struct TypedScreenDrop {
+  pub folder : String
+  pub reveal : Bool
+}
+
+#derive(Eq)
+pub struct TypedScreenPanel {
+  pub width : Double
+  pub height : Double
+  pub corners : Rows[Double]
+}
+
+#derive(Eq)
+pub struct TypedScreenPresence {
+  pub id : String
+  pub name : String
+  pub device : String
+  pub app : String
+  pub at : Double
+  pub ago : String
+  pub control : Bool
+  pub here : Bool
+  pub agent : Bool
+  pub may : Bool
+  pub mine : Option[Bool]
+}
+
+#derive(Eq)
+pub struct TypedScreenItem {
+  pub id : String
+  pub kind : String
+  pub title : String
+  pub model : Option[String]
+  pub width : Int64
+  pub height : Int64
+  pub viewers : Rows[String]
+  pub controlled_by : Rows[String]
+  pub agent : Bool
+  pub views : Rows[TypedScreenPresence]
+  pub access : Option[TypedScreenAccess]
+  pub clipboard : Rows[String]
+  pub drop : Option[TypedScreenDrop]
+  pub peek : Bool
+  pub user_tab : Option[Bool]
+  pub opening : Option[Bool]
+  pub farview : Option[Bool]
+  pub sleeping : Option[Bool]
+  pub site : Option[String]
+  pub closable : Bool
+  pub debug : Bool
+  pub open_url : Option[Bool]
+  pub install : String
+  pub poses : Bool
+  pub panels : Rows[TypedScreenPanel]
+  pub chrome : Rows[TypedScreenChrome]
+  pub chat : Option[TypedScreenChat]
+  pub since : Option[Double]
+  pub line : String
+  pub link : String
+}
+
+#derive(Eq)
+pub struct TypedWaitingPhone {
+  pub state : String
+  pub name : String
+  pub line : String
+}
+
+#derive(Eq)
+pub struct TypedScreensView {
+  pub screens : Rows[TypedScreenItem]
+  pub phones : Option[Rows[TypedWaitingPhone]]
+  pub browser : Option[Bool]
+  pub outdated : Bool
+  pub control : Bool
+  pub known : Bool
+  pub confirmed : Bool
+  pub denied : Option[Bool]
+  pub note : Option[String]
+}
+
+fn scr_write_bool(sb : StringBuilder, b : Bool) -> Unit {
+  sb.write_string(if b { "true" } else { "false" })
+}
+
+fn scr_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
+  match v {
+    Some(s) => {
+      sb.write_string(",\"")
+      sb.write_string(key)
+      sb.write_string("\":")
+      json::write_json_string(sb, s)
+    }
+    None => ()
+  }
+}
+
+fn scr_write_opt_bool(sb : StringBuilder, key : String, v : Option[Bool]) -> Unit {
+  match v {
+    Some(b) => {
+      sb.write_string(",\"")
+      sb.write_string(key)
+      sb.write_string("\":")
+      scr_write_bool(sb, b)
+    }
+    None => ()
+  }
+}
+
+fn scr_write_opt_double(sb : StringBuilder, key : String, v : Option[Double]) -> Unit {
+  match v {
+    Some(d) => {
+      sb.write_string(",\"")
+      sb.write_string(key)
+      sb.write_string("\":")
+      ti_write_double(sb, d)
+    }
+    None => ()
+  }
+}
+
+fn scr_write_doubles(sb : StringBuilder, xs : Rows[Double]) -> Unit {
+  sb.write_char('[')
+  for i in 0..<xs.items.length() {
+    if i > 0 { sb.write_char(',') }
+    ti_write_double(sb, xs.items[i])
+  }
+  sb.write_char(']')
+}
+
+fn scr_read_u32(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
+  match r.read_int_in(0L, 4294967295L, "u32") {
+    Ok(v) => Ok(v)
+    Err(e) => Err(json::key_error(e, k))
+  }
+}
+
+fn scr_read_finite_double(r : json::Reader, k : String) -> Result[Double, json::DecodeError] {
+  let d = json::at_key(r.read_double(), k)?
+  if !d.is_finite() {
+    return Err(json::key_error(r.type_error("finite number"), k))
+  }
+  Ok(if d == 0.0 { 0.0 } else { d })
+}
+
+fn scr_read_opt_finite_double(r : json::Reader, k : String) -> Result[Option[Double], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(scr_read_finite_double(r, k)?)) }
+}
+
+fn scr_read_doubles(r : json::Reader, k : String) -> Result[Rows[Double], json::DecodeError] {
+  json::at_key(r.begin_array(), k)?
+  let out : Array[Double] = []
+  while json::at_key(r.next_element(), k)? {
+    out.push(scr_read_finite_double(r, k)?)
+  }
+  Ok(Rows::of(out))
+}
+
+pub impl json::WriteJson for TypedScreenAccess {
+  fn write_json(self : TypedScreenAccess, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"capture\":")
+    scr_write_bool(sb, self.capture)
+    sb.write_string(",\"control\":")
+    scr_write_bool(sb, self.control)
+    scr_write_opt_str(sb, "message", self.message)
+    scr_write_opt_str(sb, "app", self.app)
+    scr_write_opt_str(sb, "path", self.path)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenAccess {
+  fn read_json(r : json::Reader) -> Result[TypedScreenAccess, json::DecodeError] {
+    r.begin_object()?
+    let mut capture : Option[Bool] = None
+    let mut control : Option[Bool] = None
+    let mut message : Option[String] = None
+    let mut app : Option[String] = None
+    let mut path : Option[String] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "capture" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          capture = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "control" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          control = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "message" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          message = read_opt_str(r, k)?
+        }
+        "app" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          app = read_opt_str(r, k)?
+        }
+        "path" => {
+          if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16L
+          path = read_opt_str(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let capture = match capture { Some(v) => v; None => return Err(r.missing_key("capture")) }
+    let control = match control { Some(v) => v; None => return Err(r.missing_key("control")) }
+    Ok(TypedScreenAccess::{ capture, control, message, app, path })
+  }
+}
+
+pub impl json::WriteJson for TypedScreenChat {
+  fn write_json(self : TypedScreenChat, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"title\":")
+    json::write_json_string(sb, self.title)
+    sb.write_string(",\"link\":")
+    json::write_json_string(sb, self.link)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenChat {
+  fn read_json(r : json::Reader) -> Result[TypedScreenChat, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut title : Option[String] = None
+    let mut link : Option[String] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          id = Some(json::at_key(r.read_string(), k)?)
+        }
+        "title" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          title = Some(json::at_key(r.read_string(), k)?)
+        }
+        "link" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          link = Some(json::at_key(r.read_string(), k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let title = match title { Some(v) => v; None => return Err(r.missing_key("title")) }
+    let link = match link { Some(v) => v; None => return Err(r.missing_key("link")) }
+    Ok(TypedScreenChat::{ id, title, link })
+  }
+}
+
+pub impl json::WriteJson for TypedScreenChromeSize {
+  fn write_json(self : TypedScreenChromeSize, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"width\":")
+    ti_write_double(sb, self.width)
+    sb.write_string(",\"height\":")
+    ti_write_double(sb, self.height)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenChromeSize {
+  fn read_json(r : json::Reader) -> Result[TypedScreenChromeSize, json::DecodeError] {
+    r.begin_object()?
+    let mut width : Option[Double] = None
+    let mut height : Option[Double] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "width" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          width = Some(scr_read_finite_double(r, k)?)
+        }
+        "height" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          height = Some(scr_read_finite_double(r, k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let width = match width { Some(v) => v; None => return Err(r.missing_key("width")) }
+    let height = match height { Some(v) => v; None => return Err(r.missing_key("height")) }
+    Ok(TypedScreenChromeSize::{ width, height })
+  }
+}
+
+pub impl json::WriteJson for TypedScreenChromeRect {
+  fn write_json(self : TypedScreenChromeRect, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"x\":")
+    ti_write_double(sb, self.x)
+    sb.write_string(",\"y\":")
+    ti_write_double(sb, self.y)
+    sb.write_string(",\"width\":")
+    ti_write_double(sb, self.width)
+    sb.write_string(",\"height\":")
+    ti_write_double(sb, self.height)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenChromeRect {
+  fn read_json(r : json::Reader) -> Result[TypedScreenChromeRect, json::DecodeError] {
+    r.begin_object()?
+    let mut x : Option[Double] = None
+    let mut y : Option[Double] = None
+    let mut width : Option[Double] = None
+    let mut height : Option[Double] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "x" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          x = Some(scr_read_finite_double(r, k)?)
+        }
+        "y" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          y = Some(scr_read_finite_double(r, k)?)
+        }
+        "width" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          width = Some(scr_read_finite_double(r, k)?)
+        }
+        "height" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          height = Some(scr_read_finite_double(r, k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let x = match x { Some(v) => v; None => return Err(r.missing_key("x")) }
+    let y = match y { Some(v) => v; None => return Err(r.missing_key("y")) }
+    let width = match width { Some(v) => v; None => return Err(r.missing_key("width")) }
+    let height = match height { Some(v) => v; None => return Err(r.missing_key("height")) }
+    Ok(TypedScreenChromeRect::{ x, y, width, height })
+  }
+}
+
+pub impl json::WriteJson for TypedScreenChromeButton {
+  fn write_json(self : TypedScreenChromeButton, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"name\":")
+    json::write_json_string(sb, self.name)
+    sb.write_string(",\"x\":")
+    ti_write_double(sb, self.x)
+    sb.write_string(",\"y\":")
+    ti_write_double(sb, self.y)
+    sb.write_string(",\"width\":")
+    ti_write_double(sb, self.width)
+    sb.write_string(",\"height\":")
+    ti_write_double(sb, self.height)
+    sb.write_string(",\"dx\":")
+    ti_write_double(sb, self.dx)
+    sb.write_string(",\"dy\":")
+    ti_write_double(sb, self.dy)
+    sb.write_string(",\"front\":")
+    scr_write_bool(sb, self.front)
+    scr_write_opt_double(sb, "page", self.page)
+    scr_write_opt_double(sb, "usage", self.usage)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenChromeButton {
+  fn read_json(r : json::Reader) -> Result[TypedScreenChromeButton, json::DecodeError] {
+    r.begin_object()?
+    let mut name : Option[String] = None
+    let mut x : Option[Double] = None
+    let mut y : Option[Double] = None
+    let mut width : Option[Double] = None
+    let mut height : Option[Double] = None
+    let mut dx : Option[Double] = None
+    let mut dy : Option[Double] = None
+    let mut front = false
+    let mut page : Option[Double] = None
+    let mut usage : Option[Double] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "name" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          name = Some(json::at_key(r.read_string(), k)?)
+        }
+        "x" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          x = Some(scr_read_finite_double(r, k)?)
+        }
+        "y" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          y = Some(scr_read_finite_double(r, k)?)
+        }
+        "width" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          width = Some(scr_read_finite_double(r, k)?)
+        }
+        "height" => {
+          if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16L
+          height = Some(scr_read_finite_double(r, k)?)
+        }
+        "dx" => {
+          if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 32L
+          dx = Some(scr_read_finite_double(r, k)?)
+        }
+        "dy" => {
+          if (seen & 64L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 64L
+          dy = Some(scr_read_finite_double(r, k)?)
+        }
+        "front" => {
+          if (seen & 128L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 128L
+          front = json::at_key(r.read_bool(), k)?
+        }
+        "page" => {
+          if (seen & 256L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 256L
+          page = scr_read_opt_finite_double(r, k)?
+        }
+        "usage" => {
+          if (seen & 512L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 512L
+          usage = scr_read_opt_finite_double(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+    let x = match x { Some(v) => v; None => return Err(r.missing_key("x")) }
+    let y = match y { Some(v) => v; None => return Err(r.missing_key("y")) }
+    let width = match width { Some(v) => v; None => return Err(r.missing_key("width")) }
+    let height = match height { Some(v) => v; None => return Err(r.missing_key("height")) }
+    let dx = match dx { Some(v) => v; None => return Err(r.missing_key("dx")) }
+    let dy = match dy { Some(v) => v; None => return Err(r.missing_key("dy")) }
+    Ok(TypedScreenChromeButton::{ name, x, y, width, height, dx, dy, front, page, usage })
+  }
+}
+
+pub impl json::WriteJson for TypedScreenChrome {
+  fn write_json(self : TypedScreenChrome, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"key\":")
+    json::write_json_string(sb, self.key)
+    sb.write_string(",\"width\":")
+    ti_write_double(sb, self.width)
+    sb.write_string(",\"height\":")
+    ti_write_double(sb, self.height)
+    sb.write_string(",\"frame\":")
+    self.frame.write_json(sb)
+    match self.body {
+      Some(b) => {
+        sb.write_string(",\"body\":")
+        b.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_string(",\"screen\":")
+    self.screen.write_json(sb)
+    sb.write_string(",\"corners\":")
+    scr_write_doubles(sb, self.corners)
+    sb.write_string(",\"buttons\":")
+    self.buttons.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenChrome {
+  fn read_json(r : json::Reader) -> Result[TypedScreenChrome, json::DecodeError] {
+    r.begin_object()?
+    let mut key : Option[String] = None
+    let mut width : Option[Double] = None
+    let mut height : Option[Double] = None
+    let mut frame : Option[TypedScreenChromeSize] = None
+    let mut body : Option[TypedScreenChromeRect] = None
+    let mut screen : Option[TypedScreenChromeRect] = None
+    let mut corners : Rows[Double] = Rows::of([])
+    let mut buttons : Option[Rows[TypedScreenChromeButton]] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "key" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          key = Some(json::at_key(r.read_string(), k)?)
+        }
+        "width" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          width = Some(scr_read_finite_double(r, k)?)
+        }
+        "height" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          height = Some(scr_read_finite_double(r, k)?)
+        }
+        "frame" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          frame = Some(json::at_key(TypedScreenChromeSize::read_json(r), k)?)
+        }
+        "body" => {
+          if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16L
+          body = if r.take_null() { None } else { Some(json::at_key(TypedScreenChromeRect::read_json(r), k)?) }
+        }
+        "screen" => {
+          if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 32L
+          screen = Some(json::at_key(TypedScreenChromeRect::read_json(r), k)?)
+        }
+        "corners" => {
+          if (seen & 64L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 64L
+          corners = scr_read_doubles(r, k)?
+        }
+        "buttons" => {
+          if (seen & 128L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 128L
+          buttons = Some(json::at_key(Rows::read_json(r), k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let key = match key { Some(v) => v; None => return Err(r.missing_key("key")) }
+    let width = match width { Some(v) => v; None => return Err(r.missing_key("width")) }
+    let height = match height { Some(v) => v; None => return Err(r.missing_key("height")) }
+    let frame = match frame { Some(v) => v; None => return Err(r.missing_key("frame")) }
+    let screen = match screen { Some(v) => v; None => return Err(r.missing_key("screen")) }
+    let buttons = match buttons { Some(v) => v; None => return Err(r.missing_key("buttons")) }
+    Ok(TypedScreenChrome::{ key, width, height, frame, body, screen, corners, buttons })
+  }
+}
+
+pub impl json::WriteJson for TypedScreenDrop {
+  fn write_json(self : TypedScreenDrop, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"folder\":")
+    json::write_json_string(sb, self.folder)
+    sb.write_string(",\"reveal\":")
+    scr_write_bool(sb, self.reveal)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenDrop {
+  fn read_json(r : json::Reader) -> Result[TypedScreenDrop, json::DecodeError] {
+    r.begin_object()?
+    let mut folder : Option[String] = None
+    let mut reveal : Option[Bool] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "folder" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          folder = Some(json::at_key(r.read_string(), k)?)
+        }
+        "reveal" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          reveal = Some(json::at_key(r.read_bool(), k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let folder = match folder { Some(v) => v; None => return Err(r.missing_key("folder")) }
+    let reveal = match reveal { Some(v) => v; None => return Err(r.missing_key("reveal")) }
+    Ok(TypedScreenDrop::{ folder, reveal })
+  }
+}
+
+pub impl json::WriteJson for TypedScreenPanel {
+  fn write_json(self : TypedScreenPanel, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"width\":")
+    ti_write_double(sb, self.width)
+    sb.write_string(",\"height\":")
+    ti_write_double(sb, self.height)
+    sb.write_string(",\"corners\":")
+    scr_write_doubles(sb, self.corners)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenPanel {
+  fn read_json(r : json::Reader) -> Result[TypedScreenPanel, json::DecodeError] {
+    r.begin_object()?
+    let mut width : Option[Double] = None
+    let mut height : Option[Double] = None
+    let mut corners : Option[Rows[Double]] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "width" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          width = Some(scr_read_finite_double(r, k)?)
+        }
+        "height" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          height = Some(scr_read_finite_double(r, k)?)
+        }
+        "corners" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          corners = Some(scr_read_doubles(r, k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let width = match width { Some(v) => v; None => return Err(r.missing_key("width")) }
+    let height = match height { Some(v) => v; None => return Err(r.missing_key("height")) }
+    let corners = match corners { Some(v) => v; None => return Err(r.missing_key("corners")) }
+    Ok(TypedScreenPanel::{ width, height, corners })
+  }
+}
+
+pub impl json::WriteJson for TypedScreenPresence {
+  fn write_json(self : TypedScreenPresence, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"name\":")
+    json::write_json_string(sb, self.name)
+    sb.write_string(",\"device\":")
+    json::write_json_string(sb, self.device)
+    sb.write_string(",\"app\":")
+    json::write_json_string(sb, self.app)
+    sb.write_string(",\"at\":")
+    ti_write_double(sb, self.at)
+    sb.write_string(",\"ago\":")
+    json::write_json_string(sb, self.ago)
+    sb.write_string(",\"control\":")
+    scr_write_bool(sb, self.control)
+    sb.write_string(",\"here\":")
+    scr_write_bool(sb, self.here)
+    sb.write_string(",\"agent\":")
+    scr_write_bool(sb, self.agent)
+    sb.write_string(",\"may\":")
+    scr_write_bool(sb, self.may)
+    scr_write_opt_bool(sb, "mine", self.mine)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenPresence {
+  fn read_json(r : json::Reader) -> Result[TypedScreenPresence, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut name : Option[String] = None
+    let mut device : Option[String] = None
+    let mut app = ""
+    let mut at : Option[Double] = None
+    let mut ago : Option[String] = None
+    let mut control : Option[Bool] = None
+    let mut here = false
+    let mut agent = false
+    let mut may = false
+    let mut mine : Option[Bool] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          id = Some(json::at_key(r.read_string(), k)?)
+        }
+        "name" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          name = Some(json::at_key(r.read_string(), k)?)
+        }
+        "device" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          device = Some(json::at_key(r.read_string(), k)?)
+        }
+        "app" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          app = json::at_key(r.read_string(), k)?
+        }
+        "at" => {
+          if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16L
+          at = Some(scr_read_finite_double(r, k)?)
+        }
+        "ago" => {
+          if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 32L
+          ago = Some(json::at_key(r.read_string(), k)?)
+        }
+        "control" => {
+          if (seen & 64L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 64L
+          control = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "here" => {
+          if (seen & 128L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 128L
+          here = json::at_key(r.read_bool(), k)?
+        }
+        "agent" => {
+          if (seen & 256L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 256L
+          agent = json::at_key(r.read_bool(), k)?
+        }
+        "may" => {
+          if (seen & 512L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 512L
+          may = json::at_key(r.read_bool(), k)?
+        }
+        "mine" => {
+          if (seen & 1024L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1024L
+          mine = read_opt_bool(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+    let device = match device { Some(v) => v; None => return Err(r.missing_key("device")) }
+    let at = match at { Some(v) => v; None => return Err(r.missing_key("at")) }
+    let ago = match ago { Some(v) => v; None => return Err(r.missing_key("ago")) }
+    let control = match control { Some(v) => v; None => return Err(r.missing_key("control")) }
+    Ok(TypedScreenPresence::{ id, name, device, app, at, ago, control, here, agent, may, mine })
+  }
+}
+
+pub impl json::WriteJson for TypedScreenItem {
+  fn write_json(self : TypedScreenItem, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"kind\":")
+    json::write_json_string(sb, self.kind)
+    sb.write_string(",\"title\":")
+    json::write_json_string(sb, self.title)
+    scr_write_opt_str(sb, "model", self.model)
+    sb.write_string(",\"width\":")
+    self.width.write_json(sb)
+    sb.write_string(",\"height\":")
+    self.height.write_json(sb)
+    sb.write_string(",\"viewers\":")
+    self.viewers.write_json(sb)
+    sb.write_string(",\"controlledBy\":")
+    self.controlled_by.write_json(sb)
+    sb.write_string(",\"agent\":")
+    scr_write_bool(sb, self.agent)
+    sb.write_string(",\"views\":")
+    self.views.write_json(sb)
+    match self.access {
+      Some(a) => {
+        sb.write_string(",\"access\":")
+        a.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_string(",\"clipboard\":")
+    self.clipboard.write_json(sb)
+    match self.drop {
+      Some(d) => {
+        sb.write_string(",\"drop\":")
+        d.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_string(",\"peek\":")
+    scr_write_bool(sb, self.peek)
+    scr_write_opt_bool(sb, "userTab", self.user_tab)
+    scr_write_opt_bool(sb, "opening", self.opening)
+    scr_write_opt_bool(sb, "farview", self.farview)
+    scr_write_opt_bool(sb, "sleeping", self.sleeping)
+    scr_write_opt_str(sb, "site", self.site)
+    sb.write_string(",\"closable\":")
+    scr_write_bool(sb, self.closable)
+    sb.write_string(",\"debug\":")
+    scr_write_bool(sb, self.debug)
+    scr_write_opt_bool(sb, "openUrl", self.open_url)
+    sb.write_string(",\"install\":")
+    json::write_json_string(sb, self.install)
+    sb.write_string(",\"poses\":")
+    scr_write_bool(sb, self.poses)
+    sb.write_string(",\"panels\":")
+    self.panels.write_json(sb)
+    sb.write_string(",\"chrome\":")
+    self.chrome.write_json(sb)
+    match self.chat {
+      Some(c) => {
+        sb.write_string(",\"chat\":")
+        c.write_json(sb)
+      }
+      None => ()
+    }
+    scr_write_opt_double(sb, "since", self.since)
+    sb.write_string(",\"line\":")
+    json::write_json_string(sb, self.line)
+    sb.write_string(",\"link\":")
+    json::write_json_string(sb, self.link)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreenItem {
+  fn read_json(r : json::Reader) -> Result[TypedScreenItem, json::DecodeError] {
+    r.begin_object()?
+    let mut id : Option[String] = None
+    let mut kind : Option[String] = None
+    let mut title : Option[String] = None
+    let mut model : Option[String] = None
+    let mut width : Option[Int64] = None
+    let mut height : Option[Int64] = None
+    let mut viewers : Rows[String] = Rows::of([])
+    let mut controlled_by : Rows[String] = Rows::of([])
+    let mut agent = false
+    let mut views : Rows[TypedScreenPresence] = Rows::of([])
+    let mut access : Option[TypedScreenAccess] = None
+    let mut clipboard : Rows[String] = Rows::of([])
+    let mut drop : Option[TypedScreenDrop] = None
+    let mut peek = false
+    let mut user_tab : Option[Bool] = None
+    let mut opening : Option[Bool] = None
+    let mut farview : Option[Bool] = None
+    let mut sleeping : Option[Bool] = None
+    let mut site : Option[String] = None
+    let mut closable = false
+    let mut debug = false
+    let mut open_url : Option[Bool] = None
+    let mut install = ""
+    let mut poses = false
+    let mut panels : Rows[TypedScreenPanel] = Rows::of([])
+    let mut chrome : Rows[TypedScreenChrome] = Rows::of([])
+    let mut chat : Option[TypedScreenChat] = None
+    let mut since : Option[Double] = None
+    let mut line : Option[String] = None
+    let mut link : Option[String] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          id = Some(json::at_key(r.read_string(), k)?)
+        }
+        "kind" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          kind = Some(json::at_key(r.read_string(), k)?)
+        }
+        "title" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          title = Some(json::at_key(r.read_string(), k)?)
+        }
+        "model" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          model = read_opt_str(r, k)?
+        }
+        "width" => {
+          if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16L
+          width = Some(scr_read_u32(r, k)?)
+        }
+        "height" => {
+          if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 32L
+          height = Some(scr_read_u32(r, k)?)
+        }
+        "viewers" => {
+          if (seen & 64L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 64L
+          viewers = json::at_key(Rows::read_json(r), k)?
+        }
+        "controlledBy" => {
+          if (seen & 128L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 128L
+          controlled_by = json::at_key(Rows::read_json(r), k)?
+        }
+        "agent" => {
+          if (seen & 256L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 256L
+          agent = json::at_key(r.read_bool(), k)?
+        }
+        "views" => {
+          if (seen & 512L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 512L
+          views = json::at_key(Rows::read_json(r), k)?
+        }
+        "access" => {
+          if (seen & 1024L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1024L
+          access = if r.take_null() { None } else { Some(json::at_key(TypedScreenAccess::read_json(r), k)?) }
+        }
+        "clipboard" => {
+          if (seen & 2048L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2048L
+          clipboard = json::at_key(Rows::read_json(r), k)?
+        }
+        "drop" => {
+          if (seen & 4096L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4096L
+          drop = if r.take_null() { None } else { Some(json::at_key(TypedScreenDrop::read_json(r), k)?) }
+        }
+        "peek" => {
+          if (seen & 8192L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8192L
+          peek = json::at_key(r.read_bool(), k)?
+        }
+        "userTab" => {
+          if (seen & 16384L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16384L
+          user_tab = read_opt_bool(r, k)?
+        }
+        "opening" => {
+          if (seen & 32768L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 32768L
+          opening = read_opt_bool(r, k)?
+        }
+        "farview" => {
+          if (seen & 65536L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 65536L
+          farview = read_opt_bool(r, k)?
+        }
+        "sleeping" => {
+          if (seen & 131072L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 131072L
+          sleeping = read_opt_bool(r, k)?
+        }
+        "site" => {
+          if (seen & 262144L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 262144L
+          site = read_opt_str(r, k)?
+        }
+        "closable" => {
+          if (seen & 524288L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 524288L
+          closable = json::at_key(r.read_bool(), k)?
+        }
+        "debug" => {
+          if (seen & 1048576L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1048576L
+          debug = json::at_key(r.read_bool(), k)?
+        }
+        "openUrl" => {
+          if (seen & 2097152L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2097152L
+          open_url = read_opt_bool(r, k)?
+        }
+        "install" => {
+          if (seen & 4194304L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4194304L
+          install = json::at_key(r.read_string(), k)?
+        }
+        "poses" => {
+          if (seen & 8388608L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8388608L
+          poses = json::at_key(r.read_bool(), k)?
+        }
+        "panels" => {
+          if (seen & 16777216L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16777216L
+          panels = json::at_key(Rows::read_json(r), k)?
+        }
+        "chrome" => {
+          if (seen & 33554432L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 33554432L
+          chrome = json::at_key(Rows::read_json(r), k)?
+        }
+        "chat" => {
+          if (seen & 67108864L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 67108864L
+          chat = if r.take_null() { None } else { Some(json::at_key(TypedScreenChat::read_json(r), k)?) }
+        }
+        "since" => {
+          if (seen & 134217728L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 134217728L
+          since = scr_read_opt_finite_double(r, k)?
+        }
+        "line" => {
+          if (seen & 268435456L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 268435456L
+          line = Some(json::at_key(r.read_string(), k)?)
+        }
+        "link" => {
+          if (seen & 536870912L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 536870912L
+          link = Some(json::at_key(r.read_string(), k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
+    let title = match title { Some(v) => v; None => return Err(r.missing_key("title")) }
+    let width = match width { Some(v) => v; None => return Err(r.missing_key("width")) }
+    let height = match height { Some(v) => v; None => return Err(r.missing_key("height")) }
+    let line = match line { Some(v) => v; None => return Err(r.missing_key("line")) }
+    let link = match link { Some(v) => v; None => return Err(r.missing_key("link")) }
+    Ok(TypedScreenItem::{
+      id, kind, title, model, width, height, viewers, controlled_by, agent, views, access, clipboard, drop,
+      peek, user_tab, opening, farview, sleeping, site, closable, debug, open_url, install, poses, panels,
+      chrome, chat, since, line, link,
+    })
+  }
+}
+
+pub impl json::WriteJson for TypedWaitingPhone {
+  fn write_json(self : TypedWaitingPhone, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"state\":")
+    json::write_json_string(sb, self.state)
+    sb.write_string(",\"name\":")
+    json::write_json_string(sb, self.name)
+    sb.write_string(",\"line\":")
+    json::write_json_string(sb, self.line)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedWaitingPhone {
+  fn read_json(r : json::Reader) -> Result[TypedWaitingPhone, json::DecodeError] {
+    r.begin_object()?
+    let mut state : Option[String] = None
+    let mut name : Option[String] = None
+    let mut line : Option[String] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "state" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          state = Some(json::at_key(r.read_string(), k)?)
+        }
+        "name" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          name = Some(json::at_key(r.read_string(), k)?)
+        }
+        "line" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          line = Some(json::at_key(r.read_string(), k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let state = match state { Some(v) => v; None => return Err(r.missing_key("state")) }
+    let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+    let line = match line { Some(v) => v; None => return Err(r.missing_key("line")) }
+    Ok(TypedWaitingPhone::{ state, name, line })
+  }
+}
+
+pub impl json::WriteJson for TypedScreensView {
+  fn write_json(self : TypedScreensView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"screens\":")
+    self.screens.write_json(sb)
+    match self.phones {
+      Some(ps) => {
+        sb.write_string(",\"phones\":")
+        ps.write_json(sb)
+      }
+      None => ()
+    }
+    scr_write_opt_bool(sb, "browser", self.browser)
+    sb.write_string(",\"outdated\":")
+    scr_write_bool(sb, self.outdated)
+    sb.write_string(",\"control\":")
+    scr_write_bool(sb, self.control)
+    sb.write_string(",\"known\":")
+    scr_write_bool(sb, self.known)
+    sb.write_string(",\"confirmed\":")
+    scr_write_bool(sb, self.confirmed)
+    scr_write_opt_bool(sb, "denied", self.denied)
+    scr_write_opt_str(sb, "note", self.note)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedScreensView {
+  fn read_json(r : json::Reader) -> Result[TypedScreensView, json::DecodeError] {
+    r.begin_object()?
+    let mut screens : Option[Rows[TypedScreenItem]] = None
+    let mut phones : Option[Rows[TypedWaitingPhone]] = None
+    let mut browser : Option[Bool] = None
+    let mut outdated : Option[Bool] = None
+    let mut control : Option[Bool] = None
+    let mut known : Option[Bool] = None
+    let mut confirmed : Option[Bool] = None
+    let mut denied : Option[Bool] = None
+    let mut note : Option[String] = None
+    let mut seen : Int64 = 0L
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "screens" => {
+          if (seen & 1L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 1L
+          screens = Some(json::at_key(Rows::read_json(r), k)?)
+        }
+        "phones" => {
+          if (seen & 2L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 2L
+          phones = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), k)?) }
+        }
+        "browser" => {
+          if (seen & 4L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 4L
+          browser = read_opt_bool(r, k)?
+        }
+        "outdated" => {
+          if (seen & 8L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 8L
+          outdated = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "control" => {
+          if (seen & 16L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 16L
+          control = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "known" => {
+          if (seen & 32L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 32L
+          known = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "confirmed" => {
+          if (seen & 64L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 64L
+          confirmed = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "denied" => {
+          if (seen & 128L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 128L
+          denied = read_opt_bool(r, k)?
+        }
+        "note" => {
+          if (seen & 256L) != 0L { return Err(r.duplicate_key()) }
+          seen = seen | 256L
+          note = read_opt_str(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let screens = match screens { Some(v) => v; None => return Err(r.missing_key("screens")) }
+    let outdated = match outdated { Some(v) => v; None => return Err(r.missing_key("outdated")) }
+    let control = match control { Some(v) => v; None => return Err(r.missing_key("control")) }
+    let known = match known { Some(v) => v; None => return Err(r.missing_key("known")) }
+    let confirmed = match confirmed { Some(v) => v; None => return Err(r.missing_key("confirmed")) }
+    Ok(TypedScreensView::{ screens, phones, browser, outdated, control, known, confirmed, denied, note })
+  }
+}

@@ -386,6 +386,194 @@ fn sv_size_u32_checked(j : base_codec::Json, k : String) -> Option[Int64] {
   }
 }
 
+fn sv_finite_val(v : base_codec::Json) -> Option[Double] {
+  match v {
+    base_codec::Json::Num(n, _) => if n == n && n - n == 0.0 { Some(if n == 0.0 { 0.0 } else { n }) } else { None }
+    _ => None
+  }
+}
+
+fn sv_opt_finite_key(j : base_codec::Json, k : String) -> Option[Double] {
+  match base_codec::json_get(j, k) {
+    Some(v) => sv_finite_val(v)
+    None => None
+  }
+}
+
+fn sv_doubles_of(v : Option[base_codec::Json]) -> Option[core_bus::Rows[Double]] {
+  let xs = match v {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[Double] = []
+  for i in 0..<xs.length() {
+    match sv_finite_val(xs[i]) {
+      Some(d) => out.push(d)
+      None => return None
+    }
+  }
+  Some(core_bus::Rows::of(out))
+}
+
+fn sv_access_typed(v : Option[base_codec::Json]) -> Option[core_bus::TypedScreenAccess] {
+  let a = match v {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return None
+  }
+  let capture = match base_codec::json_get(a, "capture") { Some(base_codec::Json::Bool(false)) => false; _ => true }
+  let control = match base_codec::json_get(a, "control") { Some(base_codec::Json::Bool(false)) => false; _ => true }
+  Some(core_bus::TypedScreenAccess::{
+    capture,
+    control,
+    message: sv_nonempty(a, "message"),
+    app: sv_nonempty(a, "app"),
+    path: sv_nonempty(a, "path"),
+  })
+}
+
+fn sv_views_typed(env : ScreensEnv, v : Option[base_codec::Json]) -> Array[core_bus::TypedScreenPresence] {
+  let xs = match v {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return []
+  }
+  let out : Array[core_bus::TypedScreenPresence] = []
+  for i in 0..<xs.length() {
+    let w = xs[i]
+    let id = match sv_nonempty(w, "id") { Some(s) => s; None => continue }
+    let name = match sv_nonempty(w, "name") { Some(s) => s; None => continue }
+    let at = match sv_finite(w, "at") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => continue }
+    let device = match sv_str(w, "device") { Some(s) => s; None => "" }
+    let client = match sv_str(w, "client") { Some(s) => s; None => "" }
+    let app = match sv_str(w, "app") { Some(s) => s; None => "" }
+    let agent = sv_true(w, "agent")
+    let shown_device = if client.length() > 0 {
+      client
+    } else if device.length() > 0 {
+      i18n::tr(env.lang, "core-views.screen.unnamedDevice", [("id", first_chars(device, 8).0)])
+    } else {
+      ""
+    }
+    let is_here = env.device.length() > 0 && (device == env.device || sv_str(w, "self") == Some(env.device))
+    let mine = if !agent && (is_here || my_names_have(env.my_names, ascii_lower(name))) { Some(true) } else { None }
+    out.push(core_bus::TypedScreenPresence::{
+      id,
+      name: person_shown(name, env.lang),
+      device: shown_device,
+      app,
+      at,
+      ago: format_relative_time(at.to_int64(), env.now_ms, env.utc_offset_min, env.lang),
+      control: sv_true(w, "control"),
+      here: is_here,
+      agent,
+      may: env.control && !agent,
+      mine,
+    })
+  }
+  out
+}
+
+fn sv_panels_checked(v : Option[base_codec::Json]) -> Option[Array[core_bus::TypedScreenPanel]] {
+  let xs = match v {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Some([])
+  }
+  let out : Array[core_bus::TypedScreenPanel] = []
+  for i in 0..<xs.length() {
+    let p = xs[i]
+    let width = match sv_finite(p, "width") { Some(n) => n; None => return None }
+    let height = match sv_finite(p, "height") { Some(n) => n; None => return None }
+    let corners = match sv_doubles_of(base_codec::json_get(p, "corners")) { Some(cs) => cs; None => return None }
+    out.push(core_bus::TypedScreenPanel::{
+      width: if width == 0.0 { 0.0 } else { width },
+      height: if height == 0.0 { 0.0 } else { height },
+      corners,
+    })
+  }
+  Some(out)
+}
+
+fn sv_chrome_size(v : Option[base_codec::Json]) -> Option[core_bus::TypedScreenChromeSize] {
+  let o = match v {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return None
+  }
+  let width = match sv_finite(o, "width") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+  let height = match sv_finite(o, "height") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+  Some(core_bus::TypedScreenChromeSize::{ width, height })
+}
+
+fn sv_chrome_rect(v : Option[base_codec::Json]) -> Option[core_bus::TypedScreenChromeRect] {
+  let o = match v {
+    Some(base_codec::Json::Obj(fs)) => base_codec::Json::Obj(fs)
+    _ => return None
+  }
+  let x = match sv_finite(o, "x") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+  let y = match sv_finite(o, "y") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+  let width = match sv_finite(o, "width") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+  let height = match sv_finite(o, "height") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+  Some(core_bus::TypedScreenChromeRect::{ x, y, width, height })
+}
+
+fn sv_chrome_buttons(v : Option[base_codec::Json]) -> Option[core_bus::Rows[core_bus::TypedScreenChromeButton]] {
+  let xs = match v {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return None
+  }
+  let out : Array[core_bus::TypedScreenChromeButton] = []
+  for i in 0..<xs.length() {
+    let b = xs[i]
+    let name = match sv_str(b, "name") { Some(s) => s; None => return None }
+    let x = match sv_finite(b, "x") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+    let y = match sv_finite(b, "y") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+    let width = match sv_finite(b, "width") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+    let height = match sv_finite(b, "height") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+    let dx = match sv_finite(b, "dx") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+    let dy = match sv_finite(b, "dy") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+    let front = match base_codec::json_get(b, "front") {
+      Some(base_codec::Json::Bool(f)) => f
+      None => false
+      _ => return None
+    }
+    let page = match base_codec::json_get(b, "page") {
+      Some(base_codec::Json::Null) | None => None
+      Some(pv) => match sv_finite_val(pv) { Some(d) => Some(d); None => return None }
+    }
+    let usage = match base_codec::json_get(b, "usage") {
+      Some(base_codec::Json::Null) | None => None
+      Some(uv) => match sv_finite_val(uv) { Some(d) => Some(d); None => return None }
+    }
+    out.push(core_bus::TypedScreenChromeButton::{ name, x, y, width, height, dx, dy, front, page, usage })
+  }
+  Some(core_bus::Rows::of(out))
+}
+
+fn sv_chromes_checked(v : Option[base_codec::Json]) -> Option[Array[core_bus::TypedScreenChrome]] {
+  let xs = match v {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return Some([])
+  }
+  let out : Array[core_bus::TypedScreenChrome] = []
+  for i in 0..<xs.length() {
+    let c = xs[i]
+    let key = match sv_str(c, "key") { Some(s) => s; None => return None }
+    let width = match sv_finite(c, "width") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+    let height = match sv_finite(c, "height") { Some(n) => if n == 0.0 { 0.0 } else { n }; None => return None }
+    let frame = match sv_chrome_size(base_codec::json_get(c, "frame")) { Some(f) => f; None => return None }
+    let body = match base_codec::json_get(c, "body") {
+      Some(base_codec::Json::Null) | None => None
+      Some(bv) => match sv_chrome_rect(Some(bv)) { Some(r) => Some(r); None => return None }
+    }
+    let screen = match sv_chrome_rect(base_codec::json_get(c, "screen")) { Some(r) => r; None => return None }
+    let corners = match base_codec::json_get(c, "corners") {
+      None => core_bus::Rows::of([])
+      Some(cv) => match sv_doubles_of(Some(cv)) { Some(cs) => cs; None => return None }
+    }
+    let buttons = match sv_chrome_buttons(base_codec::json_get(c, "buttons")) { Some(bs) => bs; None => return None }
+    out.push(core_bus::TypedScreenChrome::{ key, width, height, frame, body, screen, corners, buttons })
+  }
+  Some(out)
+}
+
 /// One screen's line as both `project_screens` and `screen_card` render it.
 fn screen_entry_line_parts(id : String, kind : String, title : String, model : Option[String], site : Option[String], width : Int64, height : Int64, chat_title : Option[String], viewers : Array[String], user_tab : Bool, access_raw : Option[base_codec::Json], lang : String) -> String {
   match screen_access_lacking_raw(access_raw, lang) {
@@ -404,8 +592,8 @@ fn screen_entry_line(s : base_codec::Json, id : String, kind : String, title : S
 
 /// The phones plugged into the station that nothing can open yet, each with what its person does about it: beside the
 /// screens, never one of them. A state this core has no words for is left out.
-fn waiting_phones(phones : Array[base_codec::Json], lang : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn waiting_phones(phones : Array[base_codec::Json], lang : String) -> Array[core_bus::TypedWaitingPhone] {
+  let out : Array[core_bus::TypedWaitingPhone] = []
   for p in phones {
     let state = sv_str(p, "state").unwrap_or("")
     let line = match state {
@@ -414,183 +602,169 @@ fn waiting_phones(phones : Array[base_codec::Json], lang : String) -> Array[base
       _ => continue
     }
     let name = match sv_nonempty(p, "model") { Some(m) => m; None => i18n::tr(lang, "core-views.screen.waiting.name", []) }
-    out.push(base_codec::json_obj([("state", base_codec::json_str(state)), ("name", base_codec::json_str(name)), ("line", base_codec::json_str(line))]))
+    out.push(core_bus::TypedWaitingPhone::{ state, name, line })
   }
   out
 }
 
 /// The `screens` topic's value (`screensView`): what is held, none while the station is not reached (`online`).
-pub fn project_screens(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, confirmed : Bool, denied : Bool) -> base_codec::Json {
+/// Returns `None` when raw input fails `ScreensView` shape validation (e.g. out-of-range `u32` width/height or
+/// malformed `panels`/`chrome` elements), matching baseline `as_shaped("ScreensView", ...)` returning `Json::Null`.
+pub fn project_screens(env : ScreensEnv, held : Option[ScreensHeld], online : Bool, confirmed : Bool, denied : Bool) -> Option[core_bus::TypedScreensView] {
   let control = env.control
   if denied {
-    return base_codec::json_obj([
-      ("screens", base_codec::json_arr([])),
-      ("outdated", base_codec::json_bool(false)),
-      ("control", base_codec::json_bool(control)),
-      ("known", base_codec::json_bool(false)),
-      ("confirmed", base_codec::json_bool(false)),
-      ("denied", base_codec::json_bool(true)),
-    ])
+    return Some(core_bus::TypedScreensView::{
+      screens: core_bus::Rows::of([]),
+      phones: None,
+      browser: None,
+      outdated: false,
+      control,
+      known: false,
+      confirmed: false,
+      denied: Some(true),
+      note: None,
+    })
   }
   let h = match held {
     Some(h) => h
     None =>
-    return base_codec::json_obj([
-      ("screens", base_codec::json_arr([])),
-      ("outdated", base_codec::json_bool(false)),
-      ("control", base_codec::json_bool(control)),
-      ("known", base_codec::json_bool(false)),
-      ("confirmed", base_codec::json_bool(false)),
-    ])
+    return Some(core_bus::TypedScreensView::{
+      screens: core_bus::Rows::of([]),
+      phones: None,
+      browser: None,
+      outdated: false,
+      control,
+      known: false,
+      confirmed: false,
+      denied: None,
+      note: None,
+    })
   }
   if h.outdated {
-    return base_codec::json_obj([
-      ("screens", base_codec::json_arr([])),
-      ("outdated", base_codec::json_bool(true)),
-      ("control", base_codec::json_bool(control)),
-      ("known", base_codec::json_bool(true)),
-      ("confirmed", base_codec::json_bool(confirmed)),
-      ("note", base_codec::json_str(i18n::tr(env.lang, "core-views.screen.outdated"))),
-    ])
+    return Some(core_bus::TypedScreensView::{
+      screens: core_bus::Rows::of([]),
+      phones: None,
+      browser: None,
+      outdated: true,
+      control,
+      known: true,
+      confirmed,
+      denied: None,
+      note: Some(i18n::tr(env.lang, "core-views.screen.outdated")),
+    })
   }
   if !online {
-    return base_codec::json_obj([
-      ("screens", base_codec::json_arr([])),
-      ("outdated", base_codec::json_bool(false)),
-      ("control", base_codec::json_bool(control)),
-      ("known", base_codec::json_bool(true)),
-      ("confirmed", base_codec::json_bool(confirmed)),
-    ])
+    return Some(core_bus::TypedScreensView::{
+      screens: core_bus::Rows::of([]),
+      phones: None,
+      browser: None,
+      outdated: false,
+      control,
+      known: true,
+      confirmed,
+      denied: None,
+      note: None,
+    })
   }
-  let desktop : Array[base_codec::Json] = []
-  let rest : Array[base_codec::Json] = []
+  let desktop : Array[core_bus::TypedScreenItem] = []
+  let rest : Array[core_bus::TypedScreenItem] = []
   for i in 0..<h.screens.length() {
     let s = h.screens[i]
     let id = match sv_nonempty(s, "id") { Some(x) => x; None => continue }
     let kind = screen_kind_of(base_codec::json_get(s, "kind"))
-    let width = sv_size(s, "width")
-    let height = sv_size(s, "height")
+    let width = match sv_size_u32_checked(s, "width") { Some(w) => w; None => return None }
+    let height = match sv_size_u32_checked(s, "height") { Some(h) => h; None => return None }
+    let panels = match sv_panels_checked(base_codec::json_get(s, "panels")) { Some(ps) => ps; None => return None }
+    let chrome = match sv_chromes_checked(base_codec::json_get(s, "chrome")) { Some(cs) => cs; None => return None }
     let title = match sv_nonempty(s, "title") { Some(t) => t; None => screen_kind_words(kind, id, env.lang) }
     let chat = match sv_nonempty(s, "openedBy") {
       Some(by) => (env.chat_of)(by)
       None => None
     }
     let controlled_by = sv_names(base_codec::json_get(s, "controlledBy"))
-    let views = screen_views_of(env, base_codec::json_get(s, "views"))
+    let views = sv_views_typed(env, base_codec::json_get(s, "views"))
     let site = sv_nonempty(s, "site")
     let model = sv_nonempty(s, "model")
     let viewers = sv_names(base_codec::json_get(s, "viewers"))
     let user_tab = sv_true(s, "userTab")
-    let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("kind", base_codec::json_str(kind)), ("title", base_codec::json_str(title))]
-    match model {
-      Some(m) => fields.push(("model", base_codec::json_str(m)))
-      None => ()
-    }
-    fields.push(("width", base_codec::json_int64(width)))
-    fields.push(("height", base_codec::json_int64(height)))
-    fields.push(("viewers", sv_strs(viewers)))
-    fields.push(("controlledBy", sv_strs(controlled_by)))
-    if views.length() > 0 {
-      fields.push(("views", base_codec::json_arr(views)))
-    }
-    let flags = ["peek", "userTab", "opening", "farview", "sleeping"]
-    for f in 0..<flags.length() {
-      if sv_true(s, flags[f]) {
-        fields.push((flags[f], base_codec::json_bool(true)))
-      }
-    }
-    match site {
-      Some(x) => fields.push(("site", base_codec::json_str(x)))
-      None => ()
-    }
     let mut agent_on = false
     for c in 0..<controlled_by.length() {
       if controlled_by[c].starts_with(SCREEN_AGENT) {
         agent_on = true
       }
     }
-    if agent_on {
-      fields.push(("agent", base_codec::json_bool(true)))
+    let install = match sv_str(s, "install") {
+      Some(x) => if control { x } else { "" }
+      None => ""
     }
-    if sv_true(s, "closable") && control {
-      fields.push(("closable", base_codec::json_bool(true)))
-    }
-    if sv_true(s, "debug") && control {
-      fields.push(("debug", base_codec::json_bool(true)))
-    }
-    if (sv_true(s, "openUrl") || sv_true(s, "debug")) && control {
-      fields.push(("openUrl", base_codec::json_bool(true)))
-    }
-    match sv_str(s, "install") {
-      Some(x) => if control { fields.push(("install", base_codec::json_str(x))) }
-      None => ()
-    }
-    if sv_true(s, "poses") && control {
-      fields.push(("poses", base_codec::json_bool(true)))
-    }
-    match base_codec::json_get(s, "panels") {
-      Some(base_codec::Json::Arr(xs)) => fields.push(("panels", base_codec::json_arr(xs)))
-      _ => ()
-    }
-    match base_codec::json_get(s, "chrome") {
-      Some(base_codec::Json::Arr(xs)) => fields.push(("chrome", base_codec::json_arr(xs)))
-      _ => ()
-    }
-    match chat {
-      Some((cid, ctitle, clink)) =>
-      fields.push(("chat", base_codec::json_obj([("id", base_codec::json_str(cid)), ("title", base_codec::json_str(ctitle)), ("link", base_codec::json_str(clink))])))
-      None => ()
-    }
-    match sv_finite(s, "since") {
-      Some(n) => fields.push(("since", base_codec::json_num(n)))
-      None => ()
-    }
-    let access = screen_access_of(base_codec::json_get(s, "access"))
-    match access {
-      Some(a) => fields.push(("access", a))
-      None => ()
-    }
-    let clipboard = screen_clip_types(base_codec::json_get(s, "clipboard"))
-    if clipboard.length() > 0 {
-      fields.push(("clipboard", sv_strs(clipboard)))
-    }
-    match base_codec::json_get(s, "drop") {
+    let drop = match base_codec::json_get(s, "drop") {
       Some(d) =>
       match sv_nonempty(d, "folder") {
-        Some(folder) => fields.push(("drop", base_codec::json_obj([("folder", base_codec::json_str(folder)), ("reveal", base_codec::json_bool(sv_true(d, "reveal")))])))
-        None => ()
+        Some(folder) => Some(core_bus::TypedScreenDrop::{ folder, reveal: sv_true(d, "reveal") })
+        None => None
       }
-      None => ()
+      None => None
+    }
+    let chat_typed = match chat {
+      Some((cid, ctitle, clink)) => Some(core_bus::TypedScreenChat::{ id: cid, title: ctitle, link: clink })
+      None => None
     }
     let chat_title = match chat { Some((_, t, _)) => Some(t); None => None }
     let line = screen_entry_line_parts(id, kind, title, model, site, width, height, chat_title, viewers, user_tab, base_codec::json_get(s, "access"), env.lang)
-    fields.push(("line", base_codec::json_str(line)))
-    fields.push(("link", base_codec::json_str((env.link_of)(id))))
+    let item = core_bus::TypedScreenItem::{
+      id,
+      kind,
+      title,
+      model,
+      width,
+      height,
+      viewers: core_bus::Rows::of(viewers),
+      controlled_by: core_bus::Rows::of(controlled_by),
+      agent: agent_on,
+      views: core_bus::Rows::of(views),
+      access: sv_access_typed(base_codec::json_get(s, "access")),
+      clipboard: core_bus::Rows::of(screen_clip_types(base_codec::json_get(s, "clipboard"))),
+      drop,
+      peek: sv_true(s, "peek"),
+      user_tab: if user_tab { Some(true) } else { None },
+      opening: if sv_true(s, "opening") { Some(true) } else { None },
+      farview: if sv_true(s, "farview") { Some(true) } else { None },
+      sleeping: if sv_true(s, "sleeping") { Some(true) } else { None },
+      site,
+      closable: sv_true(s, "closable") && control,
+      debug: sv_true(s, "debug") && control,
+      open_url: if (sv_true(s, "openUrl") || sv_true(s, "debug")) && control { Some(true) } else { None },
+      install,
+      poses: sv_true(s, "poses") && control,
+      panels: core_bus::Rows::of(panels),
+      chrome: core_bus::Rows::of(chrome),
+      chat: chat_typed,
+      since: sv_opt_finite_key(s, "since"),
+      line,
+      link: (env.link_of)(id),
+    }
     // the machine's own display first: what a chat's screen button opens
     if id == SCREEN_DESKTOP {
-      desktop.push(base_codec::json_obj(fields))
+      desktop.push(item)
     } else {
-      rest.push(base_codec::json_obj(fields))
+      rest.push(item)
     }
   }
   for i in 0..<rest.length() {
     desktop.push(rest[i])
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("screens", base_codec::json_arr(desktop)),
-    ("outdated", base_codec::json_bool(false)),
-    ("control", base_codec::json_bool(control)),
-    ("known", base_codec::json_bool(true)),
-    ("confirmed", base_codec::json_bool(confirmed)),
-  ]
-  if h.browser {
-    out.push(("browser", base_codec::json_bool(true)))
-  }
   let phones = waiting_phones(h.phones, env.lang)
-  if phones.length() > 0 {
-    out.push(("phones", base_codec::json_arr(phones)))
-  }
-  base_codec::json_obj(out)
+  Some(core_bus::TypedScreensView::{
+    screens: core_bus::Rows::of(desktop),
+    phones: if phones.length() > 0 { Some(core_bus::Rows::of(phones)) } else { None },
+    browser: if h.browser { Some(true) } else { None },
+    outdated: false,
+    control,
+    known: true,
+    confirmed,
+    denied: None,
+    note: None,
+  })
 }
 
 /// The `terminals` topic (`terminalsView`): the station's terminals as it said them last, and whether the viewer may

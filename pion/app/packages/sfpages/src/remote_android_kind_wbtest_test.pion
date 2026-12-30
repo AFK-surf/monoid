@@ -25,6 +25,10 @@ test "remote sidebar labels android: screens as Android device, not iOS Simulato
       ("id", codec::Json::String(id)),
       ("kind", codec::Json::String("simulator")),
       ("title", codec::Json::String(title)),
+      ("width", codec::Json::Number(1080.0, Option::None)),
+      ("height", codec::Json::Number(2400.0, Option::None)),
+      ("line", codec::Json::String("")),
+      ("link", codec::Json::String("")),
     ]))
   }
   let src = sfbase::made_source(topic=fn(name, _) {
@@ -35,6 +39,10 @@ test "remote sidebar labels android: screens as Android device, not iOS Simulato
           screen("android:FA8-blank", ""),
           screen("simulator:UDID-1", "iPhone 16"),
         ])),
+        ("outdated", codec::Json::False),
+        ("control", codec::Json::True),
+        ("known", codec::Json::True),
+        ("confirmed", codec::Json::True),
       ])))
     } else {
       Option::None

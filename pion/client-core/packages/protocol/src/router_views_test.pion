@@ -1865,3 +1865,96 @@ test "router views: filePeek goes Value without view tag then Delta on off-bus w
     _ => rv_must(false, "native bus must receive TypedView::FilePeek")
   }
 }
+
+test "router views: screens goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_screens = fn(title : String, viewers : Array[String], width : Int64) -> core_bus::TypedView {
+    let item = core_bus::TypedScreenItem::{
+      id: "desktop",
+      kind: "desktop",
+      title,
+      model: Some("Studio Display"),
+      width,
+      height: 1080L,
+      viewers: core_bus::Rows::of(viewers),
+      controlled_by: core_bus::Rows::of(["Lin"]),
+      agent: false,
+      views: core_bus::Rows::of([]),
+      access: Some(core_bus::TypedScreenAccess::{ capture: true, control: true, message: None, app: None, path: None }),
+      clipboard: core_bus::Rows::of(["text"]),
+      drop: None,
+      peek: false,
+      user_tab: None,
+      opening: None,
+      farview: None,
+      sleeping: None,
+      site: None,
+      closable: false,
+      debug: false,
+      open_url: None,
+      install: "",
+      poses: false,
+      panels: core_bus::Rows::of([]),
+      chrome: core_bus::Rows::of([]),
+      chat: None,
+      since: Some(1791000000000.0),
+      line: "Desktop · 1920×1080",
+      link: "/w/ws1/s/st1/screen/desktop",
+    }
+    core_bus::TypedView::Screens(core_bus::TypedScreensView::{
+      screens: core_bus::Rows::of([item]),
+      phones: None,
+      browser: Some(true),
+      outdated: false,
+      control: true,
+      known: true,
+      confirmed: true,
+      denied: None,
+      note: None,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let s0 = make_screens("Main display", ["Lin"], 1920L)
+  let s1 = make_screens("Main display", ["Lin", "Ana"], 1920L)
+  let j0 = rv_parse_json(core_bus::view_text(s0).1)
+  let j1 = rv_parse_json(core_bus::view_text(s1).1)
+  let cur = [s0]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "screens" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"screens\",\"station\":\"ws1/st1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false screens first frame must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + core_bus::view_text(s0).1 + "}")), "keyed=false screens first frame mismatch: " + wire1)
+  cur[0] = s1
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(j0, ops), j1), "keyed=false screens delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false screens expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  cur[0] = s0
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true screens first frame must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + core_bus::view_text(s0).1 + "}")), "keyed=true screens first frame mismatch: " + wire2)
+  cur[0] = s1
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(j0, ops), j1), "keyed=true screens delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true screens expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "screens", params: [("station", base_codec::json_str("ws1/st1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Screens(v))) => rv_must(v.screens.items.length() == 1 && v.screens.items[0].viewers.items.length() == 2 && v.browser == Some(true), "native screens mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::Screens")
+  }
+}

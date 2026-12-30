@@ -1686,6 +1686,118 @@ test "terminals evaluator gates unauthorized station with Err and pending auth c
   }
 }
 
+test "screens as sent is ScreensView: empty, denied, outdated, offline, full nested, and evaluator parity" {
+  let check_wire = fn(v : core_bus::TypedScreensView, expected : String, what : String, full : Bool) {
+    ans_is("ScreensView", "screens", core_bus::TypedView::Screens(v), what, full=full)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::Screens(v))
+    if tname != "screens" || wire != expected {
+      panic("screens exact wire mismatch (" + what + "):\ngot:  " + wire + "\nwant: " + expected)
+    }
+  }
+  let expect_some = fn(opt : Option[core_bus::TypedScreensView], what : String) -> core_bus::TypedScreensView {
+    match opt {
+      Some(v) => v
+      None => panic("expected Some(TypedScreensView) for " + what)
+    }
+  }
+  let env = views::ScreensEnv::{
+    control: true,
+    device: "dev-1",
+    my_names: ["Lin"],
+    now_ms: 1794650000000L,
+    utc_offset_min: 0,
+    lang: "en",
+    link_of: fn(id : String) -> String { "/w/" + OPS_WS + "/s/st1/screen/" + id },
+    chat_of: fn(by : String) -> Option[(String, String, String)] {
+      if by == "s1" { Some(("c-1", "Ops", "/w/" + OPS_WS + "/c/c-1")) } else { None }
+    },
+  }
+  check_wire(
+    expect_some(views::project_screens(env, None, false, false, false), "empty unknown"),
+    "{\"screens\":[],\"outdated\":false,\"control\":true,\"known\":false,\"confirmed\":false}",
+    "empty unknown",
+    false,
+  )
+  check_wire(
+    expect_some(views::project_screens(env, None, true, false, true), "denied"),
+    "{\"screens\":[],\"outdated\":false,\"control\":true,\"known\":false,\"confirmed\":false,\"denied\":true}",
+    "denied",
+    false,
+  )
+  check_wire(
+    expect_some(views::project_screens(env, Some(views::ScreensHeld::{ screens: [], outdated: true, browser: false, phones: [] }), true, true, false), "outdated"),
+    "{\"screens\":[],\"outdated\":true,\"control\":true,\"known\":true,\"confirmed\":true,\"note\":\"" + i18n::tr("en", "core-views.screen.outdated") + "\"}",
+    "outdated",
+    false,
+  )
+  check_wire(
+    expect_some(views::project_screens(env, Some(views::ScreensHeld::{ screens: [], outdated: false, browser: true, phones: [] }), false, true, false), "offline"),
+    "{\"screens\":[],\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}",
+    "offline",
+    false,
+  )
+  let full_screen = cst_parse(
+    "{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"Main\",\"model\":\"Studio\",\"width\":1920,\"height\":1080,\"viewers\":[\"Lin\"],\"controlledBy\":[\"agent: c-12345678\"],\"views\":[{\"id\":\"v1\",\"name\":\"Lin\",\"device\":\"dev-1\",\"app\":\"Chrome\",\"at\":1794649999000,\"control\":true,\"agent\":false}],\"access\":{\"capture\":true,\"control\":false,\"message\":\"grant\",\"app\":\"Monoid\",\"path\":\"/Applications/Monoid.app\",\"help\":\"linux-desktop\"},\"clipboard\":[\"text\",\"png\",\"other\"],\"drop\":{\"folder\":\"/tmp/drop\",\"reveal\":true},\"peek\":true,\"userTab\":true,\"opening\":true,\"farview\":true,\"sleeping\":true,\"site\":\"docs.example.com\",\"closable\":true,\"debug\":true,\"openUrl\":true,\"install\":\"ready\",\"poses\":true,\"panels\":[{\"width\":1200,\"height\":800,\"corners\":[8,8,8,8]}],\"chrome\":[{\"key\":\"mac\",\"width\":1280,\"height\":840,\"frame\":{\"width\":1280,\"height\":840},\"body\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":840},\"screen\":{\"x\":40,\"y\":40,\"width\":1200,\"height\":760},\"corners\":[10,10,10,10],\"buttons\":[{\"name\":\"close\",\"x\":12,\"y\":12,\"width\":12,\"height\":12,\"dx\":0,\"dy\":0,\"front\":true,\"page\":1,\"usage\":0.5}]}],\"openedBy\":\"s1\",\"since\":1794640000000}"
+  )
+  let phones = [cst_parse("{\"state\":\"unauthorized\",\"model\":\"Pixel 9\"}"), cst_parse("{\"state\":\"offline\"}"), cst_parse("{\"state\":\"unknown\"}")]
+  let full = expect_some(views::project_screens(env, Some(views::ScreensHeld::{ screens: [full_screen], outdated: false, browser: true, phones }), true, true, false), "full nested")
+  let want_full = "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"Main\",\"model\":\"Studio\",\"width\":1920,\"height\":1080,\"viewers\":[\"Lin\"],\"controlledBy\":[\"agent: c-12345678\"],\"agent\":true,\"views\":[{\"id\":\"v1\",\"name\":\"Lin\",\"device\":\"Device dev-1\",\"app\":\"Chrome\",\"at\":1794649999000,\"ago\":\"just now\",\"control\":true,\"here\":true,\"agent\":false,\"may\":true,\"mine\":true}],\"access\":{\"capture\":true,\"control\":false,\"message\":\"grant\",\"app\":\"Monoid\",\"path\":\"/Applications/Monoid.app\"},\"clipboard\":[\"text\",\"png\"],\"drop\":{\"folder\":\"/tmp/drop\",\"reveal\":true},\"peek\":true,\"userTab\":true,\"opening\":true,\"farview\":true,\"sleeping\":true,\"site\":\"docs.example.com\",\"closable\":true,\"debug\":true,\"openUrl\":true,\"install\":\"ready\",\"poses\":true,\"panels\":[{\"width\":1200,\"height\":800,\"corners\":[8,8,8,8]}],\"chrome\":[{\"key\":\"mac\",\"width\":1280,\"height\":840,\"frame\":{\"width\":1280,\"height\":840},\"body\":{\"x\":0,\"y\":0,\"width\":1280,\"height\":840},\"screen\":{\"x\":40,\"y\":40,\"width\":1200,\"height\":760},\"corners\":[10,10,10,10],\"buttons\":[{\"name\":\"close\",\"x\":12,\"y\":12,\"width\":12,\"height\":12,\"dx\":0,\"dy\":0,\"front\":true,\"page\":1,\"usage\":0.5}]}],\"chat\":{\"id\":\"c-1\",\"title\":\"Ops\",\"link\":\"/w/" + OPS_WS + "/c/c-1\"},\"since\":1794640000000,\"line\":\"Unavailable now: remote control\",\"link\":\"/w/" + OPS_WS + "/s/st1/screen/desktop\"}],\"phones\":[{\"state\":\"unauthorized\",\"name\":\"Pixel 9\",\"line\":\"Unlock the phone and allow debugging\"},{\"state\":\"offline\",\"name\":\"Android phone\",\"line\":\"Not responding. Reconnect the cable\"}],\"browser\":true,\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}"
+  check_wire(full, want_full, "full nested", true)
+  if full.screens.items.length() != 1 || full.phones is None { panic("expected 1 screen and phones") }
+  // P2-1: out-of-range u32 width and malformed panels/chrome return None (matching baseline as_shaped returning Json::Null).
+  let bad_width = cst_parse("{\"id\":\"s1\",\"kind\":\"browser\",\"width\":4294967296,\"height\":800}")
+  if views::project_screens(env, Some(views::ScreensHeld::{ screens: [bad_width], outdated: false, browser: false, phones: [] }), true, true, false) is Some(_) {
+    panic("expected out-of-range width to return None")
+  }
+  let bad_panel = cst_parse("{\"id\":\"s2\",\"kind\":\"browser\",\"panels\":[{\"width\":10,\"height\":10,\"corners\":[\"bad\"]}]}")
+  if views::project_screens(env, Some(views::ScreensHeld::{ screens: [bad_panel], outdated: false, browser: false, phones: [] }), true, true, false) is Some(_) {
+    panic("expected malformed panel to return None")
+  }
+  let bad_chrome = cst_parse("{\"id\":\"s3\",\"kind\":\"browser\",\"chrome\":[{\"key\":\"k\",\"width\":1,\"height\":1,\"frame\":{\"width\":1},\"screen\":{\"x\":0,\"y\":0,\"width\":1,\"height\":1},\"buttons\":[]}]}")
+  if views::project_screens(env, Some(views::ScreensHeld::{ screens: [bad_chrome], outdated: false, browser: false, phones: [] }), true, true, false) is Some(_) {
+    panic("expected malformed chrome to return None")
+  }
+  // Real ClientCore evaluator emits CoreEvent::View(_, TypedView::Screens(_)), returns Json::Null on bad input, and gates unauthorized/waiting.
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  match core.evaluate_station_memory_topic(21L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(OPS_WS + "/st1"))] }) {
+    Some(protocol::CoreEvent::View(21L, core_bus::TypedView::Screens(sv))) => {
+      check_wire(sv, "{\"screens\":[],\"outdated\":false,\"control\":true,\"known\":false,\"confirmed\":false}", "evaluator initial", false)
+      if sv.known || sv.confirmed || sv.outdated || sv.screens.length() != 0 {
+        panic("unexpected initial screens from evaluator")
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Screens) on authorized station")
+  }
+  core.station_memory_told(OPS_WS + "/st1", "screens", cst_parse("{\"screens\":[{\"id\":\"s-bad\",\"kind\":\"browser\",\"width\":4294967296,\"height\":800}]}"))
+  match core.evaluate_station_memory_topic(25L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(OPS_WS + "/st1"))] }) {
+    Some(protocol::CoreEvent::Value(25L, base_codec::Json::Null, None)) => ()
+    _ => panic("expected CoreEvent::Value(Json::Null) on invalid screens payload")
+  }
+  core.station_memory_told(OPS_WS + "/st1", "screens", cst_parse("{\"screens\":[{\"id\":\"s-bad-nested\",\"kind\":\"browser\",\"panels\":[{\"width\":10,\"height\":10,\"corners\":[\"bad\"]}]}]}"))
+  match core.evaluate_station_memory_topic(26L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(OPS_WS + "/st1"))] }) {
+    Some(protocol::CoreEvent::Value(26L, base_codec::Json::Null, None)) => ()
+    _ => panic("expected CoreEvent::Value(Json::Null) on malformed nested panel payload")
+  }
+  match core.evaluate_station_memory_topic(22L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(""))] }) {
+    Some(protocol::CoreEvent::Err(22L, _)) => ()
+    _ => panic("expected CoreEvent::Err on empty station")
+  }
+  let pgen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, pgen, 2L)
+  let _ = core.auth.bump_workspace(OPS_WS)
+  match core.evaluate_station_memory_topic(23L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(OPS_WS + "/st1"))] }) {
+    Some(protocol::CoreEvent::Waiting(23L)) => ()
+    _ => panic("expected CoreEvent::Waiting while workspace auth is being confirmed")
+  }
+  core.membership.revoked.set(OPS_WS, true)
+  match core.evaluate_station_memory_topic(24L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(OPS_WS + "/st1"))] }) {
+    Some(protocol::CoreEvent::Err(24L, _)) => ()
+    _ => panic("expected CoreEvent::Err on revoked workspace station")
+  }
+}
+
 test "projects and project as sent are ProjectsView and ProjectDetailView: empty, full, evaluator, and boundary parity" {
   let check_projects = fn(v : core_bus::TypedProjectsView, what : String, full : Bool) {
     ans_is("ProjectsView", "projects", core_bus::TypedView::Projects(v), what, full=full)

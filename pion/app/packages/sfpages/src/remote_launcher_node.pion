@@ -224,8 +224,7 @@ fn RemoteMachines::running(self : RemoteMachines) -> Array[RemoteRow] {
 /// How station `address` is, under its name: an agent driving its screen, else what its row says of it (its summary,
 /// else its line), else nothing. Followed.
 fn remote_station_said(src : sfbase::Source, ws : String, address : String) -> String {
-  let screens = settings::items(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value, "screens")
-  if collections::arr_any(screens, fn(sc) { settings::flag(Some(sc), "agent") }) {
+  if remote_station_driven(src, address) {
     return sf::t("web-pages.remote.agentDriving")
   }
   match sfbase::station_rows(src, ws).value {
@@ -244,7 +243,10 @@ fn remote_station_said(src : sfbase::Source, ws : String, address : String) -> S
 ///|
 /// Whether an agent drives a screen of station `address` now. Followed.
 fn remote_station_driven(src : sfbase::Source, address : String) -> Bool {
-  collections::arr_any(settings::items(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value, "screens"), fn(sc) { settings::flag(Some(sc), "agent") })
+  match sfbase::screens_view(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value) {
+    Some(sv) => collections::arr_any(sv.screens.items.to_array(), fn(sc) { sc.agent })
+    None => false
+  }
 }
 
 ///|
@@ -289,9 +291,14 @@ fn remote_line_row_node(line : view::View, src : sfbase::Source, ws : () -> Stri
 
 ///|
 /// Station `address`'s display, where it has one. Followed.
-fn remote_station_desktop(src : sfbase::Source, address : String) -> Option[codec::Json] {
-  let screens = settings::items(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value, "screens")
-  collections::arr_find_first(screens, fn(sc) { settings::text(Some(sc), "kind") == "desktop" })
+fn remote_station_desktop(src : sfbase::Source, address : String) -> Option[(String, String)] {
+  match sfbase::screens_view(src.topic("screens", collections::ordered_map_from_array([("station", settings::str(address))])).get().value) {
+    Some(sv) => match collections::arr_find_first(sv.screens.items.to_array(), fn(sc) { sc.kind == "desktop" }) {
+      Some(sc) => Some((sc.id, sc.title))
+      None => Option::None
+    }
+    None => Option::None
+  }
 }
 
 ///|
@@ -406,8 +413,8 @@ fn remote_connect_end_words(m : RemoteMachines, address : String, how : RemoteCo
 fn remote_connect_open(src : sfbase::Source, address : String, what : String) -> Bool {
   match what {
     "desktop" => {
-      guard signals::untracked(fn() { remote_station_desktop(src, address) }) is Some(sc) else { return false }
-      sfbase::open_screen(address, settings::text(Some(sc), "id"), Some(settings::text(Some(sc), "title")))
+      guard signals::untracked(fn() { remote_station_desktop(src, address) }) is Some((id, title)) else { return false }
+      sfbase::open_screen(address, id, Some(title))
       true
     }
     "terminal" => {
@@ -419,7 +426,7 @@ fn remote_connect_open(src : sfbase::Source, address : String, what : String) ->
 }
 
 ///|
-/// (denied, outdated, note) for a station capability topic (`is_terminals`: strongly typed `terminals_view`; else JSON `screens`).
+/// (denied, outdated, note) for a station capability topic (`is_terminals`: strongly typed `terminals_view`; else strongly typed `screens_view`).
 fn remote_connect_state(is_terminals : Bool, t : sfbase::TopicState) -> (Bool, Bool, String) {
   if is_terminals {
     match sfbase::terminals_view(t.value) {
@@ -427,7 +434,10 @@ fn remote_connect_state(is_terminals : Bool, t : sfbase::TopicState) -> (Bool, B
       None => (false, false, "")
     }
   } else {
-    (settings::flag(t.value, "denied"), settings::flag(t.value, "outdated"), settings::text(t.value, "note"))
+    match sfbase::screens_view(t.value) {
+      Some(sv) => (sv.denied == Some(true), sv.outdated, sv.note.unwrap_or(""))
+      None => (false, false, "")
+    }
   }
 }
 

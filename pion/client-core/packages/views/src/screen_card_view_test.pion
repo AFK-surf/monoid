@@ -34,32 +34,26 @@ fn scv_must_match_projected(env : ScreensEnv, held : ScreensHeld, id : String, w
   guard screen_card(env, Some(held), true, id) is Some(card) else {
     panic("screen_card: expected Some for " + what)
   }
-  let projected = project_screens(env, Some(held), true, true, false)
-  match base_codec::json_get(projected, "screens") {
-    Some(base_codec::Json::Arr(xs)) => {
-      for s in xs {
-        if sv_str(s, "id") == Some(id) {
-          guard sv_size_u32_checked(s, "width") is Some(pw) && sv_size_u32_checked(s, "height") is Some(ph) else {
-            panic("screen_card: invalid projected dims for " + what)
-          }
-          let want = core_bus::TypedScreenCardView::{
-            kind: sv_str(s, "kind").unwrap_or("desktop"),
-            title: sv_str(s, "title").unwrap_or(""),
-            line: sv_str(s, "line").unwrap_or(""),
-            link: sv_str(s, "link").unwrap_or(""),
-            gone: false,
-            peek: sv_true(s, "peek"),
-            width: pw,
-            height: ph,
-          }
-          scv_must(card == want, what + " mismatch vs project_screens")
-          return
-        }
-      }
-      panic("screen_card: projected screen missing for " + what)
-    }
-    _ => panic("screen_card: projected screens not array for " + what)
+  guard project_screens(env, Some(held), true, true, false) is Some(projected) else {
+    panic("screen_card: expected Some(project_screens) for " + what)
   }
+  for s in projected.screens.items {
+    if s.id == id {
+      let want = core_bus::TypedScreenCardView::{
+        kind: s.kind,
+        title: s.title,
+        line: s.line,
+        link: s.link,
+        gone: false,
+        peek: s.peek,
+        width: s.width,
+        height: s.height,
+      }
+      scv_must(card == want, what + " mismatch vs project_screens")
+      return
+    }
+  }
+  panic("screen_card: projected screen missing for " + what)
 }
 
 test "screen_card matches project_screens across kinds, lines, access, rounding, u32 rejection, and fallbacks" {
@@ -71,7 +65,6 @@ test "screen_card matches project_screens across kinds, lines, access, rounding,
       scv_json("{\"id\":\"browser:u1\",\"kind\":\"browser\",\"title\":\"Mail\",\"userTab\":true,\"site\":\"mail.example.com\",\"viewers\":[\"Ana\"]}"),
       scv_json("{\"id\":\"browser:u2\",\"kind\":\"browser\",\"userTab\":true}"),
       scv_json("{\"id\":\"android:emu-neg\",\"kind\":\"simulator\",\"title\":\"Pixel 9\",\"model\":\"Pixel 9\",\"width\":-5,\"height\":800}"),
-      scv_json("{\"id\":\"android:emu1\",\"kind\":\"simulator\",\"title\":\"Pixel 9\",\"model\":\"Pixel 9\",\"width\":-5,\"height\":4294967296}"),
       scv_json("{\"id\":\"sim:no-cap\",\"kind\":\"simulator\",\"title\":\"iPhone\",\"access\":{\"capture\":false,\"control\":true}}"),
       scv_json("{\"id\":\"sim:no-both\",\"kind\":\"simulator\",\"title\":\"iPad\",\"access\":{\"capture\":false,\"control\":false}}"),
     ],
@@ -86,6 +79,13 @@ test "screen_card matches project_screens across kinds, lines, access, rounding,
   scv_must_match_projected(env, held, "android:emu-neg", "android simulator with negative width and valid height")
   scv_must_match_projected(env, held, "sim:no-cap", "access missing capture")
   scv_must_match_projected(env, held, "sim:no-both", "access missing capture and control")
+  let overflow_held = ScreensHeld::{
+    screens: [scv_json("{\"id\":\"android:emu1\",\"kind\":\"simulator\",\"title\":\"Pixel 9\",\"model\":\"Pixel 9\",\"width\":-5,\"height\":4294967296}")],
+    outdated: false,
+    browser: true,
+    phones: [],
+  }
+  scv_must(project_screens(env, Some(overflow_held), true, true, false) is None, "out-of-range u32 height must return None")
 
   guard screen_card(env, Some(held), true, "browser:T1") is Some(b) else { panic("screen_card: browser:T1 missing") }
   scv_must(b.peek && b.width == 1280L && b.height == 800L && b.link == "/w/ws1/s/st1/screen/browser:T1", "browser peek and rounded u32 dims")
@@ -93,7 +93,7 @@ test "screen_card matches project_screens across kinds, lines, access, rounding,
   guard screen_card(env, Some(held), true, "android:emu-neg") is Some(emu_neg) else { panic("screen_card: android:emu-neg missing") }
   scv_must(emu_neg.width == 0L && emu_neg.height == 800L, "negative width yields 0L")
 
-  scv_must(screen_card(env, Some(held), true, "android:emu1").is_none(), "oversized height on android:emu1 yields None")
+  scv_must(screen_card(env, Some(overflow_held), true, "android:emu1").is_none(), "oversized height on android:emu1 yields None")
 
   // Per-axis u32 boundary checks with peek: true.
   let bound_cases : Array[(String, String, Option[(Int64, Int64)])] = [

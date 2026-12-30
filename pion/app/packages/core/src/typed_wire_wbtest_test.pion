@@ -49,6 +49,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
     Some(core_bus::TypedView::Terminals(_)) => "terminals;" + head.stringify()
+    Some(core_bus::TypedView::Screens(_)) => "screens;" + head.stringify()
     Some(core_bus::TypedView::Settings(_)) => "settings;" + head.stringify()
     Some(core_bus::TypedView::LinkRooms(_)) => "linkRooms;" + head.stringify()
     Some(core_bus::TypedView::PluginChats(_)) => "pluginChats;" + head.stringify()
@@ -1800,6 +1801,27 @@ test "filePeek native view_mark round-trips through tw_rows and typed_of without
   match typed_of(head) {
     Some(core_bus::TypedView::FilePeek(v)) => if !physical_equal(v, snap) || v.name != "a.pion" || v.size != 42L { panic("filePeek struct mismatch") }
     _ => panic("filePeek not found by view_mark")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "screens native view_mark round-trips through tw_rows and typed_of without exposing JSON" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("screens")
+  let raw = "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"Main\",\"width\":1920,\"height\":1080,\"viewers\":[\"Lin\"],\"controlledBy\":[],\"agent\":false,\"views\":[],\"clipboard\":[\"text\"],\"peek\":false,\"closable\":true,\"debug\":false,\"install\":\"\",\"poses\":false,\"panels\":[],\"chrome\":[],\"line\":\"Desktop · 1920×1080\",\"link\":\"/w/ws1/s/st1/screen/desktop\"}],\"browser\":true,\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}"
+  guard core_bus::view_read("screens", raw) is Some(core_bus::TypedView::Screens(snap)) else { panic("bad screens view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Screens(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("screens not taken") }
+  guard s.value is Some(head) else { panic("screens no value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  if tw_rows(s.value) != "screens;" + head.stringify() { panic("tw_rows screens mismatch: " + tw_rows(s.value)) }
+  match typed_of(head) {
+    Some(core_bus::TypedView::Screens(v)) => if !physical_equal(v, snap) || v.screens.items.length() != 1 || v.screens.items[0].width != 1920L || v.browser != Some(true) { panic("screens struct mismatch") }
+    _ => panic("screens not found by view_mark")
   }
   tw_off()
   serve_end()

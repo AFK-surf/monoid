@@ -522,7 +522,7 @@ fn station_overview_keys(core : settings::Core, here : () -> settings::Here, add
   let ws = here().workspace
   let hidden = collections::arr_filter(["remote", "profiles", "files"], fn(k) { !sfbase::workspace_feature_allowed(ws, k) })
   // (no station said (its row gone, one taken out): no screens to read of it)
-  let screens = if address == "" || hidden.contains("remote") { Option::None } else { station_part_read(core, address, station_screens_ask(address)).value }
+  let screens = if address == "" || hidden.contains("remote") { Option::None } else { sfbase::screens_view(station_part_read(core, address, station_screens_ask(address)).value) }
   let terminals = if offered && online && terminals_here() {
     match sfbase::terminals_view((core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value) {
       Some(tv) => tv.known && !tv.outdated && (tv.open || tv.terminals.length() > 0)
@@ -537,7 +537,7 @@ fn station_overview_keys(core : settings::Core, here : () -> settings::Here, add
 ///|
 /// Its overview's blocks, of what is known of it: `screens` as the core says them (None: not asked, or not known),
 /// `terminals` whether it has any to show, `hidden` the parts its workspace's organization hid.
-fn station_overview_keys_by(online : Bool, silent : Bool, has_host : Bool, console_only : Bool, has_drive : Bool, screens : Option[codec::Json], terminals : Bool, has_devices : Bool, workspaces : Bool, hidden : Array[String], asleep~ : Bool = false) -> Array[String] {
+fn station_overview_keys_by(online : Bool, silent : Bool, has_host : Bool, console_only : Bool, has_drive : Bool, screens : Option[core_bus::TypedScreensView], terminals : Bool, has_devices : Bool, workspaces : Bool, hidden : Array[String], asleep~ : Bool = false) -> Array[String] {
   let out = []
   if asleep {
     out.push("asleep")
@@ -548,14 +548,13 @@ fn station_overview_keys_by(online : Bool, silent : Bool, has_host : Bool, conso
     out.push("resources")
   }
   match screens {
-    v if !hidden.contains("remote") && (match v { Some(codec::Json::Object(_)) => true, _ => false }) => {
-      let all = settings::items(v, "screens")
-      let can_open = settings::flag(v, "browser") && settings::flag(v, "control")
+    Some(sv) if !hidden.contains("remote") => {
+      let can_open = sv.browser == Some(true) && sv.control
       // (its terminals there too, while it is up: 打开终端 at least)
-      if !all.is_empty() || can_open || settings::text(v, "note") != "" || (terminals && online) {
+      if sv.screens.items.length() > 0 || can_open || sv.note.unwrap_or("") != "" || (terminals && online) {
         // (its heading, then a block a row: all_screens_block)
         out.push("allScreens")
-        for row in all_screens_rows_by(online, v, terminals) {
+        for row in all_screens_rows_by(online, Some(sv), terminals) {
           out.push("allScreens/" + row)
         }
       }
@@ -1237,28 +1236,25 @@ fn station_sensors_node(parent : view::View, host : () -> Option[core_bus::Typed
 }
 
 ///|
-fn is_user_screen(sv : Option[codec::Json]) -> Bool {
-  settings::flag(sv, "userTab") || settings::text(sv, "id").starts_with("browser:u_")
+fn is_user_screen(sc : core_bus::TypedScreenItem) -> Bool {
+  sc.user_tab == Some(true) || sc.id.starts_with("browser:u_")
 }
 
 ///|
-fn is_browser_screen(sv : Option[codec::Json]) -> Bool {
-  settings::text(sv, "kind") == "browser" || settings::text(sv, "id").starts_with("browser:")
+fn is_browser_screen(sc : core_bus::TypedScreenItem) -> Bool {
+  sc.kind == "browser" || sc.id.starts_with("browser:")
 }
 
 ///|
-fn is_agent_screen(sv : Option[codec::Json]) -> Bool {
-  is_browser_screen(sv) && !is_user_screen(sv)
+fn is_agent_screen(sc : core_bus::TypedScreenItem) -> Bool {
+  is_browser_screen(sc) && !is_user_screen(sc)
 }
 
 ///|
-fn screen_row_icon(sv : Option[codec::Json]) -> String {
-  if is_browser_screen(sv) {
-    "web"
-  } else if settings::text(sv, "kind") == "simulator" {
-    "phone"
-  } else {
-    "monitor"
+fn screen_row_icon(sv : Option[core_bus::TypedScreenItem]) -> String {
+  match sv {
+    Some(sc) => if is_browser_screen(sc) { "web" } else if sc.kind == "simulator" { "phone" } else { "monitor" }
+    None => "monitor"
   }
 }
 
@@ -1270,8 +1266,8 @@ fn screen_row_icon(sv : Option[codec::Json]) -> String {
 
 ///|
 /// Its screens' topic (`screens`).
-fn all_screens_v(core : settings::Core, address : String) -> Option[codec::Json] {
-  (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
+fn all_screens_v(core : settings::Core, address : String) -> Option[core_bus::TypedScreensView] {
+  sfbase::screens_view((core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value)
 }
 
 ///|
@@ -1303,9 +1299,13 @@ fn all_screens_title_sliced(offered : Bool) -> String {
 }
 
 fn all_screens_count_sliced(core : settings::Core, address : String, online : Bool, offered : Bool) -> Int {
-  let v = all_screens_v(core, address)
-  let screens = collections::arr_filter(settings::items(v, "screens"), fn(sc) { !is_browser_screen(Some(sc)) }).length()
-  let tabs = collections::arr_filter(settings::items(v, "screens"), fn(sc) { is_agent_screen(Some(sc)) }).length()
+  let (screens, tabs) = match all_screens_v(core, address) {
+    Some(sv) => {
+      let arr = sv.screens.items.to_array()
+      (collections::arr_filter(arr, fn(sc) { !is_browser_screen(sc) }).length(), collections::arr_filter(arr, is_agent_screen).length())
+    }
+    None => (0, 0)
+  }
   let terminals = if offered && online {
     match sfbase::terminals_view((core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value) {
       Some(tv) => if online && tv.known && !tv.outdated && terminals_here() { tv.terminals.length() } else { 0 }
@@ -1321,26 +1321,28 @@ fn all_screens_count_sliced(core : settings::Core, address : String, online : Bo
 /// The rows of 屏幕、浏览器与终端 by their keys, in order (as `screens`, `v`, and station `s` say them, `terminals`:
 /// terminals_to_show's): each screen ("screen/<id>"), each agent's tab ("tab/<id>"), opening its browser ("browser"),
 /// its terminals and 打开终端 ("terminals"), what it says where it has none ("note").
-fn all_screens_rows_by(online : Bool, v : Option[codec::Json], terminals : Bool) -> Array[String] {
-  let all = settings::items(v, "screens")
+fn all_screens_rows_by(online : Bool, v : Option[core_bus::TypedScreensView], terminals : Bool) -> Array[String] {
+  let all = match v { Some(sv) => sv.screens.items.to_array(); None => [] }
   let out : Array[String] = []
   for sc in all {
-    if !is_browser_screen(Some(sc)) {
-      out.push("screen/" + settings::text(Some(sc), "id"))
+    if !is_browser_screen(sc) {
+      out.push("screen/" + sc.id)
     }
   }
   for sc in all {
-    if is_agent_screen(Some(sc)) {
-      out.push("tab/" + settings::text(Some(sc), "id"))
+    if is_agent_screen(sc) {
+      out.push("tab/" + sc.id)
     }
   }
-  if collections::arr_iter(all).any(fn(sc) { is_user_screen(Some(sc)) }) || (settings::flag(v, "browser") && settings::flag(v, "control")) {
+  let can_open = match v { Some(sv) => sv.browser == Some(true) && sv.control; None => false }
+  if collections::arr_iter(all).any(is_user_screen) || can_open {
     out.push("browser")
   }
   if terminals && online {
     out.push("terminals")
   }
-  if all.is_empty() && settings::text(v, "note") != "" {
+  let note = match v { Some(sv) => sv.note.unwrap_or(""); None => "" }
+  if all.is_empty() && note != "" {
     out.push("note")
   }
   out
@@ -1364,10 +1366,14 @@ fn all_screens_rows_sliced(core : settings::Core, address : String, online : Boo
 fn all_screens_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, address : String, online : () -> Bool, offered : () -> Bool, key : String) -> Unit {
   let v = fn() { all_screens_v(core, address) }
   // (the screen `id` as `screens` has it now, else as it was last)
-  let screen_of = fn(id : String) -> () -> Option[codec::Json] {
-    let last : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let screen_of = fn(id : String) -> () -> Option[core_bus::TypedScreenItem] {
+    let last : signals::Ref[Option[core_bus::TypedScreenItem]] = signals::ref_new(Option::None)
     fn() {
-      match collections::arr_iter(settings::items(v(), "screens")).find_first(fn(sc) { settings::text(Some(sc), "id") == id }) {
+      let found = match v() {
+        Some(sv) => collections::arr_iter(sv.screens.items.to_array()).find_first(fn(sc) { sc.id == id })
+        None => Option::None
+      }
+      match found {
         Some(sc) => {
           last.v = Some(sc)
           Some(sc)
@@ -1381,30 +1387,35 @@ fn all_screens_row_node(row : view::View, core : settings::Core, here : () -> se
       let id = utf16::exact_view(k, start=7)
       let sv = screen_of(id)
       let lacks = fn() {
-        let access = settings::field(sv(), "access")
-        access is Some(.Object(_)) && (!settings::flag(access, "capture") || !settings::flag(access, "control"))
+        match sv() {
+          Some(sc) => match sc.access {
+            Some(a) => !a.capture || !a.control
+            None => false
+          }
+          None => false
+        }
       }
       // (its row made again as it comes to be this machine's own or lacks what it may, who is on it under it made
       // once, whatever of that changes)
       sf::group_rows_node(row, fn(r) {
         r.pick(fn() { (sfbase::own_screen(address, id), lacks()) }, fn(p, k) {
           let (own, lacks) = k
-          sf::link_row_node(p, fn() { settings::text(sv(), "title") }, fn() {
-            if !own { sfbase::open_screen(address, id, Some(settings::text(signals::untracked(sv), "title"))) }
-          }, note=fn() { if own { sf::t("android-misc.screen.here") } else { settings::text(sv(), "line") } }, lacks=!own && lacks, goes=!own, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { screen_row_icon(sv()) }) }), loc="src/sfpages/station_node.pion@stillfail")
+          sf::link_row_node(p, fn() { match sv() { Some(sc) => sc.title; None => "" } }, fn() {
+            if !own { sfbase::open_screen(address, id, Some(match signals::untracked(sv) { Some(sc) => sc.title; None => "" })) }
+          }, note=fn() { if own { sf::t("android-misc.screen.here") } else { match sv() { Some(sc) => sc.line; None => "" } } }, lacks=!own && lacks, goes=!own, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { screen_row_icon(sv()) }) }), loc="src/sfpages/station_node.pion@stillfail")
         }, loc="src/sfpages/station_node.pion@stillfail")
         screen_views_node(r, core, here, address, sv)
       }, loc="src/sfpages/station_node.pion@stillfail")
     }
     k if k.starts_with("tab/") => station_browser_row_node(row, core, here, address, screen_of(utf16::exact_view(k, start=4)))
     "browser" => {
-      let user_tabs = fn() { collections::arr_filter(settings::items(v(), "screens"), fn(sc) { is_user_screen(Some(sc)) }) }
+      let user_tabs = fn() { match v() { Some(sv) => collections::arr_filter(sv.screens.items.to_array(), is_user_screen); None => [] } }
       sf::link_row_node(row, fn() { sf::t("web-pages.screen.openBrowserRow") }, fn() { settings::open_station_browser(core, address) }, note=fn() { browser_tabs_note(user_tabs().length()) }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "web" }) }), loc="src/sfpages/station_node.pion@stillfail")
     }
     // its terminals, then 打开终端 (station_terminals_node.mbt)
     // its terminals, then 打开终端 (station_terminals_node.mbt)
     "terminals" => sf::group_rows_node(row, fn(r) { station_terminal_rows_node(r, core, address, online, offered) }, loc="src/sfpages/station_node.pion@stillfail")
-    "note" => said_row_node(row, fn() { settings::text(v(), "note") }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "monitor" }) }))
+    "note" => said_row_node(row, fn() { match v() { Some(sv) => sv.note.unwrap_or(""); None => "" } }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "monitor" }) }))
     _ => ()
   }
 }
@@ -1441,8 +1452,8 @@ fn all_screens_block(b : view::View, core : settings::Core, here : () -> setting
 /// looked at last, else a new one (@settings.open_station_browser), how many it has in its note.
 fn station_user_pages_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String) -> Unit {
   ignore(here)
-  let v = fn() { (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value }
-  let tabs = fn() { collections::arr_filter(settings::items(v(), "screens"), fn(sc) { is_user_screen(Some(sc)) }) }
+  let v = fn() { all_screens_v(core, address) }
+  let tabs = fn() { match v() { Some(sv) => collections::arr_filter(sv.screens.items.to_array(), is_user_screen); None => [] } }
   st_section_node(b, fn() { sf::t("web-pages.screen.browser") }, fn(sec) {
     sf::group_node(sec, fn(g) {
       sf::link_row_node(g, fn() { sf::t("web-pages.screen.openBrowserRow") }, fn() { settings::open_station_browser(core, address) }, note=fn() { browser_tabs_note(tabs().length()) }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "web" }) }), loc="src/sfpages/station_node.pion@stillfail")
@@ -1453,11 +1464,11 @@ fn station_user_pages_node(b : view::View, core : settings::Core, here : () -> s
 ///|
 /// Agent-opened and login browser pages on this station (`station_overview`'s Agent 页面), kept apart from user pages.
 fn station_agent_pages_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String) -> Unit {
-  let v = fn() { (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value }
-  let tabs = fn() { collections::arr_filter(settings::items(v(), "screens"), fn(sc) { is_agent_screen(Some(sc)) }) }
+  let v = fn() { all_screens_v(core, address) }
+  let tabs = fn() { match v() { Some(sv) => collections::arr_filter(sv.screens.items.to_array(), is_agent_screen); None => [] } }
   st_section_node(b, fn() { sf::t("web-pages.screen.agentPages") }, count=fn() { tabs().length() }, fn(sec) {
     sf::group_node(sec, fn(g) {
-      g.each(tabs, fn(sc) { settings::text(Some(sc), "id") }, fn(row, sc) {
+      g.each(tabs, fn(sc) { sc.id }, fn(row, sc) {
         station_browser_row_node(row, core, here, address, fn() { Some(sc.get()) })
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
@@ -1467,21 +1478,25 @@ fn station_agent_pages_node(b : view::View, core : settings::Core, here : () -> 
 ///|
 /// One of the agents' tabs (`station_browser_row`'s node counterpart): opens the tab, 关闭 at its end where it may be,
 /// and any active viewer rows under it.
-fn station_browser_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, address : String, sv : () -> Option[codec::Json]) -> Unit {
-  let id = settings::text(signals::untracked(sv), "id")
+fn station_browser_row_node(row : view::View, core : settings::Core, here : () -> settings::Here, address : String, sv : () -> Option[core_bus::TypedScreenItem]) -> Unit {
+  let id = match signals::untracked(sv) { Some(sc) => sc.id; None => "" }
   // (its row made again as it comes to be closable or not, who is on it under it made once)
   sf::group_rows_node(row, fn(r) {
-    r.pick(fn() { settings::flag(sv(), "closable") }, fn(p, close_on) {
-      sf::link_row_node(p, fn() { settings::text(sv(), "title") }, fn() {
-        sfbase::open_screen(address, id, Some(settings::text(signals::untracked(sv), "title")))
-      }, note=fn() { settings::text(sv(), "line") }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { screen_row_icon(sv()) }) }), control?=if close_on {
+    r.pick(fn() { match sv() { Some(sc) => sc.closable; None => false } }, fn(p, close_on) {
+      sf::link_row_node(p, fn() { match sv() { Some(sc) => sc.title; None => "" } }, fn() {
+        sfbase::open_screen(address, id, Some(match signals::untracked(sv) { Some(sc) => sc.title; None => "" }))
+      }, note=fn() { match sv() { Some(sc) => sc.line; None => "" } }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { screen_row_icon(sv()) }) }), control?=if close_on {
         Some(fn(e) {
           let on = [("station", address), ("screen", id)]
           let what = sf::t("web-pages.screen.closeTabWhat")
           sf::row_end_button_node(e, fn() { sf::t("web-pages.screen.closeTab") }, fn() {
             let sr = signals::untracked(fn() { all_screens_read(core, address) })
             if !sr.is_confirmed_known() { return settings::station_wait_said(core, address, sr) }
-            if collections::arr_iter(settings::items(sr.value, "screens")).any(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "opening") && settings::flag(Some(x), "closable") }) {
+            let ok = match sfbase::screens_view(sr.value) {
+              Some(cur) => collections::arr_iter(cur.screens.items.to_array()).any(fn(x) { x.id == id && x.opening != Some(true) && x.closable })
+              None => false
+            }
+            if ok {
               settings::act(core, what, "screen.close", settings::obj([("station", settings::str(address)), ("screen", settings::str(id))]), then=fn(_) { sfbase::remote_space_evict_screen(address, id) })
             }
           }, busy=fn() { settings::is_doing(core, ["screen.close"], on) }, loc="src/sfpages/station_node.pion@stillfail")
@@ -1499,31 +1514,33 @@ fn station_browser_row_node(row : view::View, core : settings::Core, here : () -
 /// Its screens (station_overview's): a row each opening it (this machine's own display said so, not opened), what it
 /// lacks in amber, who is on it under it; one from before them says so quietly.
 fn station_screens_node(b : view::View, core : settings::Core, here : () -> settings::Here, address : String) -> Unit {
-  let v = fn() { (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value }
-  let screens = fn() { collections::arr_filter(settings::items(v(), "screens"), fn(sc) { !is_browser_screen(Some(sc)) }) }
+  let v = fn() { all_screens_v(core, address) }
+  let screens = fn() { match v() { Some(sv) => collections::arr_filter(sv.screens.items.to_array(), fn(sc) { !is_browser_screen(sc) }); None => [] } }
   st_section_node(b, fn() { sf::t("web-pages.screen.section") }, count=fn() { screens().length() }, fn(sec) {
     sf::group_node(sec, fn(g) {
-      g.each(screens, fn(sc) { settings::text(Some(sc), "id") }, fn(row, sc) {
+      g.each(screens, fn(sc) { sc.id }, fn(row, sc) {
         let sv = fn() { Some(sc.get()) }
-        let id = settings::text(signals::untracked(sv), "id")
+        let id = sc.untracked().id
         // this machine's own display: said so, not opened (own_screen); what it lacks, its row made again so (the
         // core's: what cannot be done now)
         let lacks = fn() {
-          let access = settings::field(sv(), "access")
-          access is Some(.Object(_)) && (!settings::flag(access, "capture") || !settings::flag(access, "control"))
+          match sc.get().access {
+            Some(a) => !a.capture || !a.control
+            None => false
+          }
         }
         sf::group_rows_node(row, fn(r) {
           r.pick(fn() { (sfbase::own_screen(address, id), lacks()) }, fn(p, k) {
             let (own, lacks) = k
-            sf::link_row_node(p, fn() { settings::text(sv(), "title") }, fn() {
-              if !own { sfbase::open_screen(address, id, Some(settings::text(signals::untracked(sv), "title"))) }
-            }, note=fn() { if own { sf::t("android-misc.screen.here") } else { settings::text(sv(), "line") } }, lacks=!own && lacks, goes=!own, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { screen_row_icon(sv()) }) }), loc="src/sfpages/station_node.pion@stillfail")
+            sf::link_row_node(p, fn() { sc.get().title }, fn() {
+              if !own { sfbase::open_screen(address, id, Some(sc.untracked().title)) }
+            }, note=fn() { if own { sf::t("android-misc.screen.here") } else { sc.get().line } }, lacks=!own && lacks, goes=!own, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { screen_row_icon(sv()) }) }), loc="src/sfpages/station_node.pion@stillfail")
           }, loc="src/sfpages/station_node.pion@stillfail")
           screen_views_node(r, core, here, address, sv)
         }, loc="src/sfpages/station_node.pion@stillfail")
       }, loc="src/sfpages/station_node.pion@stillfail")
-      g.show(fn() { screens().length() == 0 && settings::items(v(), "screens").is_empty() && settings::text(v(), "note") != "" }, fn(n) {
-        said_row_node(n, fn() { settings::text(v(), "note") }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "monitor" }) }))
+      g.show(fn() { screens().length() == 0 && match v() { Some(sv) => sv.screens.items.is_empty() && sv.note.unwrap_or("") != ""; None => false } }, fn(n) {
+        said_row_node(n, fn() { match v() { Some(sv) => sv.note.unwrap_or(""); None => "" } }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "monitor" }) }))
       }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   })
@@ -1532,24 +1549,27 @@ fn station_screens_node(b : view::View, core : settings::Core, here : () -> sett
 ///|
 /// Who is on one of its screens now (screen_views'): a row a view, whose and on which device, whether it drives it and
 /// since when; 转为只看 and 断开 at its end for one the viewer may let go of, and 全部断开 once there is more than one.
-fn screen_views_node(g : view::View, core : settings::Core, here : () -> settings::Here, address : String, screen : () -> Option[codec::Json]) -> Unit {
-  let id = settings::text(signals::untracked(screen), "id")
+fn screen_views_node(g : view::View, core : settings::Core, here : () -> settings::Here, address : String, screen : () -> Option[core_bus::TypedScreenItem]) -> Unit {
+  let id = match signals::untracked(screen) { Some(sc) => sc.id; None => "" }
   let asked = fn(name : String, what : String, params : Array[(String, codec::Json)], view_id : Option[String]) {
     let sr = signals::untracked(fn() { all_screens_read(core, address) })
-    if !sr.is_confirmed_known() || !settings::flag(sr.value, "control") { return settings::station_wait_said(core, address, sr) }
-    let live_screen = collections::arr_iter(settings::items(sr.value, "screens"))
-    .find_first(fn(x) { settings::text(Some(x), "id") == id && !settings::flag(Some(x), "opening") })
+    let sv = sfbase::screens_view(sr.value)
+    let can_ctl = match sv { Some(cur) => cur.control; None => false }
+    if !sr.is_confirmed_known() || !can_ctl { return settings::station_wait_said(core, address, sr) }
+    let live_screen = match sv {
+      Some(cur) => collections::arr_iter(cur.screens.items.to_array()).find_first(fn(x) { x.id == id && x.opening != Some(true) })
+      None => Option::None
+    }
     match live_screen {
       None => return
       Some(sc) => {
-        let views = settings::items(Some(sc), "views")
+        let views = sc.views.items.to_array()
         let ok = match view_id {
           Some(vid) =>
           collections::arr_iter(views).any(fn(v) {
-            let vv = Some(v)
-            settings::text(vv, "id") == vid && settings::flag(vv, "may") && (name != "screen.watchOnly" || settings::flag(vv, "control"))
+            v.id == vid && v.may && (name != "screen.watchOnly" || v.control)
           })
-          Option::None => collections::arr_iter(views).any(fn(v) { settings::flag(Some(v), "may") })
+          Option::None => collections::arr_iter(views).any(fn(v) { v.may })
         }
         if !ok {
           return
@@ -1558,19 +1578,20 @@ fn screen_views_node(g : view::View, core : settings::Core, here : () -> setting
     }
     settings::act(core, what, name, settings::obj(({ let out : Array[(String, codec::Json)] = []; out.push(("station", settings::str(address))); out.push(("screen", settings::str(id))); out.push(("account", settings::str(signals::untracked(here).sub))); let src : Array[(String, codec::Json)] = params; for item in src { out.push(item) }; out })))
   }
-  g.each(fn() { settings::items(screen(), "views") }, fn(v) { settings::text(Some(v), "id") }, fn(row, vs) {
-    let vv = fn() { Some(vs.get()) }
-    let view = settings::text(signals::untracked(vv), "id")
+  let views_of = fn() { match screen() { Some(sc) => sc.views.items.to_array(); None => [] } }
+  g.each(views_of, fn(v) { v.id }, fn(row, vs) {
+    let view = vs.untracked().id
     let on = [("view", view)]
     // (made once: 转为只看 and 断开 come and go at its end as the view says it may be let go of and drives it, the row
     // itself not made again for either)
-    sf::link_row_node(row, fn() { settings::text(vv(), "name") }, fn() { }, note=fn() {
-      let device = if settings::flag(vv(), "here") { sf::t("web-pages.screen.viewHere") } else { settings::text(vv(), "device") }
-      let mode = sf::t(if settings::flag(vv(), "control") { "web-pages.screen.viewControl" } else { "web-pages.screen.viewWatch" })
-      if device == "" { mode + " · " + settings::text(vv(), "ago") } else { device + " · " + mode + " · " + settings::text(vv(), "ago") }
+    sf::link_row_node(row, fn() { vs.get().name }, fn() { }, note=fn() {
+      let cur = vs.get()
+      let device = if cur.here { sf::t("web-pages.screen.viewHere") } else { cur.device }
+      let mode = sf::t(if cur.control { "web-pages.screen.viewControl" } else { "web-pages.screen.viewWatch" })
+      if device == "" { mode + " · " + cur.ago } else { device + " · " + mode + " · " + cur.ago }
     }, goes=false, tail=fn(e) {
       sf::line_end_node(e, fn(l) {
-        l.show(fn() { settings::flag(vv(), "control") }, fn(w) {
+        l.show(fn() { vs.get().control }, fn(w) {
           let what = sf::t("web-pages.screen.viewWatchOnly")
           sf::button_node(w, fn() { what }, fn() { asked("screen.watchOnly", what, [("view", settings::str(view))], Some(view)) }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["screen.watchOnly"], on) }, loc="src/sfpages/station_node.pion@stillfail")
           |> ignore
@@ -1579,9 +1600,9 @@ fn screen_views_node(g : view::View, core : settings::Core, here : () -> setting
         sf::button_node(l, fn() { what }, fn() { asked("screen.endView", what, [("view", settings::str(view))], Some(view)) }, tone=.Ghost, busy=fn() { settings::is_doing(core, ["screen.endView"], on) }, loc="src/sfpages/station_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/station_node.pion@stillfail")
-    }, tail_shown=fn() { settings::flag(vv(), "may") }, loc="src/sfpages/station_node.pion@stillfail")
+    }, tail_shown=fn() { vs.get().may }, loc="src/sfpages/station_node.pion@stillfail")
   }, loc="src/sfpages/station_node.pion@stillfail")
-  g.show(fn() { collections::arr_filter(settings::items(screen(), "views"), fn(v) { settings::flag(Some(v), "may") }).length() > 1 }, fn(r) {
+  g.show(fn() { collections::arr_filter(views_of(), fn(v) { v.may }).length() > 1 }, fn(r) {
     let what = sf::t("web-pages.screen.viewsEndAll")
     sf::link_row_node(r, fn() { "" }, fn() { }, goes=false, tail=fn(e) {
       sf::line_end_node(e, fn(l) {

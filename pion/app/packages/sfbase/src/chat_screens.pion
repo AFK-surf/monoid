@@ -116,13 +116,17 @@ pub fn live_screen_confirmed(sr : TopicState, id : String) -> Bool {
   if !sr.is_confirmed_known() {
     return false
   }
-  for sc in settings::items(sr.value, "screens") {
-    let sv = Some(sc)
-    if settings::text(sv, "id") == id && !settings::flag(sv, "opening") {
-      return true
+  match screens_view(sr.value) {
+    Some(sv) => {
+      for sc in sv.screens.items {
+        if sc.id == id && sc.opening != Some(true) {
+          return true
+        }
+      }
+      false
     }
+    None => false
   }
-  false
 }
 
 ///|
@@ -135,7 +139,10 @@ pub fn cap_settled(st : TopicState) -> Bool {
   if !st.is_confirmed() { return false }
   match terminals_typed_only(st.value) {
     Some(tv) => (tv.confirmed && tv.outdated) || tv.denied == Some(true)
-    None => (settings::flag(st.value, "confirmed") && settings::flag(st.value, "outdated")) || settings::flag(st.value, "denied")
+    None => match screens_typed_only(st.value) {
+      Some(sv) => (sv.confirmed && sv.outdated) || sv.denied == Some(true)
+      None => (settings::flag(st.value, "confirmed") && settings::flag(st.value, "outdated")) || settings::flag(st.value, "denied")
+    }
   }
 }
 
@@ -151,19 +158,25 @@ pub fn terminals_said(st : TopicState) -> Option[core_bus::TypedTerminalsView] {
 }
 
 ///|
-/// What station capability `st` (`screens` JSON view) may be offered from, whether its station answered in this run or
+/// What station capability `st` (`screens`) may be offered from, whether its station answered in this run or
 /// this is what it said last: none where it refused, is too old to say or has said nothing, whose value still tells what
 /// the person's role lets them do (`control`).
-pub fn cap_said(st : TopicState) -> Option[codec::Json] {
-  if st.error is None && settings::flag(st.value, "known") && !settings::flag(st.value, "outdated") { st.value } else { Option::None }
+pub fn cap_said(st : TopicState) -> Option[core_bus::TypedScreensView] {
+  guard st.error is None else { return Option::None }
+  match screens_view(st.value) {
+    Some(sv) => if sv.known && !sv.outdated { Some(sv) } else { Option::None }
+    None => Option::None
+  }
 }
 
 ///|
 /// Whether a new tab of a station's browser is offered, by `sr`, its screens as they are said now (cap_said): it has a
 /// browser and lets the person drive it. Asked for, it waits for the station's answer in this run (station_new_tab).
 pub fn new_tab_offered(sr : TopicState) -> Bool {
-  let said = cap_said(sr)
-  settings::flag(said, "browser") && settings::flag(said, "control")
+  match cap_said(sr) {
+    Some(sv) => sv.browser == Some(true) && sv.control
+    None => false
+  }
 }
 
 ///|

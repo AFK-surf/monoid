@@ -365,8 +365,8 @@ pub fn remote_list_node(v : view::View, src : sfbase::Source, ws : () -> String,
     let by_station : Array[(String, Bool)] = []
     for st in remote_online_stations(src, cur_ws) {
       let sval = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st.0))]; collections::ordered_map_from_array(pairs) })).get().value
-      if sval is Some(_) {
-        let driven = collections::arr_any(settings::items(sval, "screens"), fn(sc) { settings::flag(Some(sc), "agent") })
+      if sfbase::screens_view(sval) is Some(sv) {
+        let driven = collections::arr_any(sv.screens.items.to_array(), fn(sc) { sc.agent })
         by_station.push((st.0, driven))
         if driven {
           any_agent = true

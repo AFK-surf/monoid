@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
 import "paint"
 import "settings"
@@ -165,15 +166,12 @@ struct RemoteRow {
 
 ///|
 /// What a screen says under its name when nothing drives it: the core's line, else its size.
-fn remote_screen_line(sv : Option[codec::Json]) -> String {
-  let line = settings::text(sv, "line")
-  if line != "" {
-    return line
+fn remote_screen_line(sc : core_bus::TypedScreenItem) -> String {
+  if sc.line != "" {
+    return sc.line
   }
-  let w = sfbase::count(sv, "width")
-  let h = sfbase::count(sv, "height")
-  if w > 0 && h > 0 {
-    w.to_string() + " × " + h.to_string()
+  if sc.width > 0L && sc.height > 0L {
+    sc.width.to_string() + " × " + sc.height.to_string()
   } else {
     ""
   }
@@ -186,21 +184,23 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
   let me_low = sf::lower(me.unwrap_or(""))
   let rows : Array[RemoteRow] = []
   // (a screen one of the person's own views watches or drives, from this device or another: theirs too)
-  let viewed_by_me = fn(sv : Option[codec::Json]) {
-    collections::arr_any(settings::items(sv, "views"), fn(v) {
-      !settings::flag(Some(v), "agent") && (settings::flag(Some(v), "mine") || settings::flag(Some(v), "here"))
+  let viewed_by_me = fn(sc : core_bus::TypedScreenItem) {
+    collections::arr_any(sc.views.items.to_array(), fn(v) {
+      !v.agent && (v.mine == Some(true) || v.here)
     })
   }
-  let screens = settings::items(src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get().value, "screens")
+  let screens = match sfbase::screens_view(src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get().value) {
+    Some(sv) => sv.screens.items.to_array()
+    None => []
+  }
   let agent_said = sf::t("web-pages.remote.agentDriving")
   for sc in screens {
-    let sv = Some(sc)
-    let kind = settings::text(sv, "kind")
+    let kind = sc.kind
     if kind != "desktop" && kind != "simulator" {
       continue
     }
-    let id = settings::text(sv, "id")
-    let agent = settings::flag(sv, "agent")
+    let id = sc.id
+    let agent = sc.agent
     let is_android = id.starts_with("android:")
     let sim_kind = if is_android {
       sf::t("core-views.screen.kind.android")
@@ -210,8 +210,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
     let title = if kind == "desktop" {
       sf::t("core-views.screen.kind.desktop")
     } else {
-      let t = settings::text(sv, "title")
-      if t != "" { t } else { sim_kind }
+      if sc.title != "" { sc.title } else { sim_kind }
     }
     rows.push(RemoteRow::{
       key: "s/" + address + "/" + id,
@@ -224,10 +223,10 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       // line after its machine's name has room for little more; a display's its size, as the core says it)
       machine: "",
       status: "",
-      under: if agent { agent_said } else if sfbase::window_has_screen(address, id) { sf::t("web-pages.remote.live.window") } else if kind == "simulator" { sim_kind } else { remote_screen_line(sv) },
+      under: if agent { agent_said } else if sfbase::window_has_screen(address, id) { sf::t("web-pages.remote.live.window") } else if kind == "simulator" { sim_kind } else { remote_screen_line(sc) },
       agent: agent,
       lit: false,
-      mine: settings::flag(sv, "mine") || viewed_by_me(sv),
+      mine: viewed_by_me(sc),
       closable: false,
       cwd: "",
       watch: false,
@@ -235,22 +234,18 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
     })
   }
   for sc in screens {
-    let sv = Some(sc)
-    if settings::text(sv, "kind") != "browser" {
+    if sc.kind != "browser" {
       continue
     }
-    let id = settings::text(sv, "id")
-    let agent = settings::flag(sv, "agent")
-    let site = settings::text(sv, "site")
-    let title = {
-      let t = settings::text(sv, "title")
-      if t != "" {
-        t
-      } else if site != "" {
-        site
-      } else {
-        sf::t("core-views.screen.kind.browser")
-      }
+    let id = sc.id
+    let agent = sc.agent
+    let site = sc.site.unwrap_or("")
+    let title = if sc.title != "" {
+      sc.title
+    } else if site != "" {
+      site
+    } else {
+      sf::t("core-views.screen.kind.browser")
     }
     let under = if agent && site == "" {
       agent_said
@@ -261,11 +256,7 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
     } else if site != "" {
       site
     } else {
-      // (a page with no site (a new tab, about:blank, the browser's own): what it is, never its size and that no one
-      // watches it, which a card's line after its machine's name cuts to 12…; a web address said whole where a station
-      // said no site of it)
-      let u = settings::text(sv, "url")
-      if u.starts_with("http://") || u.starts_with("https://") { u } else { sf::t("core-views.screen.kind.browser") }
+      sf::t("core-views.screen.kind.browser")
     }
     rows.push(RemoteRow::{
       key: "s/" + address + "/" + id,
@@ -281,8 +272,8 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
       lit: false,
       // (a tab of the person's own, as the station says (userTab, its `browser:u_` id, as screen.pion's
       // user_tab), or one of their views is on)
-      mine: settings::flag(sv, "userTab") || id.starts_with("browser:u_") || settings::flag(sv, "mine") || viewed_by_me(sv),
-      closable: settings::flag(sv, "closable"),
+      mine: sc.user_tab == Some(true) || id.starts_with("browser:u_") || viewed_by_me(sc),
+      closable: sc.closable,
       cwd: "",
       watch: false,
       last: false,
@@ -359,9 +350,9 @@ fn remote_live_terminal(terminals : core_bus::Rows[core_bus::TypedTerminalItem],
 
 ///|
 /// The screen of id `id` among `screens` (a station's, as the core lists them) not still opening, the first.
-fn remote_live_screen(screens : Array[codec::Json], id : String) -> Option[codec::Json] {
-  for sc in screens {
-    if settings::text(Some(sc), "id") == id && !settings::flag(Some(sc), "opening") {
+fn remote_live_screen(screens : core_bus::Rows[core_bus::TypedScreenItem], id : String) -> Option[core_bus::TypedScreenItem] {
+  for sc in screens.items {
+    if sc.id == id && sc.opening != Some(true) {
       return Some(sc)
     }
   }
@@ -393,7 +384,10 @@ fn remote_row_open(src : sfbase::Source, r : RemoteRow) -> Unit {
   }
   // (named as its station names it, what its row says it is only where it is listed no more)
   let said = signals::untracked(fn() { src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(r.station))])).get() }).value
-  let title = collections::opt_map_or(remote_live_screen(settings::items(said, "screens"), r.id), r.title, fn(sc) { settings::text(Some(sc), "title") })
+  let title = match sfbase::screens_view(said) {
+    Some(sv) => collections::opt_map_or(remote_live_screen(sv.screens, r.id), r.title, fn(sc) { sc.title })
+    None => r.title
+  }
   sfbase::open_screen(r.station, r.id, Some(title))
 }
 
@@ -438,14 +432,20 @@ fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
     (src.call)("terminal.end", codec::Json::Object(on), failed_said(sf::t("web-pages.terminal.endWhat")))
   } else {
     let sr = signals::untracked(fn() { src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
-    guard sr.is_confirmed_known() && settings::flag(sr.value, "control") else { return sfbase::station_wait_said(src, r.station, sr) }
+    let sv = sfbase::screens_view(sr.value)
+    let can_ctl = match sv { Some(cur) => cur.control, None => false }
+    guard sr.is_confirmed_known() && can_ctl else { return sfbase::station_wait_said(src, r.station, sr) }
     let mut closable_now = false
-    for sc in settings::items(sr.value, "screens") {
-      let sv = Some(sc)
-      if settings::text(sv, "id") == r.id && settings::flag(sv, "closable") && !settings::flag(sv, "opening") {
-        closable_now = true
-        break
+    match sv {
+      Some(cur) => {
+        for sc in cur.screens.items {
+          if sc.id == r.id && sc.closable && sc.opening != Some(true) {
+            closable_now = true
+            break
+          }
+        }
       }
+      None => ()
     }
     guard closable_now else { return }
     on.set("screen", codec::Json::String(r.id))
@@ -599,8 +599,10 @@ fn remote_can_new_tab(src : sfbase::Source, address : String) -> Bool {
 /// a new tab of it, or the tabs it has, to look at. Pressed, remote_browser_view's. Followed.
 fn remote_can_browse(src : sfbase::Source, address : String) -> Bool {
   let sr = src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(address))])).get()
-  sfbase::new_tab_offered(sr) ||
-  collections::arr_any(settings::items(sfbase::cap_said(sr), "screens"), fn(sc) { settings::text(Some(sc), "kind") == "browser" })
+  sfbase::new_tab_offered(sr) || match sfbase::cap_said(sr) {
+    Some(sv) => collections::arr_any(sv.screens.items.to_array(), fn(sc) { sc.kind == "browser" })
+    None => false
+  }
 }
 
 ///|
@@ -610,11 +612,14 @@ fn remote_can_browse(src : sfbase::Source, address : String) -> Bool {
 fn remote_browser_view(src : sfbase::Source, address : String) -> Bool {
   let sr = signals::untracked(fn() { src.topic("screens", collections::ordered_map_from_array([("station", codec::Json::String(address))])).get() })
   let to_look_at = if sfbase::new_tab_offered(sr) { Option::None } else { sfbase::cap_said(sr) }
-  let tabs = collections::arr_filter(settings::items(to_look_at, "screens"), fn(sc) { settings::text(Some(sc), "kind") == "browser" && !settings::flag(Some(sc), "opening") })
-  let screen = match settings::browser_tab_to_open(address, settings::user_browser_ids(to_look_at)) {
+  let tabs = match to_look_at {
+    Some(sv) => collections::arr_filter(sv.screens.items.to_array(), fn(sc) { sc.kind == "browser" && sc.opening != Some(true) })
+    None => []
+  }
+  let screen = match settings::browser_tab_to_open(address, settings::user_browser_ids_typed(to_look_at)) {
     Some(id) => Some(id)
     None => match collections::arr_last(tabs) {
-      Some(sc) => Some(settings::text(Some(sc), "id"))
+      Some(sc) => Some(sc.id)
       None => sfbase::station_new_tab(src, address, sr)
     }
   }
@@ -708,17 +713,19 @@ fn remote_tab_of_row(r : RemoteRow) -> (String, String) {
 /// closable now.
 fn remote_screen_info(src : sfbase::Source, station : String, screen : String) -> (Bool, String, Bool) {
   let sr = src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station))]; collections::ordered_map_from_array(pairs) })).get()
-  let control = sr.is_confirmed_known() && settings::flag(sr.value, "control")
-  for sc in settings::items(sr.value, "screens") {
-    let sv = Some(sc)
-    if settings::text(sv, "id") == screen {
-      let agent = settings::flag(sv, "agent")
-      let title = settings::text(sv, "title")
-      let closable = control && settings::flag(sv, "closable") && !settings::flag(sv, "opening")
-      return (agent, title, closable)
+  match sfbase::screens_view(sr.value) {
+    Some(sv) => {
+      let control = sr.is_confirmed_known() && sv.control
+      for sc in sv.screens.items {
+        if sc.id == screen {
+          let closable = control && sc.closable && sc.opening != Some(true)
+          return (sc.agent, sc.title, closable)
+        }
+      }
+      (false, "", false)
     }
+    None => (false, "", false)
   }
-  (false, "", false)
 }
 
 ///|

@@ -49,7 +49,10 @@ pub fn Read::is_confirmed_known(self : Read) -> Bool {
   if !self.is_confirmed() { return false }
   match (terminals_typed_only.v)(self.value) {
     Some(tv) => tv.known && tv.confirmed && !tv.outdated
-    None => flag(self.value, "known") && flag(self.value, "confirmed") && !flag(self.value, "outdated")
+    None => match (screens_typed_only.v)(self.value) {
+      Some(sv) => sv.known && sv.confirmed && !sv.outdated
+      None => flag(self.value, "known") && flag(self.value, "confirmed") && !flag(self.value, "outdated")
+    }
   }
 }
 

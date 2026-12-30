@@ -1022,3 +1022,49 @@ test "file_peek_view decodes wire JSON, native view_mark, extra keys, nulls, and
   }
   if file_peek_view(Option::None) is Some(_) || file_peek_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+test "screens_view and helpers decode wire JSON, native mark, last_said, defaults, and reject invalid shapes" {
+  let raw = "{\"screens\":[{\"id\":\"desktop\",\"kind\":\"desktop\",\"title\":\"Main\",\"width\":1920,\"height\":1080,\"line\":\"Desktop · 1920×1080\",\"link\":\"/w/ws1/s/st1/screen/desktop\"}],\"phones\":[{\"state\":\"offline\",\"name\":\"Pixel 9\",\"line\":\"Reconnect\"}],\"browser\":true,\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}"
+  guard screens_view(Some(tt_codec(raw))) is Some(sv) else { panic("screens_view wire failed") }
+  if sv.screens.items.length() != 1 || sv.screens.items[0].width != 1920L || sv.browser != Some(true) || !sv.control || !sv.known || !sv.confirmed {
+    panic("screens_view fields mismatch")
+  }
+  if core_bus::view_is_sensitive(core_bus::TypedView::Screens(sv)) { panic("screens must not be sensitive") }
+  let mark = codec::Json::String("view screens-native")
+  guard core_bus::view_read("screens", raw) is Some(view) else { panic("screens view_read") }
+  let st_fresh = TopicState::{ value: Some(mark), error: Option::None, version: 1, waiting: false }
+  let st_kept = TopicState::{ value: Some(mark), error: Option::None, version: -2, waiting: false }
+  let stations = Some(tt_codec("[{\"station\":\"ws1/st1\",\"name\":\"Willow\"}]"))
+  dl_marked(mark, view, fn() {
+    if screens_view(Some(mark)) != Some(sv) { panic("native mark screens_view mismatch") }
+    if !st_fresh.is_confirmed_known() { panic("native screens is_confirmed_known fresh") }
+    if st_kept.is_confirmed_known() { panic("native screens is_confirmed_known kept") }
+    if !cap_settled(st_fresh) { panic("native screens cap_settled fresh") }
+    if cap_settled(st_kept) { panic("native screens cap_settled kept") }
+    if !live_screen_confirmed(st_fresh, "desktop") { panic("live_screen_confirmed desktop") }
+    if !new_tab_offered(st_fresh) { panic("new_tab_offered") }
+    let r_kept = settings::Read::{ value: st_kept.value, error: st_kept.error, version: st_kept.version }
+    if settings::station_wait_words(stations, "ws1/st1", r_kept) != sf::t("web-pages.remote.connectWaiting", args=[("name", "Willow")]) {
+      panic("unexpected station_wait_words for kept screens")
+    }
+  })
+  let raw_denied = "{\"screens\":[],\"outdated\":false,\"control\":true,\"known\":false,\"confirmed\":false,\"denied\":true}"
+  let mark_d = codec::Json::String("view screens-denied")
+  guard core_bus::view_read("screens", raw_denied) is Some(view_d) else { panic("screens denied view_read") }
+  dl_marked(mark_d, view_d, fn() {
+    let st_d = TopicState::{ value: Some(mark_d), error: Option::None, version: 1, waiting: false }
+    if !cap_settled(st_d) { panic("denied screens must be cap_settled") }
+    let r_d = settings::Read::{ value: Some(mark_d), error: Option::None, version: 1 }
+    if settings::station_wait_words(stations, "ws1/st1", r_d) != sf::t("web-pages.remote.connectDenied", args=[("name", "Willow")]) {
+      panic("denied screens wait words masked")
+    }
+  })
+  for bad in [
+    "{}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":-1,\"height\":10,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":4294967296,\"height\":10,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true}",
+  ] {
+    if screens_view(Some(tt_codec(bad))) is Some(_) { panic("invalid screens accepted: " + bad) }
+  }
+  if screens_view(Option::None) is Some(_) || screens_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

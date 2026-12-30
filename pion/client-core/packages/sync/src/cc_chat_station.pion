@@ -239,19 +239,20 @@ fn ClientCore::with_chat_station(
   }
   let offline = v.offline
   let usable = !offline && self.station_link_usable(station, host_up)
-  let screens_held = match self.evaluate_station_memory_topic(0L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(station))] }) {
-    Some(protocol::CoreEvent::Value(_, j, _)) => j
-    _ => base_codec::Json::Null
-  }
   let screens : Array[core_bus::TypedChatScreen] = []
-  for s in present::cj_arr(screens_held, "screens") {
-    match (cj_string(s, "id"), cj_string(s, "kind"), cj_string(s, "title"), cj_string(s, "line")) {
-      (Some(sid), Some(kind), Some(title), Some(line)) =>
-      screens.push(core_bus::TypedChatScreen::{ id: sid, kind, title, line, agent: present::cj_true(s, "agent") })
-      _ => ()
+  let mut has_browser = false
+  let mut has_control = false
+  match self.evaluate_station_memory_topic(0L, protocol::Topic::{ name: "screens", params: [("station", base_codec::json_str(station))] }) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Screens(sv))) => {
+      has_browser = sv.browser == Some(true)
+      has_control = sv.control
+      for s in sv.screens.items {
+        screens.push(core_bus::TypedChatScreen::{ id: s.id, kind: s.kind, title: s.title, line: s.line, agent: s.agent })
+      }
     }
+    _ => ()
   }
-  let can_browser : Option[Bool] = if usable && present::cj_true(screens_held, "browser") && present::cj_true(screens_held, "control") { Some(true) } else { v.can_browser }
+  let can_browser : Option[Bool] = if usable && has_browser && has_control { Some(true) } else { v.can_browser }
   let terminal = store::station_has_capability(overview, "terminal")
   let folders : Option[Bool] = if store::station_has_capability(overview, "folders") { Some(true) } else { v.folders }
   let projects_flag = store::station_has_capability(overview, "projects")

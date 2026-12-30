@@ -1,0 +1,68 @@
+test "typed screens round-trips full nested shape, defaults, optionals, null, u32, finite f64, and extra keys" {
+  let raw = "{\"extra\":true,\"screens\":[{\"id\":\"sim:1\",\"kind\":\"simulator\",\"title\":\"iPhone 17\",\"model\":\"iPhone 17 Pro\",\"width\":1206,\"height\":2622,\"viewers\":[\"Lin\"],\"controlledBy\":[\"agent: c1\"],\"agent\":true,\"views\":[{\"id\":\"v1\",\"name\":\"Lin\",\"device\":\"Mac\",\"app\":\"desktop\",\"at\":1794650000000,\"ago\":\"now\",\"control\":true,\"here\":true,\"agent\":false,\"may\":true,\"mine\":true}],\"access\":{\"capture\":true,\"control\":false,\"message\":\"grant\",\"app\":\"App\",\"path\":\"/p\"},\"clipboard\":[\"text\",\"png\"],\"drop\":{\"folder\":\"/d\",\"reveal\":true},\"peek\":true,\"userTab\":false,\"opening\":false,\"farview\":false,\"sleeping\":false,\"site\":\"example.com\",\"closable\":true,\"debug\":true,\"openUrl\":true,\"install\":\".app\",\"poses\":true,\"panels\":[{\"width\":1206,\"height\":2622,\"corners\":[0.1,0.1,0.1,0.1]}],\"chrome\":[{\"key\":\"k1\",\"width\":1206,\"height\":2622,\"frame\":{\"width\":1300,\"height\":2700},\"body\":{\"x\":10,\"y\":20,\"width\":1280,\"height\":2660},\"screen\":{\"x\":47,\"y\":39,\"width\":1206,\"height\":2622},\"corners\":[0.12],\"buttons\":[{\"name\":\"power\",\"x\":1290,\"y\":500,\"width\":10,\"height\":100,\"dx\":-2,\"dy\":0,\"front\":true,\"page\":12,\"usage\":48}]}],\"chat\":{\"id\":\"c1\",\"title\":\"Chat\",\"link\":\"/w/ws/s/st/chats/c1\"},\"since\":1794649000000,\"line\":\"line\",\"link\":\"/w/ws/s/st/screen/sim:1\"}],\"phones\":[{\"state\":\"unauthorized\",\"name\":\"Android phone\",\"line\":\"Unlock\"}],\"browser\":true,\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true,\"denied\":false,\"note\":\"ok\"}"
+  guard view_read("screens", raw) is Some(TypedView::Screens(v)) else {
+    panic("expected TypedView::Screens")
+  }
+  if !is_view_topic("screens") { panic("screens must be a view topic") }
+  if view_is_sensitive(TypedView::Screens(v)) { panic("screens must not be sensitive") }
+  let (tname, wire) = view_text(TypedView::Screens(v))
+  let want = "{\"screens\":[{\"id\":\"sim:1\",\"kind\":\"simulator\",\"title\":\"iPhone 17\",\"model\":\"iPhone 17 Pro\",\"width\":1206,\"height\":2622,\"viewers\":[\"Lin\"],\"controlledBy\":[\"agent: c1\"],\"agent\":true,\"views\":[{\"id\":\"v1\",\"name\":\"Lin\",\"device\":\"Mac\",\"app\":\"desktop\",\"at\":1794650000000,\"ago\":\"now\",\"control\":true,\"here\":true,\"agent\":false,\"may\":true,\"mine\":true}],\"access\":{\"capture\":true,\"control\":false,\"message\":\"grant\",\"app\":\"App\",\"path\":\"/p\"},\"clipboard\":[\"text\",\"png\"],\"drop\":{\"folder\":\"/d\",\"reveal\":true},\"peek\":true,\"userTab\":false,\"opening\":false,\"farview\":false,\"sleeping\":false,\"site\":\"example.com\",\"closable\":true,\"debug\":true,\"openUrl\":true,\"install\":\".app\",\"poses\":true,\"panels\":[{\"width\":1206,\"height\":2622,\"corners\":[0.1,0.1,0.1,0.1]}],\"chrome\":[{\"key\":\"k1\",\"width\":1206,\"height\":2622,\"frame\":{\"width\":1300,\"height\":2700},\"body\":{\"x\":10,\"y\":20,\"width\":1280,\"height\":2660},\"screen\":{\"x\":47,\"y\":39,\"width\":1206,\"height\":2622},\"corners\":[0.12],\"buttons\":[{\"name\":\"power\",\"x\":1290,\"y\":500,\"width\":10,\"height\":100,\"dx\":-2,\"dy\":0,\"front\":true,\"page\":12,\"usage\":48}]}],\"chat\":{\"id\":\"c1\",\"title\":\"Chat\",\"link\":\"/w/ws/s/st/chats/c1\"},\"since\":1794649000000,\"line\":\"line\",\"link\":\"/w/ws/s/st/screen/sim:1\"}],\"phones\":[{\"state\":\"unauthorized\",\"name\":\"Android phone\",\"line\":\"Unlock\"}],\"browser\":true,\"outdated\":false,\"control\":true,\"known\":true,\"confirmed\":true,\"denied\":false,\"note\":\"ok\"}"
+  if tname != "screens" || wire != want {
+    panic("full wire mismatch: " + tname + " " + wire)
+  }
+  // Minimal defaults + explicit null optionals + u32 max + negative zero normalization.
+  let min_raw = "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"model\":null,\"width\":0,\"height\":4294967295,\"views\":[{\"id\":\"v\",\"name\":\"N\",\"device\":\"D\",\"at\":-0.0,\"ago\":\"now\",\"control\":false,\"mine\":null}],\"access\":null,\"drop\":null,\"userTab\":null,\"opening\":null,\"farview\":null,\"sleeping\":null,\"site\":null,\"openUrl\":null,\"chrome\":[{\"key\":\"k\",\"width\":1,\"height\":1,\"frame\":{\"width\":1,\"height\":1},\"body\":null,\"screen\":{\"x\":0,\"y\":0,\"width\":1,\"height\":1},\"buttons\":[{\"name\":\"home\",\"x\":0,\"y\":0,\"width\":1,\"height\":1,\"dx\":0,\"dy\":0,\"page\":null,\"usage\":null}]}],\"chat\":null,\"since\":null,\"line\":\"L\",\"link\":\"\"}],\"phones\":null,\"browser\":null,\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true,\"denied\":null,\"note\":null}"
+  guard view_read("screens", min_raw) is Some(TypedView::Screens(mv)) else {
+    panic("minimal/defaults/null rejected")
+  }
+  let mv_want = "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":0,\"height\":4294967295,\"viewers\":[],\"controlledBy\":[],\"agent\":false,\"views\":[{\"id\":\"v\",\"name\":\"N\",\"device\":\"D\",\"app\":\"\",\"at\":0,\"ago\":\"now\",\"control\":false,\"here\":false,\"agent\":false,\"may\":false}],\"clipboard\":[],\"peek\":false,\"closable\":false,\"debug\":false,\"install\":\"\",\"poses\":false,\"panels\":[],\"chrome\":[{\"key\":\"k\",\"width\":1,\"height\":1,\"frame\":{\"width\":1,\"height\":1},\"screen\":{\"x\":0,\"y\":0,\"width\":1,\"height\":1},\"corners\":[],\"buttons\":[{\"name\":\"home\",\"x\":0,\"y\":0,\"width\":1,\"height\":1,\"dx\":0,\"dy\":0,\"front\":false}]}],\"line\":\"L\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}"
+  let (_, mv_wire) = view_text(TypedView::Screens(mv))
+  if mv_wire != mv_want {
+    panic("min wire mismatch: " + mv_wire)
+  }
+  // Equality distinguishes fields.
+  guard view_read("screens", min_raw) is Some(TypedView::Screens(mv2)) else { panic("copy") }
+  if !same_view(Some(TypedView::Screens(mv)), Some(TypedView::Screens(mv2))) { panic("same equal") }
+  if same_view(Some(TypedView::Screens(mv)), Some(TypedView::Screens(TypedScreensView::{ ..mv, control: true }))) { panic("control diff") }
+  if same_view(Some(TypedView::Screens(mv)), Some(TypedView::Screens(TypedScreensView::{ ..mv, denied: Some(true) }))) { panic("denied diff") }
+  // Invalid values rejected: u32 negative/fraction/overflow, non-finite doubles, null on defaulted/required fields.
+  let bad = [
+    "{}",
+    "{\"screens\":[],\"outdated\":false,\"control\":false,\"known\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":-1,\"height\":1,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1.5,\"height\":1,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":4294967296,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"agent\":null,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"viewers\":null,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"install\":null,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"since\":NaN,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"since\":1e999,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"panels\":[{\"width\":1,\"height\":1,\"corners\":[NaN]}],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true,\"denied\":\"true\"}",
+    "{\"screens\":[],\"phones\":[{\"state\":\"offline\",\"name\":\"P\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    // P1-2: exact u32 parsing rejects floats/exponents/precision loss.
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1.0000000000000001,\"height\":1,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":4294967295.0000001,\"height\":1,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1.0,\"height\":1,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1e2,\"height\":1,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    // P1-1: duplicate known keys (including null-then-value, escaped \uXXXX, and nested objects).
+    "{\"screens\":[],\"outdated\":false,\"control\":true,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true,\"note\":null,\"n\\u006fte\":\"x\"}",
+    "{\"screens\":[],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true,\"note\":\"a\",\"note\":\"b\"}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"width\":2,\"height\":1,\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[],\"phones\":[{\"state\":\"offline\",\"state\":\"offline\",\"name\":\"P\",\"line\":\"L\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"access\":{\"capture\":true,\"control\":true,\"c\\u0061pture\":false},\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"drop\":{\"folder\":\"/a\",\"reveal\":false,\"folder\":\"/b\"},\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"panels\":[{\"width\":1,\"height\":1,\"corners\":[],\"width\":2}],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"chrome\":[{\"key\":\"k\",\"width\":1,\"height\":1,\"frame\":{\"width\":1,\"height\":1,\"height\":2},\"screen\":{\"x\":0,\"y\":0,\"width\":1,\"height\":1},\"buttons\":[]}],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"chrome\":[{\"key\":\"k\",\"width\":1,\"height\":1,\"frame\":{\"width\":1,\"height\":1},\"screen\":{\"x\":0,\"y\":0,\"width\":1,\"height\":1,\"x\":2},\"buttons\":[]}],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"chrome\":[{\"key\":\"k\",\"width\":1,\"height\":1,\"frame\":{\"width\":1,\"height\":1},\"screen\":{\"x\":0,\"y\":0,\"width\":1,\"height\":1},\"buttons\":[{\"name\":\"b\",\"x\":0,\"y\":0,\"width\":1,\"height\":1,\"dx\":0,\"dy\":0,\"page\":null,\"p\\u0061ge\":1}]}],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"views\":[{\"id\":\"v\",\"name\":\"N\",\"device\":\"D\",\"at\":1,\"ago\":\"now\",\"control\":false,\"mine\":null,\"m\\u0069ne\":true}],\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+    "{\"screens\":[{\"id\":\"d\",\"kind\":\"desktop\",\"title\":\"T\",\"width\":1,\"height\":1,\"chat\":{\"id\":\"c\",\"title\":\"T\",\"link\":\"L\",\"link\":\"L2\"},\"line\":\"\",\"link\":\"\"}],\"outdated\":false,\"control\":false,\"known\":true,\"confirmed\":true}",
+  ]
+  for s in bad {
+    if view_read("screens", s) is Some(_) {
+      panic("invalid screens accepted: " + s)
+    }
+  }
+}

@@ -1083,9 +1083,13 @@ fn bc_screen_item(id : String, title : String, closable : Bool, opening? : Bool,
     ("id", settings::str(id)),
     ("kind", settings::str(kind)),
     ("title", settings::str(title)),
+    ("width", codec::Json::Number(1280.0, Option::None)),
+    ("height", codec::Json::Number(800.0, Option::None)),
     ("closable", if closable { codec::Json::True } else { codec::Json::False }),
     ("opening", if opening { codec::Json::True } else { codec::Json::False }),
     ("openUrl", codec::Json::True),
+    ("line", settings::str("")),
+    ("link", settings::str("")),
   ])
 }
 
@@ -1094,6 +1098,7 @@ fn bc_screens_topic(items : Array[codec::Json], version : Int, confirmed? : Bool
   let confirmed = confirmed.unwrap_or(true)
   sfbase::Topic::{
     value: Some(settings::obj([
+      ("outdated", codec::Json::False),
       ("known", if confirmed { codec::Json::True } else { codec::Json::False }),
       ("confirmed", if confirmed { codec::Json::True } else { codec::Json::False }),
       ("control", codec::Json::True),

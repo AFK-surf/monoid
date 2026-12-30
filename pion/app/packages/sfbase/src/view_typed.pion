@@ -426,6 +426,16 @@ pub fn terminals_view(v : Option[codec::Json]) -> Option[core_bus::TypedTerminal
   match view_said("terminals", v) { Some(core_bus::TypedView::Terminals(x)) => Some(x); _ => Option::None }
 }
 
+/// Existing typed `screens` view for `v` without JSON parsing (native `view_mark` or `last_said` only).
+pub fn screens_typed_only(v : Option[codec::Json]) -> Option[core_bus::TypedScreensView] {
+  match view_typed_existing(v) { Some(core_bus::TypedView::Screens(x)) => Some(x); _ => Option::None }
+}
+
+/// A station's screens (`screens`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn screens_view(v : Option[codec::Json]) -> Option[core_bus::TypedScreensView] {
+  match view_said("screens", v) { Some(core_bus::TypedView::Screens(x)) => Some(x); _ => Option::None }
+}
+
 /// A workspace's project summaries (`projects`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn projects_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedProjectsView] {
   match view_said("projects", v) { Some(core_bus::TypedView::Projects(x)) => Some(x); _ => Option::None }

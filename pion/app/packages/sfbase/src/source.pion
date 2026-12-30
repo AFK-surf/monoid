@@ -79,7 +79,10 @@ pub fn TopicState::is_confirmed_known(self : TopicState) -> Bool {
   if !self.is_confirmed() { return false }
   match terminals_typed_only(self.value) {
     Some(tv) => tv.known && tv.confirmed && !tv.outdated
-    None => settings::flag(self.value, "known") && settings::flag(self.value, "confirmed") && !settings::flag(self.value, "outdated")
+    None => match screens_typed_only(self.value) {
+      Some(sv) => sv.known && sv.confirmed && !sv.outdated
+      None => settings::flag(self.value, "known") && settings::flag(self.value, "confirmed") && !settings::flag(self.value, "outdated")
+    }
   }
 }
 

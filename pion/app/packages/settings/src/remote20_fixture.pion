@@ -143,7 +143,7 @@ pub fn remote20_peek_st1() -> codec::Json {
   }
   let screens = [
     obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("studio-east-0 的屏幕")), ("width", n(3024.0)), ("height", n(1964.0)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]),
-    obj([("id", str("sim:iphone18")), ("kind", str("simulator")), ("mine", codec::Json::True), ("peek", codec::Json::True), ("title", str("iPhone 18 Pro · iOS 27.0")), ("width", n(1206.0)), ("height", n(2622.0)), ("line", str("iOS 模拟器 · 1206 × 2622 · 无人在看")), ("link", str(""))]),
+    obj([("id", str("sim:iphone18")), ("kind", str("simulator")), ("peek", codec::Json::True), ("title", str("iPhone 18 Pro · iOS 27.0")), ("width", n(1206.0)), ("height", n(2622.0)), ("views", codec::Json::Array([obj([("id", str("v-me")), ("name", str("Lin")), ("device", str("Mac")), ("at", n(1.0)), ("ago", str("now")), ("control", codec::Json::True), ("mine", codec::Json::True)])])), ("line", str("iOS 模拟器 · 1206 × 2622 · 无人在看")), ("link", str(""))]),
     tab("browser:u_new", "New Tab"),
     tab("browser:u_blank", "about:blank"),
   ]

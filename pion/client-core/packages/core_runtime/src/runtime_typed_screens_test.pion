@@ -1,0 +1,155 @@
+// Native typed-bus regression test for `screens` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+
+fn rtsc_take(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedScreensView], String) {
+  let out : Array[core_bus::TypedScreensView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Screens(v)) => out.push(v)
+      core_bus::CoreFrameKind::Typed(_, _) => other.write_string("t")
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Waiting(_) => other.write_string("w")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Unsubscribed(_, _) => other.write_string("u")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+test "runtime: screens goes whole and typed on the native bus, stays quiet when unchanged, updates, and intercepts unauthorized" {
+  let it_dir = "/it"
+  let it_dir_b = it_dir.to_bytes()
+  let prev_accounts_st = unsafe { pion_core_accounts_read(bytes_data_ptr(it_dir_b), it_dir_b.length().to_int64()) }
+  let prev_accounts_raw = if prev_accounts_st == 1 {
+    Some(unsafe { ptr_to_string(pion_core_accounts_data(), pion_core_accounts_len()) })
+  } else {
+    None
+  }
+  let _ = it_dir_b.length()
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("lin@example.com", sub="u-a", role="owner")
+  let station = IT_WS1 + "/" + IT_ST1
+  let st = rlh_station()
+  sess.core.attach_station_transport(station, st.transport(), workspace=IT_WS1)
+  sess.station_online.set(station, true)
+  let _ = h.rt.run_ready()
+  let _ = core_bus::enable(typed=true)
+  let fail : Array[String] = []
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond { fail.push(msg) }
+  }
+
+  // 1) Revoked/unauthorized station is intercepted with Err (0 raw JSON frames, never Ok).
+  let _ = sess.core.membership.latch_purge("OTHERWS", [])
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"screens\",\"station\":\"OTHERWS/st9\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":201,") == 0, "id 201 must emit 0 raw JSON frames")
+  let (unauth_v, unauth_o) = rtsc_take(rtc_frames(), 201L)
+  check(unauth_v.length() == 0 && unauth_o == "e", "unauthorized expected Err only, got len=" + unauth_v.length().to_string() + " other=" + unauth_o)
+
+  // 2) Initial subscribe delivers one Typed(Screens) frame (0 raw JSON, 0 Ok).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":202,\"subscribe\":{\"topic\":\"screens\",\"station\":\"" + station + "\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":202,") == 0, "id 202 initial must emit 0 raw JSON frames")
+  let (v0s, o0) = rtsc_take(rtc_frames(), 202L)
+  check(v0s.length() == 1 && o0 == "", "initial screens must emit one Typed frame, got len=" + v0s.length().to_string() + " other=" + o0)
+  if v0s.length() == 1 {
+    let v0 = v0s[0]
+    check(!v0.known && !v0.confirmed && !v0.outdated && v0.screens.items.length() == 0, "initial unknown screens payload mismatch")
+  }
+
+  // 3) Station reports screens v1 -> emits Typed(Screens) v1 (0 raw JSON, 0 Ok).
+  unsafe { pion_rt_test_emitted_clear() }
+  let ev1 = base_codec::json_obj([
+    ("browser", base_codec::json_bool(true)),
+    ("screens", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("desktop")),
+        ("kind", base_codec::json_str("desktop")),
+        ("title", base_codec::json_str("Main Display")),
+        ("width", base_codec::json_int(1920)),
+        ("height", base_codec::json_int(1080)),
+      ]),
+    ])),
+  ])
+  sess.core.station_memory_told(station, "screens", ev1)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":202,") == 0, "id 202 v1 must emit 0 raw JSON frames")
+  let (v1s, o1) = rtsc_take(rtc_frames(), 202L)
+  check(v1s.length() == 1 && o1 == "", "v1 screens must emit one Typed frame, got len=" + v1s.length().to_string() + " other=" + o1)
+  if v1s.length() == 1 {
+    let v1 = v1s[0]
+    check(v1.known && v1.confirmed && v1.browser == Some(true) && v1.screens.items.length() == 1 && v1.screens.items[0].title == "Main Display" && v1.screens.items[0].width == 1920L, "v1 screens payload mismatch")
+  }
+
+  // 4) Quiet refresh stays completely silent.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "screens")
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":202,") == 0, "id 202 refresh must emit 0 raw JSON frames")
+  let (same_v, same_o) = rtsc_take(rtc_frames(), 202L)
+  check(same_v.length() == 0 && same_o == "", "unchanged screens must stay silent, got len=" + same_v.length().to_string() + " other=" + same_o)
+
+  // 5) Station reports screens v2 -> emits Typed(Screens) v2 with phones and viewer update (0 raw JSON, 0 Ok).
+  unsafe { pion_rt_test_emitted_clear() }
+  let ev2 = base_codec::json_obj([
+    ("browser", base_codec::json_bool(true)),
+    ("screens", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("desktop")),
+        ("kind", base_codec::json_str("desktop")),
+        ("title", base_codec::json_str("Studio Display")),
+        ("width", base_codec::json_int(2560)),
+        ("height", base_codec::json_int(1440)),
+        ("viewers", base_codec::json_arr([base_codec::json_str("Lin")])),
+      ]),
+    ])),
+    ("phones", base_codec::json_arr([
+      base_codec::json_obj([("state", base_codec::json_str("offline")), ("model", base_codec::json_str("Pixel 9"))]),
+    ])),
+  ])
+  sess.core.station_memory_told(station, "screens", ev2)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":202,") == 0, "id 202 v2 must emit 0 raw JSON frames")
+  let (v2s, o2) = rtsc_take(rtc_frames(), 202L)
+  check(v2s.length() == 1 && o2 == "", "v2 screens must emit one Typed frame, got len=" + v2s.length().to_string() + " other=" + o2)
+  if v2s.length() == 1 {
+    let v2 = v2s[0]
+    check(v2.screens.items.length() == 1 && v2.screens.items[0].title == "Studio Display" && v2.screens.items[0].width == 2560L && v2.phones is Some(ps) && ps.items.length() == 1, "v2 screens payload mismatch")
+  }
+
+  // Always restore global state unconditionally before exiting.
+  stop_runtime_session(sess)
+  core_bus::disable()
+  set_current_session(None)
+  match prev_accounts_raw {
+    Some(raw) => set_accounts_file(raw)
+    None => {
+      let db = it_dir.to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(db), db.length().to_int64()) }
+      let _ = db.length()
+    }
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  if fail.length() > 0 {
+    panic("runtime typed screens: " + fail.join(" | "))
+  }
+}

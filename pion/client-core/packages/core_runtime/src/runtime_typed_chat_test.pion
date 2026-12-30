@@ -102,6 +102,7 @@ fn rtch_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Status(_)) => other.write_string("st")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Connection(_)) => other.write_string("cn")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Terminals(_)) => other.write_string("tm")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Screens(_)) => other.write_string("scn")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Settings(_)) => other.write_string("sg")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationDiag(_)) => other.write_string("sd")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Host(_)) => other.write_string("ht")

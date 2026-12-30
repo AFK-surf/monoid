@@ -27,8 +27,12 @@ test "new_tab_from on an isolated login tab sends screen.openBrowser with from (
       ("id", codec::Json::String(login_id)),
       ("kind", codec::Json::String("browser")),
       ("title", codec::Json::String("Sign in")),
+      ("width", codec::Json::Number(1280.0, Option::None)),
+      ("height", codec::Json::Number(800.0, Option::None)),
       ("closable", codec::Json::True),
       ("openUrl", codec::Json::True),
+      ("line", codec::Json::String("")),
+      ("link", codec::Json::String("")),
     ])),
   ])
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen=login_id, screens=screens_doc)
@@ -84,9 +88,13 @@ test "new_tab_from on a normal user tab keeps optimistic u_* id path with no fro
       ("id", codec::Json::String(user_id)),
       ("kind", codec::Json::String("browser")),
       ("title", codec::Json::String("Docs")),
+      ("width", codec::Json::Number(1280.0, Option::None)),
+      ("height", codec::Json::Number(800.0, Option::None)),
       ("userTab", codec::Json::True),
       ("closable", codec::Json::True),
       ("openUrl", codec::Json::True),
+      ("line", codec::Json::String("")),
+      ("link", codec::Json::String("")),
     ])),
   ])
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen=user_id, screens=screens_doc)
@@ -123,11 +131,19 @@ test "new_tab_from on an agent tab (even before s.state arrives) does not send f
       ("id", codec::Json::String(agent_id)),
       ("kind", codec::Json::String("browser")),
       ("title", codec::Json::String("Agent Page")),
-      ("openedBy", codec::Json::String("chat:c-1")),
+      ("width", codec::Json::Number(1280.0, Option::None)),
+      ("height", codec::Json::Number(800.0, Option::None)),
+      ("chat", codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String("chat:c-1")),
+        ("title", codec::Json::String("Agent Chat")),
+        ("link", codec::Json::String("")),
+      ]))),
+      ("line", codec::Json::String("")),
+      ("link", codec::Json::String("")),
     ])),
   ])
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen=agent_id, screens=screens_doc)
-  // s.state has not arrived with openedBy yet; cur_listed.openedBy must still prevent sending `from`.
+  // s.state has not arrived with openedBy yet; cur_listed.chat must still prevent sending `from`.
   r.state("live", more=collections::ordered_map_from_array([
     ("kind", codec::Json::String("browser")),
     ("title", codec::Json::String("Agent Page")),
@@ -157,8 +173,12 @@ test "new_tab_from on a farview tab does not send from" {
       ("id", codec::Json::String(fv_id)),
       ("kind", codec::Json::String("browser")),
       ("title", codec::Json::String("Farview Page")),
+      ("width", codec::Json::Number(1280.0, Option::None)),
+      ("height", codec::Json::Number(800.0, Option::None)),
       ("farview", codec::Json::True),
       ("closable", codec::Json::True),
+      ("line", codec::Json::String("")),
+      ("link", codec::Json::String("")),
     ])),
   ])
   let r = screen_rig(w=1280.0, h=800.0, platform=0, screen=fv_id, screens=screens_doc)

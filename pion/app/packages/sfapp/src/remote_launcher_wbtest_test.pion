@@ -263,8 +263,19 @@ fn launcher_peek_tabs(base : sfbase::Source, tabs : () -> Int, sim? : Bool) -> s
         ("id", codec::Json::String("sim:iphone18")),
         ("kind", codec::Json::String("simulator")),
         ("title", codec::Json::String("iPhone 18 Pro · iOS 27.0")),
+        ("width", codec::Json::Number(1206.0, Option::None)),
+        ("height", codec::Json::Number(2622.0, Option::None)),
+        ("views", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
+          ("id", codec::Json::String("v-me")),
+          ("name", codec::Json::String("Lin")),
+          ("device", codec::Json::String("Mac")),
+          ("at", codec::Json::Number(1.0, Option::None)),
+          ("ago", codec::Json::String("now")),
+          ("control", codec::Json::True),
+          ("mine", codec::Json::True),
+        ]))])),
         ("line", codec::Json::String("iOS 模拟器 · 1206 × 2622 · 无人在看")),
-        ("mine", codec::Json::True),
+        ("link", codec::Json::String("")),
         ("peek", codec::Json::True),
       ])))
     }
@@ -273,7 +284,10 @@ fn launcher_peek_tabs(base : sfbase::Source, tabs : () -> Int, sim? : Bool) -> s
         ("id", codec::Json::String("browser:u_peek\{i}")),
         ("kind", codec::Json::String("browser")),
         ("title", codec::Json::String("peek-tab-\{i}")),
+        ("width", codec::Json::Number(1280.0, Option::None)),
+        ("height", codec::Json::Number(720.0, Option::None)),
         ("line", codec::Json::String("浏览器标签页 · 1280 × 720 · 无人在看")),
+        ("link", codec::Json::String("")),
         ("userTab", codec::Json::True),
         ("closable", codec::Json::True),
         ("peek", codec::Json::True),
@@ -631,7 +645,10 @@ fn launcher_plugged_phone(base : sfbase::Source) -> sfbase::Source {
       ("id", codec::Json::String("android:R5CT0001")),
       ("kind", codec::Json::String("simulator")),
       ("title", codec::Json::String("Pixel 9 · Android 16")),
+      ("width", codec::Json::Number(1080.0, Option::None)),
+      ("height", codec::Json::Number(2424.0, Option::None)),
       ("line", codec::Json::String("安卓设备 · 1080 × 2424")),
+      ("link", codec::Json::String("")),
     ])))
     let whole = [("screens", codec::Json::Array(screens)), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]
     sfbase::Topic::{ ..tp, value: Some(codec::Json::Object(collections::ordered_map_from_array(whole))) }

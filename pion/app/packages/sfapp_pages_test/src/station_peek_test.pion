@@ -314,11 +314,11 @@ test "a machine's card opens its 屏幕 whole at the first press of a run, on a 
   // (the app's words, as it says them as it starts)
   sf::set_words(sfbase::fill)
   let said = fn(more : Array[(String, codec::Json)]) {
-    let all : Array[(String, codec::Json)] = [("known", codec::Json::True), ("confirmed", codec::Json::False), ("outdated", codec::Json::False)]
+    let all : Array[(String, codec::Json)] = [("known", codec::Json::True), ("confirmed", codec::Json::False), ("outdated", codec::Json::False), ("control", codec::Json::False)]
     for m in more { all.push(m) }
     settings::obj(all)
   }
-  let screen = settings::obj([("id", settings::str("desktop")), ("kind", settings::str("desktop")), ("title", settings::str("Willow 的屏幕"))])
+  let screen = settings::obj([("id", settings::str("desktop")), ("kind", settings::str("desktop")), ("title", settings::str("Willow 的屏幕")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None)), ("line", settings::str("")), ("link", settings::str(""))])
   let terminal = settings::obj([("id", settings::str("term-1")), ("by", settings::str("lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", settings::str("/work/proj")), ("looking", codec::Json::Array([]))])
   let kept = fn(name : String) {
     Some(if name == "screens" { said([("control", codec::Json::True), ("screens", codec::Json::Array([screen]))]) } else { said([("open", codec::Json::True), ("terminals", codec::Json::Array([terminal]))]) })
