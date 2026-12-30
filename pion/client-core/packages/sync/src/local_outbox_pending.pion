@@ -768,7 +768,7 @@ pub fn LocalOutbox::make_pending_again(self : LocalOutbox, rt : effect::Runtime,
     None => ()
   }
   if self.db.in_unsettled_tx() {
-    return Ok(false)
+    return Err(shell::ShellError::{ message: "cannot retry pending chat inside an active transaction" })
   }
   // (kept first, held as kept: what it was put back where the write fails)
   let (was_failed, was_code, was_making, was_unsent, was_queue) = (op.failed, op.failed_code, op.making, op.unsent, op.queue)
@@ -801,6 +801,7 @@ pub fn LocalOutbox::make_pending_again(self : LocalOutbox, rt : effect::Runtime,
 /// any other as it stands.
 fn LocalOutbox::pending_back(self : LocalOutbox, rt : effect::Runtime, op : PendingChatOp) -> Unit {
   if op.unsent && !op.making && op.made.is_none() {
+    if self.db.in_unsettled_tx() { return }
     let _ = self.make_pending_again(rt, op.client_key)
   } else {
     self.dispatch_pending_chat(rt, op)

@@ -129,21 +129,24 @@ fn outbox_contains_message(xs : Array[OutboxMessage], target : OutboxMessage) ->
   false
 }
 
-/// Group transient `unreached` re-arm candidates by `thread_flight_key` to avoid O(N^2) encoding scans.
+/// Group transient `unreached` re-arm candidates by `(thread_flight_key, client_key)` for O(1) encoding lookup.
 fn collect_rearm_candidates(messages : Array[OutboxMessage]) -> (Array[OutboxMessage], Array[(String, Int)], Map[String, Array[OutboxMessage]]) {
   let candidates : Array[OutboxMessage] = []
   let threads : Array[(String, Int)] = []
+  let seen_threads : Map[String, Bool] = Map::new()
   let buckets : Map[String, Array[OutboxMessage]] = Map::new()
   for m in messages {
     if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
       candidates.push(m)
       let fk = thread_flight_key(m.station, m.thread)
-      match buckets.get(fk) {
+      if seen_threads.get(fk).is_none() {
+        seen_threads.set(fk, true)
+        threads.push((m.station, m.thread))
+      }
+      let bk = fk + "\u{02}" + m.client_key
+      match buckets.get(bk) {
         Some(xs) => xs.push(m)
-        None => {
-          buckets.set(fk, [m])
-          threads.push((m.station, m.thread))
-        }
+        None => buckets.set(bk, [m])
       }
     }
   }

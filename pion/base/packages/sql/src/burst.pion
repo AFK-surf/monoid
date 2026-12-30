@@ -160,6 +160,8 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
     match self.db.exec("BEGIN IMMEDIATE") {
       SqlResult::Err(e) => SqlResult::Err(e)
       SqlResult::Ok(_) => {
+        self.db.tx_tainted = false
+        self.db.plain_tx_depth += 1
         self.open = true
         self.begun_count += 1
         SqlResult::Ok(())
@@ -250,6 +252,7 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
         }
         SqlResult::Ok(_) => {
           self.open = false
+          if self.db.plain_tx_depth > 0 { self.db.plain_tx_depth -= 1 }
           self.committed_count += 1
           SqlResult::Ok(())
         }
@@ -274,8 +277,12 @@ pub fn Burst::rollback(self : Burst) -> Unit {
       }
       let rolled = idx + 1
       if self.db.soon_open || self.db.initializing {
+        let mut gen_before_rel = -1L
         let undo = match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp) {
-          SqlResult::Ok(_) => self.db.exec_now("RELEASE SAVEPOINT " + sp)
+          SqlResult::Ok(_) => {
+            if rolled == 1 { gen_before_rel = self.db.generation }
+            self.db.exec_now("RELEASE SAVEPOINT " + sp)
+          }
           err => err
         }
         if undo is SqlResult::Err(e) {
@@ -287,6 +294,9 @@ pub fn Burst::rollback(self : Burst) -> Unit {
         } else {
           self.db.truncate_savepoint_owners(idx)
           self.db.run_savepoint_undo(rolled)
+          if rolled == 1 && gen_before_rel >= 0L && self.db.generation != gen_before_rel + 1L {
+            self.opened_soon_batch = 0L
+          }
           if self.db.soon_open && (self.db.soon_tainted || self.db.read_only) && self.db.savepoint_depth == 0 && self.db.in_soon_depth == 0 {
             self.db.rollback_soon()
           }
@@ -296,6 +306,7 @@ pub fn Burst::rollback(self : Burst) -> Unit {
       }
     }
     None => {
+      if self.db.plain_tx_depth > 0 { self.db.plain_tx_depth -= 1 }
       let _ = self.db.exec("ROLLBACK")
     }
   }
@@ -340,8 +351,11 @@ pub fn Burst::in_soon_tx[T](
   f : (Burst) -> SqlResult[T],
   deadline_ms : Option[Int64] = None,
 ) -> SqlResult[T] {
-  if self.db.read_only || self.db.closed || self.db.closing {
+  if self.db.closed || self.db.closing {
     return f(self)
+  }
+  if self.db.read_only {
+    return self.in_tx(f)
   }
   let was_soon_open = self.db.soon_open
   let losses_before = self.db.soon_losses

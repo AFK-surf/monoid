@@ -44,6 +44,8 @@ pub struct Sql {
   mut closing : Bool
   mut tx_open : Bool
   mut tx_tainted : Bool
+  mut plain_tx_depth : Int
+  mut tx_transitioning : Int
   mut initializing : Bool
   mut init_error : Option[shell::ShellError]
   mut soon_open : Bool
@@ -105,7 +107,7 @@ pub let WAL_INHERITED_MIN_BYTES : Int64 = 8388608L
 pub let WAL_INHERITED_SEED_BYTES : Int64 = 4194304L
 
 fn Sql::made(sh : shell::Shell, id : Int, temporary : Bool, use_native : Bool) -> Sql {
-  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, closing: false, tx_open: false, tx_tainted: false, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), row_sets: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_tainted: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
+  Sql::{ shell: sh, id: id, verified_tables: Map::new(), indexes_later: Map::new(), tasks_later: Map::new(), temporary: temporary, on_failure: None, on_write: None, trace_reads: None, given_way: None, full_error: None, full_changed: false, bin_supported: true, closed: false, closing: false, tx_open: false, tx_tainted: false, plain_tx_depth: 0, tx_transitioning: 0, initializing: false, init_error: None, read_only: false, non_durable: false, page_bytes: 0L, occupied: None, generation: 0L, any_table_gen: 0L, table_gens: Map::new(), watches: Map::new(), next_scope: 0L, row_caches: Map::new(), row_sets: Map::new(), list_caches: Map::new(), json_caches: Map::new(), soon_open: false, soon_tainted: false, soon_deadline_ms: None, soon_ready: None, soon_commits: 0L, soon_losses: 0L, savepoint_seq: 0L, savepoint_owners: [], savepoint_depth: 0, savepoint_undo: [], in_soon_depth: 0, cancel_soon: None, soon_before_commit: [], soon_flush_checks: [], checking_soon_flush_due: false, soon_batches: 0L, use_native: use_native, wal_dirty_writes: 0L, wal_dirty_bytes: 0L, pref_writes: Map::new(), session_summary_diffs: Map::new(), write_stats: true }
 }
 
 /// A handle on the host's own SQLite, as the driver opened it.
@@ -607,7 +609,7 @@ pub fn Sql::set_read_only(self : Sql, read_only : Bool) -> Unit {
     let _ = self.flush_soon()
     if self.soon_open {
       self.soon_tainted = true
-    } else if self.tx_open {
+    } else if self.plain_tx_depth > 0 || ((self.tx_open || self.tx_transitioning > 0) && !self.closed && (self.in_transaction() is SqlResult::Ok(true))) {
       self.tx_tainted = true
     }
   }
@@ -631,9 +633,15 @@ pub fn Sql::is_read_only(self : Sql) -> Bool {
   self.read_only
 }
 
-/// Whether a deferred batch callback, nested savepoint, initializer, or non-soon transaction is still open.
+/// Whether a deferred batch callback, nested savepoint, initializer, active transaction, or transition is still open.
 pub fn Sql::in_unsettled_tx(self : Sql) -> Bool {
-  self.in_soon_depth > 0 || self.savepoint_depth > 0 || self.initializing || (!self.soon_open && self.tx_open)
+  if self.in_soon_depth > 0 || self.savepoint_depth > 0 || self.initializing || self.plain_tx_depth > 0 || self.tx_transitioning > 0 {
+    return true
+  }
+  if !self.soon_open && self.tx_open && !self.closed {
+    return self.in_transaction() is SqlResult::Ok(true)
+  }
+  false
 }
 
 pub fn Sql::set_non_durable(self : Sql, non_durable : Bool) -> Unit {
@@ -711,6 +719,7 @@ fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> 
     if still_open { self.init_error = None } else { self.close() }
   }
   if rolled_back && !self.closed {
+    self.plain_tx_depth = 0
     self.tx_tainted = false
     self.generation += 1L
     self.any_table_gen += 1L
@@ -844,10 +853,12 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
   let trimming = sql_incremental_vacuum(sql)
   if !trimming { self.note_write(sql, true, index_ddl=index_ddl, new_table~) }
   self.occupied = None
+  let is_tx_ctrl = sql_tx_control(sql)
   // Arbitrary DDL may contain a VACUUM that applies a new page size.
-  if self.page_bytes > 0L && !sql_tx_control(sql) {
+  if self.page_bytes > 0L && !is_tx_ctrl {
     self.page_bytes = 0L
   }
+  if is_tx_ctrl { self.tx_transitioning += 1 }
   let asked = if self.use_native {
     self.native_exec(sql)
   } else {
@@ -855,6 +866,7 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
   }
   match asked {
     shell::AskResult::Err(e) => {
+      if is_tx_ctrl && self.tx_transitioning > 0 { self.tx_transitioning -= 1 }
       if trimming { self.any_table_gen += 1L }
       if !self.tx_open && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql)) {
         self.tx_open = true
@@ -865,8 +877,9 @@ fn Sql::exec_now(self : Sql, sql : String, index_ddl : Bool = false, seen : Bool
     }
     shell::AskResult::Ok(_) => {
       self.note_tx_sql(sql)
+      if is_tx_ctrl && self.tx_transitioning > 0 { self.tx_transitioning -= 1 }
       if sql == "COMMIT" && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
-      if !sql_tx_control(sql) { self.note_wal_write(1, sql.length().to_int64()) }
+      if !is_tx_ctrl { self.note_wal_write(1, sql.length().to_int64()) }
       SqlResult::Ok(())
     }
   }
@@ -1108,6 +1121,8 @@ pub fn Sql::close(self : Sql) -> Unit {
   self.stop_soon_timer()
   self.soon_tainted = false
   self.tx_tainted = false
+  self.plain_tx_depth = 0
+  self.tx_transitioning = 0
   self.closed = true
   self.closing = false
   self.tx_open = false

@@ -1345,7 +1345,12 @@ test "keep_moved_event guard: normal move counts chat write; rollback, read-only
   omr_must(!armed_a[0], "move mid-write ro hook fired")
   omr_must(r3 is sql::SqlResult::Err(_), "mv-3 rolled back on mid-write read-only")
   omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mid-write read-only tainted untracked with 0L")
+  omr_must(!omr_ok(db_a.in_transaction(), "mv-3 in_transaction"), "mv-3 left no active transaction")
   db_a.set_read_only(false)
+  let mv3_chats = omr_ok(db_a.all("SELECT id FROM chat WHERE station = ? AND session = ?", params=[base_codec::json_str(OMR_ST), base_codec::json_str("sess-mv-3")]), "mv-3 check chat")
+  omr_must(mv3_chats.length() == 1 && sql::col_text(mv3_chats[0], 0) == "mv-3", "mv-3 original chat row still exists")
+  let mv3_moved = omr_ok(db_a.all("SELECT session FROM moved WHERE station = ? AND session = ?", params=[base_codec::json_str(OMR_ST), base_codec::json_str("sess-mv-3")]), "mv-3 check moved")
+  omr_must(mv3_moved.length() == 0, "mv-3 added no moved row")
 
   // 6. Mid-write rollback_soon inside deferred batch -> taints untracked with 0L
   omr_seed_chat(db_a, OMR_ST, "mv-rb", "sess-mv-rb", 25, 0, None, 1)

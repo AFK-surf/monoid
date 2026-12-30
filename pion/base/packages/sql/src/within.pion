@@ -52,6 +52,7 @@ fn within_of[T](e : shell::ShellError) -> Within[T] {
 fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
   self.tx_open = false
   self.tx_tainted = false
+  self.plain_tx_depth = 0
   self.generation += 1L
   self.any_table_gen += 1L
   self.occupied = None
@@ -225,11 +226,15 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
   // Like BEGIN IMMEDIATE, opening a step writes no table. Its statements name their
   // own targets, and rolled_back below still invalidates every table on failure.
   self.tx_open = true
+  self.tx_tainted = false
+  self.plain_tx_depth += 1
   self.generation += 1L
   self.begin_watched_step()
   let body = f(self)
-  let commit = match body { SqlResult::Ok(_) => true; SqlResult::Err(_) => false }
+  let tainted_ro = self.tx_tainted || self.read_only
+  let commit = match body { SqlResult::Ok(_) => !tainted_ro; SqlResult::Err(_) => false }
   let ended = if self.use_native { self.native_end(commit) } else { self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(commit))])) }
+  if self.plain_tx_depth > 0 { self.plain_tx_depth -= 1 }
   match ended {
     shell::AskResult::Err(e) => {
       self.rolled_back()
@@ -243,7 +248,11 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
       }
       None =>
       match body {
-        SqlResult::Ok(v) => {
+        SqlResult::Ok(v) =>
+        if tainted_ro {
+          self.rolled_back()
+          Within::Failed(shell::ShellError::{ message: "transaction rolled back on read-only transition" })
+        } else {
           self.tx_open = false
           Within::Done(v)
         }

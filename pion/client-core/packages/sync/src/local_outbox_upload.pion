@@ -88,6 +88,40 @@ fn LocalOutbox::release_thread_slot(self : LocalOutbox, fk : String, epoch : Int
   true
 }
 
+/// Persist an uploaded message replacement before mutating live memory or firing post-upload callbacks.
+fn LocalOutbox::commit_uploaded_message(
+  self : LocalOutbox,
+  fk : String,
+  epoch : Int64,
+  attempt : OutboxAttempt,
+  msg : OutboxMessage,
+  next : OutboxMessage,
+) -> Bool {
+  let db0 = self.db
+  if self.keep_refused().is_some() || db0.in_unsettled_tx() || !self.holds_message(msg) {
+    let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+    return false
+  }
+  let enc = fn(m : OutboxMessage) -> base_codec::Json {
+    if physical_equal(m, msg) { encode_outbox_item(next) } else { encode_outbox_item(m) }
+  }
+  match sql::Burst::new(db0).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    self.write_thread_outbox_in_burst(b, msg.station, msg.thread, encode_item=enc)
+  }) {
+    sql::SqlResult::Err(_) => {
+      let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+      false
+    }
+    sql::SqlResult::Ok(_) =>
+    if physical_equal(self.db, db0) && self.owns_thread_slot(fk, epoch, msg.station, attempt) && self.holds_message(msg) && self.replace_queued_message(next) {
+      true
+    } else {
+      let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+      false
+    }
+  }
+}
+
 /// Maximum UTF-8 byte length of `agyFileInput` text sent inline inside `POST /threads/:id/messages`
 /// (64 KiB: 1/4 of `HUB_WINDOW`, keeping JSON bodies below `mesh::speed_min_bytes` = 512 KiB so hedging stays on).
 let INLINE_AGY_MAX_BYTES : Int = 65536
@@ -484,13 +518,9 @@ fn LocalOutbox::dispatch_inline_upload(
       error: msg.error,
       raw_json: raw,
     }
-    // (taken back meanwhile: nothing more of it)
-    if !self.replace_queued_message(next) {
-      let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+    if !self.commit_uploaded_message(fk, epoch, attempt, msg, next) {
       return
     }
-    let burst = sql::Burst::new(self.db)
-    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
     match base_codec::json_get(file, "path") {
       Some(base_codec::Json::Str(p)) => (self.on_inline_uploaded)(msg.station, p, msg.text)
       _ => ()
@@ -1102,23 +1132,8 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           error: msg.error,
           raw_json: raw,
         }
-        if self.keep_refused().is_some() || self.db.in_unsettled_tx() {
-          let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+        if !self.commit_uploaded_message(fk, epoch, attempt, msg, next) {
           return
-        }
-        // (taken back meanwhile: nothing more of it)
-        if !self.replace_queued_message(next) {
-          let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
-          return
-        }
-        let burst = sql::Burst::new(self.db)
-        match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) }) {
-          sql::SqlResult::Err(_) => {
-            let _ = self.replace_queued_message(msg)
-            let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
-            return
-          }
-          sql::SqlResult::Ok(_) => ()
         }
         let ids : Array[String] = []
         for i in 0..<due.length() {

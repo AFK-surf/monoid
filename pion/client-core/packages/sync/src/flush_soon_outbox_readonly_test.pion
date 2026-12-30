@@ -122,6 +122,7 @@ fn fsor_assert_persisted_sending(db : sql::Sql, st : String, th : Int, key : Str
 fn fsor_cleanup(core : ClientCore, db : sql::Sql, backing : sqlite_shell::SqliteShell) -> Unit {
   core.local_outbox.on_error = fn(_c : String, _m : String) -> Unit {}
   core.local_outbox.on_uploads_sent = fn(_ids : Array[String]) -> Unit {}
+  core.local_outbox.on_inline_uploaded = fn(_st : String, _p : String, _t : String) -> Unit {}
   core.stop()
   db.close()
   backing.dispose()
@@ -694,10 +695,22 @@ test "p1b outbox round3: uploads never release sources on read-only or write fai
     let posts : Array[String] = []
     let core = fsor_core(rt, db, fsor_pausing_transport(posts))
     let released : Array[String] = []
+    let up_cb_sqlite_ok = [false]
     let upload_cbs : Array[(Result[Array[base_codec::Json], protocol::CoreError]) -> Unit] = []
     let orig_uploads_k = core.local_outbox.uploads_k
     core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit {
       for id in ids { released.push(id) }
+      if fsor_outbox_item(db, FSOR_ST, 25, "up-msg") is Some(item_cb) {
+        let att_ok = match base_codec::json_get(item_cb, "attachments") {
+          Some(base_codec::Json::Arr(xs)) => xs.length() == 1 && j_opt_str(xs[0], "path") == Some("/u/a.txt")
+          _ => false
+        }
+        let up_empty = match base_codec::json_get(item_cb, "uploads") {
+          Some(base_codec::Json::Arr(xs)) => xs.length() == 0
+          _ => false
+        }
+        up_cb_sqlite_ok[0] = att_ok && up_empty
+      }
     }
     core.local_outbox.uploads_k = fn(_st : String, _due : Array[(String, String)], k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
       upload_cbs.push(k)
@@ -762,7 +775,7 @@ test "p1b outbox round3: uploads never release sources on read-only or write fai
     fsor_must(upload_cbs.length() == 2, mode + " recovery restarted upload")
     (upload_cbs[1])(Ok([up_file]))
     let _ = rt.run_ready()
-    fsor_must(released.length() == 1 && released[0] == "f1", mode + " recovery released upload once")
+    fsor_must(released.length() == 1 && released[0] == "f1" && up_cb_sqlite_ok[0], mode + " recovery released upload once after SQLite persisted attachments and empty uploads")
     fsor_assert_persisted_sending(db, FSOR_ST, 25, "up-msg", mode + " upload recovery")
     fsor_must(posts.length() == 1 && posts[0].contains("/threads/25/messages"), mode + " recovery sent message")
 
@@ -866,5 +879,301 @@ test "p1b outbox round3: same-thread multi, cross-thread second-write failure, a
   fsor_must(j_opt_str(f1_db, "state") == Some("failed"), "f1 remained failed in SQLite")
   fsor_must(posts.length() == 2 && posts.contains("/threads/7/messages") && posts.contains("/threads/8/messages"), "recovery pumped both threads: " + posts.join(","))
 
+  fsor_cleanup(core, db, backing)
+}
+
+fn fsor_capturing_transport(
+  posts : Array[String],
+  uploads : Array[(String, (effect::Exit[HttpReply]) -> Unit)],
+) -> StationTransport {
+  StationTransport::{
+    request_k: fn(method : String, path : String, _hdrs : Array[(String, String)], _body : Bytes, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      if path.contains("/uploads/") {
+        uploads.push((path, k))
+      } else if method == "POST" {
+        posts.push(path)
+      }
+    },
+    stream_k: fn(_path : String, _hdrs : Array[(String, String)], _on_chunk : (Bytes) -> Unit, _k : (effect::Exit[Unit]) -> Unit) -> Unit {},
+  }
+}
+
+test "p1b outbox round4: real after_hook BEGIN IMMEDIATE reentry never downgrades queued B" {
+  for fn_name in ["flush_station_offline", "flush_offline"] {
+    let rt = effect::Runtime::new()
+    let before_hook : Array[Option[(String, base_codec::Json) -> Option[shell::AskResult]]] = [None]
+    let after_hook : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+    let (backing, db) = fsor_open_stood_in(rt, "fsor_r4_begin_hook_" + fn_name, before_hook, after_hook)
+    let posts : Array[String] = []
+    let core = fsor_core(rt, db, fsor_pausing_transport(posts))
+    let errs : Array[(String, String)] = []
+    core.local_outbox.on_error = fn(code : String, msg : String) -> Unit { errs.push((code, msg)) }
+
+    let row_a = "[{\"id\":\"a1\",\"idem\":\"a1\",\"clientKey\":\"a1\",\"text\":\"unreached\",\"queued\":false,\"after\":0,\"createdAt\":1,\"state\":\"failed\",\"unreached\":true,\"error\":\"down\",\"errorCode\":\"STATION_DOWN\"}]"
+    let row_b = "[{\"id\":\"b1\",\"idem\":\"b1\",\"clientKey\":\"b1\",\"text\":\"queued b\",\"queued\":true,\"after\":0,\"createdAt\":2,\"state\":\"sending\"}]"
+    let _ = fsor_ok(db.run(sql_outbox_put(), params=[base_codec::json_str(FSOR_ST), base_codec::json_int(30), base_codec::json_str(row_a)]), "seed A")
+    let _ = fsor_ok(db.run(sql_outbox_put(), params=[base_codec::json_str(FSOR_ST), base_codec::json_int(31), base_codec::json_str(row_b)]), "seed B")
+    let _ = fsor_ok(db.flush_soon(), "flush seed")
+    let _ = fsor_ok(core.local_outbox.load_from_db(), "load")
+    core.local_outbox.set_online(true)
+
+    let armed = [true]
+    let unsettled_in_hook = [false]
+    let b_ok_in_reentry = [false]
+    after_hook[0] = Some(fn(_sh : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+      if armed[0] && op == "sql.exec" && fsor_arg_sql(args) == "BEGIN IMMEDIATE" {
+        armed[0] = false
+        unsettled_in_hook[0] = db.in_unsettled_tx()
+        if fn_name == "flush_station_offline" {
+          core.local_outbox.flush_station_offline(rt, FSOR_ST)
+        } else {
+          core.local_outbox.flush_offline(rt)
+        }
+        if core.local_outbox.outbox_entry(FSOR_ST, 31, "b1") is Some(mb) {
+          b_ok_in_reentry[0] = mb.state == "sending" && !mb.final_failed && base_codec::json_get(mb.raw_json, "queued") is Some(base_codec::Json::Bool(true)) && posts.length() == 0
+        }
+      }
+    })
+    if fn_name == "flush_station_offline" {
+      core.local_outbox.flush_station_offline(rt, FSOR_ST)
+    } else {
+      core.local_outbox.flush_offline(rt)
+    }
+    let _ = rt.run_ready()
+    after_hook[0] = None
+
+    fsor_must(!armed[0] && unsettled_in_hook[0], fn_name + " after_hook saw tx_transitioning as unsettled")
+    fsor_must(b_ok_in_reentry[0], fn_name + " reentry kept B in sending+queued=true with 0 POSTs")
+    fsor_must(errs.length() == 0, fn_name + " emitted 0 sql_error")
+    fsor_assert_persisted_sending(db, FSOR_ST, 30, "a1", fn_name + " outer A")
+    fsor_assert_persisted_sending(db, FSOR_ST, 31, "b1", fn_name + " outer B")
+    fsor_must(posts.length() == 2 && posts.contains("/threads/30/messages") && posts.contains("/threads/31/messages"), fn_name + " outer sent A and B")
+    fsor_cleanup(core, db, backing)
+  }
+}
+
+test "p1b outbox round4: upload write failure after db swap never restores old msg over dbB" {
+  let rt = effect::Runtime::new()
+  let before_a : Array[Option[(String, base_codec::Json) -> Option[shell::AskResult]]] = [None]
+  let after_a : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (backing_a, db_a) = fsor_open_stood_in(rt, "fsor_r4_swap_a", before_a, after_a)
+  let before_b : Array[Option[(String, base_codec::Json) -> Option[shell::AskResult]]] = [None]
+  let after_b : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (backing_b, db_b) = fsor_open_stood_in(rt, "fsor_r4_swap_b", before_b, after_b)
+  let posts : Array[String] = []
+  let core = fsor_core(rt, db_a, fsor_pausing_transport(posts))
+  let _ = fsor_ok(store::upsert_workspace(db_b, FSOR_WS, "{\"id\":\"" + FSOR_WS + "\",\"name\":\"FSOR\",\"rev\":1,\"members\":[{\"id\":\"u-lin\",\"email\":\"lin@example.com\",\"role\":\"owner\"}],\"stations\":[{\"id\":\"st1\",\"name\":\"ST1\",\"online\":true}]}", confirmed=Some(1000L)), "seed ws B")
+  let _ = fsor_ok(db_b.flush_soon(), "flush ws B")
+
+  let released : Array[String] = []
+  let upload_cbs : Array[(Result[Array[base_codec::Json], protocol::CoreError]) -> Unit] = []
+  let orig_uploads_k = core.local_outbox.uploads_k
+  core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit {
+    for id in ids { released.push(id) }
+  }
+  core.local_outbox.uploads_k = fn(_st : String, _due : Array[(String, String)], k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+    upload_cbs.push(k)
+  }
+
+  let row_a = "[{\"id\":\"same-up\",\"idem\":\"same-up\",\"clientKey\":\"same-up\",\"text\":\"old-a\",\"queued\":false,\"after\":0,\"createdAt\":1,\"state\":\"sending\",\"uploads\":[{\"id\":\"f1\",\"name\":\"a.txt\"}]}]"
+  let _ = fsor_ok(db_a.run(sql_outbox_put(), params=[base_codec::json_str(FSOR_ST), base_codec::json_int(32), base_codec::json_str(row_a)]), "seed old-a")
+  let _ = fsor_ok(db_a.flush_soon(), "flush old-a")
+  let _ = fsor_ok(core.local_outbox.load_from_db(), "load old-a")
+  core.local_outbox.set_online(true)
+
+  core.local_outbox.flush_station_offline(rt, FSOR_ST)
+  let _ = rt.run_ready()
+  fsor_must(upload_cbs.length() == 1, "upload started on dbA")
+
+  let newer_raw = match base_codec::json_parse("{\"id\":\"same-up\",\"idem\":\"same-up\",\"clientKey\":\"same-up\",\"text\":\"new-b\",\"queued\":false,\"after\":0,\"createdAt\":2,\"state\":\"sending\",\"uploads\":[{\"id\":\"f2\",\"name\":\"b.txt\"}]}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad newer_raw")
+  }
+  let newer_b = OutboxMessage::{
+    station: FSOR_ST,
+    id: "same-up",
+    client_key: "same-up",
+    thread: 32,
+    author: "u-lin",
+    text: "new-b",
+    created_at: 2L,
+    state: "sending",
+    seq: None,
+    final_failed: false,
+    unreached: false,
+    error: None,
+    raw_json: newer_raw,
+  }
+  let armed = [true]
+  before_a[0] = Some(fn(op : String, args : base_codec::Json) -> Option[shell::AskResult] {
+    if armed[0] && op == "sql.run" && fsor_arg_sql(args).contains("outbox") {
+      armed[0] = false
+      core.local_outbox.db = db_b
+      let _ = core.local_outbox.replace_queued_message(newer_b)
+      return Some(shell::AskResult::Err(shell::ShellError::{ message: "simulated fail after db swap" }))
+    }
+    None
+  })
+  let up_file = match base_codec::json_parse("{\"path\":\"/u/a.txt\",\"name\":\"a.txt\"}") {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json")
+  }
+  (upload_cbs[0])(Ok([up_file]))
+  let _ = rt.run_ready()
+  before_a[0] = None
+
+  fsor_must(!armed[0], "db swap write-failure hook fired")
+  fsor_must(released.length() == 0 && posts.length() == 0, "swapped upload failure released 0 files and sent 0 POSTs")
+  guard core.local_outbox.outbox_entry(FSOR_ST, 32, "same-up") is Some(kept) else { panic("missing same-up") }
+  fsor_must(kept.text == "new-b" && uploads_due(kept).length() == 1 && uploads_due(kept)[0].0 == "f2", "must never overwrite dbB newer same-key message with old msg")
+
+  core.local_outbox.uploads_k = orig_uploads_k
+  core.local_outbox.db = db_a
+  fsor_cleanup(core, db_a, backing_a)
+  db_b.close()
+  backing_b.dispose()
+}
+
+test "p1b outbox round4: inline upload blocks side effects on ro/unsettled/write_err and persists before callback" {
+  for mode in ["readonly_cb", "unsettled_cb", "write_err_cb"] {
+    let rt = effect::Runtime::new()
+    let before_hook : Array[Option[(String, base_codec::Json) -> Option[shell::AskResult]]] = [None]
+    let after_hook : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+    let (backing, db) = fsor_open_stood_in(rt, "fsor_r4_inline_" + mode, before_hook, after_hook)
+    let posts : Array[String] = []
+    let up_ks : Array[(String, (effect::Exit[HttpReply]) -> Unit)] = []
+    let core = fsor_core(rt, db, fsor_capturing_transport(posts, up_ks))
+    let inline_cbs : Array[(String, String, String)] = []
+    let cb_sqlite_ok = [false]
+    core.local_outbox.on_inline_uploaded = fn(st : String, path : String, text : String) -> Unit {
+      inline_cbs.push((st, path, text))
+      if fsor_outbox_item(db, FSOR_ST, 34, "in-msg") is Some(item_cb) {
+        let att_ok = match base_codec::json_get(item_cb, "attachments") {
+          Some(base_codec::Json::Arr(xs)) => xs.length() == 1 && j_opt_str(xs[0], "path") == Some("/u/inline.txt")
+          _ => false
+        }
+        let up_empty = match base_codec::json_get(item_cb, "uploads") {
+          Some(base_codec::Json::Arr(xs)) => xs.length() == 0
+          _ => false
+        }
+        cb_sqlite_ok[0] = att_ok && up_empty
+      }
+    }
+
+    let row = "[{\"id\":\"in-msg\",\"idem\":\"in-msg\",\"clientKey\":\"in-msg\",\"text\":\"hello inline words\",\"queued\":false,\"after\":0,\"createdAt\":1,\"state\":\"sending\",\"inlineUpload\":\"agi-1\",\"uploads\":[{\"id\":\"agi-1\",\"name\":\"inline.txt\"}]}]"
+    let _ = fsor_ok(db.run(sql_outbox_put(), params=[base_codec::json_str(FSOR_ST), base_codec::json_int(34), base_codec::json_str(row)]), "seed inline")
+    let _ = fsor_ok(db.flush_soon(), "flush inline")
+    let _ = fsor_ok(core.local_outbox.load_from_db(), "load inline")
+    core.local_outbox.set_online(true)
+
+    core.local_outbox.flush_station_offline(rt, FSOR_ST)
+    let _ = rt.run_ready()
+    fsor_must(up_ks.length() == 1 && up_ks[0].0.contains("/uploads/parts?id="), mode + " inline upload started")
+
+    let parent = sql::Burst::new(db)
+    let armed = [mode == "write_err_cb"]
+    if mode == "readonly_cb" {
+      db.set_read_only(true)
+    } else if mode == "unsettled_cb" {
+      fsor_ok(parent.begin(), "begin parent tx for inline cb")
+    } else {
+      before_hook[0] = Some(fn(op : String, args : base_codec::Json) -> Option[shell::AskResult] {
+        if armed[0] && op == "sql.run" && fsor_arg_sql(args).contains("outbox") {
+          armed[0] = false
+          return Some(shell::AskResult::Err(shell::ShellError::{ message: "simulated inline persist fail" }))
+        }
+        None
+      })
+    }
+    let reply = HttpReply::{
+      status: 200,
+      headers: [],
+      body: "{\"have\":18,\"file\":{\"path\":\"/u/inline.txt\",\"name\":\"inline.txt\"}}".to_bytes(),
+    }
+    (up_ks[0].1)(effect::Exit::Succeeded(reply))
+    let _ = rt.run_ready()
+    before_hook[0] = None
+    if mode == "readonly_cb" { db.set_read_only(false) }
+    if mode == "unsettled_cb" { parent.rollback() }
+    if mode == "write_err_cb" { fsor_must(!armed[0], mode + " write error hook fired") }
+
+    fsor_must(inline_cbs.length() == 0, mode + " must NEVER call on_inline_uploaded on blocked/failed persist")
+    fsor_must(posts.length() == 0, mode + " must send 0 unpersisted POSTs")
+    guard core.local_outbox.outbox_entry(FSOR_ST, 34, "in-msg") is Some(m_kept) else { panic(mode + " missing in-msg") }
+    fsor_must(inline_upload_due(m_kept).is_some(), mode + " inlineUpload kept in memory")
+    guard fsor_outbox_item(db, FSOR_ST, 34, "in-msg") is Some(item_kept) else { panic(mode + " missing in-msg in SQLite") }
+    match base_codec::json_get(item_kept, "uploads") {
+      Some(base_codec::Json::Arr(xs)) => fsor_must(xs.length() == 1, mode + " inlineUpload kept in SQLite")
+      _ => panic(mode + " missing uploads in SQLite")
+    }
+
+    // Recovery commits before firing on_inline_uploaded and sends exactly 1 POST.
+    core.local_outbox.flush_station_offline(rt, FSOR_ST)
+    let _ = rt.run_ready()
+    fsor_must(up_ks.length() == 2, mode + " recovery restarted inline upload")
+    (up_ks[1].1)(effect::Exit::Succeeded(reply))
+    let _ = rt.run_ready()
+    fsor_must(inline_cbs.length() == 1 && cb_sqlite_ok[0], mode + " recovery committed attachments and empty uploads before on_inline_uploaded")
+    fsor_must(posts.length() == 1 && posts[0].contains("/threads/34/messages"), mode + " recovery sent 1 message POST")
+    fsor_cleanup(core, db, backing)
+  }
+}
+
+test "p1b outbox round4: parent savepoint blocks restore and refusal_dirty; make_pending_again returns Err while pending_back defers" {
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let rt = effect::Runtime::new()
+  let before_hook : Array[Option[(String, base_codec::Json) -> Option[shell::AskResult]]] = [None]
+  let after_hook : Array[Option[(sqlite_shell::SqliteShell, String, base_codec::Json) -> Unit]] = [None]
+  let (backing, db) = fsor_open_stood_in(rt, "fsor_r4_sp_guards", before_hook, after_hook)
+  let posts : Array[String] = []
+  let core = fsor_core(rt, db, fsor_pausing_transport(posts))
+
+  let row_rst = "[{\"id\":\"rst-1\",\"idem\":\"rst-1\",\"clientKey\":\"rst-1\",\"text\":\"restore me\",\"queued\":false,\"after\":0,\"createdAt\":1,\"state\":\"sending\",\"restore\":\"sess-r4\"}]"
+  let row_ref = "[{\"id\":\"ref-1\",\"idem\":\"ref-1\",\"clientKey\":\"ref-1\",\"text\":\"refused\",\"queued\":false,\"after\":0,\"createdAt\":1,\"state\":\"failed\",\"unreached\":false,\"refused\":true,\"error\":\"denied\"}]"
+  let pend_raw = "{\"station\":\"" + FSOR_ST + "\",\"ask\":{\"runtime\":\"claude\"},\"createdAt\":1,\"queue\":[],\"failed\":\"down\",\"made\":null,\"listed\":false,\"making\":false,\"unsent\":true}"
+  let _ = fsor_ok(db.run(sql_outbox_put(), params=[base_codec::json_str(FSOR_ST), base_codec::json_int(35), base_codec::json_str(row_rst)]), "seed restore")
+  let _ = fsor_ok(db.run(sql_outbox_put(), params=[base_codec::json_str(FSOR_ST), base_codec::json_int(36), base_codec::json_str(row_ref)]), "seed refusal")
+  let _ = fsor_ok(db.run(sql_pending_put(), params=[base_codec::json_str("new:p-r4"), base_codec::json_str(FSOR_ST), base_codec::json_str(pend_raw)]), "seed pending")
+  let _ = fsor_ok(db.flush_soon(), "flush sp guards seed")
+  let _ = fsor_ok(core.local_outbox.load_from_db(), "load sp guards")
+  core.local_outbox.set_online(true)
+  core.local_outbox.refusal_dirty.set(thread_flight_key(FSOR_ST, 36), true)
+
+  let _ = fsor_ok(db.run_soon("INSERT OR REPLACE INTO meta (key, value) VALUES ('fsor_r4_sp', '1')", [], schedule), "open soon")
+  let parent = sql::Burst::new(db)
+  fsor_ok(parent.begin(), "begin parent sp")
+
+  // restore message deferred under parent savepoint
+  core.local_outbox.flush_station_offline(rt, FSOR_ST)
+  let _ = rt.run_ready()
+  fsor_must(posts.length() == 0, "parent sp blocked restore send")
+  fsor_must(core.local_outbox.overlay_threads.values(thread_flight_key(FSOR_ST, 35)).length() == 0, "parent sp created no restore overlay")
+
+  // refusal_dirty deferred under parent savepoint
+  fsor_must(!core.local_outbox.flush_refusal_if_dirty(FSOR_ST, 36), "parent sp blocked flush_refusal_if_dirty")
+  fsor_must(core.local_outbox.has_dirty_refusal(FSOR_ST, 36), "refusal_dirty preserved under parent sp")
+
+  // pending_back silently defers while explicit make_pending_again returns Err
+  guard core.local_outbox.pending_of("new:p-r4") is Some(p_in) else { panic("missing p-r4") }
+  core.local_outbox.pending_back(rt, p_in)
+  let _ = rt.run_ready()
+  fsor_must(p_in.unsent && !p_in.making && posts.length() == 0, "pending_back silently deferred under parent sp")
+  match core.local_outbox.make_pending_again(rt, "new:p-r4") {
+    Err(_) => ()
+    Ok(_) => panic("explicit make_pending_again inside parent sp must return Err")
+  }
+  fsor_must(p_in.unsent && !p_in.making && posts.length() == 0, "make_pending_again left pending untouched on Err")
+
+  // Settle parent savepoint and confirm recovery succeeds.
+  parent.rollback()
+  fsor_ok(db.flush_soon(), "settle soon")
+  fsor_must(core.local_outbox.flush_refusal_if_dirty(FSOR_ST, 36), "flush_refusal_if_dirty succeeds after settle")
+  fsor_must(!core.local_outbox.has_dirty_refusal(FSOR_ST, 36), "refusal_dirty cleared after settle")
+  match core.local_outbox.make_pending_again(rt, "new:p-r4") {
+    Ok(true) => ()
+    _ => panic("make_pending_again after settle must return Ok(true)")
+  }
+  let _ = rt.run_ready()
+  fsor_must(p_in.making && !p_in.unsent && posts.length() == 1 && posts[0] == "/sessions", "make_pending_again posted /sessions after settle")
   fsor_cleanup(core, db, backing)
 }

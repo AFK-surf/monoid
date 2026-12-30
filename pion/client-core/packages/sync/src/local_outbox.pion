@@ -1175,7 +1175,7 @@ fn LocalOutbox::dispatch_message(self : LocalOutbox, rt : effect::Runtime, msg :
     self.mark_message_transient_failed(msg, "waiting_station", network_error_hint(msg.station), SendFailure::WaitingStation)
     return
   }
-  let needs_persist = !(base_codec::json_get(msg.raw_json, "queued") is Some(base_codec::Json::Bool(false))) || inline_upload_due(msg).is_some() || uploads_due(msg).length() > 0
+  let needs_persist = !(base_codec::json_get(msg.raw_json, "queued") is Some(base_codec::Json::Bool(false))) || inline_upload_due(msg).is_some() || uploads_due(msg).length() > 0 || proto_str(msg.raw_json, "restore").is_some()
   if needs_persist && (self.keep_refused().is_some() || self.db.in_unsettled_tx()) {
     self.in_flight_threads.remove(fk)
     return
@@ -1344,9 +1344,12 @@ fn LocalOutbox::rearm_unreached(self : LocalOutbox, messages : Array[OutboxMessa
   self.rearming = true
   let res = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     for t in threads {
-      let bucket = match buckets.get(thread_flight_key(t.0, t.1)) { Some(xs) => xs; None => [] }
+      let prefix = thread_flight_key(t.0, t.1) + "\u{02}"
       let enc = fn(m : OutboxMessage) -> base_codec::Json {
-        if outbox_contains_message(bucket, m) { encode_outbox_item_as_rearmed(m) } else { encode_outbox_item(m) }
+        match buckets.get(prefix + m.client_key) {
+          Some(xs) if outbox_contains_message(xs, m) => encode_outbox_item_as_rearmed(m)
+          _ => encode_outbox_item(m)
+        }
       }
       if self.write_thread_outbox_in_burst(b, t.0, t.1, encode_item=enc) is sql::SqlResult::Err(e) {
         return sql::SqlResult::Err(e)

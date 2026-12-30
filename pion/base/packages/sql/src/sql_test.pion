@@ -3030,6 +3030,7 @@ test "round3 sql invariants: P1-1 P1-2 P1-3 P1-4 P2-1 P2-2" {
   if !injected5[0] || !(res5 is SqlResult::Err(_)) || db5.soon_rollback_count() != 1L || db5.soon_commit_count() != 0L || db5.has_soon_open() || unwrap_sql(db5.in_transaction()) {
     panic("P2-1 observe_writes insert before SAVEPOINT burst_1 must bump soon_losses to 1")
   }
+  db5.close()
 
   // P2-2: close() undo callback calls run_soon(B) and recursive close() -> closed && !has_soon_open(), no panic/recursion.
   let stand6 = Stand::new()
@@ -3058,4 +3059,203 @@ test "round3 sql invariants: P1-1 P1-2 P1-3 P1-4 P2-1 P2-2" {
   if inserts6 != 1 {
     panic("P2-2 expected only 1 INSERT (no run_soon B), got: " + stand6.statements().join(" | "))
   }
+}
+
+test "round4 sql invariants: P1-1 P1-2 P1-3 P2-1" {
+  let sched = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+
+  // P1-1: Burst::in_soon_tx and Sql::in_soon_tx entering under read_only preserve tx ownership once writable.
+  for entry_kind in ["burst", "sql"] {
+    for mode in ["stay_ro", "to_rw_err", "to_rw_ok", "to_rw_to_ro_ok"] {
+      let stand = Stand::new()
+      let db = unwrap_sql(Sql::open(stand.shell, "r4_p1_1_" + entry_kind + "_" + mode))
+      db.set_read_only(true)
+      let run_body = fn(b : Burst) -> SqlResult[Int] {
+        let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(1)]))
+        if mode == "stay_ro" {
+          return SqlResult::Ok(1)
+        }
+        db.set_read_only(false)
+        let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(2)]))
+        if mode == "to_rw_err" {
+          SqlResult::Err(shell::ShellError::{ message: "abort write B" })
+        } else if mode == "to_rw_to_ro_ok" {
+          db.set_read_only(true)
+          SqlResult::Ok(2)
+        } else {
+          SqlResult::Ok(2)
+        }
+      }
+      let res = if entry_kind == "burst" {
+        Burst::new(db).in_soon_tx(sched, run_body)
+      } else {
+        db.in_soon_tx(sched, run_body)
+      }
+      let tag = "P1-1 " + entry_kind + "/" + mode
+      if mode == "stay_ro" {
+        if !(res is SqlResult::Ok(1)) || stand.statements().length() != 0 {
+          panic(tag + " expected Ok(1) and 0 SQL statements, got: " + stand.statements().join(" | "))
+        }
+      } else if mode == "to_rw_err" || mode == "to_rw_to_ro_ok" {
+        if !(res is SqlResult::Err(_)) || !sql_strs_eq(stand.statements(), [
+          "BEGIN IMMEDIATE",
+          "INSERT INTO items (k) VALUES (?)",
+          "ROLLBACK",
+        ]) {
+          panic(tag + " expected Err and BEGIN..INSERT..ROLLBACK, got: " + stand.statements().join(" | "))
+        }
+      } else {
+        if !(res is SqlResult::Ok(2)) || !sql_strs_eq(stand.statements(), [
+          "BEGIN IMMEDIATE",
+          "INSERT INTO items (k) VALUES (?)",
+          "COMMIT",
+        ]) {
+          panic(tag + " expected Ok(2) and BEGIN..INSERT..COMMIT, got: " + stand.statements().join(" | "))
+        }
+      }
+      if db.has_soon_open() || db.plain_tx_depth != 0 || db.in_unsettled_tx() || unwrap_sql(db.in_transaction()) {
+        panic(tag + " leaked transaction state")
+      }
+      db.close()
+    }
+  }
+
+  // P1-2a: literal semicolon 'a;b' does not falsely trigger in_unsettled_tx() or tx_tainted.
+  let stand_sc = Stand::new()
+  let db_sc = unwrap_sql(Sql::open(stand_sc.shell, "r4_p1_2_semi"))
+  let _ = unwrap_sql(db_sc.exec("INSERT INTO notes (s) VALUES ('a;b')"))
+  if !db_sc.tx_open {
+    panic("P1-2a setup expected conservative tx_open=true from literal semicolon")
+  }
+  let checks_sc0 = stand_sc.transaction_checks()
+  if db_sc.in_unsettled_tx() || db_sc.tx_open || stand_sc.transaction_checks() != checks_sc0 + 1 {
+    panic("P1-2a in_unsettled_tx must probe once, clear tx_open, and return false")
+  }
+  if db_sc.in_unsettled_tx() || stand_sc.transaction_checks() != checks_sc0 + 1 {
+    panic("P1-2a second in_unsettled_tx must not re-probe")
+  }
+  let _ = unwrap_sql(db_sc.exec("INSERT INTO notes (s) VALUES ('c;d')"))
+  db_sc.set_read_only(true)
+  if db_sc.tx_tainted || db_sc.tx_open {
+    panic("P1-2a set_read_only(true) after literal semicolon must not set tx_tainted")
+  }
+  db_sc.set_read_only(false)
+  db_sc.close()
+
+  // P1-2b: within_step write A -> read_only(true) -> write B -> read_only(false) -> Ok rolls back.
+  let w_in_tx = [false]
+  let w_end_commits : Array[Bool] = []
+  let w_staged : Array[String] = []
+  let w_committed : Array[String] = []
+  let w_sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(9))]))
+      } else if op == "sql.begin" {
+        w_in_tx[0] = true
+        w_staged.clear()
+        shell::AskResult::Ok(base_codec::json_obj([]))
+      } else if op == "sql.run" {
+        let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if w_in_tx[0] { w_staged.push(stmt) } else { w_committed.push(stmt) }
+        shell::AskResult::Ok(base_codec::json_int(1))
+      } else if op == "sql.end" {
+        let c = match base_codec::json_get(args, "commit") { Some(base_codec::Json::Bool(b)) => b; _ => false }
+        w_end_commits.push(c)
+        if c {
+          for s in w_staged { w_committed.push(s) }
+        }
+        w_staged.clear()
+        w_in_tx[0] = false
+        shell::AskResult::Ok(base_codec::json_obj([]))
+      } else if op == "sql.inTransaction" {
+        shell::AskResult::Ok(base_codec::json_bool(w_in_tx[0]))
+      } else {
+        shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db_w = unwrap_sql(Sql::open(w_sh, "r4_p1_2_within"))
+  let w_unsettled_in = [false]
+  let w_res = db_w.within_step(budget(steps=Some(1000L)), fn(d : Sql) -> SqlResult[Int] {
+    w_unsettled_in[0] = d.in_unsettled_tx()
+    let _ = unwrap_sql(d.run("INSERT INTO items (k) VALUES (1)"))
+    d.set_read_only(true)
+    let _ = unwrap_sql(d.run("INSERT INTO items (k) VALUES (2)"))
+    d.set_read_only(false)
+    SqlResult::Ok(1)
+  })
+  if !w_unsettled_in[0] || !(w_res is Within::Failed(_)) || w_end_commits.length() != 1 || w_end_commits[0] {
+    panic("P1-2b within_step must mark unsettled inside and force commit=false on read-only transition")
+  }
+  if w_committed.length() != 0 || db_w.plain_tx_depth != 0 || db_w.tx_tainted || db_w.in_unsettled_tx() || unwrap_sql(db_w.in_transaction()) {
+    panic("P1-2b within_step must persist 0 rows and leave clean state")
+  }
+  db_w.close()
+
+  // P1-3: close() undo calling db.in_soon_tx(..., fn(b){ b.run(B) }) is rejected and only 1 INSERT executes.
+  let stand_cl = Stand::new()
+  let db_cl = unwrap_sql(Sql::open(stand_cl.shell, "r4_p1_3_close_undo_in_soon"))
+  let undo_cl = [0]
+  let undo_cl_err = [false]
+  let _ = unwrap_sql(db_cl.run_soon("INSERT INTO items (k) VALUES (?)", [base_codec::json_int(71)], sched))
+  db_cl.on_soon_before_commit("r4_p1_3", fn(_b : Burst) -> SqlResult[Unit] {
+    let sp = Burst::new(db_cl)
+    let _ = unwrap_sql(sp.begin())
+    db_cl.on_savepoint_rollback(fn() -> Unit {
+      undo_cl[0] += 1
+      let inner_res = db_cl.in_soon_tx(sched, fn(b : Burst) -> SqlResult[Int] {
+        b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(72)])
+      })
+      if inner_res is SqlResult::Err(_) { undo_cl_err[0] = true }
+    })
+    SqlResult::Err(shell::ShellError::{ message: "abort during close" })
+  })
+  db_cl.close()
+  if undo_cl[0] != 1 || !undo_cl_err[0] || !db_cl.is_closed() || db_cl.has_soon_open() || db_cl.soon_commit_count() != 0L {
+    panic("P1-3 close() undo in_soon_tx write must be rejected while handle stays closed")
+  }
+  let mut inserts_cl = 0
+  for stmt in stand_cl.statements() {
+    if stmt.contains("INSERT INTO items") { inserts_cl += 1 }
+  }
+  if inserts_cl != 1 {
+    panic("P1-3 expected only 1 INSERT, got: " + stand_cl.statements().join(" | "))
+  }
+
+  // Idle close() still runs on_soon_before_commit normally.
+  let stand_idle = Stand::new()
+  let db_idle = unwrap_sql(Sql::open(stand_idle.shell, "r4_p1_3_idle_close"))
+  let hook_idle = [0]
+  let _ = unwrap_sql(db_idle.run_soon("INSERT INTO items (k) VALUES (?)", [base_codec::json_int(81)], sched))
+  db_idle.on_soon_before_commit("r4_idle", fn(_b : Burst) -> SqlResult[Unit] {
+    hook_idle[0] += 1
+    SqlResult::Ok(())
+  })
+  db_idle.close()
+  if hook_idle[0] != 1 || db_idle.soon_commit_count() != 1L || db_idle.soon_rollback_count() != 0L {
+    panic("P1-3 idle close must still run before_commit and commit once")
+  }
+
+  // P2-1: observe_writes inserting write B during RELEASE SAVEPOINT burst_1 => losses == 1.
+  let stand_rel = Stand::new()
+  let db_rel = unwrap_sql(Sql::open(stand_rel.shell, "r4_p2_1_obs_release"))
+  let injected_rel = [false]
+  db_rel.observe_writes(fn(stmt : String) -> Unit {
+    if !injected_rel[0] && stmt == "RELEASE SAVEPOINT burst_1" {
+      injected_rel[0] = true
+      let _ = unwrap_sql(db_rel.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(91)]))
+    }
+  })
+  let res_rel = Burst::new(db_rel).in_soon_tx(sched, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(92)]))
+    SqlResult::Err(shell::ShellError::{ message: "abort before release observe write" })
+  })
+  if !injected_rel[0] || !(res_rel is SqlResult::Err(_)) || db_rel.soon_rollback_count() != 1L || db_rel.soon_commit_count() != 0L || db_rel.has_soon_open() || unwrap_sql(db_rel.in_transaction()) {
+    panic("P2-1 observe_writes insert during RELEASE SAVEPOINT burst_1 must bump soon_losses to 1")
+  }
+  db_rel.close()
 }

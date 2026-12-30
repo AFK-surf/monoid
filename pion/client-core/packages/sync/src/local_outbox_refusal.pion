@@ -82,6 +82,9 @@ fn LocalOutbox::flush_refusal_if_dirty(self : LocalOutbox, station : String, thr
   if self.refusal_dirty.get(fk).is_none() {
     return true
   }
+  if self.keep_refused().is_some() || self.db.in_unsettled_tx() {
+    return false
+  }
   match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, station, thread)
   }) {
