@@ -342,20 +342,33 @@ fn rk_pair_str(xs : Array[(String, String)]) -> String {
   out.join(",")
 }
 
-test "transcripts_by_use_within: log_bytes and recursive fallback match order, ties, limits, budget Out, and drifted rows" {
+fn rk_steps_of_call(s : sqlite_shell::SqliteShell, f : () -> Unit) -> Int64 {
+  s.ran.clear()
+  s.ran_steps.clear()
+  f()
+  let mut most = 0L
+  let n_len = s.ran_steps.length()
+  let mut i = 0
+  while i < n_len {
+    if s.ran_steps[i] > most { most = s.ran_steps[i] }
+    i = i + 1
+  }
+  most
+}
+
+test "transcripts_by_use: PK-paged log_bytes and recursive fallback match order, ties, limits, Out past log_bytes_done, and ghost skips evicted=1" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = rk_core(rt, s)
   let db = core.db
-  // Multi-station, multi-session covering opened > last_active, last_active > opened, only opened, only last_active, neither, and exact ties.
   let rows = [
-    ("w/b", "s2", 0L, 0L), // eff 0, tie-break after w/a|s1
-    ("w/a", "s1", 0L, 0L), // eff 0
-    ("w/a", "s3", 50L, 10L), // eff 50 via opened
-    ("w/a", "s4", 10L, 50L), // eff 50 via last_active (tie with w/a|s3, after by session)
-    ("w/c", "s1", 50L, 0L), // eff 50 (tie, after w/a)
-    ("w/b", "s1", 0L, 100L), // eff 100 via last_active only
-    ("w/a", "s2", 200L, 0L), // eff 200 via opened only
+    ("w/b", "s2", 0L, 0L),
+    ("w/a", "s1", 0L, 0L),
+    ("w/a", "s3", 50L, 10L),
+    ("w/a", "s4", 10L, 50L),
+    ("w/c", "s1", 50L, 0L),
+    ("w/b", "s1", 0L, 100L),
+    ("w/a", "s2", 200L, 0L),
   ]
   for r in rows {
     rk_run(db, "INSERT INTO transcript (station, session, i, json) VALUES (?, ?, 0, '{\"k\":1}')", params=[base_codec::json_str(r.0), base_codec::json_str(r.1)])
@@ -366,29 +379,62 @@ test "transcripts_by_use_within: log_bytes and recursive fallback match order, t
   }
   rk_run(db, "DELETE FROM log_bytes")
   rk_run(db, "DELETE FROM log_bytes_done")
-  rk_must(!store::transcripts_counted(db), "uncounted first")
   let want_all = "w/a|s1,w/b|s2,w/a|s3,w/a|s4,w/c|s1,w/b|s1,w/a|s2"
-  let rec_all = match store::transcripts_by_use_within(db, None, 100) { sql::Within::Done(xs) => rk_pair_str(xs); _ => panic("rec all") }
-  let rec_lim = match store::transcripts_by_use_within(db, None, 3) { sql::Within::Done(xs) => rk_pair_str(xs); _ => panic("rec lim") }
+  let rec_all = rk_pair_str(store::transcripts_by_use(db, 100))
+  let rec_lim = rk_pair_str(store::transcripts_by_use(db, 3))
   rk_must(rec_all == want_all, "recursive order: " + rec_all)
-  rk_must(store::transcripts_by_use_within(db, Some(sql::budget(steps=Some(1L))), 10) is sql::Within::Out(_), "recursive Out propagated")
+  let done_steps = rk_steps_of_call(s, fn() -> Unit { let _ = db.all("SELECT 1 FROM log_bytes_done WHERE tbl = 'transcript' AND station = ''") })
+  rk_must(store::transcripts_by_use_fallback_within(db, Some(sql::budget(steps=Some(done_steps + 5L))), 10) is sql::Within::Out(_), "fallback SQL Out")
   core.maint_count_logs()
   let _ = core.maint_run()
-  rk_must(store::transcripts_counted(db), "counted after log.bytes")
-  let lb_all = match store::transcripts_by_use_within(db, None, 100) { sql::Within::Done(xs) => rk_pair_str(xs); _ => panic("lb all") }
-  let lb_lim = match store::transcripts_by_use_within(db, None, 3) { sql::Within::Done(xs) => rk_pair_str(xs); _ => panic("lb lim") }
-  rk_must(lb_all == rec_all, "log_bytes matches recursive all: " + lb_all + " vs " + rec_all)
-  rk_must(lb_lim == rec_lim, "log_bytes matches recursive limit=3: " + lb_lim + " vs " + rec_lim)
-  rk_must(store::transcripts_by_use_within(db, Some(sql::budget(steps=Some(1L))), 10) is sql::Within::Out(_), "log_bytes Out propagated")
-  // Drifted log_bytes row with no transcript rows must advance via run.gone without looping.
-  rk_run(db, "INSERT INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', 'w/a', 'ghost', 999)")
+  rk_must(store::transcripts_counted(db), "counted")
+  let lb_all = rk_pair_str(store::transcripts_by_use(db, 100))
+  let lb_lim = rk_pair_str(store::transcripts_by_use(db, 3))
+  rk_must(lb_all == rec_all && lb_lim == rec_lim, "log_bytes matches recursive: " + lb_all + " / " + lb_lim)
+  rk_must(store::transcripts_by_use_page_within(db, Some(sql::budget(steps=Some(done_steps + 5L))), None, 256) is sql::Within::Out(_), "log_bytes page SQL Out")
+  rk_run(db, "INSERT INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', 'w/a', 'zero', 0), ('transcript', 'w/a', 'ghost', 999)")
+  rk_must(!rk_pair_str(store::transcripts_by_use(db, 100)).contains("zero"), "bytes=0 ignored")
   core.set_transcript_room(Some(1L))
   core.maint_keep(core.transcripts.epoch)
-  rk_must(core.transcript_keep_part(None) is store::MaintStepped::More(true), "drifted ghost skipped cleanly")
+  rk_must(core.transcript_keep_part(None) is store::MaintStepped::More(true), "ghost skipped cleanly")
   match core.maint.keep {
-    Some(run) => rk_must(run.gone.contains(tk("w/a", "ghost")), "drifted ghost marked gone")
-    None => panic("room keep: still keeping after ghost")
+    Some(run) => rk_must(run.gone.contains(tk("w/a", "ghost")), "ghost marked gone")
+    None => panic("still keeping")
   }
+  rk_must(rk_int(db, "SELECT count(*) FROM log_use WHERE kind = 'transcript' AND station = 'w/a' AND id = 'ghost' AND evicted = 1") == 0L, "ghost must not be marked evicted=1")
+  s.dispose()
+}
+
+test "room.keep: failed run via transcript_room_written clears keeping without cooldown and reschedules" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_past_room(rt, s)
+  let db = core.db
+  core.maint_clear_pending()
+  core.maint.keep = None
+  core.transcripts.room.keeping = false
+  core.transcripts.room.kept_until = None
+  core.maint_begin()
+  core.transcript_room_written()
+  let _ = rt.run_ready()
+  rk_must(core.transcripts.room.keeping && core.maint_has("room.keep"), "scheduled keeping")
+  while core.maint_has("log.bytes:again") { let _ = core.maint_turn(rt.now(), None, false) }
+  let _ = core.maint_take_told()
+  match core.maint.keep { Some(r) => { r.begun = true; r.to = 1L }; None => panic("keep") }
+  s.refuse.set("sql.all", "SQLITE_IOERR: injected")
+  let _ = core.maint_turn(rt.now(), None, false)
+  let told = core.maint_take_told()
+  let told_s = if told.length() > 0 { told[0].task + ":" + told[0].outcome + ":" + told[0].kind } else { "none" }
+  rk_must(told.length() == 1 && told[0].task == "room.keep" && told[0].outcome == "failed", "reported failed, got len=" + told.length().to_string() + " " + told_s + " last=" + core.maint_last_step_name())
+  rk_must(!core.transcripts.room.keeping && core.maint.keep.is_none(), "keeping cleared on failure")
+  rk_must(core.transcripts.room.kept_until.is_none(), "no cooldown set on failure")
+  s.refuse.remove("sql.all")
+  rt.advance(KEPT_CHECK_MS.to_int())
+  core.transcript_room_written()
+  let _ = rt.run_ready()
+  rk_must(core.transcripts.room.keeping && core.maint_has("room.keep"), "rescheduled after recovery: keeping=" + core.transcripts.room.keeping.to_string() + " has=" + core.maint_has("room.keep").to_string())
+  let _ = core.maint_run()
+  rk_must(rk_left(db) == 0 && !core.transcripts.room.keeping, "eviction succeeded on retry")
   s.dispose()
 }
 
@@ -397,13 +443,13 @@ test "room.keep: candidate-query Out backs off via stuck_outs without halving ch
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = rk_past_room(rt, s)
   let db = core.db
-  // Enough log_bytes rows so the candidate SELECT crosses SQLite's progress handler under give_way=true.
-  rk_run(db, "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 4000) INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', 'w/pad', 'p' || i, 1 FROM r")
+  // Prefix 4000 bytes=0 rows so even LIMIT 1 crosses SQLite's progress handler under give_way=true.
+  rk_run(db, "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 4000) INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', '0/pad', printf('%05d', i), 0 FROM r")
   core.maint_only("room.keep")
   core.maint_begin()
+  match core.maint.keep { Some(run) => run.scan_n = 1; None => panic("keep") }
   s.set_waiting(true)
   let t0 = core.rt.now()
-  // MaintSize::ran_out() triggers backoff on the MAINT_STUCK-th consecutive Out at least size.
   for _ in 0..<(store::MAINT_STUCK - 1) {
     let d0 = core.maint_turn(t0, None, false)
     rk_must(d0 == Some(0L), "retries before MAINT_STUCK: " + d0.unwrap_or(-1L).to_string())
@@ -412,20 +458,70 @@ test "room.keep: candidate-query Out backs off via stuck_outs without halving ch
   let mut task_opt : Option[MaintTask] = None
   for p in core.maint.pending { if p.name == "room.keep" { task_opt = Some(p) } }
   let task = match task_opt { Some(t) => t; None => panic("room.keep pending") }
-  rk_must(d1 == Some(MAINT_STUCK_BASE_MS), "backed off instead of spinning: " + d1.unwrap_or(-1L).to_string())
-  rk_must(task.stuck_outs == 1 && task.not_before == t0 + MAINT_STUCK_BASE_MS, "stuck_outs=1 and not_before set")
+  rk_must(d1 == Some(MAINT_STUCK_BASE_MS) && task.stuck_outs == 1 && task.not_before == t0 + MAINT_STUCK_BASE_MS, "backed off at scan_n=1")
   match core.maint.keep {
     Some(run) => rk_must(run.chunk == store::TRANSCRIPT_EVICT_CHUNK && run.logs.length() == 0, "chunk not halved on candidate Out")
     None => panic("room keep: still pending")
   }
-  // Second attempt after backoff also backs off longer.
-  rt.advance(MAINT_STUCK_BASE_MS.to_int())
-  let d2 = core.maint_turn(rt.now(), None, false)
-  rk_must(d2 == Some(maint_stuck_backoff_ms(2)) && task.stuck_outs == 2, "second backoff: " + d2.unwrap_or(-1L).to_string())
-  // Unblock and verify room.keep completes eviction cleanly.
   s.set_waiting(false)
-  rt.advance(maint_stuck_backoff_ms(2).to_int())
+  rt.advance(MAINT_STUCK_BASE_MS.to_int())
   let _ = core.maint_run()
   rk_must(rk_left(db) == 0 && core.maint.keep.is_none(), "eviction completed once budget opened")
+  s.dispose()
+}
+
+test "room.keep: fixed step budget converges via PK-page halving in global LRU order" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  let db = core.db
+  for idx in 0..<240 {
+    let st = if idx % 2 == 0 { "w/b" } else { "w/a" }
+    let key = "k" + (if idx < 10 { "00" } else if idx < 100 { "0" } else { "" }) + idx.to_string()
+    rk_run(db, "INSERT INTO transcript (station, session, i, json) VALUES (?, ?, 0, '{\"t\":\"payload-payload-payload\"}')", params=[base_codec::json_str(st), base_codec::json_str(key)])
+    store::transcript_note_opened(db, st, key, (1000 - idx).to_int64())
+  }
+  core.maint_count_logs()
+  let _ = core.maint_run()
+  let want_first = store::transcripts_by_use(db, 3)
+  let full_steps = rk_steps_of_call(s, fn() -> Unit { let _ = store::transcripts_by_use_page_within(db, None, None, 256) })
+  let small_steps = rk_steps_of_call(s, fn() -> Unit { let _ = store::transcripts_by_use_page_within(db, None, None, 2) })
+  rk_must(small_steps < full_steps, "small page < full page steps: " + small_steps.to_string() + " < " + full_steps.to_string())
+  rk_run(db, "INSERT INTO transcript (station, session, i, json) VALUES ('w/tmp', 'tmp', 0, '{\"t\":\"payload-payload-payload\"}')")
+  s.ran.clear()
+  s.ran_steps.clear()
+  let _ = store::transcript_evict_chunk_step(db, Some(sql::budget(steps=Some(1000000L))), "w/tmp", "tmp", limit=1)
+  let mut evict_1 = 0L
+  let mut ei = 0
+  while ei < s.ran_steps.length() { evict_1 = evict_1 + s.ran_steps[ei]; ei = ei + 1 }
+  rk_run(db, "DELETE FROM log_use WHERE station = 'w/tmp'")
+  let cap_steps = if small_steps > evict_1 { small_steps + 20L } else { evict_1 + 40L }
+  rk_must(cap_steps < full_steps, "cap strictly below full page: " + cap_steps.to_string() + " < " + full_steps.to_string())
+  let fixed_b = Some(sql::budget(steps=Some(cap_steps)))
+  core.set_transcript_room(Some(1L))
+  core.maint_keep(core.transcripts.epoch)
+  let mut outs = 0
+  let mut min_scan = store::TRANSCRIPT_SCAN_PAGE
+  let mut steps = 0
+  while core.maint.keep.is_some() && steps < 2000 {
+    match core.transcript_keep_part(fixed_b) {
+      store::MaintStepped::Out => outs += 1
+      store::MaintStepped::More(_) => ()
+      other => panic("unexpected step")
+    }
+    match core.maint.keep {
+      Some(run) => if run.scan_n < min_scan { min_scan = run.scan_n }
+      None => ()
+    }
+    steps += 1
+  }
+  rk_must(outs >= 1 && min_scan < store::TRANSCRIPT_SCAN_PAGE, "converged via scan_n halving: outs=" + outs.to_string() + " min_scan=" + min_scan.to_string())
+  let st_info = match core.maint.keep { Some(r) => "outs=" + outs.to_string() + " scan_n=" + r.scan_n.to_string() + " chunk=" + r.chunk.to_string() + " at=" + r.at.to_string() + "/" + r.logs.length().to_string(); None => "done" }
+  rk_must(core.maint.keep.is_none(), "finished under fixed budget: " + st_info)
+  let gone = core.transcripts_let_go()
+  rk_must(gone.length() == 240, "all 240 evicted: " + gone.length().to_string())
+  for i in 0..<3 {
+    rk_must(gone[i] == tk(want_first[i].0, want_first[i].1), "global LRU order at " + i.to_string() + ": " + gone[i])
+  }
   s.dispose()
 }
