@@ -155,6 +155,7 @@ fn ClientCore::choose_effective_target(
   picked : Option[(base_codec::Json, String)],
   kept_raw_override? : Option[base_codec::Json] = None,
   has_kept_raw : Bool = false,
+  explicit_kept_override : Bool = false,
 ) -> present::StationTarget {
   let raw_opt : Option[base_codec::Json] = if has_kept_raw {
     match kept_raw_override {
@@ -187,7 +188,7 @@ fn ClientCore::choose_effective_target(
                 Some(rec) => present::cj_get(rec, "v").is_none()
                 None => false
               }
-              if (has_kept_raw || legacy_active) && kept is present::StationTarget::Single(_) {
+              if (explicit_kept_override || legacy_active) && kept is present::StationTarget::Single(_) {
                 return kept
               }
               return pt
@@ -565,6 +566,8 @@ fn ClientCore::choose_create_plan(
   target_override? : Option[present::StationTarget] = None,
   picked_override? : Option[base_codec::Json] = None,
   has_picked_override : Bool = false,
+  has_auto_override : Bool = false,
+  auto_mode_override : Bool = false,
 ) -> Result[(base_codec::Json, Bool), protocol::CoreError] {
   let scope_ws = choose_scope_of(station)
   self.new_chat_read_once(fn() -> Result[(base_codec::Json, Bool), protocol::CoreError] {
@@ -577,9 +580,10 @@ fn ClientCore::choose_create_plan(
     } else {
       self.choose_picked_one(scope_ws)
     }
-    let auto_mode = match target_override {
-      Some(Some(t)) => present::station_target_is_pool(t)
-      _ => match self.choose_online(scope_ws) {
+    let auto_mode = if has_auto_override {
+      auto_mode_override
+    } else {
+      match self.choose_online(scope_ws) {
         Ok((up, _)) => self.choose_is_auto_mode(scope_ws, up, picked)
         Err(_) => false
       }
@@ -597,6 +601,8 @@ fn ClientCore::choose_create_finish(
   target_override? : Option[present::StationTarget] = None,
   picked_override? : Option[base_codec::Json] = None,
   has_picked_override : Bool = false,
+  has_auto_override : Bool = false,
+  auto_mode_override : Bool = false,
 ) -> base_codec::Json {
   let scope_ws = choose_scope_of(station)
   let sid = present::choose_station_id(station)
@@ -612,10 +618,7 @@ fn ClientCore::choose_create_finish(
     Some(Some(t)) => t
     _ => self.choose_effective_target(scope_ws, picked)
   }
-  let eff_auto = match target_override {
-    Some(Some(t)) => present::station_target_is_pool(t)
-    _ => auto_mode
-  }
+  let eff_auto = if has_auto_override { auto_mode_override } else { auto_mode }
   let has_non_unrestricted_preset = match picked {
     Some((p, _)) => !(present::preset_station_target(p) is present::StationTarget::Unrestricted)
     None => false
@@ -641,6 +644,8 @@ fn ClientCore::choose_create_plan_for(self : ClientCore, station : String, of_na
     target_override=match placed { Some(p) => p.target; None => None },
     picked_override=match placed { Some(p) => p.picked; None => None },
     has_picked_override=match placed { Some(p) => p.has_snapshot; None => false },
+    has_auto_override=match placed { Some(p) => p.has_snapshot; None => false },
+    auto_mode_override=match placed { Some(p) => p.auto_mode; None => false },
   )
 }
 
@@ -653,5 +658,7 @@ fn ClientCore::choose_create_finish_for(self : ClientCore, station : String, of_
     target_override=match placed { Some(p) => p.target; None => None },
     picked_override=match placed { Some(p) => p.picked; None => None },
     has_picked_override=match placed { Some(p) => p.has_snapshot; None => false },
+    has_auto_override=match placed { Some(p) => p.has_snapshot; None => false },
+    auto_mode_override=match placed { Some(p) => p.auto_mode; None => false },
   )
 }

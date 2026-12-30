@@ -93,7 +93,7 @@ fn preset_made(base : base_codec::Json, p : base_codec::Json, dirs : Array[base_
   let mut raw = present::cj_with(base, "name", present::cj_at(p, "name"))
   raw = present::cj_with(raw, "dirs", base_codec::json_arr(dirs))
   raw = present::cj_with(raw, "instructions", match present::cj_get(p, "instructions") { Some(base_codec::Json::Str(s)) => base_codec::json_str(s); _ => base_codec::json_str("") })
-  raw = present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(raw, "autoStation"), "allStations"), "stationLabels"), "station"), "stations")
+  raw = present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(raw, "autoStation"), "allStations"), "stationLabels"), "station"), "stations"), "targetLegacy"), "targetRev")
   if present::cj_get(p, "stationLabels") is Some(lv) && !present::cj_none(lv) {
     raw = present::cj_with(raw, "stationLabels", lv)
   }
@@ -226,7 +226,20 @@ fn ClientCore::call_presets(self : ClientCore, id : Int64, name : String, params
       match preset_made(base, params, dirs) {
         Ok(r) =>
         match self.preset_keep(ws, r) {
-          Ok(_) => Some(protocol::CoreEvent::Ok(id, r, None))
+          Ok(_) => {
+            // Upgrade the active `ws:<ws>:preset` record to `"v": 2` so editing a legacy
+            // unrestricted preset into `autoStation: true` takes effect immediately.
+            match self.choose_record("ws:" + ws + ":preset") {
+              Some(base_codec::Json::Obj(fs)) if present::cj_text(base_codec::Json::Obj(fs), "id") == Some(pid) && present::cj_get(base_codec::Json::Obj(fs), "v").is_none() => {
+                let next = fs.copy()
+                base_codec::json_obj_set(next, "v", base_codec::json_int(2))
+                self.choose_put("ws:" + ws + ":preset", Some(base_codec::json_obj(next)))
+                self.choose_changed()
+              }
+              _ => ()
+            }
+            Some(protocol::CoreEvent::Ok(id, r, None))
+          }
           Err(e) => fail(e)
         }
         Err(e) => fail(e)

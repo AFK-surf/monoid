@@ -480,6 +480,12 @@ pub fn record_of(raw : base_codec::Json, allow_over_cap : Bool = false) -> Resul
   if base_codec::json_get(raw, "targetLegacy") is Some(base_codec::Json::Bool(true)) {
     out.push(("targetLegacy", base_codec::json_bool(true)))
   }
+  match base_codec::json_get(raw, "targetRev") {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 && n.to_int64() < rev => {
+      out.push(("targetRev", base_codec::json_int64(n.to_int64())))
+    }
+    _ => ()
+  }
   Ok(base_codec::json_obj(out))
 }
 
@@ -491,14 +497,29 @@ pub fn preset_is_target_legacy(r : base_codec::Json) -> Bool {
   }
 }
 
-/// Remove the internal `targetLegacy` marker when merging a record from a capable peer or after restoring targets.
+/// Effective station-target revision for LWW-per-field merging (`targetRev`, or `0` for legacy stripped records, or `rev`).
+pub fn effective_target_rev_json(r : base_codec::Json, is_legacy_input : Bool = false) -> Int64 {
+  match base_codec::json_get(r, "targetRev") {
+    Some(base_codec::Json::Num(n, _)) if n >= 0.0 => return n.to_int64()
+    _ => ()
+  }
+  if is_legacy_input && !preset_has_any_station_target(r) && !preset_mentions_station_targets(r) {
+    return 0L
+  }
+  if preset_is_target_legacy(r) {
+    return 0L
+  }
+  j_int64_pv(r, "rev")
+}
+
+/// Remove the internal `targetLegacy` / `targetRev` markers from a record.
 pub fn strip_target_legacy(r : base_codec::Json) -> base_codec::Json {
-  if !preset_is_target_legacy(r) { return r }
+  if !preset_is_target_legacy(r) && base_codec::json_get(r, "targetRev").is_none() { return r }
   match r {
     base_codec::Json::Obj(fs) => {
       let out : Array[(String, base_codec::Json)] = []
       for kv in fs {
-        if kv.0 != "targetLegacy" { out.push(kv) }
+        if kv.0 != "targetLegacy" && kv.0 != "targetRev" { out.push(kv) }
       }
       base_codec::json_obj(out)
     }
@@ -540,36 +561,68 @@ pub fn preset_has_any_station_target(r : base_codec::Json) -> Bool {
   }
 }
 
-/// Mark a legacy-written record lacking any station target fields with `targetLegacy: true`.
+/// Mark a legacy-written record lacking any station target fields with `targetLegacy: true` and `targetRev: 0`.
 pub fn preset_mark_target_legacy(r : base_codec::Json) -> base_codec::Json {
   if preset_has_any_station_target(r) || preset_mentions_station_targets(r) { return r }
   match r {
     base_codec::Json::Obj(fs) => {
       let out = fs.copy()
       base_codec::json_obj_set(out, "targetLegacy", base_codec::json_bool(true))
+      if j_int64_pv(r, "rev") > 0L {
+        base_codec::json_obj_set(out, "targetRev", base_codec::json_int64(0L))
+      }
       base_codec::json_obj(out)
     }
     _ => r
   }
 }
 
-/// Commutative, idempotent merge of two preset records matching `host_sessions/src/preset_records.pion`.
+/// Strictly commutative, idempotent 3-version LWW-per-field merge of two preset records
+/// matching `host_sessions/src/preset_records.pion`.
 pub fn merge_preset_record_json(existing : base_codec::Json, incoming : base_codec::Json, incoming_legacy~ : Bool = false) -> base_codec::Json {
+  let tr_a = effective_target_rev_json(existing, false)
+  let tr_b = effective_target_rev_json(incoming, incoming_legacy)
   let in_rec = if incoming_legacy { preset_mark_target_legacy(incoming) } else { incoming }
   let win = newer_record_json(existing, in_rec)
-  let existing_won = preset_records_canonical(win) == preset_records_canonical(existing)
-  let lose = if existing_won { in_rec } else { existing }
-  let win_legacy = if existing_won { preset_is_target_legacy(existing) } else { incoming_legacy || preset_is_target_legacy(incoming) }
-  if !win_legacy {
-    return strip_target_legacy(win)
+  let (t_src, t_rev) = if tr_a > tr_b {
+    (existing, tr_a)
+  } else if tr_b > tr_a {
+    (incoming, tr_b)
+  } else {
+    let ha = preset_has_station_targets(existing)
+    let hb = preset_has_station_targets(incoming)
+    if ha != hb {
+      if ha { (existing, tr_a) } else { (incoming, tr_b) }
+    } else {
+      (win, tr_a)
+    }
   }
-  if preset_has_station_targets(lose) && !preset_mentions_station_targets(win) && !preset_has_any_station_target(win) {
-    return preserve_stripped_station_targets(lose, win)
+  match win {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        let k = kv.0
+        if k != "allStations" && k != "autoStation" && k != "stationLabels" && k != "station" && k != "stations" && k != "targetLegacy" && k != "targetRev" {
+          out.push(kv)
+        }
+      }
+      for k in ["allStations", "autoStation", "stationLabels", "station", "stations"] {
+        match base_codec::json_get(t_src, k) {
+          Some(v) => base_codec::json_obj_set(out, k, v)
+          None => ()
+        }
+      }
+      let win_rev = j_int64_pv(win, "rev")
+      if t_rev < win_rev {
+        base_codec::json_obj_set(out, "targetRev", base_codec::json_int64(t_rev))
+        if t_rev == 0L && !preset_has_any_station_target(t_src) {
+          base_codec::json_obj_set(out, "targetLegacy", base_codec::json_bool(true))
+        }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => win
   }
-  if !preset_has_any_station_target(win) && !preset_mentions_station_targets(win) {
-    return preset_mark_target_legacy(win)
-  }
-  strip_target_legacy(win)
 }
 
 /// Preserve `allStations` / `stationLabels` from `existing` when merging a newer record from a legacy station

@@ -71,6 +71,19 @@ fn ChStation::answer(self : ChStation, method : String, path : String, status : 
   ch_must(false, "nothing asked as " + method + " " + path)
 }
 
+fn ClientCore::choose_keep_station(self : ClientCore, scope_ws : String, id : String) -> Unit {
+  if id == present::AUTO_STATION {
+    self.choose_keep_target(scope_ws, present::StationTarget::AutoWhitelist)
+  } else {
+    self.choose_keep_target(scope_ws, present::StationTarget::Single(id))
+  }
+}
+
+fn ClientCore::choose_create(self : ClientCore, station : String, of_name : String, carry : Option[base_codec::Json]) -> Result[base_codec::Json, protocol::CoreError] {
+  let (ask, auto_mode) = self.choose_create_plan(station, of_name, carry)?
+  Ok(self.choose_create_finish(station, of_name, ask, auto_mode))
+}
+
 fn ch_must(cond : Bool, msg : String) -> Unit {
   if !cond {
     panic("check failed: " + msg)

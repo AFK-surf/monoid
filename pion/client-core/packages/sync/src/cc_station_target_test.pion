@@ -344,31 +344,90 @@ test "station target round6: delayed off reply keeps frozen pool and runtime fal
   let v3 = ch_new_chat(core, 7)
   ch_must(ch_s(present::cj_at(v3, "station"), "id") == "st3", "bound label preset picks labeled st3 with installed codex: " + ch_s(present::cj_at(v3, "station"), "id"))
 
-  // P1 #3: real choose_place_here / choose_create_plan / choose_create_finish flow with delayed reply keeps frozen target
-  let _ = ch_ok(core, 8, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"\",\"presetStation\":\"\"}")
-  let _ = ch_ok(core, 9, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
-  let frozen_target = core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS))
-  let frozen_picked = base_codec::Json::Null
-  let placed = ChoosePlacement::{
-    station: st1_addr,
-    policy: false,
-    gen: 0,
-    carry: None,
-    has_snapshot: true,
-    target: Some(frozen_target),
-    picked: Some(frozen_picked),
+  // P1 #2 (round 7): real newChat.place -> delayed `off` reply -> newChat.create keeps frozen model, preset, and stations:[st1,st2]
+  let rt_p = effect::Runtime::new()
+  let st_mock = ChStation::new()
+  let core_p = ch_core(rt_p, st_mock)
+  let _ = core_p.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov_two_models = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true}}"
+  ch_overview(core_p, "st1", ov_two_models)
+  ch_overview(core_p, "st2", ov_two_models)
+  ch_overview(core_p, "st3", ov_two_models)
+  let _ = ch_ok(core_p, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st2\"]}")
+  let _ = ch_ok(core_p, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-opus-5-5\",\"runtime\":\"claude\"}")
+  ch_must(ch_call(core_p, 3, "newChat.place", "{\"scope\":\"" + CH_WS + "\",\"station\":\"" + st1_addr + "\",\"key\":\"new:r7\"}").is_none(), "place asked")
+  let _ = rt_p.run_ready()
+  // While /scheduling/place is in flight, user changes station to Single("st3") and model to sonnet!
+  let _ = ch_ok(core_p, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st3\"}")
+  let _ = ch_ok(core_p, 5, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"model\":\"claude-sonnet-5-5\",\"runtime\":\"claude\"}")
+  st_mock.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\"}")
+  let _ = rt_p.run_ready()
+  let _ = ch_later(core_p, 3)
+  let created_j = match ch_call(core_p, 6, "newChat.create", "{\"station\":\"" + st1_addr + "\",\"key\":\"new:r7\"}") {
+    Some(j) => j
+    None => {
+      let _ = rt_p.run_ready()
+      ch_later(core_p, 6)
+    }
   }
-  // User switches to Single("st3") while placement reply is in flight
-  let _ = ch_ok(core, 10, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st3\"}")
-  let (ask, auto_m) = match core.choose_create_plan(st1_addr, "new", None, target_override=placed.target, picked_override=placed.picked, has_picked_override=placed.has_snapshot) {
-    Ok(x) => x
-    Err(e) => panic("choose_create_plan failed: " + e.message)
+  let created = base_codec::json_stringify(created_j)
+  ch_must(created.contains("claude-opus-5-5"), "delayed off reply keeps frozen model opus: " + created)
+  ch_must(!created.contains("claude-sonnet-5-5"), "delayed off reply ignores later model sonnet: " + created)
+  let queued_ask = match core_p.local_outbox.pending_of("new:r7") {
+    Some(op) => match op.ask { Some(a) => base_codec::json_stringify(a); None => "" }
+    None => ""
   }
-  ch_must(auto_m, "frozen pool keeps auto_mode=true even after switching to Single(st3)")
-  let finished = core.choose_create_finish(st1_addr, "new", ask, auto_m, target_override=placed.target, picked_override=placed.picked, has_picked_override=placed.has_snapshot)
-  ch_must(present::cj_arr(finished, "stations").length() == 2, "frozen stations:[st1,st2] preserved on wire: " + base_codec::json_stringify(finished))
-  match core.choose_kept_target(CH_WS) {
+  ch_must(queued_ask.contains("claude-opus-5-5"), "queued POST /sessions ask keeps frozen model opus: " + queued_ask)
+  ch_must(queued_ask.contains("\"st1\"") && queued_ask.contains("\"st2\""), "queued POST /sessions ask keeps frozen stations:[st1,st2]: " + queued_ask)
+  ch_must(!queued_ask.contains("claude-sonnet-5-5"), "queued POST /sessions ask ignores later model sonnet: " + queued_ask)
+  match core_p.choose_kept_target(CH_WS) {
     present::StationTarget::Single(s) => ch_must(s == "st3", "pool send finishing on st1 does not overwrite ws:last=st3")
     _ => panic("expected ws:last to remain Single(st3)")
   }
+}
+
+test "station target round7: in-place preset.put unrestricted->auto upgrades v:2, and 3-version targetRev merge converges" {
+  let rt = effect::Runtime::new()
+  let st1_addr = ch_st("st1")
+  let core = ch_core(rt, ChStation::new())
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov_a = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false}}"
+  let ov_b = "{\"accountSubsets\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true}}"
+  ch_overview(core, "st1", ov_a)
+  ch_overview(core, "st2", ov_b)
+
+  // 1) Pre-upgrade active unrestricted preset (no "v" marker) + ws:last=st1 -> preset.put sets autoStation:true -> upgrades to v:2 -> AutoWhitelist!
+  let recs = "{\"records\":{\"pu\":{\"id\":\"pu\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Unr\",\"instructions\":\"\",\"dirs\":[]}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", recs)
+  core.choose_keep_target(CH_WS, present::StationTarget::Single("st1"))
+  core.choose_put("ws:" + CH_WS + ":preset", Some(base_codec::json_obj([("id", base_codec::json_str("pu")), ("station", base_codec::json_str(st1_addr))])))
+  let _ = ch_ok(core, 1, "preset.put", "{\"station\":\"" + st1_addr + "\",\"id\":\"pu\",\"name\":\"NowAuto\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true}")
+  match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
+    present::StationTarget::AutoWhitelist => ()
+    _ => panic("editing legacy unrestricted preset into autoStation:true must switch immediately to AutoWhitelist")
+  }
+  let v_auto = ch_new_chat(core, 2)
+  ch_must(ch_s(present::cj_at(v_auto, "station"), "id") == "st2", "v:2 AutoWhitelist preset picks allowlisted st2, not st1: " + ch_s(present::cj_at(v_auto, "station"), "id"))
+
+  // 2) 3-version out-of-order merge on client views::merge_preset_record_json
+  let r2_all = search_decode("{\"id\":\"p3\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":2,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"v2\",\"instructions\":\"\",\"dirs\":[],\"allStations\":true}")
+  let r3_gpu = search_decode("{\"id\":\"p3\",\"owner\":\"u-alice\",\"rev\":3,\"updatedAt\":3,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"v3\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let r4_old = search_decode("{\"id\":\"p3\",\"owner\":\"u-alice\",\"rev\":4,\"updatedAt\":4,\"createdAt\":1,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"v4-old\",\"instructions\":\"\",\"dirs\":[]}")
+  let m1 = views::merge_preset_record_json(views::merge_preset_record_json(r4_old, r2_all, incoming_legacy=false), r3_gpu, incoming_legacy=false)
+  let m1_pre = views::merge_preset_record_json(views::preset_mark_target_legacy(r4_old), r2_all, incoming_legacy=false)
+  let m1_fin = views::merge_preset_record_json(m1_pre, r3_gpu, incoming_legacy=false)
+  let m2_pre = views::merge_preset_record_json(views::preset_mark_target_legacy(r4_old), r3_gpu, incoming_legacy=false)
+  let m2_fin = views::merge_preset_record_json(m2_pre, r2_all, incoming_legacy=false)
+  let _ = m1
+  ch_must(present::cj_text(m1_fin, "name") == Some("v4-old") && present::cj_get(m1_fin, "stationLabels").is_some(), "4+2->+3 converges to rev4 + GPU")
+  ch_must(present::cj_text(m2_fin, "name") == Some("v4-old") && present::cj_get(m2_fin, "stationLabels").is_some(), "4+3->+2 converges to rev4 + GPU")
+
+  // 3) preset.put saving Unrestricted on a record with targetRev strips targetRev so older rev3=GPU never resurrects
+  let seeded = present::cj_with(m1_fin, "id", base_codec::json_str("p3"))
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", base_codec::json_stringify(base_codec::json_obj([("records", base_codec::json_obj([("p3", seeded)])), ("before", base_codec::json_arr([]))])))
+  let put_unr = ch_ok(core, 3, "preset.put", "{\"station\":\"" + st1_addr + "\",\"id\":\"p3\",\"name\":\"NowUnr\",\"instructions\":\"\",\"dirs\":[]}")
+  ch_must(present::cj_get(put_unr, "targetRev").is_none() && present::cj_get(put_unr, "targetLegacy").is_none(), "preset.put unrestricted clears targetRev/targetLegacy")
+  let after_sync = views::merge_preset_record_json(put_unr, r3_gpu, incoming_legacy=false)
+  ch_must(present::cj_get(after_sync, "stationLabels").is_none() && present::cj_text(after_sync, "name") == Some("NowUnr"), "unrestricted rev5 never resurrects rev3 GPU")
 }

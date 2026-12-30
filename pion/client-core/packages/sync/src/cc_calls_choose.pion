@@ -572,13 +572,6 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
   Ok(())
 }
 
-/// `create` (`newChat.create`): what a new chat on `station` is asked to be made with, as picked in the new chat's own
-/// control (`new`) or a board draft's (`board:<id>`).
-fn ClientCore::choose_create(self : ClientCore, station : String, of_name : String, carry : Option[base_codec::Json]) -> Result[base_codec::Json, protocol::CoreError] {
-  let (ask, auto_mode) = self.choose_create_plan(station, of_name, carry)?
-  Ok(self.choose_create_finish(station, of_name, ask, auto_mode))
-}
-
 /// `#askOn`: what `create` asks for, changing nothing. `carry`: what was picked on the station the page showed, made
 /// here where the scheduler put the chat, there or on another (runtime, model, effort, fast, speed, context; the
 /// policy's account only where this station has it, else none, this station picking by the same policy:

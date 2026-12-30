@@ -1042,14 +1042,6 @@ pub fn ClientCore::choose_kept_station(self : ClientCore, scope_ws : String) -> 
   }
 }
 
-fn ClientCore::choose_keep_station(self : ClientCore, scope_ws : String, id : String) -> Unit {
-  if id == present::AUTO_STATION {
-    self.choose_keep_target(scope_ws, present::StationTarget::AutoWhitelist)
-  } else {
-    self.choose_keep_target(scope_ws, present::StationTarget::Single(id))
-  }
-}
-
 /// `#held`: the station the scope's new chats last started on, as listed, up or not.
 fn ClientCore::choose_held(self : ClientCore, scope_ws : String, kept? : String) -> Option[base_codec::Json] {
   let last = match kept { Some(id) => id; None => self.choose_kept(scope_ws) }

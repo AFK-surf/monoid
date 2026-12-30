@@ -672,6 +672,28 @@ test "session stations round4: legacy PUT /presets/:id, second station targetLeg
   let cleared = merge_preset_record(ab, cap_clear_rev5, incoming_legacy=false)
   debug_assert(record_rev(cleared) == 5L && !preset_is_target_legacy(cleared) && preset_labels_bound(cleared).length() == 0, "capable rev5 clears gpu and targetLegacy")
 
+  // 5c) Round 7 P1 #4: 3-version out-of-order merge with targetRev converges to rev4 + GPU in both orders
+  let r2_all = base_codec::json_obj([
+    ("id", base_codec::json_str("p-lbl")), ("name", base_codec::json_str("v2")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("allStations", base_codec::json_bool(true)),
+    ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(2L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(2L)), ("home", base_codec::json_str("st1")),
+  ])
+  let r3_gpu = base_codec::json_obj([
+    ("id", base_codec::json_str("p-lbl")), ("name", base_codec::json_str("v3")), ("instructions", base_codec::json_str("")),
+    ("dirs", base_codec::json_arr([])), ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("true"))])),
+    ("createdBy", base_codec::json_str("lin@example.com")), ("createdAt", base_codec::json_int64(1L)),
+    ("updatedAt", base_codec::json_int64(3L)), ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int64(3L)), ("home", base_codec::json_str("st1")),
+  ])
+  let r4_old = preset_mark_target_legacy(old_rev4)
+  let o1 = merge_preset_record(merge_preset_record(r4_old, r2_all, incoming_legacy=false), r3_gpu, incoming_legacy=false)
+  let o2 = merge_preset_record(merge_preset_record(r4_old, r3_gpu, incoming_legacy=false), r2_all, incoming_legacy=false)
+  debug_assert(record_rev(o1) == 4L && field(o1, "name") == "GPU-v4-old" && preset_labels_bound(o1).length() == 1 && prop(o1, "allStations") is Null, "host 4+2->+3 converges to rev4 + GPU")
+  debug_assert(record_rev(o2) == 4L && field(o2, "name") == "GPU-v4-old" && preset_labels_bound(o2).length() == 1 && prop(o2, "allStations") is Null, "host 4+3->+2 converges to rev4 + GPU")
+  debug_assert(json_count(prop(o1, "targetRev"), 0L) == Some(3L) && json_count(prop(o2, "targetRev"), 0L) == Some(3L), "host preserves targetRev=3 when < rev4")
+
   // 6) Round 5 P1 #4: sched_chat_named with explicit_station=false preserves auto-placed remote scope
   let auto_args = sched_chat_named(base_codec::json_obj([("preset", base_codec::json_str("p-lbl"))]), "st2", explicit_station=false)
   debug_assert(field(auto_args, "station") == "st2" && prop(auto_args, "explicitStation") is Bool(false), "auto-placed remote records explicitStation: false")

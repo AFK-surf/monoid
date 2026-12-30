@@ -405,7 +405,7 @@ fn ClientCore::choose_is_auto_mode(
     Some(id) if id.length() > 0 => (true, Some(base_codec::json_str(id)))
     _ => (false, None)
   }
-  let target = self.choose_effective_target(scope_ws, picked, kept_raw_override=kept_raw_override, has_kept_raw=has_kept_raw)
+  let target = self.choose_effective_target(scope_ws, picked, kept_raw_override=kept_raw_override, has_kept_raw=has_kept_raw, explicit_kept_override=has_kept_raw)
   match target {
     present::StationTarget::All | present::StationTarget::AutoWhitelist | present::StationTarget::Labels(_) | present::StationTarget::Many(_) => true
     present::StationTarget::Single(_) => false

@@ -27,6 +27,7 @@ import "store"
 struct ChoosePlacement {
   station : String
   policy : Bool
+  auto_mode : Bool
   /// The workspace's permissions it was placed under (`workspace_auth_gen`): taken under these alone.
   gen : Int
   carry : Option[base_codec::Json]
@@ -366,7 +367,14 @@ fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station 
   if there == station || !ready(there) { return None }
   guard self.choose_bound_carry(there, pm_eff, preview, picked) is Some(carry) else { return None }
   let frozen_opt = match target_override { Some(Some(t)) => Some(t); _ => None }
-  Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry), has_snapshot: true, target: frozen_opt, picked: Some(picked) })
+  let effective_auto = match target_override {
+    Some(Some(t)) => match self.choose_online(scope_ws) {
+      Ok((up, _)) => self.choose_target_pool(scope_ws, t, up).1
+      Err(_) => present::station_target_is_pool(t)
+    }
+    _ => true
+  }
+  Some(ChoosePlacement::{ station: there, policy: false, auto_mode: effective_auto, gen, carry: Some(carry), has_snapshot: true, target: frozen_opt, picked: Some(picked) })
 }
 
 fn push_place_prefs(fields : Array[(String, base_codec::Json)], sticky : Option[String], avoid : Option[String], station_order : Array[String]) -> Unit {
@@ -536,6 +544,10 @@ fn ClientCore::choose_place_decide_with_snapshot(
     Some(Some(t)) => t
     _ => self.choose_effective_target(scope_ws, choose_picked_of(picked))
   }
+  let effective_auto = match self.choose_online(scope_ws) {
+    Ok((up, _)) => self.choose_target_pool(scope_ws, effective_target, up).1
+    Err(_) => present::station_target_is_pool(effective_target)
+  }
   push_place_target_fields(fields, effective_target)
   push_place_prefs(fields, sticky, avoid, station_order)
   let gen = self.auth.workspace_auth_gen(scope_ws)
@@ -554,8 +566,8 @@ fn ClientCore::choose_place_decide_with_snapshot(
             if self.choose_auto_rank(scope_ws, a) is Some(target) {
               let there = row_text(target, "station")
               if there != station {
-                let carry = j_set_field(preview, "picked", picked)
-                return Ok(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry), has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
+                let carry = choose_carry_from_preview(preview, picked)
+                return Ok(ChoosePlacement::{ station: there, policy: false, auto_mode: effective_auto, gen, carry: Some(carry), has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
               }
             }
           }
@@ -573,13 +585,13 @@ fn ClientCore::choose_place_decide_with_snapshot(
       }
       let carry = match bound_carry {
         Some(c) => Some(c)
-        None => if of_name == "new" && present::cj_text(preview, "runtime") == Some("mar") && present::chosen_speed(preview) == Some("fast") {
-          Some(j_set_field(preview, "picked", picked))
+        None => if of_name == "new" && present::cj_text(preview, "model").is_some() {
+          Some(choose_carry_from_preview(preview, picked))
         } else {
           None
         }
       }
-      Ok(ChoosePlacement::{ station: station, policy: false, gen: gen, carry, has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
+      Ok(ChoosePlacement::{ station: station, policy: false, auto_mode: effective_auto, gen: gen, carry, has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
     } else {
       let msg = match self.choose_online(scope_ws) {
         Ok((up, _)) => self.choose_mar_fast_preset_problem(self.choose_auto_pool(up, choose_allowlisted(up)), bound_model)
@@ -748,7 +760,11 @@ fn ClientCore::choose_placed(
     Some(t) => carry.push(("placedTier", base_codec::json_str(t)))
     None => ()
   }
-  Ok(ChoosePlacement::{ station: there, policy: true, gen: gen, carry: Some(base_codec::json_obj(carry)), has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
+  let effective_auto = match self.choose_online(scope_ws) {
+    Ok((up, _)) => self.choose_target_pool(scope_ws, effective_target, up).1
+    Err(_) => present::station_target_is_pool(effective_target)
+  }
+  Ok(ChoosePlacement::{ station: there, policy: true, auto_mode: effective_auto, gen: gen, carry: Some(base_codec::json_obj(carry)), has_snapshot: true, target: Some(effective_target), picked: Some(picked) })
 }
 
 /// Effective station for a `new:` key: follows `moved` hops only when both origin and destination are readable.
