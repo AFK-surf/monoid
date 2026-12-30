@@ -595,7 +595,12 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     None => if claude_tui_runner(runners, id) { claude_left_lease(w, owner, runners, id, profile, text_column(row, "ws"), said) } else { None }
   }
   let expires = match (kind, lease) { (station_drivers::RuntimeKind::Claude, Some(l)) => l.expires_at_ms; _ => None }
-  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: lease }
+  let is_takeover = text_column(row, "cwd") != "" && !terminal_context_cleared(db, row)
+  let adopted_claude_artifacts = match planned {
+    Some(sp) => sp.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1")
+    None => if kind is Claude { claude_pid_artifacts_enabled(pid) } else { true }
+  }
+  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: lease, claude_artifacts: adopted_claude_artifacts, recycle_on_end: false, is_takeover: is_takeover }
   owner.failover.spans.opening(key, turn, text_column(on, "runtime"), text_column(on, "model"), "recover")
   let link = match runner_linked(w, socket, pid, slot.stop) {
     Ok(l) => l

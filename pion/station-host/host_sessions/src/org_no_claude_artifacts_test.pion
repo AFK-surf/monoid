@@ -1,0 +1,348 @@
+import "base_codec"
+import "host_mesh"
+import "host_native"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn onca_make_ask(method : String, path : String, body : String, workspace : String, home : Bool, role : String = "owner", managed_by_org : Bool = false) -> host_mesh::MemberAsk {
+  let viewer = host_mesh::Viewer::{
+    sub: "u_lin",
+    email: "lin@example.com",
+    name: "Lin",
+    role: role,
+    workspace: workspace,
+    home: home,
+    device: "dev-1",
+    managed_by_org: managed_by_org,
+    org_mode: if managed_by_org { "agent" } else { "" },
+    no_download: false,
+    lock_base: None,
+    lock_proof: None,
+  }
+  host_mesh::MemberAsk::new(viewer, method, path, "{}", body, 1L, host_mesh::PlaneInbox::new())
+}
+
+fn onca_make_door(data : String) -> ProfileDoor {
+  let stop = host_runtime::CancelToken::new()
+  let mbox_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(32)
+  let mbox = match mbox_r { Ok(m) => m; Err(e) => panic(e) }
+  let pool = WaitPool::new(1, 16)
+  ProfileDoor::{
+    data: data, stop: stop, box: mbox, pool: pool, share: None,
+    logins: open_profile_logins(data), machine: open_logins(data),
+    tokens: TokenQuotas::new(suppress_bg_io=true), login_cooldown: ProfileLoginCooldown::new(),
+    asks: Map::new(), pending_overviews: PendingOverviews::new(),
+    next: 0L, next_round: 0L, next_kimi_renew: 0L, kimi_scan_in_flight: false, kimi_backoff: Map::new(),
+  }
+}
+
+fn onca_mk_warm(id : String, claude_artifacts~ : Bool = true, holding_background~ : Bool = false, is_takeover~ : Bool = false) -> (WarmRunner, host_runtime::CancelToken) {
+  let stop = host_runtime::CancelToken::new()
+  let wbox_r : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(4)
+  let wbox = match wbox_r { Ok(b) => b; Err(e) => panic(e) }
+  (WarmRunner::{
+    id: id,
+    stamp: "st-" + id,
+    signature: "sig-" + id,
+    box: wbox,
+    stop: stop,
+    leave: host_runtime::CancelToken::new(),
+    joined: Channel::new(1),
+    told: Channel::new(1),
+    idle_at: 100L,
+    holding_background: holding_background,
+    no_local_tools: false,
+    lease: None,
+    claude_artifacts: claude_artifacts,
+    recycle_on_end: false,
+    is_takeover: is_takeover,
+  }, stop)
+}
+
+test "org agent_limits no_claude_artifacts: launch, helper, multi-workspace view, PUT /profiles/:id & org_rpc 403 refusal" (w : World) {
+  station_sys::set_world(w)
+  let root = oal_dir("no-artifacts")
+  let cfg_str = "{\"profiles\":[{\"id\":\"cc-own\",\"name\":\"Acme Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc-own\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-4\"]}]}"
+  oal_write(root + "/config.json", cfg_str)
+  let cloud_str = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":true,\"rev\":3}," +
+  "\"joined\":[{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st_a\",\"peers\":[],\"revocations\":[]}]}"
+  oal_write(root + "/mesh/cloud.json", cloud_str)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+
+  let db_path = root + "/stillfail.db"
+  let store = match station_store::Store::open(db_path) { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  // 1. Launch path, helper text_only path (P1-1), and multi-workspace isolation:
+  let cloud = cloud_of(root)
+  debug_assert(ws_no_claude_artifacts(cloud, "ws_org"), "ws_org has no_claude_artifacts=true")
+  debug_assert(!ws_no_claude_artifacts(cloud, "ws_normal"), "ws_normal has no_claude_artifacts=false")
+  let base_prof = match profile_config(w, root, "cc-own", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  debug_assert(base_prof.claude_artifacts, "own Claude profile defaults to claude_artifacts=true")
+
+  let prof_org = effective_launch_profile_artifacts(base_prof, cloud, "claude", Some("ws_org"), Some("ws_org"))
+  let prof_normal = effective_launch_profile_artifacts(base_prof, cloud, "claude", Some("ws_normal"), Some("ws_org"))
+  let prof_home_fallback = effective_launch_profile_artifacts(base_prof, cloud, "claude", None, Some("ws_org"))
+  debug_assert(!prof_org.claude_artifacts, "ws_org forces claude_artifacts=false")
+  debug_assert(!prof_home_fallback.claude_artifacts, "empty ws falls back to home ws_org")
+  debug_assert(prof_normal.claude_artifacts, "ws_normal preserves claude_artifacts=true")
+
+  let make_opts = fn(p : station_drivers::Profile, instructions : String, tui : Bool, text_only : Bool) -> station_drivers::OpenOptions {
+    station_drivers::OpenOptions::{
+      ..station_drivers::OpenOptions::new("s-art", p, root, "http://127.0.0.1:9999/mcp", "tok", root, fn(_) { false }, fn() { "11111111-1111-4111-8111-111111111111" }),
+      instructions: instructions,
+      tui: tui,
+      text_only: text_only,
+      os_name: "linux",
+      data_dir: root,
+    }
+  }
+  let spec_org_p = match station_drivers::build_claude_launch(make_opts(prof_org, "system instructions", false, false)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_tui = match station_drivers::build_claude_launch(make_opts(prof_org, "system instructions", true, false)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_helper = match station_drivers::build_driver_launch(station_drivers::RuntimeKind::Claude, make_opts(prof_org, "title helper instructions", false, true)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_takeover = match station_drivers::build_claude_launch(make_opts(prof_org, "", false, false)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_normal_p = match station_drivers::build_claude_launch(make_opts(prof_normal, "system instructions", false, false)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_normal_helper = match station_drivers::build_driver_launch(station_drivers::RuntimeKind::Claude, make_opts(prof_normal, "title helper instructions", false, true)) { Ok(s) => s; Err(e) => panic(e) }
+
+  debug_assert(spec_org_p.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "ws_org -p sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  debug_assert(spec_org_p.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "ws_org -p passes enableArtifact:false")
+  debug_assert(spec_org_tui.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "ws_org TUI sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  debug_assert(spec_org_tui.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "ws_org TUI passes enableArtifact:false")
+  debug_assert(spec_org_helper.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "P1-1: ws_org helper sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  debug_assert(spec_org_helper.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "P1-1: ws_org helper passes enableArtifact:false")
+  debug_assert(spec_org_takeover.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "terminal takeover stays untouched")
+  debug_assert(spec_normal_p.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "ws_normal -p keeps Artifacts enabled")
+  debug_assert(spec_normal_helper.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "ws_normal helper keeps Artifacts enabled")
+
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("profile", base_codec::json_str("cc-own"))
+  row.set("runtime", base_codec::json_str("claude"))
+  let sig_org = warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=spec_org_p.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1"))
+  let sig_normal = warm_signature(station_drivers::RuntimeKind::Claude, row, claude_artifacts=spec_normal_p.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1"))
+  debug_assert(sig_org != sig_normal, "warm_signature distinguishes org-disabled claudeArtifacts")
+
+  // 2. Profile view isolation: ws_org sees claudeArtifacts=false, ws_normal sees true.
+  let v_org = host_mesh::Viewer::{ sub: "u1", email: "lin@example.com", name: "Lin", role: "owner", workspace: "ws_org", home: true, device: "d1", managed_by_org: true, org_mode: "agent", no_download: false, lock_base: None, lock_proof: None }
+  let v_normal = host_mesh::Viewer::{ sub: "u2", email: "kai@example.com", name: "Kai", role: "owner", workspace: "ws_normal", home: false, device: "d2", managed_by_org: false, org_mode: "", no_download: false, lock_base: None, lock_proof: None }
+  let rows_org = profiles_view(w, db, root, None, Some(v_org))
+  let rows_normal = profiles_view(w, db, root, None, Some(v_normal))
+  debug_assert(rows_org.length() == 1 && prop(rows_org[0], "claudeArtifacts") is Bool(false), "ws_org overview reports claudeArtifacts=false")
+  debug_assert(rows_normal.length() == 1 && prop(rows_normal[0], "claudeArtifacts") is Bool(true), "ws_normal overview reports claudeArtifacts=true")
+
+  // 3. PUT /profiles/:id & org_rpc accounts.update 403 refusal:
+  let door = onca_make_door(root)
+  let ov = fn() -> OverviewBuild { OverviewBuild::Ready(base_codec::json_obj([])) }
+  let updater = fn(f : (Array[(String, base_codec::Json)]) -> Result[Bool, String]) -> Result[Unit, String] {
+    host_upkeep::update_config(w, root, f)
+  }
+
+  let r_org_on = door.edit_profile_with(config_profile(w, root, "cc-own"), updater, "cc-own", onca_make_ask("PUT", "/profiles/cc-own", "{\"claudeArtifacts\":true}", "ws_org", true), ov)
+  match r_org_on {
+    Some(rep) => {
+      debug_assert(rep.status == 403, "ws_org claudeArtifacts:true must return 403")
+      debug_assert(rep.body.contains("station.refused.profile.orgArtifactsDisabled"), "missing refusal code")
+    }
+    None => panic("expected 403 refusal for ws_org claudeArtifacts:true")
+  }
+
+  let r_org_rpc = door.edit_profile_with(config_profile(w, root, "cc-own"), updater, "cc-own", onca_make_ask("PUT", "/profiles/cc-own", "{\"claudeArtifacts\":true}", "ws_org", true, role="admin", managed_by_org=true), ov)
+  match r_org_rpc {
+    Some(rep) => {
+      debug_assert(rep.status == 403, "org_rpc claudeArtifacts:true must return 403")
+      debug_assert(rep.body.contains("station.refused.profile.orgArtifactsDisabled"), "missing refusal code on org_rpc")
+    }
+    None => panic("expected 403 refusal for org_rpc accounts.update")
+  }
+
+  debug_assert(door.edit_profile_with(config_profile(w, root, "cc-own"), updater, "cc-own", onca_make_ask("PUT", "/profiles/cc-own", "{\"claudeArtifacts\":false}", "ws_org", true), ov) is None, "ws_org claudeArtifacts:false allowed")
+  debug_assert(door.edit_profile_with(config_profile(w, root, "cc-own"), updater, "cc-own", onca_make_ask("PUT", "/profiles/cc-own", "{\"name\":\"Acme Renamed\"}", "ws_org", true), ov) is None, "ws_org non-artifact edit allowed")
+  debug_assert(door.edit_profile_with(config_profile(w, root, "cc-own"), updater, "cc-own", onca_make_ask("PUT", "/profiles/cc-own", "{\"claudeArtifacts\":true}", "ws_normal", false), ov) is None, "ws_normal claudeArtifacts:true allowed")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "org agent_limits no_claude_artifacts: P0 active-turn flip refuses self_started and cancels on settle_ended" (w : World) {
+  station_sys::set_world(w)
+  let root = oal_dir("no-artifacts-p0")
+  let before_json = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"rev\":1},\"joined\":[]}"
+  let after_json = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":true,\"rev\":2},\"joined\":[]}"
+  oal_write(root + "/mesh/cloud.json", before_json)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+
+  let store = match station_store::Store::open(root + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  oal_seed_chat(db, "s_active", "tok-a", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.1", "Active Claude")
+
+  let owner = wt_test_owner(root)
+  let engine = r2_test_engine(root, owner.events)
+  let (w_active, stop_active) = onca_mk_warm("claude-active", claude_artifacts=true)
+  owner.warm.set("s_active", w_active)
+  let steer_r : Result[host_runtime::Mailbox[String], String] = host_runtime::Mailbox::new(4)
+  let steer = match steer_r { Ok(m) => m; Err(e) => panic(e) }
+  owner.active_put("s_active", Running::{
+    queue: steer_queue("claude"), progress_post: false, progress_seq: 0L, pending: None,
+    tried: ["cc-own"], profile: "cc-own", prompt: "hi", steerable: true,
+    stop: host_runtime::CancelToken::new(), turn: "t-active", input: steer,
+    unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0,
+    thread_id: 1L, trigger_ts: "", opening: false, direct_ack: 0, compact: false,
+  })
+
+  // Flip false -> true while turn is active.
+  oal_write(root + "/mesh/cloud.json", after_json)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  let recycled = match recycle_claude_for_org_artifacts(db, owner, "ws_org") { Ok(n) => n; Err(e) => panic(e) }
+  debug_assert(recycled == 1, "active non-compliant Claude runner counted as marked stale")
+  debug_assert(!host_runtime::cancelled(stop_active), "P0: active turn must NOT be cancelled mid-turn")
+  let slot = owner.warm["s_active"]
+  debug_assert(slot.signature == "", "P0: active runner signature must be cleared")
+  debug_assert(slot.recycle_on_end, "P0: active runner recycle_on_end must be true")
+
+  // Self-started turn must be refused even if active were somehow absent.
+  debug_assert(self_started(w, engine, db, owner, "s_active", slot.stamp) is None, "P0: self_started refuses recycle_on_end slot")
+
+  // Ending the turn via actor_handle_ended_with immediately cancels the stale runner.
+  let _ = actor_handle_ended_with(Some(w), None, engine, db, owner, "s_active", "t-active", None, root, 2000L, 2000L)
+  debug_assert(!owner.active.contains("s_active"), "actor_handle_ended_with must settle active turn")
+  debug_assert(host_runtime::cancelled(stop_active), "P0: actor_handle_ended_with must immediately cancel recycle_on_end runner")
+
+  engine.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "org agent_limits no_claude_artifacts: P1-2 takeover with runtime_session_id, P1-3 owner.left & pool/background preservation" (w : World) {
+  station_sys::set_world(w)
+  let root = oal_dir("no-artifacts-p123")
+  let cfg_str = "{\"profiles\":[{\"id\":\"cc-own\",\"name\":\"Acme Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc-own\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-4\"]}]}"
+  oal_write(root + "/config.json", cfg_str)
+  let before_json = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"rev\":1}," +
+  "\"joined\":[{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st_a\",\"peers\":[],\"revocations\":[]}]}"
+  let after_json = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":true,\"rev\":2}," +
+  "\"joined\":[{\"workspace\":\"ws_normal\",\"workspace_name\":\"Normal\",\"name\":\"st_a\",\"peers\":[],\"revocations\":[]}]}"
+  oal_write(root + "/mesh/cloud.json", before_json)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+
+  let store = match station_store::Store::open(root + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+
+  oal_seed_chat(db, "s_org_idle", "tok1", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.1", "Org Idle")
+  oal_seed_chat(db, "s_org_takeover", "tok2", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.2", "Org Takeover")
+  oal_seed_chat(db, "s_org_pool", "tok3", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.3", "Org Pool")
+  oal_seed_chat(db, "s_org_left", "tok4", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.4", "Org Left")
+  oal_seed_chat(db, "s_normal_claude", "tok5", "ws_normal", "kai@example.com", "u2", "kai@example.com", "C2", "2.1", "Normal Claude")
+  // P1-2: real terminal takeover has cwd != "", runtime_session_id != "", and a matching runtime_sessions row.
+  let _ = db.run("UPDATE sessions SET cwd='/tmp/proj', runtime_session_id='rs-takeover' WHERE key='s_org_takeover'", [])
+  let _ = db.run("INSERT INTO runtime_sessions(id, session_key, runtime, profile, created_at) VALUES('rs-takeover', 's_org_takeover', 'claude', 'cc-own', 1000)", [])
+  let _ = db.run("UPDATE sessions SET profile='cc-own' WHERE key IN ('s_org_idle','s_org_pool','s_org_left')", [])
+
+  let owner = wt_test_owner(root)
+  let (w_idle, stop_idle) = onca_mk_warm("claude-idle", claude_artifacts=true)
+  let (w_takeover, stop_takeover) = onca_mk_warm("claude-takeover", claude_artifacts=true, is_takeover=false)
+  let (w_pool, stop_pool) = onca_mk_warm("claude-pool", claude_artifacts=false, holding_background=true)
+  let (w_normal, stop_normal) = onca_mk_warm("claude-normal", claude_artifacts=true)
+  owner.warm.set("s_org_idle", w_idle)
+  owner.warm.set("s_org_takeover", w_takeover)
+  owner.warm.set("s_org_pool", w_pool)
+  owner.warm.set("s_normal_claude", w_normal)
+  // P1-3: leftover runner in owner.left for s_org_left.
+  owner.left.set("claude-left-org", LeftRunner::{ due: 999999L, key: "s_org_left", agent: "" })
+
+  // P2-1: OrgArtifactsTell::flush emits only OrgArtifactsChanged (no redundant PersonChangedOverview).
+  let tell = OrgArtifactsTell::new(parse_cloud_state_opt(before_json))
+  oal_write(root + "/mesh/cloud.json", after_json)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  tell.moved(parse_cloud_state_opt(after_json))
+  let req_box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let req_box = match req_box_r { Ok(b) => b; Err(e) => panic(e) }
+  tell.flush(Some(req_box))
+  let mut saw_org_changed : Option[String] = None
+  let mut saw_extra_overview = false
+  for _ in 0..<4 {
+    match req_box.try_recv() {
+      Ok(Some(Request::OrgArtifactsChanged(ws_lines))) => saw_org_changed = Some(ws_lines)
+      Ok(Some(Request::PersonChangedOverview)) => saw_extra_overview = true
+      _ => break
+    }
+  }
+  debug_assert(saw_org_changed == Some("ws_org"), "OrgArtifactsTell must emit OrgArtifactsChanged(ws_org)")
+  debug_assert(!saw_extra_overview, "P2-1: OrgArtifactsTell must not emit redundant PersonChangedOverview")
+
+  let recycled = match recycle_claude_for_org_artifacts(db, owner, "ws_org") { Ok(n) => n; Err(e) => panic(e) }
+  debug_assert(recycled == 2, "expected 2 recycled (s_org_idle + s_org_left), got " + recycled.to_string())
+  debug_assert(host_runtime::cancelled(stop_idle), "ws_org non-compliant idle Claude must be cancelled")
+  debug_assert(!host_runtime::cancelled(stop_takeover), "P1-2: terminal takeover with runtime_session_id must NOT be cancelled")
+  debug_assert(!host_runtime::cancelled(stop_pool), "P1-3: already-disabled pool Claude with background work must NOT be cancelled")
+  debug_assert(!host_runtime::cancelled(stop_normal), "ws_normal Claude must NOT be cancelled")
+  debug_assert(!owner.left.contains("claude-left-org"), "P1-3: owner.left Claude runner must be ended/removed")
+
+  // P1-3: Flip true -> false must NOT interrupt holding_background runner, but DOES recycle idle non-bg runner.
+  oal_write(root + "/mesh/cloud.json", before_json)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  let (w_idle_off, stop_idle_off) = onca_mk_warm("claude-idle-off", claude_artifacts=false, holding_background=false)
+  owner.warm.set("s_org_idle", w_idle_off)
+  let recycled_back = match recycle_claude_for_org_artifacts(db, owner, "ws_org") { Ok(n) => n; Err(e) => panic(e) }
+  debug_assert(recycled_back == 1, "true->false recycles only idle non-bg runner whose profile allows Artifacts")
+  debug_assert(host_runtime::cancelled(stop_idle_off), "idle disabled runner recycled when policy lifts")
+  debug_assert(!host_runtime::cancelled(stop_pool), "holding_background runner not interrupted when policy lifts")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "org agent_limits no_claude_artifacts: P1-4 deferred Windows RunnerPending re-verifies policy on handle_runner_ready" (w : World) {
+  station_sys::set_world(w)
+  let root = oal_dir("no-artifacts-p14")
+  let cfg_str = "{\"profiles\":[{\"id\":\"cc-own\",\"name\":\"Acme Claude\",\"runtime\":\"claude\",\"home\":\"homes/cc-own\",\"access\":{\"kind\":\"subscription\"},\"models\":[\"claude-sonnet-4\"]}]}"
+  oal_write(root + "/config.json", cfg_str)
+  let cloud_off = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":false,\"rev\":1},\"joined\":[]}"
+  let cloud_on = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":true,\"rev\":2},\"joined\":[]}"
+  oal_write(root + "/mesh/cloud.json", cloud_off)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+
+  let base_prof = match profile_config(w, root, "cc-own", "claude") { Ok(p) => p; Err(e) => panic(e) }
+  let opts = station_drivers::OpenOptions::{
+    ..station_drivers::OpenOptions::new("s-def", base_prof, root, "http://127.0.0.1:9999/mcp", "tok", root, fn(_) { false }, fn() { "11111111-1111-4111-8111-111111111111" }),
+    instructions: "system instructions",
+    os_name: "win32",
+    data_dir: root,
+  }
+  let initial_spec = match station_drivers::build_claude_launch(opts) { Ok(s) => s; Err(e) => panic(e) }
+  debug_assert(initial_spec.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "initial deferred spec has Artifacts enabled")
+
+  // Policy flips false -> true while RunnerPending.
+  oal_write(root + "/mesh/cloud.json", cloud_on)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  let row : Map[String, base_codec::Json] = Map::new()
+  row.set("ws", base_codec::json_str("ws_org"))
+  let updated = enforce_deferred_claude_artifacts(w, root, row, initial_spec)
+  debug_assert(updated.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "P1-4: deferred spec enforces CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  debug_assert(updated.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "P1-4: deferred spec merges enableArtifact:false into settings_json")
+  let mut saw_settings_arg = false
+  let args_arr = updated.args.to_array()
+  for i in 0..<args_arr.length() {
+    if args_arr[i] == "--settings" && i + 1 < args_arr.length() && args_arr[i + 1].contains("\"enableArtifact\":false") {
+      saw_settings_arg = true
+    }
+  }
+  debug_assert(saw_settings_arg, "P1-4: deferred spec updates --settings CLI arg")
+
+  // Terminal takeover (opening_meta_json == None) stays untouched even after flip.
+  let takeover_spec = match station_drivers::build_claude_launch(station_drivers::OpenOptions::{ ..opts, instructions: "" }) { Ok(s) => s; Err(e) => panic(e) }
+  let takeover_after = enforce_deferred_claude_artifacts(w, root, row, takeover_spec)
+  debug_assert(takeover_after.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "P1-4: deferred terminal takeover stays untouched")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}

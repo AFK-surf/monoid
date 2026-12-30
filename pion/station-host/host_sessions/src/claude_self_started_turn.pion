@@ -209,7 +209,7 @@ fn request_self_turn(input : RunnerInput, stamp : String) -> Option[WarmTurn] {
 
 fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, stamp : String) -> Option[WarmTurn] {
   let slot = match owner.warm.get(key) {
-    Some(r) if r.stamp == stamp && r.signature != "" && !host_runtime::cancelled(r.stop) && !warm_runner_outlived(r, clock_now_ms(w)) => r
+    Some(r) if r.stamp == stamp && r.signature != "" && !r.recycle_on_end && !host_runtime::cancelled(r.stop) && !warm_runner_outlived(r, clock_now_ms(w)) => r
     _ => return None
   }
   // (a suspended turn, a nudge waiting for its lent account among them, starts on this process next: two turns open at

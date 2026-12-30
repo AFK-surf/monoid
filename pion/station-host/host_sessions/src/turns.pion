@@ -491,7 +491,8 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
 fn handle_runner_ready(w : World, s : Scope, owner : TurnOwner, key : String, turn : String, bin : Option[String]) -> Option[Option[String]] {
   let (dl_opt, early) = take_cancelled_runner_ready(owner, key, turn, fn(mb : host_runtime::Mailbox[String]) -> Unit { mb.release(w) })
   let dl = match dl_opt { Some(d) => d; None => return early }
-  match finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ ..dl, bin }) {
+  let spec = enforce_deferred_claude_artifacts(w, owner.data, dl.row, dl.spec)
+  match finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ ..dl, spec, bin }) {
     Ok(_) => None
     Err(e) => Some(Some(e))
   }

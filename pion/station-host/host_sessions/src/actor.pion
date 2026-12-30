@@ -1926,7 +1926,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PublishOverview) => run_publish_overview(serving, false)
               Some(PersonChangedOverview) => run_publish_overview(serving, true)
               Some(OrgArtifactsChanged(ws_lines)) => {
-                let _ = recycle_claude_for_org_artifacts(db, owner, ws_lines)
+                if recycle_claude_for_org_artifacts(db, owner, ws_lines).is_err() {
+                  let _ = owner.box.try_send(Request::OrgArtifactsChanged(ws_lines))
+                  wake()
+                }
                 run_publish_overview(serving, true)
               }
               Some(CatalogRepriced(keys_raw)) => {
@@ -2885,7 +2888,13 @@ fn actor_handle_ended_with(
   // (a turn that said it waits and a person's afresh stopped keeps what was left of its wait: `afresh_after_end`)
   let mid_left = mid_turn_wait_left(owner, key, turn, now_mono_ms)
   cancel_mid_turn_wait(owner, key)
-  match owner.warm.get(key) { Some(r) => r.idle_at = now_mono_ms; None => () }
+  match owner.warm.get(key) {
+    Some(r) => {
+      r.idle_at = now_mono_ms
+      if r.recycle_on_end && !host_runtime::cancelled(r.stop) { host_runtime::cancel(r.stop) }
+    }
+    None => ()
+  }
   let run = owner.active[key]
   // (a compaction keeps no turn: what it is its run says, never the store)
   let is_compact = run.compact

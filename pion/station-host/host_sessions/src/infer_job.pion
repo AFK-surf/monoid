@@ -242,6 +242,7 @@ fn helper_answer(w : World, job : HelperCtx, c : Candidate, what : String, instr
     match got { Ok(t) => t; Err(e) => return Err(attempt_elsewhere("open",e)) }
   } else { (None, true) }
   let (profile, external) = match keyed_profile(profile_entry_json(w,data,profile.id),profile,external) { Ok(t) => t; Err(e) => return Err(attempt_elsewhere("open",e)) }
+  let profile = effective_launch_profile_artifacts(profile, cloud_of(data), c.runtime, optional(text_column(c.row, "ws")), home_workspace(w, data))
   let base = station_drivers::OpenOptions::new(key,profile,cwd,"","",station_sys::env_homedir(),fn(p : String) -> Bool { fs_exists(w,p) },fn() -> String { new_id(w) })
   let node_exec = match session_env_get(w, "STILLFAIL_NODE") { Some(p) if p.trim() != "" => p.trim(); _ => "node" }
   // (runtime.ts `cleanEnv`: the variables the station's owners set for what it starts, a helper's as a turn's)

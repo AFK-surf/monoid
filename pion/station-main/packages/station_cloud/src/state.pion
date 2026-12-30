@@ -5091,7 +5091,7 @@ pub fn prepare_join_workspace(
       ("signature", base_codec::json_str(sig)),
       ("version", base_codec::json_str(version)),
       ("locks", base_codec::json_bool(true)),
-      ("caps", str_arr_to_json([STATION_CAP_ORG_ONEWAY])),
+      ("caps", str_arr_to_json(station_current_caps())),
     ]
     if is_rig {
       req_fields.push(("rig", base_codec::json_bool(true)))

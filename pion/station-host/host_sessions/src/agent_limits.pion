@@ -75,6 +75,89 @@ fn effective_launch_profile_artifacts(
   }
 }
 
+/// Re-verify `agent_limits.no_claude_artifacts` right before a deferred Windows runner launch (`handle_runner_ready`).
+/// If the workspace flipped to disabled while `RunnerPending`, inject `CLAUDE_CODE_DISABLE_ARTIFACT=1` and
+/// merge `"enableArtifact": false` into `--settings` / `settings_json` (skipping terminal takeover where `opening_meta_json` is `None`).
+fn enforce_deferred_claude_artifacts_with(
+  spec : station_drivers::DriverLaunchSpec,
+  cloud : base_codec::Json,
+  ws : Option[String],
+  home : Option[String],
+) -> station_drivers::DriverLaunchSpec {
+  if !(spec.runtime is Claude) || spec.opening_meta_json is None { return spec }
+  let eff_ws = match ws {
+    Some(v) if v != "" => v
+    _ => home.unwrap_or("")
+  }
+  if !ws_no_claude_artifacts(cloud, eff_ws) { return spec }
+  let has_env = spec.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1")
+  let has_setting = spec.settings_json.unwrap_or("").contains("\"enableArtifact\":false")
+  if has_env && has_setting { return spec }
+  // Update env
+  let next_env : Array[(String, String)] = []
+  let mut set_env = false
+  for pair in spec.env {
+    if pair.0 == "CLAUDE_CODE_DISABLE_ARTIFACT" {
+      next_env.push(("CLAUDE_CODE_DISABLE_ARTIFACT", "1"))
+      set_env = true
+    } else {
+      next_env.push(pair)
+    }
+  }
+  if !set_env { next_env.push(("CLAUDE_CODE_DISABLE_ARTIFACT", "1")) }
+  // Merge `"enableArtifact": false` into settings JSON
+  let settings_obj : Array[(String, base_codec::Json)] = match spec.settings_json {
+    Some(raw) if raw != "" => match base_codec::json_parse(raw) {
+      Ok(Obj(fs)) => {
+        let copy : Array[(String, base_codec::Json)] = []
+        for f in fs { copy.push(f) }
+        copy
+      }
+      _ => []
+    }
+    _ => []
+  }
+  base_codec::json_obj_set(settings_obj, "enableArtifact", base_codec::json_bool(false))
+  let next_settings = base_codec::json_stringify(base_codec::json_obj(settings_obj))
+  // Update or append `--settings <json>` in args
+  let next_args : Array[String] = []
+  let old_args = spec.args.to_array()
+  let mut replaced_arg = false
+  let mut i = 0
+  while i < old_args.length() {
+    let a = old_args[i]
+    if a == "--settings" && i + 1 < old_args.length() && !replaced_arg {
+      next_args.push("--settings")
+      next_args.push(next_settings)
+      replaced_arg = true
+      i = i + 2
+    } else {
+      next_args.push(a)
+      i = i + 1
+    }
+  }
+  if !replaced_arg {
+    next_args.push("--settings")
+    next_args.push(next_settings)
+  }
+  station_drivers::DriverLaunchSpec::{
+    ..spec,
+    args: ImmArray::from_array(next_args),
+    env: ImmArray::from_array(next_env),
+    settings_json: Some(next_settings),
+  }
+}
+
+fn enforce_deferred_claude_artifacts(
+  w : World,
+  data : String,
+  row : Map[String, base_codec::Json],
+  spec : station_drivers::DriverLaunchSpec,
+) -> station_drivers::DriverLaunchSpec {
+  if !(spec.runtime is Claude) || spec.opening_meta_json is None || data == "" { return spec }
+  enforce_deferred_claude_artifacts_with(spec, cloud_of(data), optional(text_column(row, "ws")), home_workspace(w, data))
+}
+
 // Tracks per-workspace `agent_limits.no_claude_artifacts` flips across `cloud.json` updates so
 // connected clients refresh overview immediately and warm non-takeover Claude processes are recycled.
 struct OrgArtifactsTell {
@@ -131,7 +214,6 @@ fn OrgArtifactsTell::flush(self : OrgArtifactsTell, box : Option[host_runtime::M
     Some(b) => {
       let ws_lines = self.pending.join("\n")
       if b.try_send(Request::OrgArtifactsChanged(ws_lines)) {
-        let _ = b.try_send(Request::PersonChangedOverview)
         wake()
         self.pending = []
       }
@@ -140,35 +222,93 @@ fn OrgArtifactsTell::flush(self : OrgArtifactsTell, box : Option[host_runtime::M
   }
 }
 
-/// Recycle idle/warm non-takeover Claude processes belonging to workspaces whose
-/// `agent_limits.no_claude_artifacts` flag flipped. Active turns are left to finish and
-/// will restart on the next turn via `warm_signature` (which includes `claude_artifacts`).
-fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines : String) -> Int {
+/// Inspect a live process's environment for `CLAUDE_CODE_DISABLE_ARTIFACT=1`.
+/// Defaults to `true` (Artifacts enabled) when the environment is unreadable so enforcement fails safe.
+fn claude_pid_artifacts_enabled(pid : Int) -> Bool {
+  if pid <= 0 { return true }
+  match proc_said(pid, 0) {
+    Some(env) => {
+      for line in env.split("\u{0000}") {
+        if line == "CLAUDE_CODE_DISABLE_ARTIFACT=1" { return false }
+      }
+      true
+    }
+    None => true
+  }
+}
+
+fn claude_left_artifacts_enabled(runners : String, id : String) -> Bool {
+  let meta = json_under(runners, id + ".json")
+  let agent_pid = pid_of(meta, "agent")
+  if agent_pid > 0 { return claude_pid_artifacts_enabled(agent_pid) }
+  let runner_pid = pid_of(meta, "runner")
+  if runner_pid > 0 { return claude_pid_artifacts_enabled(runner_pid) }
+  true
+}
+
+fn profile_allows_claude_artifacts(data : String, profile_id : String) -> Bool {
+  if data == "" || profile_id == "" { return false }
+  let cfg = json_under(data, "config.json")
+  for p in values(prop(cfg, "profiles")) {
+    if field(p, "id") == profile_id {
+      return claude_artifacts_enabled(p)
+    }
+  }
+  false
+}
+
+/// Recycle or mark stale non-takeover Claude processes belonging to workspaces whose
+/// `agent_limits.no_claude_artifacts` flag flipped.
+/// - Active/suspended non-compliant warm processes are marked stale (`signature = ""`, `recycle_on_end = true`,
+///   `mark_who_stale`) so they finish the current turn, refuse self-started turns, and cancel immediately on turn end.
+/// - Already-compliant (e.g. pool) processes are untouched on `false -> true`.
+/// - On `true -> false`, only idle processes with no background work whose profile allows Artifacts are recycled.
+/// - Leftover runners in `owner.left` are also marked stale and ended (or scheduled for `trim_left_runners`).
+fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines : String) -> Result[Int, String] {
   let flipped : Map[String, Bool] = Map::new()
   for raw in ws_lines.split("\n") {
     let ws = raw.trim()
     if ws != "" { flipped.set(ws, true) }
   }
-  if flipped.is_empty() || owner.warm.is_empty() { return 0 }
+  if flipped.is_empty() || (owner.warm.is_empty() && owner.left.is_empty()) { return Ok(0) }
+  let seen : Map[String, Bool] = Map::new()
   let candidates : Array[String] = []
   for key in owner.warm.keys() {
-    if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
     let r = owner.warm[key]
     if host_runtime::cancelled(r.stop) { continue }
     if r.id != "" && !r.id.starts_with("claude-") { continue }
-    candidates.push(key)
+    if !seen.contains(key) {
+      seen.set(key, true)
+      candidates.push(key)
+    }
   }
-  if candidates.length() == 0 { return 0 }
-  let home_ws = field(cloud_of(owner.data), "workspace")
+  let left_by_key : Map[String, Array[String]] = Map::new()
+  for id in owner.left.keys() {
+    if !id.starts_with("claude-") { continue }
+    let key = owner.left[id].key
+    if key == "" { continue }
+    match left_by_key.get(key) {
+      Some(arr) => arr.push(id)
+      None => left_by_key.set(key, [id])
+    }
+    if !seen.contains(key) {
+      seen.set(key, true)
+      candidates.push(key)
+    }
+  }
+  if candidates.length() == 0 { return Ok(0) }
+  let cloud = cloud_of(owner.data)
+  let home_ws = field(cloud, "workspace")
+  let runners = station_drivers::runners_dir(owner.data, "/")
   let items : Array[base_codec::Json] = []
   for k in candidates { items.push(base_codec::json_str(k)) }
   let keys_json = base_codec::json_stringify(base_codec::json_arr(items))
   let rows = match db.all(
-    "SELECT s.key, s.runtime, s.ws, s.cwd FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value",
+    "SELECT s.key, s.runtime, s.ws, s.cwd, s.runtime_session_id, s.profile FROM json_each(?1) j CROSS JOIN sessions s ON s.key = j.value",
     [base_codec::json_str(keys_json)],
   ) {
     Ok(rs) => rs
-    Err(_) => return 0
+    Err(e) => return Err(e.message)
   }
   let mut recycled = 0
   for row in rows {
@@ -178,16 +318,57 @@ fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines
     let eff_ws = if row_ws != "" { row_ws } else { home_ws }
     if !flipped.contains(eff_ws) { continue }
     // Keep terminal-takeover sessions (`cwd` set and context not cleared -> `instructions == ""`) untouched.
-    if text_column(row, "cwd") != "" && !terminal_context_cleared(db, row) { continue }
+    let row_takeover = text_column(row, "cwd") != "" && !terminal_context_cleared(db, row)
+    let ws_disabled = ws_no_claude_artifacts(cloud, eff_ws)
+    let profile_id = text_column(row, "profile")
     match owner.warm.get(key) {
-      Some(r) if !host_runtime::cancelled(r.stop) => {
-        host_runtime::cancel(r.stop)
-        recycled = recycled + 1
+      Some(r) if !host_runtime::cancelled(r.stop) && !r.is_takeover && !row_takeover => {
+        if ws_disabled {
+          if r.claude_artifacts {
+            r.signature = ""
+            if r.id != "" { mark_who_stale(runners, r.id) }
+            if owner.active.contains(key) || has_suspended_turn(owner, key) {
+              r.recycle_on_end = true
+            } else {
+              host_runtime::cancel(r.stop)
+            }
+            recycled = recycled + 1
+          }
+        } else if !r.claude_artifacts && !owner.active.contains(key) && !has_suspended_turn(owner, key) && !r.holding_background && !owner.failover.going_tasks.contains(key) && profile_allows_claude_artifacts(owner.data, profile_id) {
+          r.signature = ""
+          if r.id != "" { mark_who_stale(runners, r.id) }
+          host_runtime::cancel(r.stop)
+          recycled = recycled + 1
+        }
       }
       _ => ()
     }
+    if !row_takeover {
+      match left_by_key.get(key) {
+        Some(left_ids) => {
+          for id in left_ids {
+            let left_enabled = claude_left_artifacts_enabled(runners, id)
+            let should_end = if ws_disabled {
+              left_enabled
+            } else {
+              !left_enabled && profile_allows_claude_artifacts(owner.data, profile_id)
+            }
+            if should_end {
+              mark_who_stale(runners, id)
+              if owner.data == "" {
+                owner.left_drop(id)
+              } else if !owner.end_left_one(id) {
+                owner.keep_left(id, owner.mono_ms())
+              }
+              recycled = recycled + 1
+            }
+          }
+        }
+        None => ()
+      }
+    }
   }
-  recycled
+  Ok(recycled)
 }
 
 /// What a connect's row says of being shared (`feishu.shared`), which an app offers its switch by: only where the

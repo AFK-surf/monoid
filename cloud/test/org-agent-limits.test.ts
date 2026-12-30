@@ -280,3 +280,35 @@ test("recordStationCaps notifies enterprise on org-no-claude-artifacts flip whil
     sqlite.close();
   }
 });
+
+test("online join reporting full station_current_caps preserves org-no-claude-artifacts without spurious flip", async () => {
+  const sqlite = new DatabaseSync(":memory:");
+  try {
+    const env = await makeEnv();
+    const st = "f".repeat(64);
+    const notified: string[] = [];
+    const enterprise: DirectoryEnterprise = {
+      ...NO_ENTERPRISE,
+      onStationCapsChanged(station) {
+        notified.push(station);
+      },
+    };
+    const { db } = setupSockets(sqlite, env, enterprise);
+    const host = { enterprise } as unknown as DirectoryHost;
+
+    const fullCaps = stationCaps(
+      "org-oneway,org-rpc,org-oneway-ctrl,schedule-due,org-agent-limits,org-no-claude-artifacts,org-device-policy",
+    );
+    // Initial WS connect records full caps.
+    db.recordStationCaps(st, fullCaps, host);
+    assert.equal(db.stationHasCap(st, CAP_ORG_NO_CLAUDE_ARTIFACTS), true);
+    const beforeCount = notified.length;
+
+    // Online join with the same full caps preserves org-no-claude-artifacts and causes no flip.
+    assert.equal(db.recordStationCaps(st, fullCaps, host), false);
+    assert.equal(db.stationHasCap(st, CAP_ORG_NO_CLAUDE_ARTIFACTS), true);
+    assert.equal(notified.length, beforeCount);
+  } finally {
+    sqlite.close();
+  }
+});
