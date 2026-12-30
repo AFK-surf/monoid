@@ -101,7 +101,8 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         let dir = if named != "" { named } else { env_value(env,"STILLFAIL_AGY_STATE_DIR") }
         agy_state_in(if dir == "" { None } else { Some(dir) },input.data,input.key).unwrap_or(AgyState::unwatched())
       } else { agy_state(spec,input.data,input.key)? }
-      let p = AcpProcess::new(io,spec,input,state,profile_id=profile_id)
+      let stderr = StderrWords::new(if taken { None } else { Some(spec_secrets(spec,known=AcpRun::of(spec,input).secrets)) })
+      let p = AcpProcess::new(stderr.heard_on(io),spec,input,state,profile_id=profile_id)
       if spec.runtime is Vibe { p.warm.vibe_names = link.names() }
       let borrowed = profile_id != "" && borrowed_profile(w, input.data, profile_id)
       if spec.runtime is Vibe && borrowed {
@@ -141,7 +142,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
       } else {
         None
       }
-      Ok(WarmAgent::{ idle: None,
+      Ok(stderr.told_by(WarmAgent::{ idle: None,
         bg: bg,
         turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] {
           let result = acp_exchange(Some(w),p,spec,t.prompt,t.input,stop,retry_open=retry_open,force_fold=force_fold,fail_kind=fk)
@@ -154,7 +155,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
         outlived: Some(fn() -> Bool { p.outlived(clock_now_ms(w)) }),
         sign_in_expired: Some(fn() -> Bool { p.sign_in_expired(clock_now_ms(w)) }),
         credential_lease: Some(fn() -> station_drivers::CredentialLease { p.credential_lease() }),
-      })
+      }))
     }
     Dsh => {
       let p = BridgeProcess::new(io,taken)
@@ -188,7 +189,8 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
     }
     _ => {
       let id = if taken { env_value(env,"STILLFAIL_RUNTIME_SESSION_ID") } else { spec.env_var("STILLFAIL_RUNTIME_SESSION_ID").unwrap_or("") }
-      Ok(claude_agent(w,io,spec.env_var("CLAUDE_CODE_OAUTH_TOKEN"),known,id,resume_lost=resume_lost,profile_id=profile_id,runner=runner,snap=if taken { snap } else { "" },expires~,names=link.names()))
+      let stderr = StderrWords::new(if taken { None } else { Some(spec_secrets(spec)) })
+      Ok(stderr.told_by(claude_agent(w,stderr.heard_on(io),spec.env_var("CLAUDE_CODE_OAUTH_TOKEN"),known,id,resume_lost=resume_lost,profile_id=profile_id,runner=runner,snap=if taken { snap } else { "" },expires~,names=link.names())))
     }
   }
 }

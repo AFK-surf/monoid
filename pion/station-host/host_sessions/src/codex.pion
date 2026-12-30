@@ -64,10 +64,12 @@ struct AccountRunner {
   version : Mutex[Array[String]]
   // The command it was started by, as its PATH finds it ("": not known).
   program : String
+  // The secrets it was started with (`spec_secrets`).
+  secrets : ImmArray[String]
 }
 
-fn AccountRunner::new(box : host_runtime::Mailbox[CodexTurn], stop : host_runtime::CancelToken, renew : Channel[Int], id~ : String = "", assigned~ : Array[(String, String, String)] = [], digest~ : String = "", slot~ : Int = 0, program~ : String = "") -> AccountRunner {
-  AccountRunner::{ box: box, stop: stop, renew: renew, renew_asked: AtomicInt::new(0), rate_limits: host_runtime::BoundedChan::new(4), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), assigned: assigned.to_imm(), id: id, digest: digest, draining: AtomicInt::new(0), slot: slot, idle_at: AtomicInt::new(-1), outgrown: AtomicInt::new(0), holds: CodexHolds::new(), before: Mutex::new([]), version: Mutex::new([]), program: program }
+fn AccountRunner::new(box : host_runtime::Mailbox[CodexTurn], stop : host_runtime::CancelToken, renew : Channel[Int], id~ : String = "", assigned~ : Array[(String, String, String)] = [], digest~ : String = "", slot~ : Int = 0, program~ : String = "", secrets~ : Array[String] = []) -> AccountRunner {
+  AccountRunner::{ box: box, stop: stop, renew: renew, renew_asked: AtomicInt::new(0), rate_limits: host_runtime::BoundedChan::new(4), leave: host_runtime::CancelToken::new(), handed: Channel::new(1), assigned: assigned.to_imm(), id: id, digest: digest, draining: AtomicInt::new(0), slot: slot, idle_at: AtomicInt::new(-1), outgrown: AtomicInt::new(0), holds: CodexHolds::new(), before: Mutex::new([]), version: Mutex::new([]), program: program, secrets: secrets.to_imm() }
 }
 
 let CODEX_OVERLOAD_NOTIFY_RETRIES : Int = 2
@@ -740,6 +742,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
   clock.step(now_ms())
   let began = clock.at
   let launch_socket_err = LaunchSocketErrCapture::new()
+  let stderr = StderrWords::new(Some(account.secrets.to_array()))
   while !host_runtime::cancelled(account.stop) {
     clock.step(now_ms())
     if !state.ready && clock.over(began, CODEX_START_MS) {
@@ -883,10 +886,15 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       }
       Ok(ErrorStream(bytes)) => {
         launch_socket_err.push(bytes)
+        if !state.ready { stderr.tail.push(bytes) }
       }
       Ok(Exited(detail)) => {
         let why = append_launch_socket_err(detail, launch_socket_err.finish())
-        return Err(if why != "" { "exited: Codex app-server exited (" + why + ")" } else { "exited: Codex app-server exited" })
+        let said = if why != "" { "exited: Codex app-server exited (" + why + ")" } else { "exited: Codex app-server exited" }
+        // (what one that never got ready wrote is no chat's: the turn that waited for it is told. Several chats' turns are
+        // on one that runs, so none is told what it writes)
+        match first_turn { Some(t) if !state.ready => stderr.tell(t.input, said); _ => () }
+        return Err(said)
       }
       Ok(Closed) => return Err(CODEX_LINE_LOST)
       Ok(Idle) => ()
@@ -1068,7 +1076,7 @@ fn start_codex(w : World, s : Scope, owner : TurnOwner, profile : String, spec :
   let data = owner.data
   let hosted = match binary { Some(b) if b != "" => Some(b); _ => None }
   let slot = next_codex_account_slot()
-  let account = AccountRunner::new(box,host_runtime::CancelToken::child(owner.runners_stop),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" },digest=digest,slot=slot,program=codex_program_path(spec))
+  let account = AccountRunner::new(box,host_runtime::CancelToken::child(owner.runners_stop),Channel::new(4),id=if hosted.is_some() { codex_runner_for(runners,profile,owner.mono_ms()) } else { "" },digest=digest,slot=slot,program=codex_program_path(spec),secrets=spec_secrets(spec))
   account.follows_drained(owner.accounts, profile)
   owner.account_put(profile, account.assign(owner, request.input.key, request.input.turn))
   let data = owner.data
