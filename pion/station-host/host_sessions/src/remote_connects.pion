@@ -299,6 +299,72 @@ fn remote_connect_forget_locked(data : String, local : String) -> Result[Unit, S
   }
 }
 
+/// Pre-check before `connect.take` mutates `config.json`: refuses taking over a local id
+/// whose `remote-connects.json` entry is held by Monoid Hub or belongs to another workspace.
+fn remote_connect_take_conflict(data : String, local : String, workspace : String) -> Option[String] {
+  let _ = REMOTE_CONNECTS_LOCK.lock()
+  let result = remote_connect_take_conflict_locked(data, local, workspace)
+  REMOTE_CONNECTS_LOCK.unlock()
+  result
+}
+
+fn remote_connect_take_conflict_locked(data : String, local : String, workspace : String) -> Option[String] {
+  let kept = remote_connects_kept(data)
+  let had = match base_codec::json_get(kept, local) {
+    Some(r) => r
+    None => return None
+  }
+  if field(had, "station") == station_mesh::HUB_PEER {
+    return Some("that connect is held by Monoid Hub")
+  }
+  let had_ws = field(prop(had, "described"), "workspace")
+  if had_ws != "" && workspace != "" && had_ws != workspace {
+    return Some("remote connect belongs to another workspace")
+  }
+  None
+}
+
+/// Removes a taken connect's stale route from `remote-connects.json` after re-checking under
+/// `REMOTE_CONNECTS_LOCK` that it was not concurrently replaced by a Hub or other-workspace route.
+fn remote_connect_forget_for_take(data : String, local : String, workspace : String) -> Result[Unit, String] {
+  let _ = REMOTE_CONNECTS_LOCK.lock()
+  let result = remote_connect_forget_for_take_locked(data, local, workspace)
+  REMOTE_CONNECTS_LOCK.unlock()
+  result
+}
+
+fn remote_connect_forget_for_take_locked(data : String, local : String, workspace : String) -> Result[Unit, String] {
+  let kept = remote_connects_kept(data)
+  let rest : Array[(String, base_codec::Json)] = []
+  let mut had : Option[base_codec::Json] = None
+  match kept {
+    Obj(fs) => {
+      for kv in fs {
+        if kv.0 == local { had = Some(kv.1) } else { rest.push(kv) }
+      }
+    }
+    _ => ()
+  }
+  let row = match had {
+    Some(r) => r
+    None => return Ok(())
+  }
+  if field(row, "station") == station_mesh::HUB_PEER {
+    return Err("remote connect is held by Monoid Hub")
+  }
+  let had_ws = field(prop(row, "described"), "workspace")
+  if had_ws != "" && workspace != "" && had_ws != workspace {
+    return Err("remote connect belongs to another workspace")
+  }
+  if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(base_codec::json_obj(rest)) + "\n").to_bytes(), mode=384) {
+    remote_meta_drop_route(data, local)
+    remote_meta_invalidate(local)
+    Ok(())
+  } else {
+    Err("the remote connect was not let go")
+  }
+}
+
 fn remote_hub_aliases(data : String, ws : String, id : String) -> Array[String] {
   let out : Array[String] = []
   match remote_connects_kept(data) {
