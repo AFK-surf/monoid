@@ -133,6 +133,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::DriveBrowse(_)) => "driveBrowse;" + head.stringify()
     Some(core_bus::TypedView::LockDraft(_)) => "lockDraft;" + head.stringify()
     Some(core_bus::TypedView::LockLive(_)) => "lockLive;" + head.stringify()
+    Some(core_bus::TypedView::ShareIn(_)) => "shareIn;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1876,6 +1877,36 @@ test "driveBrowse typed view: native view_mark head round-trips through typed_of
       }
     }
     _ => panic("driveBrowse not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "shareIn typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let ss = client.subscribe("shareIn")
+  let s_raw = "{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"title\":\"Video\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"\",\"maker\":{\"id\":\"openai\"}}],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\"}],\"kept\":{\"station\":\"ws1/st1\",\"id\":\"c1\",\"text\":\"last here\"},\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Willow\"}],\"newOn\":\"ws1/st1\",\"loading\":false}"
+  guard core_bus::view_read("shareIn", s_raw) is Some(core_bus::TypedView::ShareIn(s_snap)) else { panic("bad shareIn view") }
+  let s_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ss.id.to_int64(), core_bus::TypedView::ShareIn(s_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(s_mark, Option::None) { panic("shareIn not taken") }
+  guard ss.value is Some(s_head) else { panic("no shareIn value") }
+  guard s_head is codec::Json::String(stag) && stag.starts_with("view ") else { panic("expected shareIn view_mark head") }
+  if tw_rows(ss.value) != "shareIn;" + s_head.stringify() { panic("tw_rows shareIn") }
+  match typed_of(s_head) {
+    Some(core_bus::TypedView::ShareIn(v)) => {
+      if !physical_equal(v, s_snap) || v.site != Some("youtube.com") || v.items.length() != 1 || v.stations.length() != 1 || v.kept is None || v.loading {
+        panic("shareIn mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::ShareIn(v))
+      if tname != "shareIn" || wire != s_raw { panic("shareIn wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("shareIn", wire), Some(core_bus::TypedView::ShareIn(v))) {
+        panic("shareIn wire round-trip")
+      }
+    }
+    _ => panic("shareIn not found by head")
   }
   tw_off()
   serve_end()

@@ -6,6 +6,7 @@
 // `share_in.pion`. The chats come from the confirmed stations of the scope, using the listed chat search for queries.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -16,9 +17,9 @@ import "views"
 /// The most chats looked among for one kept and for those a query finds.
 let SHARE_IN_READ : Int = 500
 
-/// The scope's chats a shared thing can go to (`#rows`, `open`), each as a search lists it, the query's (`""`: all);
-/// `None` while its stations are not known.
-fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, words : Array[String]) -> Option[Array[(base_codec::Json, base_codec::Json)]] {
+/// The scope's chats a shared thing can go to (`#rows`, `open`), each as a typed `ShareInRowInput` beside its raw doc,
+/// the query's (`""`: all); `None` while its stations are not known.
+fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, words : Array[String]) -> Option[Array[(present::ShareInRowInput, base_codec::Json)]] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() || scope_ws.length() == 0 || !self.can_read_confirmed_key(scope_ws, "workspace:" + scope_ws) {
     return None
   }
@@ -53,12 +54,42 @@ fn ClientCore::share_in_rows(self : ClientCore, scope_ws : String, words : Array
   if words.length() > 0 && hits.length() == 0 && self.chat_find_reading() {
     return None
   }
-  let out : Array[(base_codec::Json, base_codec::Json)] = []
+  let known = present::runtime_words()
+  let out : Array[(present::ShareInRowInput, base_codec::Json)] = []
   for h in hits {
     let doc = search_decode(h.json)
-    out.push((share_in_row(h.station, names.get(h.station).unwrap_or(h.station), h.id, h.thread, doc, self.lang), doc))
+    out.push((share_in_row_input(h.station, names.get(h.station).unwrap_or(h.station), h.id, h.thread, doc, self.lang, known), doc))
   }
   Some(out)
+}
+
+fn share_in_row_input(station : String, name : String, chat_id : String, thread : Option[Int], doc : base_codec::Json, lang : String, known : Array[String]) -> present::ShareInRowInput {
+  let agents_arr : Array[core_bus::TypedRowAgent] = []
+  for a in present::cj_arr(doc, "agents") {
+    match present::cj_string(a, "runtime") {
+      Some(rt) if rt.length() > 0 && known.contains(rt) => {
+        agents_arr.push(views::present_listed_agent(a, lang=lang))
+      }
+      _ => ()
+    }
+  }
+  let item = core_bus::TypedChatItem::{
+    ..core_bus::TypedChatItem::empty(
+      chat_id,
+      match present::cj_string(doc, "session") { Some(s) => s; None => chat_id },
+      station,
+      name,
+      views::chat_row_title(doc, lang),
+      present::cj_true(doc, "unread"),
+    ),
+    thread: match thread { Some(t) => Some(t.to_int64()); None => None },
+    agents: core_bus::Rows::of(agents_arr),
+  }
+  present::ShareInRowInput::{
+    item,
+    open: present::share_row_open(doc),
+    client_key: present::cj_string(doc, "clientKey"),
+  }
 }
 
 fn share_in_row(station : String, name : String, chat_id : String, thread : Option[Int], doc : base_codec::Json, lang : String) -> base_codec::Json {
@@ -86,7 +117,15 @@ fn share_in_row(station : String, name : String, chat_id : String, thread : Opti
   base_codec::json_obj(fields)
 }
 
-fn ClientCore::share_in_target(self : ClientCore, ws : String, station : String, id : String) -> Option[(base_codec::Json, base_codec::Json)] {
+struct ShareInTarget {
+  row : base_codec::Json
+  doc : base_codec::Json
+  id : String
+  thread : Option[Int]
+  station_name : String
+}
+
+fn ClientCore::share_in_target(self : ClientCore, ws : String, station : String, id : String) -> Option[ShareInTarget] {
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return None
   }
@@ -102,7 +141,11 @@ fn ClientCore::share_in_target(self : ClientCore, ws : String, station : String,
             return None
           }
           let row = share_in_row(station, brief.name, named.id, named.thread, doc, self.lang)
-          return if present::share_row_open(row) { Some((row, doc)) } else { None }
+          return if present::share_row_open(row) {
+            Some(ShareInTarget::{ row, doc, id: named.id, thread: named.thread, station_name: brief.name })
+          } else {
+            None
+          }
         }
         None => return None
       }
@@ -110,17 +153,6 @@ fn ClientCore::share_in_target(self : ClientCore, ws : String, station : String,
     }
   }
   None
-}
-
-/// A row as the `shareIn` view lists it: what `open` and `keptRow` read of it left out.
-fn share_in_item(r : base_codec::Json) -> base_codec::Json {
-  let out : Array[(String, base_codec::Json)] = []
-  for p in present::cj_fields(r) {
-    if p.0 != "origin" && p.0 != "pending" && p.0 != "outside" && p.0 != "clientKey" {
-      out.push(p)
-    }
-  }
-  base_codec::json_obj(out)
 }
 
 /// The `stations` topic's rows of a scope (`store.value({topic: "stations", scope})`).
@@ -135,12 +167,12 @@ fn ClientCore::share_in_station_rows(self : ClientCore, scope_ws : String) -> Ar
   }
 }
 
-fn share_in_values(rows : Option[Array[(base_codec::Json, base_codec::Json)]]) -> Option[Array[base_codec::Json]] {
+fn share_in_values(rows : Option[Array[(present::ShareInRowInput, base_codec::Json)]]) -> Option[Array[present::ShareInRowInput]] {
   let pairs = match rows {
     Some(xs) => xs
     None => return None
   }
-  let values : Array[base_codec::Json] = []
+  let values : Array[present::ShareInRowInput] = []
   for row in pairs {
     values.push(row.0)
   }
@@ -173,20 +205,29 @@ fn ClientCore::evaluate_share_in_topic(self : ClientCore, id : Int64, topic : pr
   }
   match (candidates, all) {
     (Some(xs), Some(rows)) => {
-      let at = present::share_kept_at(rows, kept)
+      let at = present::share_in_kept_at_typed(rows, kept)
       let remembered = if at >= 0 {
         Some(xs[at])
       } else {
         let station = present::cj_text(kept, "station").unwrap_or("")
         let chat_id = present::cj_text(kept, "id").unwrap_or("")
-        if station.length() > 0 && chat_id.length() > 0 { self.share_in_target(scope_ws, station, chat_id) } else { None }
+        if station.length() > 0 && chat_id.length() > 0 {
+          match self.share_in_target(scope_ws, station, chat_id) {
+            Some(target) => {
+              Some((share_in_row_input(station, target.station_name, target.id, target.thread, target.doc, self.lang, present::runtime_words()), target.doc))
+            }
+            None => None
+          }
+        } else {
+          None
+        }
       }
       match remembered {
         Some((row, doc)) => {
           if at < 0 { rows.push(row) }
           match found {
-            Some(matches) if present::share_kept_at(matches, kept) < 0 &&
-            present::share_row_open(row) && views::listed_search_rank(doc, present::cj_text(row, "stationName").unwrap_or(""), words, self.lang) > 0 => matches.push(row)
+            Some(matches) if present::share_in_kept_at_typed(matches, kept) < 0 &&
+            row.open && views::listed_search_rank(doc, row.item.station_name, words, self.lang) > 0 => matches.push(row)
             _ => ()
           }
         }
@@ -196,12 +237,8 @@ fn ClientCore::evaluate_share_in_topic(self : ClientCore, id : Int64, topic : pr
     _ => ()
   }
   let all_shown = if words.length() > 0 && found.is_none() { None } else { all }
-  let view = present::share_in_view(self.lang, scope_ws, source, all_shown, found, self.share_in_station_rows(scope_ws), self.choose_kept_station(scope_ws), kept)
-  let items : Array[base_codec::Json] = []
-  for r in present::cj_arr(view, "items") {
-    items.push(share_in_item(r))
-  }
-  Some(protocol::CoreEvent::Value(id, present::cj_with(view, "items", base_codec::json_arr(items)), None))
+  let view = present::share_in_view_typed(self.lang, scope_ws, source, all_shown, found, self.share_in_station_rows(scope_ws), self.choose_kept_station(scope_ws), kept)
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ShareIn(view)))
 }
 
 /// `shareIn.open` (`ShareIn.open`): what is shared into the composer of the chat it goes to, after what is written there,
@@ -259,7 +296,7 @@ fn ClientCore::call_share_in_open(self : ClientCore, id : Int64, params : base_c
     }
     Some(tid) => {
       row = match self.share_in_target(scope_ws, station, tid) {
-        Some((target, _)) => Some(target)
+        Some(target) => Some(target.row)
         None => None
       }
       match row {

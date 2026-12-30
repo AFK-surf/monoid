@@ -2439,3 +2439,131 @@ test "lockDraft and lockLive as sent match LockDraftView and bool shapes" {
     _ => panic("lockLive must emit CoreEvent::View(TypedView::LockLive(true))")
   }
 }
+
+test "shareIn as sent is ShareInView: conforms_shape, parity with present::share_in_view, and real evaluator" {
+  let raw_cases = [
+    ("loading", "{\"items\":[],\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":true}"),
+    ("empty", "{\"site\":\"youtube.com\",\"items\":[],\"stations\":[],\"loading\":false,\"note\":\"No chats\"}"),
+    (
+      "full",
+      "{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"thread\":9007199254740991,\"title\":\"Video\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"o3\",\"maker\":{\"id\":\"openai\"}}],\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}],\"kept\":{\"station\":\"ws1/st1\",\"id\":\"c1\",\"text\":\"last here\"},\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":false}",
+    ),
+  ]
+  for c in raw_cases {
+    let (what, raw) = c
+    if !present::conforms_shape("ShareInView", cst_parse(raw)) {
+      panic(what + " failed conforms_shape: " + raw)
+    }
+    guard core_bus::view_read("shareIn", raw) is Some(core_bus::TypedView::ShareIn(sv)) else {
+      panic(what + " failed view_read: " + raw)
+    }
+    let (name, wire) = core_bus::view_text(core_bus::TypedView::ShareIn(sv))
+    if name != "shareIn" || wire != raw {
+      panic(what + " round-trip mismatch: " + wire)
+    }
+    ans_is("ShareInView", "shareIn", core_bus::TypedView::ShareIn(sv), what, full=true)
+  }
+  // Parity between present::share_in_view and present::share_in_view_typed.
+  let st_rows = [cst_parse("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Maple\",\"online\":true}")]
+  let kept = cst_parse("{\"station\":\"ws1/st1\",\"id\":\"c1\"}")
+  let row_j = cst_parse("{\"id\":\"c1\",\"session\":\"s1\",\"thread\":7,\"title\":\"Video\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"o3\",\"maker\":{\"id\":\"openai\"}}],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}")
+  let row_t = present::ShareInRowInput::{
+    item: core_bus::TypedChatItem::{
+      ..core_bus::TypedChatItem::empty("c1", "s1", "ws1/st1", "Maple", "Video", false),
+      thread: Some(7L),
+      agents: core_bus::Rows::of([core_bus::TypedRowAgent::{ runtime: "codex", agent_text: "o3", maker: Some(core_bus::TypedMaker::{ id: "openai" }) }]),
+    },
+    open: true,
+    client_key: None,
+  }
+  let json_shaped = base_codec::json_stringify(present::as_shaped("ShareInView", present::share_in_view("en", "ws1", "https://youtu.be/x", Some([row_j]), None, st_rows, "st1", kept)))
+  let typed_wire = core_bus::view_text(core_bus::TypedView::ShareIn(present::share_in_view_typed("en", "ws1", "https://youtu.be/x", Some([row_t]), None, st_rows, "st1", kept))).1
+  if typed_wire != json_shaped {
+    panic("share_in_view parity mismatch:\n  typed: " + typed_wire + "\n  json : " + json_shaped)
+  }
+  // Real evaluator: empty note on confirmed empty workspace, loading on unconfirmed scope, then typed View with unknown runtime dropped.
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  let topic = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str(OPS_WS)), ("source", base_codec::json_str("https://youtu.be/abc"))] }
+  match core.evaluate_share_in_topic(40L, topic) {
+    Some(protocol::CoreEvent::View(40L, core_bus::TypedView::ShareIn(sv))) => {
+      if sv.loading || sv.site != Some("youtube.com") || sv.items.length() != 0 || sv.note.is_none() {
+        panic("unexpected empty shareIn: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+      ans_is("ShareInView", "shareIn", core_bus::TypedView::ShareIn(sv), "evaluator empty", full=true)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::ShareIn) empty")
+  }
+  let unconfirmed_topic = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str("")), ("source", base_codec::json_str("https://youtu.be/abc"))] }
+  match core.evaluate_share_in_topic(41L, unconfirmed_topic) {
+    Some(protocol::CoreEvent::View(41L, core_bus::TypedView::ShareIn(sv))) => {
+      if !sv.loading || sv.site != Some("youtube.com") || sv.items.length() != 0 {
+        panic("unexpected loading shareIn: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+      ans_is("ShareInView", "shareIn", core_bus::TypedView::ShareIn(sv), "evaluator loading", full=true)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::ShareIn) loading")
+  }
+  let sql_sh = sqlite_shell::SqliteShell::new(rt)
+  let sql_core = cfp_core(rt, sql_sh, "wts-share-in", 0)
+  let sql_topic = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str(CF_WS)), ("source", base_codec::json_str("https://youtu.be/abc"))] }
+  cfn_put(sql_core, CFN_A, 1, 500, Some(9), doc=Some("{\"id\":\"c-1\",\"session\":\"s-si-1\",\"title\":\"Share Target\",\"unread\":true,\"agents\":[null,{},{\"runtime\":\"\"},{\"runtime\":17},{\"runtime\":\"codex\",\"model\":\"o3\"}]}"))
+  match sql_core.evaluate_share_in_topic(42L, sql_topic) {
+    Some(protocol::CoreEvent::View(42L, core_bus::TypedView::ShareIn(sv))) => {
+      ans_is("ShareInView", "shareIn", core_bus::TypedView::ShareIn(sv), "evaluator rows", full=true)
+      if sv.loading || sv.items.length() != 1 || sv.items.items[0].title != "Share Target" || sv.items.items[0].agents.length() != 1 || sv.items.items[0].agents.items[0].runtime != "codex" {
+        panic("unexpected evaluator shareIn rows: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::ShareIn) rows")
+  }
+  sql_core.stop()
+
+  // P1-1: remembered target looked up by session alias ("s1") outside top 30 preserves canonical named.id ("c1").
+  let alias_sh = sqlite_shell::SqliteShell::new(rt)
+  let alias_core = cfp_core(rt, alias_sh, "wts-share-in-alias", 0)
+  match alias_core.db.run(SIM_CHAT_UPSERT, params=[
+    base_codec::json_str(CFN_A), base_codec::json_str("c1"), base_codec::json_int(0), base_codec::json_int(99),
+    base_codec::json_int(99), base_codec::json_str("s1"), base_codec::json_null(), base_codec::json_int(100),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+    base_codec::json_str("{\"id\":\"c1\",\"session\":\"s1\",\"thread\":99,\"title\":\"Alias Target\",\"unread\":false,\"agents\":[{\"runtime\":\"codex\",\"model\":\"o3\"}]}"),
+    base_codec::json_null(), base_codec::json_int(0), base_codec::json_int(0),
+  ]) {
+    sql::SqlResult::Err(e) => panic("alias target insert failed: " + e.message)
+    _ => ()
+  }
+  for i in 0..<35 {
+    let fid = "c-" + (100 + i).to_string()
+    let title = if i == 34 { "Alias Target" } else { "Filler " + i.to_string() }
+    cfn_put(alias_core, CFN_A, 100 + i, 2000 + i, None, doc=Some("{\"id\":\"" + fid + "\",\"session\":\"" + fid + "\",\"title\":\"" + title + "\",\"unread\":false,\"agents\":[{\"runtime\":\"claude\"}]}"))
+  }
+  let _ = cf_made(alias_core)
+  alias_core.choose_put("ws:" + CF_WS + ":shareIn:youtube.com", Some(base_codec::json_obj([("station", base_codec::json_str(CFN_A)), ("id", base_codec::json_str("s1"))])))
+  let alias_no_q = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str(CF_WS)), ("source", base_codec::json_str("https://youtu.be/abc"))] }
+  match alias_core.evaluate_share_in_topic(43L, alias_no_q) {
+    Some(protocol::CoreEvent::View(43L, core_bus::TypedView::ShareIn(sv))) => {
+      guard sv.items.length() == 30 && sv.items.items[0].id == "c1" && sv.items.items[0].session == "s1" && sv.items.items[0].thread == Some(99L) else {
+        panic("alias target (no query) wrong items[0]: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+      guard sv.kept is Some(k) && k.id == "c1" && k.text.length() > 0 else {
+        panic("alias target (no query) wrong kept: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+    }
+    _ => panic("expected ShareInView for alias target (no query)")
+  }
+  let alias_with_q = protocol::Topic::{ name: "shareIn", params: [("scope", base_codec::json_str(CF_WS)), ("source", base_codec::json_str("https://youtu.be/abc")), ("query", base_codec::json_str("Alias Target"))] }
+  match alias_core.evaluate_share_in_topic(44L, alias_with_q) {
+    Some(protocol::CoreEvent::View(44L, core_bus::TypedView::ShareIn(sv))) => {
+      guard sv.items.length() == 2 && sv.items.items[0].id == "c1" && sv.items.items[0].session == "s1" && sv.items.items[0].thread == Some(99L) && sv.items.items[1].id == "c-134" else {
+        panic("alias target (query) wrong order/dup: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+      guard sv.kept is Some(k) && k.id == "c1" && k.text.length() > 0 else {
+        panic("alias target (query) wrong kept: " + core_bus::view_text(core_bus::TypedView::ShareIn(sv)).1)
+      }
+    }
+    _ => panic("expected ShareInView for alias target (query)")
+  }
+  alias_core.stop()
+}
