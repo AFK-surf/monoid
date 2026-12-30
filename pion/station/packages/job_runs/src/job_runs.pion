@@ -505,11 +505,12 @@ fn post_since(db : RunsDb, sql : String, thread : Int64, key : String, since_ms 
 
 /// What job `job_id` said came of its run, `outcome` with `summary`, ended now. An agent's (`job_manage` `report`,
 /// `cli` false) settles a run its own turn took (the session's turn under way), else one another turn took; the job's
-/// own (`stillfail-job report`, `cli`) a run a turn took, else its one run under way where no turn took any. A run
+/// own (`stillfail-job report`, `cli`) a run a turn took, else its one run under way where no turn took any; a
+/// schedule's command's (`command` too) the run it is for, never another's. A run
 /// whose notice no turn was handed yet is never settled by it: it gets a run of its own instead. A run it settles keeps
 /// its turn (where it was said) but no `bound_at`: said outright, no turn's end nor hand back changes it. False where
 /// the job is not there.
-pub fn job_run_report_in_tx(t : sql_db::Db, job_id : String, outcome : String, summary : String, now_ms : Int64, cli~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+pub fn job_run_report_in_tx(t : sql_db::Db, job_id : String, outcome : String, summary : String, now_ms : Int64, cli~ : Bool = false, command~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
   let job = match t.first("SELECT session_key FROM jobs WHERE id = ?1", [base_codec::json_str(job_id)])? {
     Some(r) => r
     None => return Ok(false)
@@ -527,15 +528,17 @@ pub fn job_run_report_in_tx(t : sql_db::Db, job_id : String, outcome : String, s
     }
   }
   if pick.is_none() {
+    // (one run of a schedule's command is under way at a time: the one with no exit code yet)
+    let which = if command { "exit_code IS NULL AND trigger_kind IN ('schedule', 'manual')" } else { "turn_id IS NOT NULL" }
     match t.first(
-      "SELECT id FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 AND outcome = 'running' AND turn_id IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      "SELECT id FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 AND outcome = 'running' AND " + which + " ORDER BY started_at DESC, rowid DESC LIMIT 1",
       [id],
     )? {
       Some(r) => pick = Some(sql_db::row_val(r, "id"))
       None => ()
     }
   }
-  if pick.is_none() && cli {
+  if pick.is_none() && cli && !command {
     let open = t.all("SELECT id FROM job_runs INDEXED BY job_runs_by_job WHERE job_id = ?1 AND outcome = 'running' ORDER BY started_at DESC, rowid DESC LIMIT 2", [id])?
     if open.length() == 1 {
       pick = Some(sql_db::row_val(open[0], "id"))

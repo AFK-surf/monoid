@@ -323,12 +323,9 @@ pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64
   Ok(n > 0)
 }
 
-/// What run `run_id`'s own command said as it reported it `failed` (`stillfail-job report`). None where it did not.
-pub fn schedule_run_reported_failed(db : sql_db::Db, run_id : String) -> Result[Option[String], sql_db::SqlError] {
-  Ok(match db.first("SELECT summary FROM job_runs WHERE id = ?1 AND outcome = 'failed'", [base_codec::json_str(run_id)])? {
-    Some(r) => Some(ss_str(r, "summary"))
-    None => None
-  })
+/// Whether run `run_id`'s own command reported it `failed` (`stillfail-job report`) before it ended.
+pub fn schedule_run_reported_failed(db : sql_db::Db, run_id : String) -> Result[Bool, sql_db::SqlError] {
+  Ok(db.first("SELECT 1 FROM job_runs WHERE id = ?1 AND outcome = 'failed'", [base_codec::json_str(run_id)])?.is_some())
 }
 
 /// Run `run_id` of a schedule's command not started (its last still running, or it could not be): ended at once,
@@ -378,8 +375,8 @@ pub fn schedule_wake_text(name : String, job_id : String, prompt : String, manua
   "Job \"" + name + "\" (" + job_id + ")" + (if manual { " was run by hand: " } else { " is due: " }) + prompt
 }
 
-/// What a schedule's agent is told as its command failed: `<job> failed (exit <code>): <its output's end>`, or where it
-/// ended 0, its run reported failed: `<job> reported that it failed: <what it said>`.
+/// What a schedule's agent is told as its command failed: `<job> failed (exit <code>): <its output's end>`, or where the
+/// command says so itself (`exit_code` 0): `<job> reported that it failed: <what it said>`.
 pub fn schedule_failed_text(name : String, job_id : String, exit_code : Int64, tail : String) -> String {
   let how = if exit_code == 0L { "reported that it failed" } else { "failed (exit " + exit_code.to_string() + ")" }
   "Job \"" + name + "\" (" + job_id + ") " + how + (if tail.trim() == "" { "." } else { ":\n" + tail.trim() })

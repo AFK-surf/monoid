@@ -173,8 +173,8 @@ fn schedule_tell(jobs : station_jobs::JobManager, notices : InboxNotices, sessio
 }
 
 // A schedule's command ended `code` (`JobManager::take_once_exited`): its run `ok`, quiet (or its agent woken with its
-// prompt, the run handed to that turn), else `failed` with its output's end, its agent told; so is one that ended 0 but
-// reported its run failed.
+// prompt, the run handed to that turn), else `failed` with its output's end, its agent told. One whose command reported it
+// failed was told of as it did (`job_report_at`): its end tells nothing more, whatever its code.
 fn schedule_once_exited(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, ended : station_jobs::OnceRun, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Bool {
   schedule_finish_command(db, jobs, notices, ended.job_id, ended.code, ended.run_id, ended.prompt, ended.manual, log_err~)
 }
@@ -189,15 +189,11 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
   // (a run stopped wakes nobody, whatever its command said as it ended)
   let stopped = row.state == "stopped"
   let was_running = row.state == "running"
-  let reported = if code == 0 {
-    match job_runs::schedule_run_reported_failed(db, run) {
-      Ok(r) => r
-      Err(e) => { log_err("jobs: schedule finish run read failed: " + e.message); return true }
-    }
-  } else {
-    None
+  let told = match job_runs::schedule_run_reported_failed(db, run) {
+    Ok(r) => r
+    Err(e) => { log_err("jobs: schedule finish run read failed: " + e.message); return true }
   }
-  if code == 0 && reported.is_none() && prompt.trim() != "" && !stopped {
+  if code == 0 && !told && prompt.trim() != "" && !stopped {
     let woke = match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_run_waking_in_tx(t, run, now) }) {
       Ok(b) => b
       Err(e) => { log_err("jobs: schedule wake mark failed: " + e.message); return true }
@@ -212,8 +208,8 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
     if !settled { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
     return false
   }
-  let tail = if code == 0 { reported.unwrap_or("") } else { match read_job_log_tail_ro(row.log, 8) { Ok(t) => t; Err(_) => "" } }
-  let words = if (code != 0 || reported.is_some()) && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail) } else { "" }
+  let tail = if code == 0 { "" } else { match read_job_log_tail_ro(row.log, 8) { Ok(t) => t; Err(_) => "" } }
+  let words = if code != 0 && !told && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail) } else { "" }
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let implicit = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), tail, now)?
     if implicit && !stopped { job_runs::clear_job_check_deadline(t, job_id)? }

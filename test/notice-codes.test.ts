@@ -102,6 +102,16 @@ test("what the table says of a key is only what a client knows", () => {
   assert.deepEqual(wrong, []);
 });
 
+// A store keeps what a station from before wrote, so what the station reads of a chat itself (its last words, whether it is
+// unread, a search) leaves out the notices no chat shows by a list of its own, said once more by the tests' store.
+test("the station leaves out the very notices no chat shows", () => {
+  const hidden = Object.keys(TABLE).filter((key) => TABLE[key]!.hidden !== undefined).sort();
+  for (const file of ["pion/station/packages/builders_core/src/gone_notices.pion", "station/test/support/store/said-state.ts"]) {
+    const list = /json_extract\(notice, '\$\.key'\) IN \(([^)]*)\)/.exec(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
+    assert.deepEqual([...(list?.[1] ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1]!).sort(), hidden, file);
+  }
+});
+
 // A push said on a device (pion/client-core views `push_notice_body`) shows the code's words plain with the client core's
 // words for a link, an image and a file, where the cloud shows its own text plain with `cloud.notice.plain.*`: one
 // notification must read the same either way, so each language says them alike.

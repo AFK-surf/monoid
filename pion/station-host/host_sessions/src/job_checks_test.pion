@@ -2,6 +2,12 @@ import "station_store"
 import "job_runs"
 import "station_jobs"
 import "base_codec"
+import "builders_core"
+import "host_native"
+import "host_shim"
+import "readops_chats"
+import "readops_core"
+import "readops_views"
 import "sql_db"
 import "station_sys"
 
@@ -38,12 +44,13 @@ test "what comes of a schedule's run is told its agent, never said in the chat, 
   exited(0, 30L, "")
   over("one that went well again", "")
 
-  // Its command says itself how the run went, and ends 0: a failure is told, with a prompt or without, and what it said
-  // else wakes nobody.
+  // Its command says itself how the run went, and ends 0: a failure is told as it says so, with a prompt or without, and
+  // what it said else wakes nobody.
   let reports = fn(outcome : String, at : Int64, prompt : String) -> Unit {
     let run = open(at)
-    js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"" + outcome + "\",\"summary\":\"disk full\"}", at).status == 200, "its report is kept")
+    js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"" + outcome + "\",\"summary\":\"disk full\"}", at, notices=Some(notices)).status == 200, "its report is kept")
     js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(Some(0L)).is_none(), "a report is waited for no more")
+    js_must(notices.pending.get("live").unwrap_or([]).length() == told[0] + (if outcome == "failed" { 1 } else { 0 }), "told as it is said")
     js_must(!schedule_finish_command(db, jobs, notices, "nightly", 0, run, prompt, false), "its exit is kept")
   }
   for prompt in ["", "Say what changed."] {
@@ -58,13 +65,15 @@ test "what comes of a schedule's run is told its agent, never said in the chat, 
   js_must(db.first("SELECT 1 FROM job_runs WHERE id=?1 AND outcome='failed' AND summary='no answer'", [base_codec::json_str(woken)]).unwrap_or(None).is_some(), "its agent reports it itself")
   over("a failure its agent reported", "")
 
-  // One stopped wakes nobody, whatever its command said.
-  let stopped = open(70L)
-  js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"failed\",\"summary\":\"disk full\"}", 71L).status == 200, "its report is kept")
-  js_must(db.run("UPDATE jobs SET state='stopped' WHERE id='nightly'", []).is_ok(), "stopped")
-  js_must(!schedule_finish_command(db, jobs, notices, "nightly", 0, stopped, "", false), "its exit is kept")
-  over("a run stopped", "")
-  js_must(db.run("UPDATE jobs SET state='running' WHERE id='nightly'", []).is_ok(), "goes on")
+  // One stopped wakes nobody, whatever its command said and however it ended.
+  for i, end in [(true, 0), (true, 143), (false, 143)] {
+    let stopped = open(70L + i.to_int64())
+    js_must(db.run("UPDATE jobs SET state='stopped' WHERE id='nightly'", []).is_ok(), "stopped")
+    if end.0 { js_must(job_report_at(db, jobs, "Bearer scheduled", "{\"outcome\":\"failed\",\"summary\":\"disk full\"}", 75L, notices=Some(notices)).status == 200, "its report is kept") }
+    js_must(!schedule_finish_command(db, jobs, notices, "nightly", end.1, stopped, "", false), "its exit is kept")
+    over("a run stopped", "")
+    js_must(db.run("UPDATE jobs SET state='running' WHERE id='nightly'", []).is_ok(), "goes on")
+  }
 
   // A run its agent was woken for ends with the turn that took it, however that ended.
   let cache = ScheduleDueCache::new()
@@ -94,7 +103,7 @@ test "what comes of a schedule's run is told its agent, never said in the chat, 
   over("a run that could not start", last[told[0]].text)
 
   // Only a schedule's run is waited for.
-  js_must(job_report_at(db, jobs, "Bearer token", "{\"outcome\":\"failed\",\"summary\":\"red\"}", 300L).status == 200, "a watch reports")
+  js_must(job_report_at(db, jobs, "Bearer token", "{\"outcome\":\"failed\",\"summary\":\"red\"}", 300L, notices=Some(notices)).status == 200, "a watch reports")
   js_must(db.first("SELECT 1 FROM job_checks WHERE job_id='watch'", []).unwrap_or(None).is_none(), "nothing kept of a watch")
   over("a watch's failure", "")
   db.close()
@@ -139,5 +148,187 @@ test "schedule checks keep running commands quiet and clear revised or retired d
   js_must(db.exec("INSERT INTO turns(id,session_key,kind,started_at) VALUES('active-check','live','job',700001); UPDATE job_runs SET turn_id='active-check' WHERE job_id='j' AND outcome='running'").is_ok(), "bind the schedule to a live turn")
   js_must(expire_job_checks(db, 940000L).is_ok(), "bound active turn gets more time")
   js_must(entries_count(db) == 0 && next_job_check_due(db).unwrap_or(None) == Some(1060000L), "active turn stays quiet")
+  db.close()
+}
+
+// Schedule `night` of the chat, its command run every minute: the run begun at `at`.
+fn jch_fire(db : sql_db::Db, at : Int64) -> String {
+  match db.tx(fn(t : sql_db::Db) -> Result[Option[job_runs::ScheduleFired], sql_db::SqlError] { job_runs::schedule_fire_in_tx(t, "night", at, at.to_string(), Some(at + 60000L), at) }) {
+    Ok(Some(f)) => f.run_id
+    _ => panic("night did not fire at " + at.to_string())
+  }
+}
+
+// What its agent waits to be told, oldest first.
+fn jch_told(notices : InboxNotices) -> Array[String] {
+  let out : Array[String] = []
+  for n in notices.pending.get("live").unwrap_or([]) { out.push(n.text) }
+  out
+}
+
+// How the runs but `run` stand.
+fn jch_others(db : sql_db::Db, run : String) -> String {
+  let out : Array[String] = []
+  for r in db.all("SELECT json_array(id, outcome, summary, turn_id, exit_code) AS row FROM job_runs WHERE id<>?1 ORDER BY id", [base_codec::json_str(run)]).unwrap_or([]) { out.push(text_column(r, "row")) }
+  out.join(" ")
+}
+
+let JCH_FAILED : String = "Job \"night\" (night) reported that it failed:\ndisk full"
+
+test "a schedule's command that reports its run failed wakes its agent once, as it says so, whatever run its agent has yet" (w : World) {
+  station_sys::set_world(w)
+  let prompt = "Say what changed."
+  for had in ["nothing", "a run that waits for its turn", "a run its turn took", "words of the command"] {
+    for said in [("failed", 0, [JCH_FAILED]), ("failed", 1, [JCH_FAILED]), ("ok", 0, []), ("ok", 1, ["Job \"night\" (night) failed (exit 1)."])] {
+      let (outcome, code, words) = said
+      let why = had + ", then " + outcome + " and exit " + code.to_string() + ": "
+      let db = notices_store()
+      let (jobs, notices) = jsz_jobs_and_notices(db, scratch("job-checks-report"))
+      jsz_seed_sched(db, "night", "live", "{\"type\":\"interval\",\"everyMs\":60000}", Some(60000L), command="true", prompt~)
+      js_must(db.run("UPDATE jobs SET log=?1 WHERE id='night'", [base_codec::json_str(jobs.data_dir + "/night.log")]).is_ok(), why + "a log of its own")
+      if had == "a run that waits for its turn" || had == "a run its turn took" {
+        let before = jch_fire(db, 60000L)
+        js_must(!schedule_finish_command(db, jobs, notices, "night", 0, before, prompt, false), why + "the run before ends")
+        if had == "a run its turn took" {
+          js_must(db.run("UPDATE job_runs SET turn_id='t1' WHERE id=?1", [base_codec::json_str(before)]).is_ok(), why + "a turn took it")
+        }
+      } else {
+        js_must(db.run("UPDATE jobs SET next_run_at=120000 WHERE id='night'", []).is_ok(), why + "its first run")
+      }
+      let run = jch_fire(db, 120000L)
+      if had == "words of the command" {
+        js_must(job_notice_at(db, jobs, "Bearer night", "half way", 120001L, notices=Some(notices)).status == 200, why + "it says something first")
+      }
+      let others = jch_others(db, run)
+      js_must((others == "") == (had == "nothing"), why + others)
+      let before = jch_told(notices).length()
+      js_must(job_report_at(db, jobs, "Bearer night", "{\"outcome\":\"" + outcome + "\",\"summary\":\"disk full\"}", 120002L, notices=Some(notices)).status == 200, why + "its report is kept")
+      js_must(!schedule_finish_command(db, jobs, notices, "night", code, run, prompt, false), why + "its exit is kept")
+      let all = jch_told(notices)
+      js_must(all.length() == before + words.length(), why + "told " + all.join("\n--\n"))
+      for i in 0..<words.length() { js_must(all[before + i] == words[i], why + "told " + all[before + i]) }
+      js_must(db.first("SELECT 1 FROM job_runs WHERE id=?1 AND outcome=?2 AND summary='disk full'", [base_codec::json_str(run), base_codec::json_str(outcome)]).unwrap_or(None).is_some(), why + "its own run has what it said")
+      js_must(jch_others(db, run) == others, why + "no other run has: " + jch_others(db, run))
+      db.close()
+    }
+  }
+}
+
+test "a schedule's command that reports after it ended has a run of its own, never the one its agent is woken for" (w : World) {
+  station_sys::set_world(w)
+  let prompt = "Say what changed."
+  for took in [false, true] {
+    let db = notices_store()
+    let (jobs, notices) = jsz_jobs_and_notices(db, scratch("job-checks-late"))
+    jsz_seed_sched(db, "night", "live", "{\"type\":\"interval\",\"everyMs\":60000}", Some(60000L), command="true", prompt~)
+    let run = jch_fire(db, 60000L)
+    js_must(!schedule_finish_command(db, jobs, notices, "night", 0, run, prompt, false), "it ended")
+    if took { js_must(db.run("UPDATE job_runs SET turn_id='t1' WHERE id=?1", [base_codec::json_str(run)]).is_ok(), "a turn took it") }
+    js_must(job_report_at(db, jobs, "Bearer night", "{\"outcome\":\"failed\",\"summary\":\"disk full\"}", 60002L, notices=Some(notices)).status == 200, "its report is kept")
+    js_must(db.first("SELECT 1 FROM job_runs WHERE id=?1 AND outcome='running' AND summary=''", [base_codec::json_str(run)]).unwrap_or(None).is_some(), "the run its agent is woken for goes on")
+    let others = jch_others(db, run)
+    js_must(others.contains("\"failed\",\"disk full\"") && !others.contains("] ["), "one of its own: " + others)
+    let told = jch_told(notices)
+    js_must(told.length() == 2 && told[1] == JCH_FAILED, "told " + told.join("\n--\n"))
+    db.close()
+  }
+}
+
+test "a failure a schedule's command reported that the store cannot keep is told nobody, and nothing told after it is lost for it" (w : World) {
+  station_sys::set_world(w)
+  for next in [JCH_FAILED, "something else"] {
+    let db = notices_store()
+    let (jobs, notices) = jsz_jobs_and_notices(db, scratch("job-checks-refused"))
+    js_must(notices.keep_in(db).is_ok(), "what waits is kept")
+    jsz_seed_sched(db, "night", "live", "{\"type\":\"interval\",\"everyMs\":60000}", Some(60000L), command="true")
+    let run = jch_fire(db, 60000L)
+    // (the store finds that it cannot only as it commits)
+    let late = "CREATE TABLE late_of(id INTEGER PRIMARY KEY); CREATE TABLE late(id INTEGER REFERENCES late_of(id) DEFERRABLE INITIALLY DEFERRED); CREATE TRIGGER no_way AFTER INSERT ON station_notices BEGIN INSERT INTO late VALUES(1); END"
+    js_must(db.exec("PRAGMA foreign_keys = ON").is_ok() && db.exec(late).is_ok(), "a store that cannot commit it")
+    js_must(job_report_at(db, jobs, "Bearer night", "{\"outcome\":\"failed\",\"summary\":\"disk full\"}", 60001L, notices=Some(notices)).status == 409, "its report is refused")
+    js_must(jch_told(notices).length() == 0, "nobody is told")
+    js_must(db.first("SELECT 1 FROM job_runs WHERE id=?1 AND outcome='running'", [base_codec::json_str(run)]).unwrap_or(None).is_some(), "its run goes on")
+    js_must(db.exec("DROP TRIGGER no_way").is_ok() && notices.push(db, "live", next, 60002L).unwrap_or(false), "told after it: " + next)
+    let kept : Array[String] = []
+    for r in db.all("SELECT text FROM station_notices", []).unwrap_or([]) { kept.push(text_column(r, "text")) }
+    js_must(kept == [next], "kept: " + kept.join("\n--\n"))
+    db.close()
+  }
+}
+
+test "a failure a schedule's command reported is told though the station starts again before the command ends" (w : World) {
+  station_sys::set_world(w)
+  let db = notices_store()
+  let (jobs, notices) = jsz_jobs_and_notices(db, scratch("job-checks-again"))
+  js_must(notices.keep_in(db).is_ok(), "what waits is kept")
+  jsz_seed_sched(db, "night", "live", "{\"type\":\"interval\",\"everyMs\":60000}", Some(60000L), command="true")
+  let _ = jch_fire(db, 60000L)
+  js_must(job_report_at(db, jobs, "Bearer night", "{\"outcome\":\"failed\",\"summary\":\"disk full\"}", 60001L, notices=Some(notices)).status == 200, "its report is kept")
+  let (again, fresh) = jsz_jobs_and_notices(db, jobs.data_dir)
+  js_must(fresh.keep_in(db).is_ok(), "what waited is read")
+  schedule_runs_cut_off(db, again, 130000L)
+  schedule_wakes_retold(db, again, fresh)
+  let told = jch_told(fresh)
+  js_must(told.length() == 1 && told[0] == JCH_FAILED, "told " + told.join("\n--\n"))
+  db.close()
+}
+
+test "a check notice from before is not its chat's last words, nor found by a search" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  for key in ["station.notice.jobCheckFailed", "station.notice.jobCheckMissed", "station.notice.jobCheckRecovered", "station.notice.failedWhy", "damaged"] {
+    let gone = key.starts_with("station.notice.jobCheck")
+    let db = notices_store()
+    js_must(db.run("UPDATE sessions SET ws='ws-alpha' WHERE key='live'", []).is_ok(), key + ": of a workspace")
+    js_must(db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { post_session_notice_in_tx(t, "nightly: a check failed", "live", key, true, 501L, args=[("name", "nightly")]) }).unwrap_or(false), key + ": in the chat")
+    if key == "damaged" { js_must(db.run("UPDATE entries SET notice='{'", []).is_ok(), key) }
+    let last = match db.first("SELECT thread FROM entries", []) {
+      Ok(Some(r)) => match readops_chats::said_of(db, false, sql_db::row_val(r, "thread")) { Ok(v) => base_codec::json_stringify(v); Err(_) => "refused" }
+      _ => "refused"
+    }
+    js_must((last == "null") == gone && last != "refused", key + ": last words " + last)
+    js_must((fb216_run_search(db, "ws-alpha", true, "nightly").length() == 0) == gone, key + ": a search")
+    db.close()
+  }
+}
+
+test "a check notice from before is not counted unread, in a chat asked alone or among many" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = lrm_tmp_dir("job-checks-unread")
+  js_must(station_sys::write_file_mode(dir + "/config.json", "{\"connects\":[]}".to_bytes(), 420, false), "a config")
+  js_must(host_native::acquire_shell(dir), "a shell")
+  let db = su_open_db(":memory:")
+  let keys = ["station.notice.jobCheckFailed", "station.notice.jobCheckMissed", "station.notice.jobCheckRecovered", "station.notice.failedWhy"]
+  // (more than 32 chats are counted in one statement)
+  let threads : Array[Int64] = []
+  for i in 0..<36 {
+    let of = "s" + i.to_string()
+    let thread = su_open_chat(db, of, "chat", "CHAT", of)
+    threads.push(thread)
+    su_run(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at,notice) VALUES(?1,1,'message','station','station','nightly',501,json_object('key',?2))", [sql_db::int64_to_json(thread), base_codec::json_str(keys[i % 4])])
+    su_run(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(?1,2,'message','agent',?2,'done',502)", [sql_db::int64_to_json(thread), base_codec::json_str(of)])
+    su_cc_ready(db, of)
+  }
+  let unread = fn(session : base_codec::Json, thread : Int64) -> Double {
+    match readops_views::thread_list_of(db, builders_core::ShellClient::new(), dir, "/", su_ask([("viewer", su_viewer("lin@example.com")), ("session", session)])) {
+      Ok(base_codec::Json::Arr(rows)) => {
+        for r in rows {
+          if readops_core::num(readops_core::json_val_or_null(r, "id")).to_int64() == thread { return readops_core::num(readops_core::json_val_or_null(r, "unread")) }
+        }
+        panic("no such chat")
+      }
+      Ok(_) => panic("no list of chats")
+      Err(e) => panic("the chats are refused: " + readops_core::read_error_message(e))
+    }
+  }
+  for i in 0..<8 {
+    let want = if i % 4 == 3 { 2.0 } else { 1.0 }
+    for asked in [("alone", base_codec::json_str("s" + i.to_string())), ("among many", base_codec::json_null())] {
+      let got = unread(asked.1, threads[i])
+      js_must(got == want, keys[i % 4] + " " + asked.0 + ": " + got.to_string())
+    }
+  }
+  host_native::release_shell()
   db.close()
 }

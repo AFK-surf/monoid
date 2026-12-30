@@ -894,11 +894,13 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
 }
 
 // `stillfail-job report [--outcome …] <words>` (`POST /jobs/report`, its token the job's as notify's): what came of its
-// run, `{outcome?, summary}` or its words as they are (job_manage's `report`).
-fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, told~ : (String) -> Unit = fn(_) {}) -> host_http::Reply {
+// run, `{outcome?, summary}` or its words as they are (job_manage's `report`). A schedule's command that reports its run
+// failed wakes its agent, told in the write that keeps the report (its exit then adds nothing: `schedule_finish_command`);
+// one stopped wakes nobody.
+fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, notices~ : Option[InboxNotices] = None, told~ : (String) -> Unit = fn(_) {}) -> host_http::Reply {
   if body.length() > station_jobs::JOB_NOTIFY_BODY_LIMIT { return reply(400,"{\"error\":\"length limit exceeded\"}") }
   let token = if auth.starts_with("Bearer ") { auth.slice(7,auth.length()) } else { "" }
-  let row = match db.first("SELECT id, session_key FROM jobs WHERE token=? AND token!=''",[base_codec::json_str(token)]) {
+  let row = match db.first("SELECT id, session_key, name, state, kind = 'schedule' AND COALESCE(command, '') <> '' AS scheduled FROM jobs WHERE token=? AND token!=''",[base_codec::json_str(token)]) {
     Ok(Some(r)) => r
     Ok(None) => return reply(400,"{\"error\":\"unknown job token\"}")
     Err(e) => return reply(409,e.message)
@@ -911,15 +913,27 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   if !job_runs::job_run_outcome_ok(outcome) { return reply(400,"{\"error\":\"outcome is changed, ok, noop or failed\"}") }
   if summary == "" { return reply(400,"{\"error\":\"empty report\"}") }
   let id = text_column(row,"id")
-  let was_running = job_store_state(db, id) == "running"
+  let session = text_column(row,"session_key")
+  let was_running = text_column(row,"state") == "running"
+  let command = int_column(row,"scheduled") != 0L
+  let tell = match notices { Some(n) if command && outcome == "failed" && text_column(row,"state") != "stopped" => Some((n, job_runs::schedule_failed_text(text_column(row,"name"), id, 0L, station_store::job_notice_text(summary)))); _ => None }
   match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    let reported = job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true)?
+    let reported = job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true,command~)?
     if reported { job_runs::clear_job_check_deadline(t, id)? }
+    if tell is Some((n, words)) { n.ahead_in_tx(t, session, words, "", now)? }
     Ok(reported)
   }) {
     // (its chat told changed: a report comes in no turn, whose end would tell it)
-    Ok(_) => { note_job_committed(jobs, id, prev_running=Some(was_running)); told(text_column(row,"session_key")); reply(200,"{\"ok\":true}") }
-    Err(e) => reply(409,e.message)
+    Ok(_) => {
+      note_job_committed(jobs, id, prev_running=Some(was_running))
+      if tell is Some((n, words)) { schedule_tell(jobs, n, session, words, "") }
+      told(session)
+      reply(200,"{\"ok\":true}")
+    }
+    Err(e) => {
+      if tell is Some((n, _)) { n.ahead = None }
+      reply(409,e.message)
+    }
   }
 }
 

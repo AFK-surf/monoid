@@ -48,3 +48,56 @@ test "a notice no chat shows is not among the messages a search finds" {
   core.stop()
   sh.dispose()
 }
+
+/// A chat of `hidden` notices no chat shows said after `said` messages that every chat shows, all with the word sought:
+/// what a search for `limit` messages answers, and in how many turns.
+fn nhd_searched(name : String, said : Int, hidden : Int, limit : Int) -> (String, Int) {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cfp_core_disjoint(rt, sh, name, 5)
+  let st = CF_WS + "/cedar"
+  for i in 1..<(said + hidden + 1) {
+    let n = i.to_string()
+    let code = if i <= said { "" } else { ",'noticeCode',json_object('key','station.notice.jobCheckMissed')" }
+    mt_run(core.db, "INSERT INTO said(station,thread,seq,n,at,text) VALUES ('" + st + "',3," + n + "," + n + ",1735689600000+" + n + ",'zebra " + n + "')")
+    mt_run(core.db, "INSERT INTO entry(station,thread,n,json) VALUES ('" + st + "',3," + n + ",json_object('author','station','authorKind','ember'" + code + "))")
+  }
+  let _ = cf_made(core)
+  let first = cfp_wire(core, "{\"id\":921,\"subscribe\":{\"topic\":\"search\",\"scope\":\"" + CF_WS + "\",\"query\":\"zebra\",\"kind\":\"message\",\"limit\":" + limit.to_string() + "}}")
+  let mut turns = 0
+  while core.search_said_turn() { turns += 1 }
+  ss_walk(core, rt)
+  let out = first + cfp_told(core, 921).join("")
+  core.stop()
+  sh.dispose()
+  (out, turns)
+}
+
+test "notices no chat shows take no other message's place among those a search finds" {
+  for case in [(1, 7), (1, 60), (3, 200)] {
+    let (said, hidden) = case
+    let (out, _) = nhd_searched("nhd-room", said, hidden, 6)
+    let what = said.to_string() + " before " + hidden.to_string() + ": "
+    for i in 1..<(said + 1) { nhd_must(out.contains("zebra " + i.to_string() + "\""), what + out) }
+    nhd_must(!out.contains("zebra " + (said + 1).to_string() + "\"") && !out.contains("\"messagesMore\":true"), what + out)
+  }
+}
+
+test "a search looks no further than for the messages it has the room for" {
+  let (out, turns) = nhd_searched("nhd-once", 60, 3, 6)
+  nhd_must(out.contains("zebra 60\"") && out.contains("zebra 55\"") && !out.contains("zebra 54\"") && !out.contains("zebra 61\""), out)
+  nhd_must(out.contains("\"messagesMore\":true"), "more are not said: " + out)
+  nhd_must(turns == 2, "turns: " + turns.to_string())
+}
+
+test "a notice no chat shows, as an older station says it, is neither unread nor its chat's last message" {
+  let said = fn(key : String) -> String {
+    let e = j_set_field(b6c2a_rst_said_entry(4, "station", "station", "⚠️ nightly: a check failed"), "noticeCode", base_codec::json_obj([("key", base_codec::json_str(key))]))
+    guard thread_after(b6c2a_rst_held_summary(), [e], "lin@example.com") is Some(next) else { return "" }
+    j_int(next, "last").to_string() + ", unread " + j_int(next, "unread").to_string() + ", last message " + j_int(base_codec::json_get(next, "lastMessage").unwrap_or(base_codec::json_null()), "seq").to_string()
+  }
+  let gone = said("station.notice.jobCheckMissed")
+  nhd_must(gone == "4, unread 0, last message 3", gone)
+  let shown = said("station.notice.failedWhy")
+  nhd_must(shown == "4, unread 1, last message 4", shown)
+}

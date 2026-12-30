@@ -312,6 +312,16 @@ fn ClientCore::search_said_changed(self : ClientCore, key : String) -> Bool {
   }
 }
 
+/// `rows` without the notices no chat shows (`views::notice_hidden`): its page has no row of theirs to go to.
+fn search_said_shown(rows : Array[store::ListedMessage]) -> Array[store::ListedMessage] {
+  let shown : Array[store::ListedMessage] = []
+  for m in rows {
+    if m.entry_json.contains("\"noticeCode\"") && views::notice_hidden(search_decode(m.entry_json)) { continue }
+    shown.push(m)
+  }
+  shown
+}
+
 /// One turn's part of the walks of what was said: those whose page is gone dropped, one walked on (each in turn, so a
 /// search asked beside another is never left behind it), its page said again once walked. Whether one was walked on.
 pub fn ClientCore::search_said_turn(self : ClientCore, yield_now : () -> Bool = fn() -> Bool { false }) -> Bool {
@@ -357,6 +367,19 @@ pub fn ClientCore::search_said_turn(self : ClientCore, yield_now : () -> Bool = 
         sql::SqlResult::Ok(rows) => Some(rows)
         sql::SqlResult::Err(_) => None
       }
+    }
+    let found = match found {
+      Some(rows) => {
+        let shown = search_said_shown(rows)
+        let gone = rows.length() - shown.length()
+        // (they took the places of messages said before them: walked again with room for those)
+        if gone > 0 && shown.length() <= held.page_limit && walk.full() {
+          held.walk = Some(walk.fresh(room=2 * gone))
+          return true
+        }
+        Some(shown)
+      }
+      None => None
     }
     // A second walk yields at the same boundaries as the literal walk. Publish
     // once, after merging, and always restart from the literal spec on changes.
@@ -860,7 +883,6 @@ fn ClientCore::local_search_messages(
     if !operators && shown.length() >= limit { break }
     let doc = views::with_search_thread(search_decode(hit.chat_json), hit.thread)
     let entry = search_decode(hit.entry_json)
-    if views::notice_hidden(entry) { continue }
     let by = self.search_message_author(entry, doc, hit.station, true, cache=Some(slack_users))
     if filters is Some(filter) && operators {
       let parent = base_codec::json_obj([
