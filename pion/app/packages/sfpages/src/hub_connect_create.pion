@@ -713,6 +713,7 @@ fn hub_go_app(d : HubDraft) -> Unit {
     let typed = utf16::trim(d.name.text(), chars=" \t\n")
     hub_draft_admin(d, "createApp", settings::obj([
       ("teamId", settings::str(d.team.untracked())), ("name", settings::str(if typed == "" { sf::product() } else { typed })),
+      ("socketMode", hub_bool(true)), ("preferEventsApi", hub_bool(true)),
       ("redirectUri", settings::str(sfbase::cloud_origin() + "/slack/installed")),
     ]), fn(result) {
       let app_obj = settings::field(Some(result), "app")
