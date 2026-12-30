@@ -336,14 +336,34 @@ test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback
     let poll_req = job0.requests[0]
     ck(poll_req.url == "https://api.telegram.org/bot" + E2E_TG_TOK + "/getUpdates" && poll_req.is_url_path_secret && poll_req.timeout_ms == 60000L, "non-blocking getUpdates request shape")
 
-    // Deliver update 100 (message) + update 101 (callback_query).
-    let updates = "{\"ok\":true,\"result\":[{\"update_id\":100,\"message\":{\"message_id\":10,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"hello tg\"}},{\"update_id\":101,\"callback_query\":{\"id\":\"cb-1\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"message\":{\"message_id\":55,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"}},\"data\":\"sf:0\"}}]}"
+    // Deliver update 100 (message with inbound photo attachment) + update 101 (callback_query).
+    let updates = "{\"ok\":true,\"result\":[{\"update_id\":100,\"message\":{\"message_id\":10,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"text\":\"hello tg\",\"photo\":[{\"file_id\":\"F1\",\"file_unique_id\":\"U1\",\"width\":10,\"height\":10,\"file_size\":21}]}},{\"update_id\":101,\"callback_query\":{\"id\":\"cb-1\",\"from\":{\"id\":9001,\"is_bot\":false,\"first_name\":\"Lin\"},\"message\":{\"message_id\":55,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"}},\"data\":\"sf:0\"}}]}"
     finish_async_http_job(job0, [proto::AsyncResult::HttpResponse(poll_req.id, 200, [], updates)], [].to_imm())
 
     // Next long-poll carries persisted offset = 102!
     let job1 = match async_ch.recv() { Some(j) => j; None => panic("missing second getUpdates poll") }
     let body1 = match job1.requests[0].body { Some(b) => b.to_bytes().to_string(); None => "" }
     ck(job1.requests.length() == 1 && body1.contains("\"offset\":102"), "offset persisted to 102: " + body1)
+
+    // Extract the exact inbound attachment ref emitted by the plugin and feed it into media_download!
+    let emitted_ref = got_events.with_lock(fn(xs) {
+      let mut out = ""
+      for ev in xs {
+        if ev.0 == "message" {
+          match proto::parse_json(ev.2) {
+            Ok(j) => {
+              let atts = proto::jarr(j, "attachments")
+              if atts.length() > 0 {
+                out = proto::jstr_or(atts[0], "ref", "")
+              }
+            }
+            Err(_) => ()
+          }
+        }
+      }
+      out
+    })
+    ck(emitted_ref == "tg-file:F1", "inbound attachment emitted tg-file:F1 ref: " + emitted_ref)
 
     // While job1 is held open, OP_CONNECT_POST with `bodyFile` multipart upload completes immediately!
     let att_json = "{\"fileId\":\"out-photo\",\"name\":\"photo.png\",\"contentType\":\"image/png\",\"size\":21}"
@@ -357,8 +377,8 @@ test "connect e2e (telegram): url_path verify, non-blocking getUpdates, callback
       None => panic("missing POST response")
     }
 
-    // While job1 is held open, OP_CONNECT_MEDIA_DOWNLOAD runs `getFile` + `stage_media`!
-    inbox.media_download("{\"ref\":\"tgfile:F1\"}", "1048576", media_res_ch)
+    // While job1 is held open, OP_CONNECT_MEDIA_DOWNLOAD consumes the exact emitted `tg-file:F1` ref!
+    inbox.media_download("{\"ref\":\"" + emitted_ref + "\"}", "1048576", media_res_ch)
     match media_res_ch.recv() {
       Some(Ok(mr)) => {
         let want = "DOWNLOADED-IMAGE-DATA".to_bytes()

@@ -412,7 +412,9 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
 
 fn edit(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   ignore(ctx)
-  let channel = proto::jstr_or(msg, "thread", "")
+  let thread_id = proto::jstr_or(msg, "threadId", "")
+  let base_channel = proto::jstr_or(msg, "thread", "")
+  let channel = if thread_id.length() > 0 { thread_id } else { base_channel }
   let message_id = proto::jstr_or(msg, "messageId", "")
   if !is_snowflake(channel) || !is_snowflake(message_id) {
     return sdk::fail("invalid_channel", "Discord channel and message id must be numeric snowflakes")
@@ -432,7 +434,9 @@ fn edit(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
 
 fn delete(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   ignore(ctx)
-  let channel = proto::jstr_or(msg, "thread", "")
+  let thread_id = proto::jstr_or(msg, "threadId", "")
+  let base_channel = proto::jstr_or(msg, "thread", "")
+  let channel = if thread_id.length() > 0 { thread_id } else { base_channel }
   let message_id = proto::jstr_or(msg, "messageId", "")
   if !is_snowflake(channel) || !is_snowflake(message_id) {
     return sdk::fail("invalid_channel", "Discord channel and message id must be numeric snowflakes")
@@ -795,7 +799,7 @@ fn ws_frame(ctx : sdk::Ctx, conn : Int64, frame : String, binary : Bool) -> prot
 }
 
 fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> proto::InvokeResult {
-  if ST.stopped {
+  if ST.stopped || (ST.ws_conn > 0L && conn != ST.ws_conn) {
     return sdk::done(proto::Json::Null)
   }
   if conn == ST.ws_conn {

@@ -682,3 +682,57 @@ test "harness: v1alpha2 connect_http supports url_path injection, redirect_forbi
   ck(hh.staged_media_of("media-1") == Some(("BINARYPNG", "image/png")), "staged media retained")
   ck(hh.assert_no_secret_leak().is_ok(), "zero secret leak across url_path, multipart, and stage_media")
 }
+
+test "harness: v1alpha2 connect_http blocks responses echoing a secret (text and stage_media)" {
+  let req_text = proto::ConnectHttpReq::{
+    method: "POST",
+    url: "https://api.example.com/bot" + proto::WS_SECRET_PLACEHOLDER + "/echo",
+    headers: [],
+    body: "{}",
+    secret_ref: "path_tok",
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms: 0L,
+    body_file: None,
+    response_mode: "",
+  }
+  let req_media = proto::ConnectHttpReq::{
+    method: "GET",
+    url: "https://api.example.com/file/bot" + proto::WS_SECRET_PLACEHOLDER + "/leak.png",
+    headers: [],
+    body: "",
+    secret_ref: "path_tok",
+    body_encoding: proto::BODY_UTF8,
+    timeout_ms: 0L,
+    body_file: None,
+    response_mode: "stage_media",
+  }
+  let driver = fn(op : Int, raw : String) -> String {
+    if op == proto::OP_ASYNC_COMPLETE {
+      let out : Array[proto::Json] = []
+      match proto::async_results_of(req_of(raw)) {
+        Ok(rs) => {
+          for r in rs {
+            match r {
+              proto::AsyncResult::Failed(_, code, _) => out.push(proto::js(code))
+              _ => out.push(proto::js("unexpected"))
+            }
+          }
+        }
+        Err(e) => panic(e)
+      }
+      return done(proto::Json::Arr(out))
+    }
+    pending([
+      proto::Effect::ConnectHttp(1L, req_text),
+      proto::Effect::ConnectHttp(2L, req_media),
+    ], "s")
+  }
+  let hh = Harness::of_text(connect_v2_manifest(), driver)
+  ck(hh.set_secret("path_tok", "tg-path-secret-echo-99").is_ok(), "path_tok")
+  hh.route("POST", "https://api.example.com/bot" + "tg-path-secret-echo-99" + "/echo", 200, "oops tg-path-secret-echo-99")
+  hh.route("GET", "https://api.example.com/file/bot" + "tg-path-secret-echo-99" + "/leak.png", 200, "bytes tg-path-secret-echo-99")
+  let cs = codes_of(hh.call(proto::OP_CONNECT_START, proto::obj([])))
+  ck(cs.length() == 2 && cs[0] == "secret_echo_blocked" && cs[1] == "secret_echo_blocked", "both echoed responses blocked")
+  ck(hh.has_violation("secret_echo_blocked"), "violation recorded")
+  ck(hh.staged_media_of("media-1").is_none(), "echoed media was never staged")
+}

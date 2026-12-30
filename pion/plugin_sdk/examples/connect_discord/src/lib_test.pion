@@ -209,14 +209,36 @@ test "connect_discord v2: VERIFY, POST messageId, EDIT, DELETE, and TYPING" {
     ])),
   ]))
   ck(p.is_done() && proto::jstr_or(p.data(), "messageId", "") == "m-101", "post returned messageId")
-  // EDIT, DELETE, TYPING
+  // EDIT, DELETE, TYPING (prefer threadId when provided)
+  hh.route("PATCH", "https://discord.com/api/v10/channels/9876543210/messages/102", 200, "{\"id\":\"102\"}")
+  hh.route("DELETE", "https://discord.com/api/v10/channels/9876543210/messages/102", 204, "")
   ck(hh.call(proto::OP_CONNECT_EDIT, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("messageId", proto::js("101")), ("text", proto::js("Updated"))]))])).is_done(), "edit ok")
   ck(hh.call(proto::OP_CONNECT_DELETE, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("messageId", proto::js("101"))]))])).is_done(), "delete ok")
   ck(hh.call(proto::OP_CONNECT_TYPING, proto::obj([("channel", proto::js("1234567890")), ("threadId", proto::js("")), ("status", proto::js("typing"))])).is_done(), "typing ok")
   ck(hh.sent[2].method == "PATCH" && hh.sent[3].method == "DELETE" && hh.sent[4].method == "POST", "HTTP methods")
+  ck(hh.call(proto::OP_CONNECT_EDIT, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("threadId", proto::js("9876543210")), ("messageId", proto::js("102")), ("text", proto::js("Thread edit"))]))])).is_done(), "thread edit ok")
+  ck(hh.call(proto::OP_CONNECT_DELETE, proto::obj([("message", proto::obj([("thread", proto::js("1234567890")), ("threadId", proto::js("9876543210")), ("messageId", proto::js("102"))]))])).is_done(), "thread delete ok")
+  ck(hh.sent[5].url == "https://discord.com/api/v10/channels/9876543210/messages/102", "edit used threadId")
+  ck(hh.sent[6].url == "https://discord.com/api/v10/channels/9876543210/messages/102", "delete used threadId")
   // VERIFY failure (401)
   hh.route("GET", "https://discord.com/api/v10/users/@me", 401, "{\"message\":\"401: Unauthorized\"}")
   let vf = hh.call(proto::OP_CONNECT_VERIFY, proto::obj([("locale", proto::js("en"))]))
   ck(vf.is_done() && proto::jbool(vf.data(), "ok") == Some(false) && proto::jstr_or(vf.data(), "code", "") == "auth_failed", "verify 401 handled")
+  ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
+}
+
+test "connect_discord v2: stale ws_closed from superseded conn is ignored" {
+  let hh = new_harness()
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "start conn 1")
+  ck(hh.server_frame(1L, "{\"op\":7,\"d\":null}").is_done(), "reconnect requested")
+  let _ = hh.advance(REDIAL_MS)
+  ck(hh.open_conns().length() == 1 && hh.open_conns()[0] == 2L, "conn 2 active")
+  let before_events = hh.connect_events.length()
+  let before_timers = hh.pending_timers()
+  // Late close for superseded conn 1 must be ignored completely.
+  ck(hh.ws_closed(1L, 1006L, "late close").is_done(), "stale close ignored")
+  ck(hh.connect_events.length() == before_events, "no status emitted for stale conn")
+  ck(hh.pending_timers() == before_timers, "no redial timer added for stale conn")
+  ck(hh.open_conns().length() == 1 && hh.open_conns()[0] == 2L, "conn 2 stays open")
   ck(hh.assert_no_secret_leak().is_ok() && hh.violations.length() == 0, "clean")
 }

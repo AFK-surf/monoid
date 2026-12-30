@@ -1225,6 +1225,10 @@ fn Harness::perform_connect_http(self : Harness, id : Int64, req : proto::Connec
       }
       continue
     }
+    if proto::echoes_secret(self.secret_values(), route.body) {
+      self.violate("secret_echo_blocked", "a response carrying a secret was not delivered")
+      return proto::AsyncResult::Failed(id, "secret_echo_blocked", "response withheld")
+    }
     if req.response_mode == "stage_media" && st >= 200 && st < 300 {
       let ct_raw = header_value_ci(route.headers, "content-type")
       let resp_ct = if ct_raw.length() > 0 { ct_raw } else { "application/octet-stream" }

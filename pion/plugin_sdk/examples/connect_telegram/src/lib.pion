@@ -208,10 +208,18 @@ fn verify(ctx : sdk::Ctx, locale : String) -> proto::InvokeResult {
 fn timer(ctx : sdk::Ctx, id : Int64) -> proto::InvokeResult {
   ignore(ctx)
   ignore(id)
-  if ST.stopped || ST.auth_stopped || !ST.polling {
+  if ST.stopped || ST.auth_stopped {
     return sdk::done(proto::Json::Null)
   }
   let fx = sdk::effects()
+  if ST.bot_id.length() == 0 {
+    let _ = fx.kv_get(KEY_OFFSET)
+    let _ = tg_post(fx, "getMe", proto::obj([]))
+    return fx.then("start_me")
+  }
+  if !ST.polling {
+    return sdk::done(proto::Json::Null)
+  }
   let pid = tg_poll_updates(fx)
   fx.then("poll:" + pid.to_string())
 }
@@ -232,6 +240,49 @@ fn ws_closed(ctx : sdk::Ctx, conn : Int64, code : Int64, reason : String) -> pro
   sdk::done(proto::Json::Null)
 }
 
+fn send_attachment_step(
+  chat_id : String,
+  topic : String,
+  reply_to : String,
+  atts : Array[proto::Json],
+  idx : Int,
+  first_id : String,
+  thread_out : String,
+) -> proto::InvokeResult {
+  let att = atts[idx]
+  let file_id = proto::jstr_or(att, "fileId", proto::jstr_or(att, "id", ""))
+  let filename = proto::jstr_or(att, "name", "file")
+  let ct = proto::jstr_or(att, "contentType", proto::jstr_or(att, "mime", "application/octet-stream"))
+  let size = proto::jint_or(att, "size", 0L)
+  let as_photo = tg_is_photo(filename, size)
+  let method = if as_photo { "sendPhoto" } else { "sendDocument" }
+  let field_name = if as_photo { "photo" } else { "document" }
+  let fields : Array[(String, String)] = [("chat_id", chat_id)]
+  if topic.length() > 0 { fields.push(("message_thread_id", topic)) }
+  if idx == 0 && reply_to.length() > 0 { fields.push(("reply_to_message_id", reply_to)) }
+  let fx = sdk::effects()
+  let _ = fx.connect_http_upload_multipart(
+    TG_API_BASE + "/" + method,
+    [],
+    "bot_token",
+    file_id,
+    field_name,
+    filename,
+    ct,
+    fields,
+  )
+  let st = proto::obj([
+    ("chatId", proto::js(chat_id)),
+    ("topic", proto::js(topic)),
+    ("replyTo", proto::js(reply_to)),
+    ("idx", proto::ji(idx.to_int64())),
+    ("firstId", proto::js(first_id)),
+    ("threadOut", proto::js(thread_out)),
+    ("atts", proto::Json::Arr(atts)),
+  ])
+  fx.then("post_att:" + proto::json_text(st))
+}
+
 fn send_chunk_step(
   chat_id : String,
   topic : String,
@@ -243,6 +294,7 @@ fn send_chunk_step(
   options : Array[TgOptionLine],
   is_multiple : Bool,
   thread_out : String,
+  atts : Array[proto::Json],
 ) -> proto::InvokeResult {
   let c = chunks[idx]
   let is_last = idx == chunks.length() - 1
@@ -292,6 +344,7 @@ fn send_chunk_step(
     ("chunks", proto::Json::Arr(chunks_j)),
     ("opts", proto::Json::Arr(opts_j)),
     ("kb", keyboard.unwrap_or(proto::Json::Null)),
+    ("atts", proto::Json::Arr(atts)),
   ])
   fx.then("post_chunk:" + proto::json_text(st))
 }
@@ -306,45 +359,50 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
   }
   let text = proto::jstr_or(msg, "text", "")
   let reply_to = proto::jstr_or(msg, "replyTo", "")
-  let atts = proto::jarr(msg, "attachments")
-  if atts.length() > 0 {
-    let att = atts[0]
-    let file_id = proto::jstr_or(att, "fileId", proto::jstr_or(att, "id", ""))
-    let filename = proto::jstr_or(att, "name", "file")
-    let ct = proto::jstr_or(att, "contentType", proto::jstr_or(att, "mime", "application/octet-stream"))
-    let size = proto::jint_or(att, "size", 0L)
-    if file_id.length() > 0 {
-      let as_photo = tg_is_photo(filename, size)
-      let method = if as_photo { "sendPhoto" } else { "sendDocument" }
-      let field_name = if as_photo { "photo" } else { "document" }
-      let fields : Array[(String, String)] = [("chat_id", chat_id)]
-      if topic.length() > 0 { fields.push(("message_thread_id", topic)) }
-      if reply_to.length() > 0 { fields.push(("reply_to_message_id", reply_to)) }
-      if text.length() > 0 {
-        let cap = if tg_utf16_len(text) > TG_MAX_CAPTION { tg_utf16_slice(text, 0, TG_MAX_CAPTION) } else { text }
-        fields.push(("caption", cap))
-      }
-      let fx = sdk::effects()
-      let _ = fx.connect_http_upload_multipart(
-        TG_API_BASE + "/" + method,
-        [],
-        "bot_token",
-        file_id,
-        field_name,
-        filename,
-        ct,
-        fields,
-      )
-      return fx.then("post_done:" + thread_id)
-    }
-  }
   let card_opt = match proto::jget(msg, "card") {
     Some(proto::Json::Obj(fs)) => Some(proto::Json::Obj(fs))
     _ => None
   }
+  let upload_atts : Array[proto::Json] = []
+  for att in proto::jarr(msg, "attachments") {
+    let file_id = proto::jstr_or(att, "fileId", proto::jstr_or(att, "id", ""))
+    if file_id.length() > 0 {
+      upload_atts.push(att)
+    }
+  }
+  // Single-attachment fast path with caption only when there is no card and text fits TG_MAX_CAPTION.
+  if upload_atts.length() == 1 && card_opt.is_none() && tg_utf16_len(text) <= TG_MAX_CAPTION {
+    let att = upload_atts[0]
+    let file_id = proto::jstr_or(att, "fileId", proto::jstr_or(att, "id", ""))
+    let filename = proto::jstr_or(att, "name", "file")
+    let ct = proto::jstr_or(att, "contentType", proto::jstr_or(att, "mime", "application/octet-stream"))
+    let size = proto::jint_or(att, "size", 0L)
+    let as_photo = tg_is_photo(filename, size)
+    let method = if as_photo { "sendPhoto" } else { "sendDocument" }
+    let field_name = if as_photo { "photo" } else { "document" }
+    let fields : Array[(String, String)] = [("chat_id", chat_id)]
+    if topic.length() > 0 { fields.push(("message_thread_id", topic)) }
+    if reply_to.length() > 0 { fields.push(("reply_to_message_id", reply_to)) }
+    if text.length() > 0 { fields.push(("caption", text)) }
+    let fx = sdk::effects()
+    let _ = fx.connect_http_upload_multipart(
+      TG_API_BASE + "/" + method,
+      [],
+      "bot_token",
+      file_id,
+      field_name,
+      filename,
+      ct,
+      fields,
+    )
+    return fx.then("post_done:" + thread_id)
+  }
   let formatted = tg_format_card(text, card_opt)
   let chunks = tg_markdown_chunks(formatted.text, TG_MAX_CHUNK)
   if chunks.length() == 0 {
+    if upload_atts.length() > 0 {
+      return send_attachment_step(chat_id, topic, reply_to, upload_atts, 0, "", thread_id)
+    }
     return sdk::connect_post_done("", thread_id=thread_id)
   }
   let options = match card_opt {
@@ -355,7 +413,7 @@ fn post(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
     Some(c) => proto::jbool(c, "multiple").unwrap_or(false)
     None => false
   }
-  send_chunk_step(chat_id, topic, reply_to, chunks, 0, formatted.keyboard, false, options, is_multiple, thread_id)
+  send_chunk_step(chat_id, topic, reply_to, chunks, 0, formatted.keyboard, false, options, is_multiple, thread_id, upload_atts)
 }
 
 fn edit(ctx : sdk::Ctx, msg : proto::Json) -> proto::InvokeResult {
@@ -535,7 +593,10 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         }
         _ => {
           let fx = sdk::effects()
-          let _ = fx.connect_event(status_event("error", "invalid getMe response"))
+          let delay = backoff_delay_ms()
+          ST.backoff_attempts = ST.backoff_attempts + 1L
+          let _ = fx.connect_event(status_event("degraded", "invalid getMe response"))
+          let _ = fx.timer(delay)
           return fx.finish()
         }
       }
@@ -544,15 +605,22 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
         let fx = sdk::effects()
         if tg_token_refused("getMe", status) {
           ST.auth_stopped = true
+          ST.polling = false
           let _ = fx.connect_event(status_event("stopped_auth", desc))
         } else {
-          let _ = fx.connect_event(status_event("error", desc))
+          let delay = backoff_delay_ms()
+          ST.backoff_attempts = ST.backoff_attempts + 1L
+          let _ = fx.connect_event(status_event("degraded", desc))
+          let _ = fx.timer(delay)
         }
         return fx.finish()
       }
       None => {
         let fx = sdk::effects()
-        let _ = fx.connect_event(status_event("error", "getMe failed"))
+        let delay = backoff_delay_ms()
+        ST.backoff_attempts = ST.backoff_attempts + 1L
+        let _ = fx.connect_event(status_event("degraded", "getMe failed"))
+        let _ = fx.timer(delay)
         return fx.finish()
       }
     }
@@ -645,6 +713,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                 ("externalUid", proto::js(m.user)),
                 ("messageId", proto::js(m.ts)),
                 ("text", proto::js(m.text)),
+                ("addressed", proto::Json::Bool(m.addressed)),
               ]
               if m.thread_ts != m.channel { fs.push(("threadId", proto::js(m.thread_ts))) }
               match m.quoted { Some(q) => fs.push(("replyTo", proto::js(q))); None => () }
@@ -654,7 +723,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
                   atts.push(proto::obj([
                     ("id", proto::js(f.id)),
                     ("name", proto::js(f.name)),
-                    ("ref", proto::js(f.file_id)),
+                    ("ref", proto::js(TG_FILE_SCHEME + f.file_id)),
                     ("size", proto::ji(f.size)),
                   ]))
                 }
@@ -673,7 +742,15 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
               if tts != ch { fs.push(("threadId", proto::js(tts))) }
               let _ = fx.connect_event(proto::obj(fs))
             }
-            TgParsed::Callback(cb) => {
+            TgParsed::Callback(cb) =>
+            if !cb.admitted {
+              let _ = tg_post(fx, "answerCallbackQuery", proto::obj([
+                ("callback_query_id", proto::js(cb.id)),
+                ("text", proto::js("Not authorized")),
+              ]))
+            } else if cb.multi.is_some() {
+              let _ = tg_post(fx, "answerCallbackQuery", proto::obj([("callback_query_id", proto::js(cb.id))]))
+            } else {
               let choice = match cb.label { Some(l) if l.length() > 0 => l; _ => cb.data }
               let fs : Array[(String, proto::Json)] = [
                 ("type", proto::js("card.answered")),
@@ -735,6 +812,37 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
       None => return sdk::fail("telegram_http", "no response")
     }
   }
+  if state.starts_with("post_att:") {
+    let st = match proto::parse_json(state.slice(9, state.length())) {
+      Ok(v) => v
+      Err(_) => return sdk::fail("bad_state", "post_att")
+    }
+    let chat_id = proto::jstr_or(st, "chatId", "")
+    let topic = proto::jstr_or(st, "topic", "")
+    let reply_to = proto::jstr_or(st, "replyTo", "")
+    let idx = proto::jint_or(st, "idx", 0L).to_int()
+    let prev_id = proto::jstr_or(st, "firstId", "")
+    let thread_out = proto::jstr_or(st, "threadOut", "")
+    let atts = proto::jarr(st, "atts")
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => ()
+    }
+    match sdk::http_result(results, 1L) {
+      Some((status, body)) if status >= 200 && status < 300 => {
+        let first_id = if prev_id.length() > 0 { prev_id } else { extracted_message_id(body) }
+        if idx + 1 < atts.length() {
+          return send_attachment_step(chat_id, topic, "", atts, idx + 1, first_id, thread_out)
+        }
+        return sdk::connect_post_done(first_id, thread_id=thread_out)
+      }
+      Some((status, body)) => {
+        let (desc, _) = parse_tg_error(status, body)
+        return sdk::fail("telegram_http", desc)
+      }
+      None => return sdk::fail("telegram_http", "no response")
+    }
+  }
   if state.starts_with("post_chunk:") {
     let st = match proto::parse_json(state.slice(11, state.length())) {
       Ok(v) => v
@@ -755,6 +863,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     for item in proto::jarr(st, "opts") {
       options.push(TgOptionLine::{ line: proto::jstr_or(item, "line", ""), printed: proto::jbool(item, "printed").unwrap_or(false) })
     }
+    let atts = proto::jarr(st, "atts")
     let keyboard : Option[proto::Json] = match proto::jget(st, "kb") {
       Some(proto::Json::Obj(fs)) => Some(proto::Json::Obj(fs))
       _ => None
@@ -766,21 +875,25 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     match sdk::http_result(results, 1L) {
       Some((status, body)) if status >= 200 && status < 300 => {
         if idx + 1 < chunks.length() {
-          return send_chunk_step(chat_id, topic, reply_to, chunks, idx + 1, keyboard, false, options, is_multiple, thread_out)
+          return send_chunk_step(chat_id, topic, reply_to, chunks, idx + 1, keyboard, false, options, is_multiple, thread_out, atts)
         }
-        return sdk::connect_post_done(extracted_message_id(body), thread_id=thread_out)
+        let msg_id = extracted_message_id(body)
+        if atts.length() > 0 {
+          return send_attachment_step(chat_id, topic, "", atts, 0, msg_id, thread_out)
+        }
+        return sdk::connect_post_done(msg_id, thread_id=thread_out)
       }
       Some((400, body)) => {
         let (desc, _) = parse_tg_error(400, body)
         let lower = tg_ascii_lower(desc)
         if !plain && lower.contains("can't parse entities") {
-          return send_chunk_step(chat_id, topic, reply_to, chunks, idx, keyboard, true, options, is_multiple, thread_out)
+          return send_chunk_step(chat_id, topic, reply_to, chunks, idx, keyboard, true, options, is_multiple, thread_out, atts)
         }
         if keyboard.is_some() && options.length() > 0 && idx == chunks.length() - 1 &&
         (lower.contains("button") || lower.contains("reply markup") || lower.contains("keyboard")) {
           let fb = tg_fallback_chunks(chunks, options, TG_MAX_CHUNK)
           if fb.length() > 0 {
-            return send_chunk_step(chat_id, topic, reply_to, fb, 0, None, false, [], is_multiple, thread_out)
+            return send_chunk_step(chat_id, topic, reply_to, fb, 0, None, false, [], is_multiple, thread_out, atts)
           }
         }
         return sdk::fail("telegram_http", desc)

@@ -18,7 +18,7 @@ let MANIFEST : String =
 #|      "identityMode": "claimed",
 #|      "label": "Telegram",
 #|      "transports": ["http_poll"],
-#|      "capabilities": ["threads", "reply_to", "cards.options", "cards.multiple", "attachments_in", "attachments_out", "edit", "delete", "typing", "verify"]
+#|      "capabilities": ["threads", "reply_to", "cards.options", "attachments_in", "attachments_out", "edit", "delete", "typing", "verify"]
 #|    }
 #|  },
 #|  "capabilities": {
@@ -231,17 +231,21 @@ test "connect_telegram: VERIFY, long-poll lifecycle, offset persistence, and str
   ck(o.is_done(), "start + poll completed: " + o.error_code())
   ck(hh.kv.get("tg:offset") == Some("53"), "offset persisted to KV: " + hh.kv.get("tg:offset").unwrap_or("<none>"))
   let mut got_msg = false
+  let mut got_addressed = false
   let mut got_edit = false
   let mut got_card = false
   let mut got_auth_stop = false
   for ev in hh.connect_events {
     let ty = proto::jstr_or(ev, "type", "")
-    if ty == "message" && proto::jstr_or(ev, "text", "") == "hi bot" { got_msg = true }
+    if ty == "message" && proto::jstr_or(ev, "text", "") == "hi bot" {
+      got_msg = true
+      got_addressed = proto::jbool(ev, "addressed") == Some(true)
+    }
     if ty == "message.edited" && proto::jstr_or(ev, "text", "") == "hi edited" { got_edit = true }
     if ty == "card.answered" && proto::jstr_or(ev, "cardId", "") == "200" { got_card = true }
     if ty == "status" && proto::jstr_or(ev, "state", "") == "stopped_auth" { got_auth_stop = true }
   }
-  ck(got_msg && got_edit && got_card && got_auth_stop, "all events + stopped_auth emitted")
+  ck(got_msg && got_addressed && got_edit && got_card && got_auth_stop, "all events (with addressed) + stopped_auth emitted")
   let mut acked_cb = false
   for s in hh.sent {
     if s.url == tg_url("answerCallbackQuery") { acked_cb = true }
@@ -321,4 +325,105 @@ test "connect_telegram: POST MarkdownV2 + 400 fallback + inline keyboard + multi
   ck(bad_md.error_code() == "bad_file_path", "traversal file_path refused")
   ck(hh.assert_no_secret_leak().is_ok() && hh_fb.assert_no_secret_leak().is_ok(), "zero secret leaks")
   ck(hh.violations.length() == 0 && hh_fb.violations.length() == 0, "zero violations")
+}
+
+test "connect_telegram R2: unauthorized & multi callbacks, transient getMe retry, inbound ref & addressed, multi-att & long-text/card POST" {
+  // 1) Unauthorized callback & cb.multi emit zero card.answered, while answerCallbackQuery still fires;
+  //    inbound photo attachment emits `tg-file:` ref and `addressed`.
+  let hh = new_harness()
+  hh.config = proto::obj([("allowedUserIds", proto::Json::Arr([proto::js("999")]))])
+  hh.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh.route("POST", tg_url("answerCallbackQuery"), 200, "{\"ok\":true,\"result\":true}")
+  let updates = "{\"ok\":true,\"result\":[" +
+  "{\"update_id\":1,\"message\":{\"message_id\":10,\"from\":{\"id\":999,\"first_name\":\"Allowed\"},\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"text\":\"hello\",\"photo\":[{\"file_id\":\"PHOTO-REF-1\",\"file_unique_id\":\"U1\",\"width\":10,\"height\":10,\"file_size\":21}]}}," +
+  "{\"update_id\":2,\"callback_query\":{\"id\":\"cb-unauth\",\"from\":{\"id\":888,\"first_name\":\"Stranger\"},\"data\":\"sf:0\",\"message\":{\"message_id\":200,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"text\":\"Pick\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"Yes\",\"callback_data\":\"sf:0\"}]]}}}}," +
+  "{\"update_id\":3,\"callback_query\":{\"id\":\"cb-multi\",\"from\":{\"id\":999,\"first_name\":\"Allowed\"},\"data\":\"sf:ok\",\"message\":{\"message_id\":201,\"date\":1,\"chat\":{\"id\":-1001,\"type\":\"supergroup\"},\"text\":\"Multi\",\"reply_markup\":{\"inline_keyboard\":[[{\"text\":\"☐ A\",\"callback_data\":\"sf:m:0:0\"}],[{\"text\":\"Confirm\",\"callback_data\":\"sf:ok\"}]]}}}}" +
+  "]}"
+  hh.route_asked("POST", tg_url("getUpdates"), "\"timeout\":50", 200, updates)
+  hh.route_asked("POST", tg_url("getUpdates"), "\"offset\":4", 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  ck(hh.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "r2 callbacks start")
+  let mut card_events = 0
+  let mut msg_ref = ""
+  let mut msg_addressed : Option[Bool] = None
+  for ev in hh.connect_events {
+    let ty = proto::jstr_or(ev, "type", "")
+    if ty == "card.answered" { card_events = card_events + 1 }
+    if ty == "message" {
+      msg_addressed = proto::jbool(ev, "addressed")
+      let atts = proto::jarr(ev, "attachments")
+      if atts.length() > 0 { msg_ref = proto::jstr_or(atts[0], "ref", "") }
+    }
+  }
+  ck(card_events == 0, "unauthorized and multi callbacks must not emit card.answered")
+  ck(msg_addressed == Some(false), "group message without mention sets addressed=false")
+  ck(msg_ref == "tg-file:PHOTO-REF-1", "inbound attachment uses tg-file: prefix: " + msg_ref)
+  let mut ack_unauth = false
+  let mut ack_multi = false
+  for s in hh.sent {
+    if s.url == tg_url("answerCallbackQuery") && s.body.contains("cb-unauth") && s.body.contains("Not authorized") { ack_unauth = true }
+    if s.url == tg_url("answerCallbackQuery") && s.body.contains("cb-multi") { ack_multi = true }
+  }
+  ck(ack_unauth && ack_multi, "both unauth and multi callbacks answered")
+
+  // 2) Transient getMe 500 -> degraded + backoff timer -> retry -> 200 -> connected -> getUpdates
+  let hh_retry = new_harness()
+  hh_retry.route("POST", tg_url("getMe"), 500, "{\"ok\":false,\"description\":\"Internal Server Error\"}")
+  ck(hh_retry.call(proto::OP_CONNECT_START, proto::obj([])).is_done(), "initial getMe 500")
+  ck(last_status(hh_retry) == "degraded" && hh_retry.pending_timers() == 1, "getMe 500 emits degraded and schedules retry")
+  hh_retry.route("POST", tg_url("getMe"), 200, "{\"ok\":true,\"result\":{\"id\":123456,\"username\":\"monoid_test_bot\"}}")
+  hh_retry.route("POST", tg_url("getUpdates"), 401, "{\"ok\":false,\"description\":\"Unauthorized\"}")
+  let _ = hh_retry.advance(1000L)
+  let mut saw_connected = false
+  for ev in hh_retry.connect_events {
+    if proto::jstr_or(ev, "type", "") == "status" && proto::jstr_or(ev, "state", "") == "connected" { saw_connected = true }
+  }
+  ck(saw_connected, "getMe retry reached connected state")
+
+  // 3) Multi-attachment POST sends text/card first, then uploads ALL attachments in order.
+  let hh_ma = new_harness()
+  hh_ma.stage_file("f1", "ONE", filename="one.png", content_type="image/png")
+  hh_ma.stage_file("f2", "TWO", filename="two.txt", content_type="text/plain")
+  hh_ma.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":800}}")
+  hh_ma.route("POST", tg_url("sendPhoto"), 200, "{\"ok\":true,\"result\":{\"message_id\":801}}")
+  hh_ma.route("POST", tg_url("sendDocument"), 200, "{\"ok\":true,\"result\":{\"message_id\":802}}")
+  let card = proto::obj([
+    ("type", proto::js("options")),
+    ("options", proto::Json::Arr([proto::obj([("label", proto::js("Go"))])])),
+  ])
+  let ma = hh_ma.call(proto::OP_CONNECT_POST, proto::obj([
+    ("message", proto::obj([
+      ("thread", proto::js("tg_42")),
+      ("text", proto::js("Details here")),
+      ("card", card),
+      ("attachments", proto::Json::Arr([
+        proto::obj([("fileId", proto::js("f1")), ("name", proto::js("one.png")), ("contentType", proto::js("image/png")), ("size", proto::ji(3L))]),
+        proto::obj([("fileId", proto::js("f2")), ("name", proto::js("two.txt")), ("contentType", proto::js("text/plain")), ("size", proto::ji(3L))]),
+      ])),
+    ])),
+  ]))
+  ck(ma.is_done() && proto::jstr_or(ma.data(), "messageId", "") == "800", "multi-att + card post ok")
+  ck(hh_ma.sent.length() == 3, "sent message + 2 attachments: " + hh_ma.sent.length().to_string())
+  ck(hh_ma.sent[0].url == tg_url("sendMessage") && hh_ma.sent[0].body.contains("inline_keyboard"), "text+card sent first")
+  ck(hh_ma.sent[1].url == tg_url("sendPhoto") && hh_ma.sent[2].url == tg_url("sendDocument"), "all attachments uploaded in order")
+
+  // 4) Single attachment with text > TG_MAX_CAPTION sends full text chunk first, then attachment (no caption truncation).
+  let sb = StringBuilder::new()
+  for _ in 0..<1100 { sb.write_string("a") }
+  let hh_long = new_harness()
+  hh_long.stage_file("f3", "THREE", filename="three.png", content_type="image/png")
+  hh_long.route("POST", tg_url("sendMessage"), 200, "{\"ok\":true,\"result\":{\"message_id\":900}}")
+  hh_long.route("POST", tg_url("sendPhoto"), 200, "{\"ok\":true,\"result\":{\"message_id\":901}}")
+  let lp = hh_long.call(proto::OP_CONNECT_POST, proto::obj([
+    ("message", proto::obj([
+      ("thread", proto::js("tg_42")),
+      ("text", proto::js(sb.to_string())),
+      ("attachments", proto::Json::Arr([
+        proto::obj([("fileId", proto::js("f3")), ("name", proto::js("three.png")), ("contentType", proto::js("image/png")), ("size", proto::ji(5L))]),
+      ])),
+    ])),
+  ]))
+  ck(lp.is_done() && hh_long.sent.length() == 2, "long text + attachment sent in 2 calls")
+  ck(hh_long.sent[0].url == tg_url("sendMessage") && hh_long.sent[1].url == tg_url("sendPhoto"), "full text precedes photo")
+  ck(hh.assert_no_secret_leak().is_ok() && hh_retry.assert_no_secret_leak().is_ok() && hh_ma.assert_no_secret_leak().is_ok() && hh_long.assert_no_secret_leak().is_ok(), "zero secret leaks")
+  ck(hh.violations.length() == 0 && hh_retry.violations.length() == 0 && hh_ma.violations.length() == 0 && hh_long.violations.length() == 0, "zero violations")
 }
