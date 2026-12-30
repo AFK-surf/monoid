@@ -34,7 +34,6 @@ struct WpWords {
 struct WpRowTemplates {
   allowed_objs : Array[base_codec::Json]
   denied_objs : Array[base_codec::Json]
-  all_allowed : Array[base_codec::Json]
 }
 
 /// What `workspaceProfiles` holds of the stations it is given.
@@ -221,7 +220,6 @@ fn WpCtx::station_row_templates(self : WpCtx) -> WpRowTemplates {
   let n = vis.length()
   let allowed_objs : Array[base_codec::Json] = Array::with_capacity(n)
   let denied_objs : Array[base_codec::Json] = Array::with_capacity(n)
-  let all_allowed : Array[base_codec::Json] = Array::with_capacity(n)
   for x in vis {
     let id_v = base_codec::json_str(x.id)
     let st_v = base_codec::json_str(x.station)
@@ -264,9 +262,8 @@ fn WpCtx::station_row_templates(self : WpCtx) -> WpRowTemplates {
     let of_ = base_codec::json_obj(rf)
     allowed_objs.push(ot)
     denied_objs.push(of_)
-    all_allowed.push(ot)
   }
-  let tpl = WpRowTemplates::{ allowed_objs, denied_objs, all_allowed }
+  let tpl = WpRowTemplates::{ allowed_objs, denied_objs }
   self.row_templates = Some(tpl)
   tpl
 }
@@ -483,6 +480,89 @@ fn wp_has_two_owned_stations(members : Array[base_codec::Json]) -> Bool {
   false
 }
 
+/// Collects candidate station indices in `O(S)` regardless of rule count `serving.length()`.
+/// For multiple rules, uses `sources.named` and pushes `auto_indices` at most once.
+fn wp_sparse_candidates(
+  cx : WpCtx,
+  by_ids : Array[String],
+  serving : Array[WpSharePre],
+  sources : Option[WpSources],
+) -> Array[Int] {
+  let cand : Array[Int] = []
+  for sid in by_ids {
+    match cx.station_order_idx.get(sid) { Some(idx) => cand.push(idx); None => () }
+  }
+  match sources {
+    Some(m) => {
+      for sid in m.named.keys() {
+        match cx.station_order_idx.get(sid) { Some(idx) => cand.push(idx); None => () }
+      }
+      if m.auto < serving.length() {
+        for idx in cx.auto_station_indices() { cand.push(idx) }
+      }
+    }
+    None => if serving.length() == 1 { wp_push_rule_indices(cx, serving[0], cand) }
+  }
+  cand
+}
+
+/// Iterative bottom-up merge sort (`O(k log k)`) for station-order pairs, skipping work when already ordered.
+fn wp_sort_pairs_by_first(xs : Array[(Int, Int)]) -> Array[(Int, Int)] {
+  let n = xs.length()
+  if n <= 1 {
+    return xs
+  }
+  let mut ordered = true
+  for i in 1..<n {
+    if xs[i].0 < xs[i - 1].0 {
+      ordered = false
+      break
+    }
+  }
+  if ordered {
+    return xs
+  }
+  let mut src = xs
+  let mut dst : Array[(Int, Int)] = Array::make(n, (0, 0))
+  let mut width = 1
+  while width < n {
+    let mut lo = 0
+    while lo < n {
+      let mid = if lo + width < n { lo + width } else { n }
+      let hi = if lo + width * 2 < n { lo + width * 2 } else { n }
+      let mut i = lo
+      let mut j = mid
+      let mut k = lo
+      while i < mid && j < hi {
+        if src[i].0 <= src[j].0 {
+          dst[k] = src[i]
+          i += 1
+        } else {
+          dst[k] = src[j]
+          j += 1
+        }
+        k += 1
+      }
+      while i < mid {
+        dst[k] = src[i]
+        i += 1
+        k += 1
+      }
+      while j < hi {
+        dst[k] = src[j]
+        j += 1
+        k += 1
+      }
+      lo += width * 2
+    }
+    let tmp = src
+    src = dst
+    dst = tmp
+    width *= 2
+  }
+  src
+}
+
 /// Builds `places` for a single-station-unique (`!self.has_dup_ids`) item whose serving shares contain no `open` rule.
 fn WpCtx::places_sparse(
   self : WpCtx,
@@ -494,15 +574,9 @@ fn WpCtx::places_sparse(
   by_station : Map[String, (Int, Int)],
   serving : Array[WpSharePre],
 ) -> Array[base_codec::Json] {
-  let cand : Array[Int] = []
-  for sid in by_ids {
-    match self.station_order_idx.get(sid) { Some(idx) => cand.push(idx); None => () }
-  }
-  for rule in serving {
-    wp_push_rule_indices(self, rule, cand)
-  }
-  let ordered = wp_sort_dedup_ints(cand, self.stations.length())
   let sources = if serving.length() > 1 { Some(wp_sources(serving)) } else { None }
+  let cand = wp_sparse_candidates(self, by_ids, serving, sources)
+  let ordered = wp_sort_dedup_ints(cand, self.stations.length())
   let out : Array[base_codec::Json] = Array::with_capacity(ordered.length())
   for idx in ordered {
     let st = self.stations[idx]
@@ -763,17 +837,9 @@ fn WpCtx::item_of_inner(self : WpCtx, key : String, list : Array[(ProfilesStatio
             None => ()
           }
         }
-        for i in 1..<indexed.length() {
-          let v = indexed[i]
-          let mut j = i
-          while j > 0 && indexed[j - 1].0 > v.0 {
-            indexed[j] = indexed[j - 1]
-            j -= 1
-          }
-          indexed[j] = v
-        }
-        let out : Array[base_codec::Json] = Array::with_capacity(indexed.length())
-        for pair in indexed {
+        let sorted = wp_sort_pairs_by_first(indexed)
+        let out : Array[base_codec::Json] = Array::with_capacity(sorted.length())
+        for pair in sorted {
           let i = pair.1
           out.push(self.placed_place(is_pool, list[i].1, members[i], serves_here[i]))
         }

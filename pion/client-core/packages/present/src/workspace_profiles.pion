@@ -1193,14 +1193,14 @@ fn WpCtx::item_rest_inner(
   if !self.skip_station_rows {
     let tpl = self.station_row_templates()
     if !has_share {
-      fs.push(("stations", base_codec::json_arr(tpl.all_allowed)))
+      fs.push(("stations", base_codec::json_arr(tpl.allowed_objs)))
     } else {
       let rule = match reused_rule {
         Some((sh_ref, pre)) if physical_equal(sh_ref, share) => pre
         _ => self.prepare_share(share, is_pool, list)
       }
       if !rule.pool && rule.open {
-        fs.push(("stations", base_codec::json_arr(tpl.all_allowed)))
+        fs.push(("stations", base_codec::json_arr(tpl.allowed_objs)))
       } else {
         let vis = self.visible_stations()
         let rows : Array[base_codec::Json] = Array::with_capacity(vis.length())
@@ -1213,7 +1213,7 @@ fn WpCtx::item_rest_inner(
             rows.push(tpl.denied_objs[vi])
           }
         }
-        fs.push(("stations", base_codec::json_arr(if all_true { tpl.all_allowed } else { rows })))
+        fs.push(("stations", base_codec::json_arr(if all_true { tpl.allowed_objs } else { rows })))
       }
     }
   }

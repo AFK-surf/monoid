@@ -160,3 +160,129 @@ test "workspace_profiles unlisted station keeps hostOnline false" {
     panic("unlisted station mismatch: got " + sha + " expected " + expected)
   }
 }
+
+fn wpl_dup_key_extended_stations() -> Array[ProfilesStation] {
+  let bad_share = base_codec::json_obj([
+    ("id", base_codec::json_int(123)),
+    ("id", base_codec::json_str("sh-dup")),
+    ("role", base_codec::json_int(1)),
+    ("role", base_codec::json_str("host")),
+    ("origin", base_codec::json_str("direct")),
+    ("origin", base_codec::json_str("pool")),
+    ("host", base_codec::json_str("st-d")),
+    ("allow", base_codec::json_arr([base_codec::json_str("st-e")])),
+  ])
+  let p_bad = base_codec::json_obj([
+    ("id", base_codec::json_str("dk-1")),
+    ("name", base_codec::json_str("dup-key")),
+    ("email", base_codec::json_str("dk@example.com")),
+    ("runtime", base_codec::json_str("claude")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+    ("share", bad_share),
+    ("checkTone", base_codec::json_str("green")),
+    ("checkText", base_codec::json_str("ok")),
+  ])
+  let p_null_first = base_codec::json_obj([
+    ("id", base_codec::Json::Null),
+    ("id", base_codec::json_str("dk-null-real")),
+    ("share", base_codec::Json::Null),
+    ("share", base_codec::json_obj([("id", base_codec::json_str("sh-dup")), ("role", base_codec::json_str("user")), ("host", base_codec::json_str("st-e"))])),
+    ("enabled", base_codec::Json::Null),
+    ("enabled", base_codec::json_bool(false)),
+    ("checkTone", base_codec::Json::Null),
+    ("checkTone", base_codec::json_str("red")),
+    ("name", base_codec::json_str("dk-null")),
+    ("email", base_codec::json_str("dkn@example.com")),
+    ("runtime", base_codec::json_str("codex")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let st_d = ProfilesStation::{
+    station: "w/st-d", id: "st-d", name: "Delta", online: true, joined: false, mode: "",
+    unprotected: false, too_old: false, can_protect: false,
+    overview: base_codec::json_obj([("profiles", base_codec::json_arr([p_bad, p_null_first])), ("sharing", base_codec::json_bool(true))]),
+  }
+  // Second station occupies `"sh-dup"` so falling back to the second duplicate `"id"` key would misgroup.
+  let st_e = wpm_station(
+    "st-e", "Echo", "\"sharing\":true,",
+    wpm_sub("occ-1", "occ@example.com", "claude", ",\"share\":{\"id\":\"sh-dup\",\"role\":\"host\",\"host\":\"st-e\",\"allow\":[\"st-d\"]}"),
+  )
+  [st_d, st_e]
+}
+
+fn wpl_multi_auto_stations(n : Int) -> Array[ProfilesStation] {
+  let sts : Array[ProfilesStation] = []
+  for i in 0..<n {
+    let sid = "ma-" + i.to_string()
+    let profiles = if i < n - 1 {
+      wpm_sub("auto-" + i.to_string(), "shared-auto@example.com", "claude", ",\"share\":{\"id\":\"sh-ma-" + i.to_string() + "\",\"role\":\"host\",\"host\":\"" + sid + "\",\"allowAuto\":true,\"allow\":[]}")
+    } else {
+      ""
+    }
+    sts.push(wpm_station(sid, "Auto" + i.to_string(), "\"sharing\":true,\"shareAllowAuto\":true,\"autoChats\":{\"enabled\":true},", profiles))
+  }
+  sts
+}
+
+test "workspace_profiles multi allowAuto and duplicate null keys match baseline" {
+  let auto3 = wpl_multi_auto_stations(3)
+  let auto80 = wpl_multi_auto_stations(80)
+  let dk_ext = wpl_dup_key_extended_stations()
+  let out3 = workspace_profiles(auto3, "zh", "https://app.monoid.build", skip_station_rows=true)
+  let items3 = cj_arr(out3, "items")
+  if items3.length() != 1 { panic("expected 1 merged auto account, got " + items3.length().to_string()) }
+  let places3 = cj_arr(items3[0], "places")
+  if places3.length() != 3 || cj_string(places3[2], "sourceName") != Some("Auto0") {
+    panic("expected station Auto2 attributed to Auto0, got " + base_codec::json_stringify(base_codec::json_arr(places3)))
+  }
+  let out80 = workspace_profiles(auto80, "zh", "https://app.monoid.build", skip_station_rows=true)
+  let items80 = cj_arr(out80, "items")
+  if items80.length() != 1 || cj_arr(items80[0], "places").length() != 80 {
+    panic("expected 1 account with 80 places")
+  }
+  let dk_full = workspace_profiles(dk_ext, "zh", "https://app.monoid.build", skip_station_rows=false)
+  let dk_skip = workspace_profiles(dk_ext, "zh", "https://app.monoid.build", skip_station_rows=true)
+  let checks : Array[(String, base_codec::Json, String)] = [
+    ("auto3_skip", out3, "abd89410ec4a81ca8fcafc4ec34d2e75d1ec8d89f2e18453a3ae8460457a4f65"),
+    ("auto80_skip", out80, "7b38ed29161824ef996581fbf94b2ba3c5a622e1f414ace0644b37b3f0cf6099"),
+    ("dk_ext_full", dk_full, "99ee3ec10fb0cb4c6e9072f5a5c3173503251f2d41788ccde0c82bfe706d50e6"),
+    ("dk_ext_skip", dk_skip, "1971114c931d519b158ec5a214f3754ebed4e77d868caf5ca3adab72a727202e"),
+  ]
+  for c in checks {
+    let sha = crypto::sha256_hex(base_codec::json_stringify(c.1).to_bytes())
+    if sha != c.2 {
+      panic("R2 parity mismatch for " + c.0 + ": got " + sha + " expected " + c.2)
+    }
+  }
+}
+
+test "workspace_profiles multi allowAuto sparse candidates stay linear" {
+  let sts = wpl_multi_auto_stations(80)
+  let cx = WpCtx::new(sts, "zh", "https://app.monoid.build", skip_station_rows=true)
+  let serving : Array[WpSharePre] = []
+  let by_ids : Array[String] = []
+  for i in 0..<79 {
+    let st = sts[i]
+    let p = cj_arr(st.overview, "profiles")[0]
+    by_ids.push(st.id)
+    serving.push(cx.prepare_share(cj_at(p, "share"), false, [(st, p)]))
+  }
+  let sources = wp_sources(serving)
+  let cand = wp_sparse_candidates(cx, by_ids, serving, Some(sources))
+  if cand.length() > 3 * sts.length() {
+    panic("sparse candidates exceeded O(S) bound: " + cand.length().to_string() + " > " + (3 * sts.length()).to_string())
+  }
+  if wp_sort_dedup_ints(cand, sts.length()).length() != 80 {
+    panic("expected 80 deduplicated station indices")
+  }
+  let sorted = wp_sort_pairs_by_first([(2, 20), (0, 10), (3, 30), (1, 15), (2, 21)])
+  let want = [(0, 10), (1, 15), (2, 20), (2, 21), (3, 30)]
+  for i in 0..<want.length() {
+    if sorted[i].0 != want[i].0 || sorted[i].1 != want[i].1 {
+      panic("wp_sort_pairs_by_first mismatch at " + i.to_string())
+    }
+  }
+  let already = wp_sort_pairs_by_first([(0, 1), (2, 2), (5, 3)])
+  if already[0].0 != 0 || already[1].0 != 2 || already[2].0 != 5 {
+    panic("wp_sort_pairs_by_first ordered fast-path mismatch")
+  }
+}
