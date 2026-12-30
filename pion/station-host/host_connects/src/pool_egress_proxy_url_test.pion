@@ -483,6 +483,24 @@ test "pool_egress_format_upstream_fail_log redacts credentials, validates status
   debug_assert(line_long.contains("target=" + long_host.slice(0, 128) + ":443"), "overlong host truncated to 128")
 }
 
+test "pool_egress_unix_read_chunk returns -3 and read_head_timeout returns cancelled when wake fires" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  station_sys::set_world(w)
+  scope(w, fn(sc : Scope) -> Unit {
+    let (a, b) = pe_fd_pair(sc)
+    let stop = host_runtime::CancelToken::new()
+    let wake = host_runtime::subscribe(stop)
+    debug_assert(wake >= 0, "subscribe cancel wake")
+    host_runtime::cancel(stop)
+    let (n, _) = pool_egress_unix_read_chunk(a, wake, 0)
+    debug_assert(n == -3, "expected -3 on cancelled wake_fd, got " + n.to_string())
+    debug_assert(pool_egress_read_head_timeout(a, wake, 15000) == Err("cancelled"), "expected Err(cancelled) on cancelled wake_fd")
+    host_runtime::unsubscribe(w, stop, wake)
+    unsafe { hc_unix_close(a) }
+    unsafe { hc_unix_close(b) }
+  })
+}
+
 test "pool_browser_egress_refusal enforces egress_strict when neither egress_proxy_url nor egress_source_ip is set" {
   debug_assert(pool_browser_egress_refusal(true, None, egress_proxy_url=None, egress_strict=true).is_some(), "strict mode without egress refused")
   debug_assert(pool_browser_egress_refusal(true, None, egress_proxy_url=Some("http://s:t@10.77.1.1:12360"), egress_strict=true).is_none(), "strict mode with egress_proxy_url allowed on X11")
