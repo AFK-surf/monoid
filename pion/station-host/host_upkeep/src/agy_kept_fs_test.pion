@@ -262,3 +262,351 @@ test "agy: agy_let_go never follows a link on the way to a conversation: what an
   debug_assert(stat(elsewhere + "/" + id + "/theirs.md").kind == 2, "the linked directory's stays")
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
 }
+
+test "agy: agy_left_gone SQL matrix and index plans fail closed on empty, switched, invalid, and missing runtimes" {
+  let db = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  if station_store::init_schema(db, 1).is_err() { panic("init_schema") }
+  let eqp = match db.all("EXPLAIN QUERY PLAN " + AGY_LEFT_GONE_SQL, [base_codec::json_str("s1"), base_codec::json_str(akf_id(1))]) {
+    Ok(r) => r
+    Err(e) => panic("eqp: " + e.message)
+  }
+  let details : Array[String] = []
+  for r in eqp { if let Some(Str(d)) = r.get("detail") { details.push(d) } }
+  for d in details {
+    if d.contains("SCAN") { panic("agy_left_gone must not SCAN: " + details.join(" | ")) }
+  }
+  let mut saw_s_pk = false
+  let mut saw_r_pk = false
+  let mut saw_s_idx = false
+  let mut saw_rs_idx = false
+  for d in details {
+    if d.contains("SEARCH") && d.contains("sqlite_autoindex_sessions_1") { saw_s_pk = true }
+    if d.contains("SEARCH") && d.contains("sqlite_autoindex_runtime_sessions_1") { saw_r_pk = true }
+    if d.contains("SEARCH") && d.contains("sessions_by_runtime_id") { saw_s_idx = true }
+    if d.contains("SEARCH") && d.contains("runtime_sessions_by_id") { saw_rs_idx = true }
+  }
+  if !saw_s_pk || !saw_r_pk || !saw_s_idx || !saw_rs_idx {
+    panic("agy_left_gone missing expected indexes: " + details.join(" | "))
+  }
+
+  let id_sw_codex_agy = akf_id(1)
+  let id_sw_agy_codex = akf_id(2)
+  let id_empty_missing = akf_id(3)
+  let id_empty_codex = akf_id(4)
+  let id_rs_bad_upper = akf_id(5)
+  let id_rs_bad_space = akf_id(6)
+  let id_rs_explicit_codex = akf_id(7)
+  let id_sess_empty = akf_id(8)
+  let id_sess_orig_agy = "99999999-1111-4111-8111-111111111101"
+  let id_sess_bad_upper = "99999999-1111-4111-8111-111111111102"
+  let id_sess_codex = "99999999-1111-4111-8111-111111111103"
+  let id_cur = "99999999-1111-4111-8111-111111111199"
+  let id_clean = "99999999-1111-4111-8111-111111111104"
+
+  let ins = db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,original_runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES" +
+    "('s1','c','s1','agy',NULL,'p','/w1','t1',1,1,'" + id_cur + "')," +
+    "('p-codex-agy','c','p-codex-agy','codex','agy','p','/w2','t2',1,1,'" + id_cur + "')," +
+    "('p-agy-codex','c','p-agy-codex','agy','codex','p','/w3','t3',1,1,'" + id_cur + "')," +
+    "('p-codex','c','p-codex','codex','codex','p','/w4','t4',1,1,'" + id_cur + "')," +
+    "('p-agy','c','p-agy','agy','agy','p','/w5','t5',1,1,'" + id_cur + "')," +
+    "('s-empty','c','s-empty','',NULL,'p','/w6','t6',1,1,'" + id_sess_empty + "')," +
+    "('s-orig-agy','c','s-orig-agy','codex','agy','p','/w7','t7',1,1,'" + id_sess_orig_agy + "')," +
+    "('s-bad-upper','c','s-bad-upper','AGY',NULL,'p','/w8','t8',1,1,'" + id_sess_bad_upper + "')," +
+    "('s-codex','c','s-codex','codex','codex','p','/w9','t9',1,1,'" + id_sess_codex + "');" +
+    "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES" +
+    "('s1','" + id_sw_codex_agy + "','p',1,'agy')," +
+    "('s1','" + id_sw_agy_codex + "','p',2,'agy')," +
+    "('s1','" + id_empty_missing + "','p',3,'agy')," +
+    "('s1','" + id_empty_codex + "','p',4,'agy')," +
+    "('s1','" + id_rs_bad_upper + "','p',5,'agy')," +
+    "('s1','" + id_rs_bad_space + "','p',6,'agy')," +
+    "('s1','" + id_rs_explicit_codex + "','p',7,'agy')," +
+    "('s1','" + id_sess_empty + "','p',8,'agy')," +
+    "('s1','" + id_sess_orig_agy + "','p',9,'agy')," +
+    "('s1','" + id_sess_bad_upper + "','p',10,'agy')," +
+    "('s1','" + id_sess_codex + "','p',11,'agy')," +
+    "('s1','" + id_clean + "','p',12,'agy')," +
+    "('p-codex-agy','" + id_sw_codex_agy + "','p',1,'')," +
+    "('p-agy-codex','" + id_sw_agy_codex + "','p',1,'')," +
+    "('missing','" + id_empty_missing + "','p',1,'')," +
+    "('p-codex','" + id_empty_codex + "','p',1,'')," +
+    "('p-codex','" + id_rs_bad_upper + "','p',1,'AGY')," +
+    "('p-codex','" + id_rs_bad_space + "','p',1,'agy ')," +
+    "('p-agy','" + id_rs_explicit_codex + "','p',1,'codex');",
+  )
+  if ins.is_err() { panic("seed agy matrix") }
+  if agy_left_gone(db, "s1", id_sw_codex_agy) { panic("r2='' parent codex/agy must protect") }
+  if agy_left_gone(db, "s1", id_sw_agy_codex) { panic("r2='' parent agy/codex must protect") }
+  if agy_left_gone(db, "s1", id_empty_missing) { panic("r2='' missing parent must fail-closed") }
+  if !agy_left_gone(db, "s1", id_empty_codex) { panic("r2='' parent codex/codex must not block agy") }
+  if agy_left_gone(db, "s1", id_rs_bad_upper) { panic("r2='AGY' must fail-closed") }
+  if agy_left_gone(db, "s1", id_rs_bad_space) { panic("r2='agy ' must fail-closed") }
+  if !agy_left_gone(db, "s1", id_rs_explicit_codex) { panic("explicit valid r2='codex' must not block agy") }
+  if agy_left_gone(db, "s1", id_sess_empty) { panic("s3='' / NULL must fail-closed") }
+  if agy_left_gone(db, "s1", id_sess_orig_agy) { panic("s3 original_runtime=agy must protect") }
+  if agy_left_gone(db, "s1", id_sess_bad_upper) { panic("s3='AGY' must fail-closed") }
+  if !agy_left_gone(db, "s1", id_sess_codex) { panic("s3 codex/codex must not block agy") }
+  if !agy_left_gone(db, "s1", id_clean) { panic("clean left agy id must return true") }
+
+  // Verify successor ID validation on s1: NULL, empty, ASCII/control whitespace, same ID, and padded same ID must all reject.
+  for bad_next in [
+    "NULL",
+    "''",
+    "'   '",
+    "char(9)",
+    "char(9)||char(10)||char(13)",
+    "'" + id_clean + "'",
+    "' " + id_clean + " '",
+    "char(9)||'" + id_clean + "'||char(10)",
+    "char(11)||'" + id_clean + "'||char(12)",
+  ] {
+    if db.run("UPDATE sessions SET runtime_session_id=" + bad_next + " WHERE key='s1'", []).is_err() {
+      panic("update s1 next=" + bad_next)
+    }
+    if agy_left_gone(db, "s1", id_clean) {
+      panic("agy_left_gone must reject successor id " + bad_next)
+    }
+  }
+  if db.run("UPDATE sessions SET runtime_session_id='" + id_cur + "' WHERE key='s1'", []).is_err() {
+    panic("restore s1")
+  }
+  if !agy_left_gone(db, "s1", id_clean) { panic("valid successor id must succeed") }
+  // Ensure src=1 never skips s1 itself when s1 currently points back to id_clean.
+  if db.run("UPDATE sessions SET runtime_session_id='" + id_clean + "' WHERE key='s1'", []).is_err() {
+    panic("point s1 back to id_clean")
+  }
+  if agy_left_gone(db, "s1", id_clean) { panic("current session pointing to id_clean must block") }
+  db.close()
+
+  // Lax schema with untyped columns so SQLite truly stores INTEGER (verified via typeof).
+  let lax = match sql_db::Db::create(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  if lax.exec(
+    "CREATE TABLE sessions(key TEXT PRIMARY KEY, runtime, original_runtime, runtime_session_id);" +
+    "CREATE TABLE runtime_sessions(session_key, id TEXT, runtime);" +
+    "INSERT INTO sessions VALUES('s1','agy',NULL,'" + id_cur + "');" +
+    "INSERT INTO sessions VALUES('p-codex','codex','codex','" + id_cur + "');" +
+    "INSERT INTO runtime_sessions VALUES('s1','" + id_clean + "','agy');" +
+    "INSERT INTO runtime_sessions VALUES(NULL,'" + id_clean + "','agy');",
+  ).is_err() { panic("seed lax agy") }
+  if agy_left_gone(lax, "s1", id_clean) { panic("NULL rs.session_key must never be skipped") }
+  if lax.exec(
+    "DELETE FROM runtime_sessions WHERE session_key IS NULL;" +
+    "INSERT INTO runtime_sessions VALUES('p-codex','" + id_clean + "',123);",
+  ).is_err() { panic("seed lax rs num") }
+  match lax.first("SELECT typeof(runtime) AS t FROM runtime_sessions WHERE session_key='p-codex'", []) {
+    Ok(Some(r)) => match r.get("t") {
+      Some(Str("integer")) => ()
+      _ => panic("lax rs.runtime must be integer")
+    }
+    _ => panic("check typeof lax rs.runtime")
+  }
+  if agy_left_gone(lax, "s1", id_clean) { panic("integer rs.runtime with codex/codex parent must fail-closed") }
+  if lax.exec(
+    "DELETE FROM runtime_sessions WHERE session_key='p-codex';" +
+    "INSERT INTO sessions VALUES('s-num',123,'codex','" + id_clean + "');",
+  ).is_err() { panic("seed lax sess num") }
+  match lax.first("SELECT typeof(runtime) AS t FROM sessions WHERE key='s-num'", []) {
+    Ok(Some(r)) => match r.get("t") {
+      Some(Str("integer")) => ()
+      _ => panic("lax sessions.runtime must be integer")
+    }
+    _ => panic("check typeof lax sessions.runtime")
+  }
+  if agy_left_gone(lax, "s1", id_clean) { panic("integer sessions.runtime with codex original must fail-closed") }
+  if lax.exec(
+    "DELETE FROM sessions WHERE key='s-num';" +
+    "UPDATE sessions SET runtime_session_id=123 WHERE key='s1';",
+  ).is_err() { panic("seed lax next num") }
+  match lax.first("SELECT typeof(runtime_session_id) AS t FROM sessions WHERE key='s1'", []) {
+    Ok(Some(r)) => match r.get("t") {
+      Some(Str("integer")) => ()
+      _ => panic("lax s1.runtime_session_id must be integer")
+    }
+    _ => panic("check typeof lax s1.runtime_session_id")
+  }
+  if agy_left_gone(lax, "s1", id_clean) { panic("integer successor id must fail-closed") }
+  lax.close()
+}
+
+test "agy: drop_left_agy and relieve_agy_orphans preserve unmasked shared/malformed conversations" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let hex = match station_sys::random_hex(8) {
+    Ok(h) if h != "" => h
+    _ => panic("random_hex(8) failed")
+  }
+  let raw_root = station_sys::tmpdir() + "/sf-agy-r2-" + hex
+  if stat(raw_root).kind != 0 { panic("temp root already exists: " + raw_root) }
+  if !station_sys::mkdir_p(raw_root) { panic("mkdir root") }
+  let root = real(raw_root).unwrap_or(raw_root)
+  let data = root + "/data"
+  if !station_sys::mkdir_p(data) { panic("mkdir data") }
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  if station_store::init_schema(db, 1).is_err() { panic("init_schema") }
+
+  let now = host_shim::wall_ms()
+  let aged_ms = now - 2L * 86400000L
+  let aged_secs = (aged_ms / 1000L).to_double()
+  let home = data + "/homes/p"
+  let plant = fn(id : String) -> station_drivers::AgyKept {
+    let k = match station_drivers::agy_kept(home, id, "/") { Some(k) => k; None => panic("kept") }
+    let files = [k.db[0], k.db[1], k.annotations, k.brain + "/task.md", k.brain + "/.system_generated/logs/transcript.jsonl"]
+    for d in k.derived { files.push(d + "/piece") }
+    for f in files {
+      if !station_sys::mkdir_p(parent_of(f)) { panic("mkdir " + f) }
+      if !station_sys::write_file_mode(f, "x".to_bytes()) { panic("write " + f) }
+    }
+    let dirs = [k.brain + "/.system_generated/logs", k.brain + "/.system_generated", k.brain]
+    for d in k.derived { dirs.push(d) }
+    for p in files {
+      if builders_replica::c_utimes(p, aged_secs) != 0 { panic("c_utimes file failed: " + p) }
+      let st = stat(p)
+      if st.kind != 2 || now - st.mtime < 86400000L || now - st.mtime < LEFT_PACK_AFTER_MS { panic("file mtime not aged: " + p) }
+    }
+    for p in dirs {
+      if builders_replica::c_utimes(p, aged_secs) != 0 { panic("c_utimes dir failed: " + p) }
+      let st = stat(p)
+      if st.kind != 1 || now - st.mtime < 86400000L || now - st.mtime < LEFT_PACK_AFTER_MS { panic("dir mtime not aged: " + p) }
+    }
+    k
+  }
+
+  // Dedicated IDs for relieve_agy_orphans (no extra explicit 'agy' row in s1 masking bugs!).
+  let o_missing = "aaaaaaaa-1111-4111-8111-111111111101"
+  let o_switched = "aaaaaaaa-1111-4111-8111-111111111102"
+  let o_bad_upper = "aaaaaaaa-1111-4111-8111-111111111103"
+  let o_sess_empty = "aaaaaaaa-1111-4111-8111-111111111104"
+  let o_true = "aaaaaaaa-1111-4111-8111-111111111105"
+
+  // Dedicated IDs for drop_left_agy end-to-end checks.
+  let d_missing = "bbbbbbbb-1111-4111-8111-111111111101"
+  let d_switched = "bbbbbbbb-1111-4111-8111-111111111102"
+  let d_bad_upper = "bbbbbbbb-1111-4111-8111-111111111103"
+  let d_sess_empty = "bbbbbbbb-1111-4111-8111-111111111104"
+  let d_cur = "bbbbbbbb-1111-4111-8111-111111111199"
+  let at_old = (aged_ms - 10000L).to_string()
+  let at_next = (aged_ms - 5000L).to_string()
+
+  let ins = db.exec(
+    "INSERT INTO sessions(key,connect,scope,runtime,original_runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id) VALUES" +
+    "('p-agy-codex','c','p-agy-codex','agy','codex','p','/w1','t1',1,1,'" + d_cur + "')," +
+    "('p-codex','c','p-codex','codex','codex','p','/w2','t2',1,1,'" + d_cur + "')," +
+    "('s-o-empty','c','s-o-empty','',NULL,'p','/w3','t3',1,1,'" + o_sess_empty + "')," +
+    "('s-d-empty','c','s-d-empty','',NULL,'p','/w4','t4',1,1,'" + d_sess_empty + "')," +
+    "('s1','c','s1','agy',NULL,'p','/w5','t5',1,1,'" + d_cur + "');" +
+    "INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES" +
+    "('missing-o','" + o_missing + "','p',1,'')," +
+    "('p-agy-codex','" + o_switched + "','p',1,'')," +
+    "('p-codex','" + o_bad_upper + "','p',1,'AGY')," +
+    "('s1','" + d_missing + "','p'," + at_old + ",'agy')," +
+    "('s1','" + d_switched + "','p'," + at_old + ",'agy')," +
+    "('s1','" + d_bad_upper + "','p'," + at_old + ",'agy')," +
+    "('s1','" + d_sess_empty + "','p'," + at_old + ",'agy')," +
+    "('s1','" + d_cur + "','p'," + at_next + ",'agy')," +
+    "('missing-d','" + d_missing + "','p',1,'')," +
+    "('p-agy-codex','" + d_switched + "','p',1,'')," +
+    "('p-codex','" + d_bad_upper + "','p',1,'AGY');",
+  )
+  if ins.is_err() { panic("seed agy e2e") }
+
+  let k_o_missing = plant(o_missing)
+  let k_o_switched = plant(o_switched)
+  let k_o_bad_upper = plant(o_bad_upper)
+  let k_o_sess_empty = plant(o_sess_empty)
+  let k_o_true = plant(o_true)
+  let k_d_missing = plant(d_missing)
+  let k_d_switched = plant(d_switched)
+  let k_d_bad_upper = plant(d_bad_upper)
+  let k_d_sess_empty = plant(d_sess_empty)
+
+  // (1) relieve_agy_orphans deletes ONLY o_true (every part including brain & scratch); all unmasked protected IDs survive.
+  let gone = relieve_agy_orphans(db, data, now, AGY_ORPHANS_PER_ROUND, fn() -> Bool { false })
+  if gone.length() != 1 { panic("only true agy orphan should be deleted, got: " + gone.length().to_string()) }
+  for p in [
+    k_o_true.db[0],
+    k_o_true.db[1],
+    k_o_true.annotations,
+    k_o_true.brain + "/task.md",
+    k_o_true.brain + "/.system_generated/logs/transcript.jsonl",
+    k_o_true.scratch + "/piece",
+    k_o_true.brain,
+  ] {
+    if stat(p).kind > 0 { panic("true agy orphan part must be deleted: " + p) }
+  }
+  for d in k_o_true.derived {
+    if stat(d + "/piece").kind > 0 { panic("true agy orphan derived piece must be deleted: " + d) }
+  }
+  for k in [k_o_missing, k_o_switched, k_o_bad_upper, k_o_sess_empty, k_d_missing, k_d_switched, k_d_bad_upper, k_d_sess_empty] {
+    if !akf_all(k) { panic("protected agy conversation deleted: " + k.brain) }
+  }
+
+  // (2a) drop_left_agy refuses every shared/malformed case.
+  for id in [d_missing, d_switched, d_bad_upper, d_sess_empty] {
+    if drop_left_agy(db, data, "s1", id, now) != 0 { panic("drop_left_agy must preserve shared/malformed id: " + id) }
+  }
+  for k in [k_d_missing, k_d_switched, k_d_bad_upper, k_d_sess_empty] {
+    if !akf_all(k) { panic("drop_left_agy deleted protected files: " + k.brain) }
+  }
+
+  // (2b) Once sharing rows are removed, blank/NULL/whitespace/padded-self successor IDs still block drop_left_agy.
+  if db.exec("DELETE FROM runtime_sessions WHERE session_key IN ('missing-d','p-agy-codex','p-codex') AND id IN ('" + d_missing + "','" + d_switched + "','" + d_bad_upper + "')").is_err() {
+    panic("clear sharing rows")
+  }
+  for bad_next in [
+    "NULL",
+    "''",
+    "'   '",
+    "char(9)",
+    "char(9)||char(10)||char(13)",
+    "' " + d_missing + " '",
+    "char(9)||'" + d_missing + "'||char(10)",
+    "char(11)||'" + d_missing + "'||char(12)",
+  ] {
+    if db.run("UPDATE sessions SET runtime_session_id=" + bad_next + " WHERE key='s1'", []).is_err() { panic("set bad next") }
+    if drop_left_agy(db, data, "s1", d_missing, now) != 0 { panic("drop_left_agy must reject successor " + bad_next) }
+    if !akf_all(k_d_missing) { panic("drop_left_agy deleted with invalid successor " + bad_next) }
+  }
+
+  // (2c) With a valid different successor ID and no external sharing, drop_left_agy deletes every non-scratch part and keeps scratch.
+  if db.run("UPDATE sessions SET runtime_session_id='" + d_cur + "' WHERE key='s1'", []).is_err() { panic("restore valid next") }
+  if drop_left_agy(db, data, "s1", d_missing, now) <= 0 { panic("drop_left_agy should drop unshared left id") }
+  for p in [
+    k_d_missing.db[0],
+    k_d_missing.db[1],
+    k_d_missing.annotations,
+    k_d_missing.brain + "/task.md",
+    k_d_missing.brain + "/.system_generated/logs/transcript.jsonl",
+  ] {
+    if stat(p).kind > 0 { panic("drop_left_agy should remove: " + p) }
+  }
+  for d in k_d_missing.derived {
+    if d != k_d_missing.scratch && stat(d + "/piece").kind > 0 {
+      panic("drop_left_agy should remove non-scratch derived piece: " + d)
+    }
+  }
+  if stat(k_d_missing.scratch + "/piece").kind != 2 { panic("drop_left_agy must keep scratch") }
+  db.close()
+
+  // (2d) Integer successor ID on an untyped column must also block drop_left_agy without deleting files.
+  let lax_path = data + "/lax.db"
+  let lax_db = match sql_db::Db::create(lax_path) { Ok(d) => d; Err(e) => panic(e.message) }
+  if lax_db.exec(
+    "CREATE TABLE sessions(key TEXT PRIMARY KEY, runtime, original_runtime, runtime_session_id);" +
+    "CREATE TABLE runtime_sessions(session_key, id TEXT, runtime, profile, at INTEGER);" +
+    "INSERT INTO sessions VALUES('s1','agy',NULL,123);" +
+    "INSERT INTO runtime_sessions VALUES('s1','" + d_switched + "','agy','p'," + at_old + ");" +
+    "INSERT INTO runtime_sessions VALUES('s1','" + d_cur + "','agy','p'," + at_next + ");",
+  ).is_err() { panic("seed lax e2e") }
+  match lax_db.first("SELECT typeof(runtime_session_id) AS t FROM sessions WHERE key='s1'", []) {
+    Ok(Some(r)) => match r.get("t") {
+      Some(Str("integer")) => ()
+      _ => panic("lax e2e runtime_session_id must be integer")
+    }
+    _ => panic("check typeof lax e2e")
+  }
+  if drop_left_agy(lax_db, data, "s1", d_switched, now) != 0 { panic("drop_left_agy must reject integer successor id") }
+  if !akf_all(k_d_switched) { panic("drop_left_agy deleted with integer successor id") }
+  lax_db.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
