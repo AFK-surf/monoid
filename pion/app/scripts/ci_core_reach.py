@@ -60,6 +60,19 @@ import ci_mq_artifact as mq  # noqa: E402
 # (then the platform, as in the station's jobs' names below: a snapshot does not say which made it, and one of Linux never
 # stands for a Mac's, nor one of x86_64 for arm64's. Then the pinned compiler)
 NAME = "client-core-reach-"
+UI_CHECK_NAME = re.compile(r"ui-check-reach-linux-x64-[0-9a-f]{40}")
+UI_CHECK_TRACES = (
+    "pion/app/e2e/traces/agent-reply.trace",
+    "pion/app/e2e/traces/wide-send.trace",
+)
+UI_CHECK_TEXTREC = "pion/app/screens/text-mac.textrec"
+UI_CHECK_EXTERNAL = (*UI_CHECK_TRACES, UI_CHECK_TEXTREC)
+UI_CHECK_SF_FILES = (
+    "sf/default.json",
+    "sf/INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json",
+    "sf/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
+)
+UI_CHECK_BUNDLE_FILES = ("meta.json", "app16.json", "ui_other4.json", *UI_CHECK_SF_FILES)
 HOST_NAME = re.compile(r"(?:host-sessions-reach-(?:darwin-arm64|linux-x64)|station-host-macos-reach-darwin-arm64)-[0-9a-f]{64}")
 HOST_WORKFLOW = ".github/workflows/pipeline.yml"
 TAKE_SECONDS = 12.0
@@ -439,11 +452,205 @@ def take(dest: Path, repo: str, sha: str, made_on: str, token: str, api: str, *,
 def pick(queue: Path, main: Path) -> Path | None:
     """The nearer of the two snapshots. Whether the queue's is there is asked once: it may come at any time, its commits
     before it. Main's is nearer only where its commit is said, and is one of those before the queue's."""
-    if queue.is_file():
-        nearer = queue.with_suffix(".commits").read_text().split()[:-1]
+    if queue.exists():
+        commits = queue.with_suffix(".commits")
+        nearer = commits.read_text().split()[:-1] if commits.is_file() else []
         at = main.with_name("commit")
-        return main if main.is_file() and at.is_file() and at.read_text().strip() in nearer else queue
-    return main if main.is_file() else None
+        return main if main.exists() and at.is_file() and at.read_text().strip() in nearer else queue
+    return main if main.exists() else None
+
+
+def evict_reachless_manifests(cache_dir: Path) -> int:
+    """Remove multi-chunk `objs-v2` unit manifests (`obj/<unit_key>.objs`) whose chunk set
+    lacks any non-empty `ssa/<ckey>.reach` sidecar. This prevents pionc's `drv_reach_rebuild_pkg_no_qbe`
+    from hitting `reach_mismatch` on legacy incrementally built `.reach`-less multi-unit packages
+    (such as `sfbase`), letting pionc cleanly miss and emit `.objs` + `.reach` together."""
+    obj_dir = cache_dir / "obj"
+    ssa_dir = cache_dir / "ssa"
+    if not obj_dir.is_dir():
+        return 0
+    evicted = 0
+    for mf in sorted(obj_dir.glob("*.objs")):
+        if mf.is_symlink() or not mf.is_file():
+            continue
+        unit_key = mf.stem
+        # If a single-chunk fallback object exists for the same key, leave the manifest alone.
+        if (obj_dir / f"{unit_key}.o").exists():
+            continue
+        try:
+            lines = mf.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        if not lines:
+            continue
+        hcols = lines[0].split("\t")
+        if len(hcols) != 3 or hcols[0] != "objs-v2" or hcols[1] != unit_key:
+            continue
+        ckeys: list[str] = []
+        valid = True
+        for line in lines[1:]:
+            if not line:
+                continue
+            cols = line.split("\t")
+            if len(cols) != 3 or not cols[0]:
+                valid = False
+                break
+            ckeys.append(cols[0])
+        if not valid or len(ckeys) <= 1:
+            continue
+        missing = False
+        for ck in ckeys:
+            rp = ssa_dir / f"{ck}.reach"
+            try:
+                if not rp.is_file() or rp.stat().st_size == 0:
+                    missing = True
+                    break
+            except OSError:
+                missing = True
+                break
+        if missing:
+            try:
+                mf.unlink()
+                evicted += 1
+            except OSError:
+                continue
+    return evicted
+
+
+def ui_check_trace_digests(root: Path) -> dict[str, str]:
+    """SHA-256 of every external non-.pion file read by pion-ui-check tests."""
+    out: dict[str, str] = {}
+    for rel in UI_CHECK_EXTERNAL:
+        p = root / rel
+        if p.is_file():
+            out[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return out
+
+
+def ui_check_write_meta(bundle_dir: Path, root: Path) -> None:
+    """Record external file digests into bundle_dir/meta.json (atomic replace)."""
+    meta = {"format": "reach-bundle-v1", "external": ui_check_trace_digests(root)}
+    tmp = bundle_dir / "meta.json.tmp"
+    tmp.write_text(json.dumps(meta, sort_keys=True))
+    os.replace(tmp, bundle_dir / "meta.json")
+
+
+def ui_check_bundle_check(bundle_dir: Path) -> dict:
+    """Validate that a ui-check reach bundle holds meta.json and every verified snapshot."""
+    meta_path = bundle_dir / "meta.json"
+    meta = json.loads(meta_path.read_bytes())
+    if not isinstance(meta, dict) or meta.get("format") != "reach-bundle-v1" or not isinstance(meta.get("external"), dict):
+        raise ValueError("invalid reach-bundle-v1 meta.json")
+    for rel in UI_CHECK_BUNDLE_FILES:
+        if rel == "meta.json":
+            continue
+        p = bundle_dir / rel
+        if not p.is_file():
+            raise ValueError(f"missing bundle snapshot: {rel}")
+        _parse_snap(p.read_bytes())
+    return meta
+
+
+def ui_check_prepare_baseline(src_dir: Path, dst_dir: Path, root: Path) -> list[str]:
+    """Copy verified ui-check reach snapshots from src_dir into dst_dir.
+    - If any external trace digest is missing or changed, strip `sfreplay` and its
+      dependent `sf_smoke` from dst_dir/app16.json so both re-run.
+    - If `pion/app/screens/text-mac.textrec` is missing or changed, strip
+      `sfscreens` from dst_dir/app16.json so it re-runs."""
+    notes: list[str] = []
+    meta = ui_check_bundle_check(src_dir)
+    saved_ext = meta.get("external", {})
+    curr_ext = ui_check_trace_digests(root)
+    strip: set[str] = set()
+    traces_ok = all(
+        rel in curr_ext and saved_ext.get(rel) == curr_ext.get(rel) for rel in UI_CHECK_TRACES
+    )
+    if not traces_ok:
+        strip.update(("sfreplay", "sf_smoke"))
+        notes.append("external trace digest changed or missing: stripped sfreplay, sf_smoke from app16.json baseline")
+    textrec_ok = UI_CHECK_TEXTREC in curr_ext and saved_ext.get(UI_CHECK_TEXTREC) == curr_ext.get(UI_CHECK_TEXTREC)
+    if not textrec_ok:
+        strip.add("sfscreens")
+        notes.append("external textrec digest changed or missing: stripped sfscreens from app16.json baseline")
+    if dst_dir.exists():
+        import shutil
+        shutil.rmtree(dst_dir)
+    (dst_dir / "sf").mkdir(parents=True, exist_ok=True)
+    for rel in UI_CHECK_BUNDLE_FILES:
+        if rel == "meta.json":
+            continue
+        raw = (src_dir / rel).read_bytes()
+        if rel == "app16.json" and strip:
+            snap = _parse_snap(raw)
+            snap["packages"] = [p for p in snap["packages"] if p.get("package") not in strip]
+            if not snap["packages"]:
+                raise ValueError("app16.json had no package left after stripping external-input packages")
+            raw = json.dumps(snap, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        (dst_dir / rel).write_bytes(raw)
+    (dst_dir / "meta.json").write_bytes((src_dir / "meta.json").read_bytes())
+    return notes
+
+
+def _unpack_bundle(archive: Path, digest: str, dest: Path) -> None:
+    if digest != "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest():
+        raise ValueError("the archive does not have its recorded digest")
+    allow = set(UI_CHECK_BUNDLE_FILES)
+    total = 0
+    with zipfile.ZipFile(archive) as z:
+        entries = z.infolist()
+        names: set[str] = set()
+        for entry in entries:
+            name = entry.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/") or name not in allow or name in names:
+                raise ValueError(f"unexpected bundle entry: {entry.filename!r}")
+            total += entry.file_size
+            if total > MAX_BYTES:
+                raise ValueError("bundle archive exceeds size limit")
+            names.add(name)
+        if names != allow:
+            raise ValueError(f"bundle archive missing entries: {sorted(allow - names)}")
+        for entry in entries:
+            name = entry.filename.replace("\\", "/")
+            raw = _read(z, entry)
+            target = dest / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(raw)
+    ui_check_bundle_check(dest)
+
+
+def take_bundle(dest: Path, repo: str, sha: str, name: str, token: str, api: str, *,
+                get=mq._gh_json, download=mq._gh_download) -> tuple[int, str] | None:
+    """Fetch the newest matching merge_group ui-check reach bundle artifact behind `sha`."""
+    deadline = time.monotonic() + TAKE_SECONDS
+    listed = get(api, f"/repos/{repo}/actions/artifacts?name={name}&per_page=100", token, deadline)
+    of: dict[str, list[dict]] = {}
+    for artifact in listed["artifacts"]:
+        if artifact["name"] == name and artifact["expired"] is False and artifact["workflow_run"]:
+            of.setdefault(artifact["workflow_run"]["head_sha"], []).append(artifact)
+    behind = {c["sha"]: c for c in get(api, f"/repos/{repo}/commits?sha={sha}&per_page={COMMITS}", token, deadline)}
+    commits: list[str] = []
+    at: str | None = sha
+    while at in behind:
+        commits.append(at)
+        for artifact in of.get(at, ()):
+            run = get(api, f"/repos/{repo}/actions/runs/{int(artifact['workflow_run']['id'])}", token, deadline)
+            if not _is_queue_run(run, repo, at, mq.WORKFLOW_PATH):
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+                archive, made, said = Path(tmp, "bundle.zip"), Path(tmp, "bundle"), Path(tmp, "commits")
+                made.mkdir()
+                download(artifact["archive_download_url"], token, archive, deadline)
+                _unpack_bundle(archive, artifact["digest"], made)
+                said.write_text("".join(f"{c}\n" for c in commits))
+                os.replace(said, dest.with_suffix(".commits"))
+                if dest.exists():
+                    import shutil
+                    shutil.rmtree(dest)
+                os.rename(made, dest)
+            return run["id"], at
+        at = next((p["sha"] for p in behind[at]["parents"]), None)
+    return None
 
 
 def _start(event: str, sha: str) -> str:
@@ -482,6 +689,41 @@ def main(argv: list[str]) -> int:
         picked = pick(Path(path), Path(said[0]))
         if picked is not None:
             print(picked)
+        return 0
+    if command == "heal-manifests" and not said:
+        evicted = evict_reachless_manifests(Path(path))
+        print(f"[cas-heal] evicted {evicted} reach-less multi-chunk manifests")
+        return 0
+    if command == "ui-meta" and not said:
+        ui_check_write_meta(Path(path), Path.cwd())
+        return 0
+    if command == "ui-check-bundle" and not said:
+        try:
+            ui_check_bundle_check(Path(path))
+        except (OSError, ValueError) as e:
+            print(f"ui-check reach bundle invalid: {type(e).__name__}: {e}", file=sys.stderr)
+            return 1
+        return 0
+    if command == "ui-prepare" and len(said) == 1:
+        try:
+            for note in ui_check_prepare_baseline(Path(path), Path(said[0]), Path.cwd()):
+                print(f"ui-check reach: {note}")
+        except (OSError, ValueError) as e:
+            print(f"ui-check reach: baseline ignored ({type(e).__name__}: {e})")
+            return 1
+        return 0
+    if command == "take-bundle" and len(said) == 1 and UI_CHECK_NAME.fullmatch(said[0]):
+        env = os.environ
+        try:
+            took = take_bundle(Path(path), env["GITHUB_REPOSITORY"], _start(env["GITHUB_EVENT_NAME"], env["GITHUB_SHA"]),
+                               said[0], env["GITHUB_TOKEN"], env.get("GITHUB_API_URL", "https://api.github.com"))
+        except Exception as e:
+            print(f"ui-check reach: cannot take the merge queue's bundle ({type(e).__name__}: {e})")
+            return 0
+        if took is None:
+            print(f"ui-check reach: the merge queue left no bundle of the last {COMMITS} commits")
+        else:
+            print(f"ui-check reach: bundle of merge queue run {took[0]}, which tested {took[1]}")
         return 0
     if command == "inputs" and not said:
         try:

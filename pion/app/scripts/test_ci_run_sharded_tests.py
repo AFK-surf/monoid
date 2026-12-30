@@ -1470,6 +1470,93 @@ class ShardedRunnerOverlapTests(unittest.TestCase):
             self.assertTrue(_wait_pid_dead(data["child_pid"], 2.0))
             self.assertTrue(_wait_pid_dead(data["grand_pid"], 2.0))
 
+    def test_affected_from_dir_and_write_reach_dir_per_variant(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="test-sharded-reach-") as tmp:
+            pkg = _make_stub_pkg(tmp)
+            reach_out = os.path.join(tmp, "reach-out")
+            stub_pionc = os.path.join(tmp, "stub_pionc.py")
+            # Stub testbin passes chunk; if STUB_ISOLATE_BETA=1, chunk fails and isolated rerun passes beta.
+            chunk_code = (
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "tok = sys.argv[2]\n"
+                "idxs = sys.argv[3:]\n"
+                "if os.environ.get('STUB_ISOLATE_BETA') == '1' and len(idxs) > 1 and '1' in idxs:\n"
+                "    print(f'{tok}')\n"
+                "    sys.exit(1)\n"
+                "for _ in idxs:\n"
+                "    print(tok)\n"
+                "print(tok)\n"
+            )
+            Path(stub_pionc).write_text("\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, sys",
+                "args = sys.argv[1:]",
+                "out = args[args.index('-o') + 1]",
+                "d = dict(args[i + 1].split('=', 1) for i in range(len(args)) if args[i] == '-D')",
+                "fps = d.get('INVAR_TEST_FPS', 'plain')",
+                "wr = args[args.index('--write-reach') + 1] if '--write-reach' in args else None",
+                "aff = args[args.index('--affected-from') + 1] if '--affected-from' in args else None",
+                "names = ['sig_alpha', 'sig_beta']",
+                "files = ['src/alpha_test.pion', 'src/beta_test.pion']",
+                "if wr:",
+                "    snap = {'format': 'reach-snap-v1', 'hash_mode': 'noline-v1', 'verified': False, 'packages': [{'package': 'sig_selftest', 'stable_id': 'packages/sig_selftest', 'env_fp': fps * 8, 'tests': [{'name': n, 'fp': f'{fps}:{n}'} for n in names]}]}",
+                "    open(wr, 'w', encoding='utf-8').write(json.dumps(snap))",
+                "sel = [0, 1]",
+                "if aff and os.path.isfile(aff):",
+                "    base = json.loads(open(aff, encoding='utf-8').read())",
+                "    if base.get('verified') is True and base['packages'][0]['env_fp'] == fps * 8:",
+                "        held = {t['name']: t['fp'] for t in base['packages'][0]['tests']}",
+                "        sel = [i for i, n in enumerate(names) if held.get(n) != f'{fps}:{n}']",
+                "        if os.environ.get('STUB_BAD_SELECTION') == '1': sel = [99]",
+                f"with open(out, 'w', encoding='utf-8') as f: f.write({chunk_code!r} + '# ' + fps + '\\n')",
+                "os.chmod(out, 0o755)",
+                "entry = {'package': 'sig_selftest', 'binary': out, 'env': {}, 'tests': names, 'files': files, 'selected': sel}",
+                "payload = {'ok': True, 'no_run': True, 'binaries': [entry]}",
+                "if aff:",
+                "    payload['selection'] = {'packages': [{'package': 'sig_selftest', 'candidates': len(names), 'selected': len(sel), 'skipped': len(names) - len(sel)}]}",
+                "print(json.dumps(payload))",
+            ]) + "\n")
+            os.chmod(stub_pionc, 0o755)
+            env = dict(os.environ, PIONC=stub_pionc)
+            cmd = [
+                pkg, "--shard", "1/1", "--motion-fps", "60,120",
+                "--motion-include-file", "beta_test.pion",
+                "--chunk-size", "2", "--jobs", "2",
+                "--write-reach-dir", reach_out,
+            ]
+            r1 = run_runner(cmd, env)
+            self.assertEqual(r1.returncode, 0, r1.stderr + r1.stdout)
+            plain = json.loads(Path(reach_out, "default.json").read_text())
+            m60 = json.loads(Path(reach_out, "INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json").read_text())
+            m120 = json.loads(Path(reach_out, "INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json").read_text())
+            self.assertTrue(plain["verified"] and m60["verified"] and m120["verified"])
+            self.assertEqual([t["name"] for t in plain["packages"][0]["tests"]], ["sig_alpha", "sig_beta"])
+            # Motion subset variants must ONLY keep tests selected in the motion pass.
+            self.assertEqual([t["name"] for t in m60["packages"][0]["tests"]], ["sig_beta"])
+            self.assertEqual([t["name"] for t in m120["packages"][0]["tests"]], ["sig_beta"])
+
+            # Zero-change rerun with --affected-from-dir skips 2/2 plain and 1/1 per motion variant.
+            r2 = run_runner(cmd + ["--affected-from-dir", reach_out], env)
+            self.assertEqual(r2.returncode, 0, r2.stderr + r2.stdout)
+            self.assertIn("Affected filter for " + pkg + ": 0/2 selected (2 skipped by baseline)", r2.stdout)
+            self.assertIn("[motion 60fps]: 0/1 selected (1 skipped by baseline)", r2.stdout)
+            self.assertIn("[motion 120fps]: 0/1 selected (1 skipped by baseline)", r2.stdout)
+
+            # Inconsistent selection fails closed and runs all tests.
+            r_bad = run_runner(cmd + ["--affected-from-dir", reach_out], dict(env, STUB_BAD_SELECTION="1"))
+            self.assertEqual(r_bad.returncode, 0, r_bad.stderr + r_bad.stdout)
+            self.assertNotIn("0/2 selected", r_bad.stdout)
+            self.assertIn("passed=2", r_bad.stdout)
+
+            # Isolated rerun omits every test from the failed batch so the next run re-verifies them.
+            reach_iso = os.path.join(tmp, "reach-iso")
+            cmd_iso = [pkg, "--shard", "1/1", "--chunk-size", "2", "--jobs", "1", "--write-reach-dir", reach_iso]
+            r_iso = run_runner(cmd_iso, dict(env, STUB_ISOLATE_BETA="1"))
+            self.assertEqual(r_iso.returncode, 0, r_iso.stderr + r_iso.stdout)
+            iso_snap = json.loads(Path(reach_iso, "default.json").read_text())
+            self.assertEqual([t["name"] for t in iso_snap["packages"][0]["tests"]], [])
+
 
 if __name__ == "__main__":
     unittest.main()

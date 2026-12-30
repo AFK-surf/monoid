@@ -6601,6 +6601,44 @@ class PlanLaneGatesTest(unittest.TestCase):
         )
         self.assertEqual(compile_flags.split(), [*every.split(), *flags.split()])
 
+    def test_pion_ui_check_reach_snapshot_guards(self) -> None:
+        block = _job_blocks(self.workflow)["pion-ui-check"]
+        self.assertIn("permissions:\n      actions: read\n      contents: read", block)
+        self.assertIn("--affected-from-dir \"$REACH_IN/sf\"", block)
+        self.assertIn("--write-reach-dir \"$REACH_OUT/sf\"", block)
+        self.assertIn("take-bundle", block)
+        self.assertIn("ui-prepare", block)
+        self.assertIn("retention-days: 1", block)
+        # Non-main runs must never write actions/cache/save for reach.
+        save_step = block.split("- name: Save ui-check reach cache", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("github.ref == 'refs/heads/main'", save_step)
+        self.assertIn("github.run_attempt == 1", save_step)
+        # Upload artifact is merge_group-only and attempt 1 only.
+        up_step = block.split("- name: Upload ui-check reach bundle", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("github.event_name == 'merge_group'", up_step)
+        self.assertIn("github.run_attempt == 1", up_step)
+        # Cold CAS miss on main, schedule, and workflow_dispatch must run full (no --affected-from).
+        self.assertIn('[ "${CAS_CACHE_HIT:-}" = "true" ]', block)
+        # Subset-package runs have deps_skipped > 0; check must pass --deps-untested.
+        self.assertIn('ci_core_reach.py check --deps-untested "$REACH_OUT/app16.json" "$RUNNER_TEMP/test_app.json"', block)
+        self.assertIn('ci_core_reach.py check --deps-untested "$REACH_OUT/ui_other4.json" "$RUNNER_TEMP/test_ui_other.json"', block)
+        # Queue bundle fetch must start before the toolchain/git/CAS restores to overlap them.
+        take_idx = block.index("- name: Start taking the merge queue's ui-check reach bundle")
+        tc_idx = block.index("- name: Restore pinned Pion toolchain")
+        self.assertLess(take_idx, tc_idx)
+        # reach-need skips main reach cache restore when a single-commit queue bundle is ready.
+        self.assertIn("id: reach-need", block)
+        restore_step = block.split("- name: Restore ui-check reach snapshot", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("steps.reach-need.outputs.skip != 'true'", restore_step)
+        # Heal reach-less multi-chunk objs-v2 manifests before running pionc with --write-reach.
+        self.assertIn('ci_core_reach.py heal-manifests "${PION_CACHE_DIR:-$HOME/.cache/pion/cas}"', block)
+        # pion-ui-cold-cas must pass --write-reach on all 3 sfapp --no-run prewarm commands.
+        cold = _job_blocks(self.workflow)["pion-ui-cold-cas"]
+        self.assertIn('--write-reach "$RUNNER_TEMP/no-run-reach-plain.json"', cold)
+        self.assertIn('--write-reach "$RUNNER_TEMP/no-run-reach-60.json"', cold)
+        self.assertIn('--write-reach "$RUNNER_TEMP/no-run-reach-120.json"', cold)
+        self.assertIn('"$RUNNER_TEMP"/no-run-reach-*.json', cold)
+
     def test_core_turn_watch_cleanup_on_early_exit(self) -> None:
         """Stop early background workers cleans wal-bg.pid safely and prints wal.log on abort."""
         contract = _job_blocks(self.workflow)["pion-client-core-contract"]
