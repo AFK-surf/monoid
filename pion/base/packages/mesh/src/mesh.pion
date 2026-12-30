@@ -1002,6 +1002,15 @@ pub fn Mesh::replaced_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Un
   })
 }
 
+/// Completes when `link` begins retiring, closes, or when this mesh is closed.
+pub fn Mesh::retiring_or_closed_k(self : Mesh, link : Link, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+  if self.closed || link.is_retiring() || link.gone.is_done() {
+    k(effect::Exit::Succeeded(()))
+    return
+  }
+  link.retiring_or_closed_k(k)
+}
+
 pub fn Mesh::drop_link(self : Mesh, peer : String, link_scope : String = "", reason : String = "closed") -> Unit {
   let place = Place::{ link_scope: link_scope, peer: peer }
   let pk = place.map_key()
