@@ -24,7 +24,7 @@ export const L4ES_SUMMARY_COLUMNS = "l4es_url AS url, l4es_org_id AS org_id, l4e
 /** How long an authorization begun at L4ES may take to come back (RFC 6749 §10.12's state, RFC 7636's verifier). */
 export const L4ES_GRANT_TTL_SEC = 10 * 60;
 /** Grace period before cron reconciles an in-flight cancelled platform create, covering the upstream create window. */
-const PLATFORM_CLEANUP_GRACE_SEC = 90;
+export const PLATFORM_CLEANUP_GRACE_SEC = 90;
 /** Backoff before cron retries a failed platform cleanup deletion so failing rows cannot starve newer ones. */
 const PLATFORM_CLEANUP_BACKOFF_SEC = 60;
 
@@ -44,7 +44,7 @@ export type ManagedPool = (typeof MANAGED_POOLS)[number];
 export const MANAGED_SLEEP_MODES = ["auto", "always_on"] as const;
 export type ManagedSleepMode = (typeof MANAGED_SLEEP_MODES)[number];
 
-const needsPlatformCleanup = (row: Row) =>
+export const needsPlatformCleanup = (row: Row) =>
   row.pool === "platform" && row.station === null && row.external_id === null && (!row.failed || row.failed_code === null);
 
 /** What a caller of the provider needs of a binding: where it is, its workspace, the token. */
