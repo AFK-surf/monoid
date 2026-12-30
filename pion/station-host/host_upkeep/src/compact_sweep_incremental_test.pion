@@ -655,25 +655,35 @@ test "compact_sweep_incremental: p2-2 split page early-aborts before second chil
   let mut real_in_side = false
   let mut real_injected = false
   let mut real_attempt1_puts = 0
+  let mut real_saw_cleanup = false
   let real_pw_paths : Array[String] = []
   let cloud_real = esu_cloud_with_hooks(rig, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
     let resp = base_send(method, url, h, body)
-    if !real_in_side && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
-      if !real_injected {
-        real_attempt1_puts += 1
+    if !real_in_side && catalog_write_locks_held() == 0 {
+      if method == "PUT" && w8b_is_idx_enc(key) {
         real_pw_paths.push(key)
-        real_injected = true
-        real_in_side = true
-        let _ = cmcp_side_mutate_b0(rig, t, "csi-split-real-abort")
-        real_in_side = false
+        if !real_saw_cleanup { real_attempt1_puts += 1 }
+        if !real_injected {
+          real_injected = true
+          real_in_side = true
+          let _ = cmcp_side_mutate_b0(rig, t, "csi-split-real-abort")
+          real_in_side = false
+        }
+      } else if real_injected && (method == "DELETE" || (method == "POST" && url.contains("?delete"))) {
+        real_saw_cleanup = true
       }
     }
     resp
   }, fn() {})
   live_ok(cloud_real.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
-  debug_assert(real_injected && real_attempt1_puts == 1, "real compact injected mod_seq change after 1st split child PUT")
+  debug_assert(real_injected && real_attempt1_puts == 1, "real compact injected mod_seq change after 1st split child PUT, attempt1 puts=" + real_attempt1_puts.to_string())
+  debug_assert(real_pw_paths.length() >= 1, "real compact recorded pre-retry idx PUT paths")
+  let first_unadopted = real_pw_paths[0]
   let vc2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let live2 = csi_live_idx_paths(vc2)
+  debug_assert(!rig.bucket.objects.contains(first_unadopted), "split-real-compact-cleanup: first unadopted split child still in object store: " + first_unadopted)
+  debug_assert(!live2.contains(first_unadopted), "split-real-compact-cleanup: final catalog references first unadopted split child: " + first_unadopted)
   csi_assert_no_orphan_idx(vc2, rig.bucket.objects, real_pw_paths, "split-real-compact-cleanup")
   debug_assert(live_ok(vc2.get(z_key)) == Some(rig.now_ref[0].to_string()), "real compact marked orphan after split retry")
   vc2.release_caches()
@@ -818,27 +828,157 @@ test "compact_sweep_incremental: r3-p1-2 no-op reserve=false open during unlocke
   ca_cleanup(rig.root)
 }
 
+fn csi_cursor_cat(base_cat : Catalog, ws : String, origin : String, hash : String) -> Catalog {
+  Catalog::{
+    client: base_cat.client,
+    sink: base_cat.sink,
+    ws: ws,
+    origin: origin,
+    key: base_cat.key,
+    base: base_cat.base,
+    fence: base_cat.fence,
+    state: base_cat.state,
+    access: None,
+    sync_pending: fn(_, _, _) { Ok(()) },
+    stage_pending: fn(_) { () },
+    clear_deferred: fn(_, _, _) { Ok(true) },
+    read: base_cat.read,
+    round_leaves: base_cat.round_leaves,
+    owner: base_cat.owner,
+    present: base_cat.present,
+    replayed: base_cat.replayed,
+    root_rows: Map::new(),
+    root_dirty: false,
+    pages: Map::new(),
+    page_parents: Map::new(),
+    loaded: Map::new(),
+    shared_leaves: Map::new(),
+    loaded_limit: base_cat.loaded_limit,
+    opened_limit: base_cat.opened_limit,
+    dirty: Map::new(),
+    previous: [],
+    retired: Map::new(),
+    released: Map::new(),
+    archive_mutated: false,
+    allocated: Map::new(),
+    unpublished: None,
+    seed: base_cat.seed,
+    seq: base_cat.seq,
+    committed_hash: hash,
+    closed: false,
+    snapshot: true,
+    snap_base: Map::new(),
+    snap_base_shared: Map::new(),
+    attachment_budget: base_cat.attachment_budget,
+    pending: Map::new(),
+    opened: Map::new(),
+    opened_used: Map::new(),
+    opened_tick: 0L,
+    opened_seeded: false,
+    opened_replay_slot: "",
+    frame: "",
+    plain: Bytes::new(0),
+    deferred_delete: None,
+    deferred_superseded: false,
+    drained_previous_pin: "",
+    forbid_remote_leaf_reads: false,
+    leaf_cache_root: "",
+    last_stats: CatalogCommitStats::new(),
+  }
+}
+
 test "compact_sweep_incremental: r3-p2-1 257 sweep cursors persist in SQLite across reopen" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new_disk()
-  let t0 = rig.cloud().targets(false)[0]
+  let (t0, _, _, _) = csi_seed_31_catalog(rig, false)
+  let tscope0 = delete_target_scope(t0)
+  let prefixes = csi_all_31_b_prefixes()
+  let now = rig.now_ref[0]
   let db_path = rig.root + "/stillfail.db"
-  let hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-  for i in 0..<257 {
-    let tscope = "scope-" + i.to_string()
+  let base_cat = live_ok(rig.cloud().catalog(rig.db, t0, "ws", CA_ORIGIN))
+  // Seed scope 0 with an aged Bf orphan so resuming from hi(B0f) completes and clears scope 0's cursor.
+  let bf_orphan = csi_put_orphan(rig, base_cat, prefixes[30], "r4-257-bf")
+  live_ok(base_cat.set("z:" + bf_orphan, Some((now - 86400001L).to_string())))
+  live_ok(base_cat.commit([], now - 1000L))
+  let real_hash = if base_cat.committed_hash != "" { base_cat.committed_hash } else { match base_cat.state { Some(s) => s.pin.hash; None => panic("missing scope 0 pin") } }
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, pending_legacy=0, pending_compaction=1")
+
+  let wss : Array[String] = ["ws"]
+  let origins : Array[String] = [CA_ORIGIN]
+  let cursors : Array[String] = [catalog_bucket_route_hi("B0f")]
+  live_ok(record_sweep_cursor(rig.db, csi_cursor_cat(base_cat, "ws", CA_ORIGIN, real_hash), cursors[0]))
+
+  let pin_hash = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  for i in 1..<257 {
+    let ws = "ws-" + i.to_string()
     let origin = "origin-" + i.to_string()
-    let cur = catalog_bucket_route_pad("B" + lcs_hex1(i % 16), "f")
-    cb_run(rig.db, "INSERT INTO cloud_fence_pins(scope,owner,epoch,revision,hash,ledger,target_scope,ws,origin,target_id) VALUES('pin-" + i.to_string() + "','" + origin + "',1,1,'" + hash + "',NULL,'" + tscope + "','ws','" + origin + "','" + t0.id + "')")
-    cb_run(rig.db, "INSERT INTO cloud_catalog_upkeep(target_scope,ws,origin,target_id,sweep_cursor) SELECT target_scope,ws,origin,target_id,'" + cur + "' FROM cloud_fence_pins WHERE target_scope='" + tscope + "' AND ws='ws' AND origin='" + origin + "' AND hash='" + hash + "'")
+    let cur = "B" + crypto::sha256_hex(("r4-cursor-" + i.to_string()).to_bytes())
+    debug_assert(cur.length() == 65, "cursor must be 65 chars")
+    wss.push(ws)
+    origins.push(origin)
+    cursors.push(cur)
+    cb_run(rig.db, "INSERT INTO cloud_fence_pins(scope,owner,epoch,revision,hash,ledger,target_scope,ws,origin,target_id) VALUES('pin-" + i.to_string() + "','" + origin + "',1,1,'" + pin_hash + "',NULL,'" + tscope0 + "','" + ws + "','" + origin + "','" + t0.id + "')")
+    live_ok(record_sweep_cursor(rig.db, csi_cursor_cat(base_cat, ws, origin, pin_hash), cur))
   }
+  base_cat.release_caches()
   rig.db.close()
 
   let db2 = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic("reopen db: " + e.message) }
-  let r0 = live_ok(catalog_sql(db2.first("SELECT sweep_cursor FROM cloud_catalog_upkeep WHERE target_scope='scope-0' AND ws='ws' AND origin='origin-0'", [])))
-  let r256 = live_ok(catalog_sql(db2.first("SELECT sweep_cursor FROM cloud_catalog_upkeep WHERE target_scope='scope-256' AND ws='ws' AND origin='origin-256'", [])))
-  debug_assert(match r0 { Some(r) => text_of(r, "sweep_cursor") == catalog_bucket_route_pad("B0", "f"); None => false }, "scope-0 cursor preserved across reopen")
-  debug_assert(match r256 { Some(r) => text_of(r, "sweep_cursor") == catalog_bucket_route_pad("B0", "f"); None => false }, "scope-256 cursor preserved across reopen")
+  for i in 0..<257 {
+    let got = live_ok(read_sweep_cursor(db2, t0, wss[i], origins[i]))
+    debug_assert(got == cursors[i], "scope " + i.to_string() + " cursor mismatch across reopen: got=" + got)
+  }
   debug_assert(cb_count(db2, "SELECT count(*) AS c FROM cloud_catalog_upkeep WHERE sweep_cursor<>''") == 257, "all 257 cursors persisted without eviction")
+
+  // Run a real resumed compact on scope 0; its cursor clears and the other 256 cursors stay unchanged.
+  live_ok(rig.cloud().compact(db2, now, false, workspace="ws"))
+  debug_assert(!rig.bucket.objects.contains(bf_orphan), "scope 0 resumed sweep retired and deleted Bf orphan")
+  debug_assert(live_ok(read_sweep_cursor(db2, t0, "ws", CA_ORIGIN)) == "", "scope 0 cursor cleared after completion")
+  for i in 1..<257 {
+    let got = live_ok(read_sweep_cursor(db2, t0, wss[i], origins[i]))
+    debug_assert(got == cursors[i], "scope " + i.to_string() + " cursor changed after scope 0 compact")
+  }
   db2.close()
+  ca_cleanup(rig.root)
+}
+
+test "compact_sweep_incremental: r4-p1 hot handover auto-adds missing sweep_cursor column" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new_disk()
+  let (t, _, _, _, _, orphan, _) = dcu_seed_split_fixture(rig, false, true)
+  let now = rig.now_ref[0]
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL, pending_legacy=0, pending_compaction=1")
+  cb_run(rig.db, "ALTER TABLE cloud_catalog_upkeep DROP COLUMN sweep_cursor")
+  let has_before = live_ok(catalog_sql(rig.db.has_columns([("cloud_catalog_upkeep", "sweep_cursor")])))
+  debug_assert(!has_before[0], "sweep_cursor dropped to simulate pre-upgrade v13 store")
+
+  // Hold BEGIN IMMEDIATE on a second connection to simulate the old process during hot handover.
+  let locker = cpr_open_locker(rig.root + "/stillfail.db")
+  debug_assert(locker.exec("BEGIN IMMEDIATE;").is_ok(), "locker holds BEGIN IMMEDIATE")
+  live_ok(catalog_sql(rig.db.set_busy_timeout_ms(50)))
+  let _ = station_store::add_cloud_archive(rig.db)
+  let has_after_locked = live_ok(catalog_sql(rig.db.has_columns([("cloud_catalog_upkeep", "sweep_cursor")])))
+  debug_assert(!has_after_locked[0], "locked startup skipped sweep_cursor migration")
+  let _ = locker.exec("ROLLBACK;")
+  locker.close()
+
+  // force=true skips sweep_cursor check and succeeds even while the column is still missing.
+  live_ok(rig.cloud().compact(rig.db, now, true, workspace="ws"))
+  let has_after_force = live_ok(catalog_sql(rig.db.has_columns([("cloud_catalog_upkeep", "sweep_cursor")])))
+  debug_assert(!has_after_force[0], "force=true compact must not require sweep_cursor")
+
+  // Without restarting or calling add_cloud_archive manually, auto compact adds sweep_cursor and finishes sweep.
+  live_ok(rig.cloud().compact(rig.db, now, false, workspace="ws"))
+  let has_after_auto = live_ok(catalog_sql(rig.db.has_columns([("cloud_catalog_upkeep", "sweep_cursor")])))
+  debug_assert(has_after_auto[0], "auto compact must add missing sweep_cursor column")
+  let (_, _, s_at) = cdr_upkeep_row(rig.db, t, "ws", CA_ORIGIN)
+  debug_assert(s_at == Some(now), "auto compact completed sweep and updated swept_at")
+  debug_assert(live_ok(read_sweep_cursor(rig.db, t, "ws", CA_ORIGIN)) == "", "sweep_cursor cleared after sweep")
+  debug_assert(!rig.bucket.objects.contains(orphan), "aged orphan retired and deleted by auto compact sweep")
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc.get("z:" + orphan)).is_none(), "z: mark cleared after orphan retirement")
+  vc.release_caches()
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
   ca_cleanup(rig.root)
 }

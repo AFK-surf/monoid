@@ -357,6 +357,12 @@ fn sweep_due(db : sql_db::Db,cat : Catalog,now : Int64) -> Result[Bool,String] {
   match last { None => Ok(true); Some(at) => Ok(now<at || now-at>=86400000L) }
 }
 
+fn ensure_sweep_cursor_column(db : sql_db::Db) -> Result[Unit, String] {
+  let found = catalog_sql(db.has_columns([("cloud_catalog_upkeep", "sweep_cursor")]))?
+  if found.length() > 0 && found[0] { return Ok(()) }
+  catalog_sql(station_store::add_cloud_archive(db))
+}
+
 fn read_sweep_cursor(db : sql_db::Db, t : station_replica::NormalizedS3Target, ws : String, origin : String) -> Result[String, String] {
   let row = catalog_sql(db.first("SELECT sweep_cursor FROM cloud_catalog_upkeep WHERE target_scope=?1 AND ws=?2 AND origin=?3",
     [base_codec::json_str(delete_target_scope(t)), base_codec::json_str(ws), base_codec::json_str(origin)]))?

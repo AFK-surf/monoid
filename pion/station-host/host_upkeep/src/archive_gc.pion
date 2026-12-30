@@ -288,6 +288,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
   if force && workspace=="" { return Err("Select a workspace to compact") }
   let mut failure : Option[String] = None
   let mut matched = false
+  let mut cursor_col_checked = false
   let attempted : Map[String,Bool] = Map::new()
   for t in self.targets(false) {
     if only_domain != "" && delete_target_scope(t) != only_domain { continue }
@@ -312,7 +313,10 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         }
         let mod_seq0 = catalog_mod_seq(t, pair.0, pair.1)
         let sweep_seq0 = catalog_sweep_seq(t, pair.0, pair.1)
-        let cursor0 = match read_sweep_cursor(db, t, pair.0, pair.1) { Ok(v) => v; Err(e) => { failure = Some(e); break } }
+        let cursor0 = if force { "" } else {
+          if !cursor_col_checked { match ensure_sweep_cursor_column(db) { Ok(()) => cursor_col_checked = true; Err(e) => { failure = Some(e); break } } }
+          match read_sweep_cursor(db, t, pair.0, pair.1) { Ok(v) => v; Err(e) => { failure = Some(e); break } }
+        }
         let warm = match dcu_warm_compact(self, db, t, pair.0, pair.1, now, force, attempted, mod_seq0, allow_yield=allow_yield, sweep_start_after=cursor0) {
           Ok(w) => w
           Err(e) => {
