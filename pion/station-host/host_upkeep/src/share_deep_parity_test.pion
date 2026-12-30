@@ -391,3 +391,231 @@ test "parity(share): HOST_DISABLED refuses slotClaim and evicts borrowed Codex/A
 
   mesh.cleanup()
 }
+
+fn sd_rosters_json(peers : Array[String]) -> base_codec::Json {
+  let st_arr : Array[base_codec::Json] = []
+  for p in peers { st_arr.push(base_codec::json_str(p)) }
+  base_codec::json_obj([
+    ("current", base_codec::json_bool(true)),
+    ("station", base_codec::json_str("st-pool")),
+    ("home", base_codec::json_str("pool-ws")),
+    ("workspaces", base_codec::json_arr([
+      base_codec::json_obj([
+        ("workspace", base_codec::json_str("pool-ws")),
+        ("stations", base_codec::json_arr(st_arr)),
+      ]),
+    ])),
+  ])
+}
+
+fn sd_start_pass(s : Sharing, peers : Array[String]) -> Unit {
+  s.pass(None)
+  let rtok = sd_roster_tok(s)
+  debug_assert(rtok > 0L, "pass asked rosters")
+  s.handle_heard(None, tb_reply(rtok, Ok(host_mesh::PeerAnswer::of(sd_rosters_json(peers), None)), false))
+}
+
+fn sd_roster_tok(s : Sharing) -> Int64 {
+  for tok in s.asks.keys() {
+    match s.asks.get(tok) { Some(ToldRosters) => return tok; _ => () }
+  }
+  -1L
+}
+
+test "share tell clear gen: profile.share during in-flight pass ignores stale AutoTold failure and tells peer immediately" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-tcg-1-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(root + "/share"), "mkdir share")
+  let cfg = "{\"profiles\":[{\"id\":\"deepseek\",\"name\":\"DeepSeek\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"deepseek\",\"key\":\"sk-secret\"},\"home\":\"homes/deepseek\",\"env\":{}}]}"
+  debug_assert(station_sys::write_file_atomic(root + "/config.json", cfg.to_bytes()), "write config")
+  let s = sp_sharing(root)
+  s.passing = false
+  s.retry_ms = SHARE_TELL_RETRY_MS
+  let b_id = "st-b"
+
+  // Pass 1 starts with deepseek unshared so AutoTold(B) is the only in-flight ask.
+  sd_start_pass(s, [b_id])
+  let auto_toks = tb_auto_tokens_for(s, b_id)
+  debug_assert(auto_toks.length() == 1 && s.asks.length() == 1 && s.passing, "pass 1 has only in-flight AutoTold(B)")
+  debug_assert(s.ask_tell_gen.get(auto_toks[0]) == Some(0L), "AutoTold recorded gen 0")
+
+  // An existing backoff on B is cleared by profile.share while pass 1 is still in flight.
+  s.tell_retry.set(b_id, (sh_now(None) + SHARE_TELL_RETRY_MS, SHARE_TELL_RETRY_MS * 2L))
+  s.tell_deferred_at = sh_now(None) + SHARE_TELL_RETRY_MS
+  let res = s.share_profile(None, "deepseek", "{\"on\":true,\"allow\":null}", "lin@example.com")
+  debug_assert(res.status == 200, "share_profile succeeded")
+  debug_assert(!s.tell_retry.contains(b_id) && s.tell_deferred_at == -1L, "share_profile cleared tell_retry and tell_deferred_at")
+  debug_assert(s.passing && s.again, "share_profile queued pass 2 via again")
+  debug_assert(s.tell_clear_gen == 1L && s.all_tell_clear_gen == 1L, "share_profile bumped all_tell_clear_gen")
+
+  // Stale AutoTold(B) from before share_profile times out: must NOT rebuild tell_retry[B].
+  s.handle_heard(None, tb_reply(auto_toks[0], Err("peer request timed out"), true))
+  debug_assert(!s.tell_retry.contains(b_id), "stale AutoTold failure did not rebuild tell_retry")
+  debug_assert(s.ask_tell_gen.is_empty(), "ask_tell_gen cleaned up on completion")
+  debug_assert(s.passing, "pass 2 started immediately after pass 1 finished")
+
+  // Pass 2 immediately emits share.changed (Tell) to B without waiting 5s.
+  let rtok2 = sd_roster_tok(s)
+  debug_assert(rtok2 > 0L, "pass 2 asked rosters")
+  s.handle_heard(None, tb_reply(rtok2, Ok(host_mesh::PeerAnswer::of(sd_rosters_json([b_id]), None)), false))
+  let tell_toks = tb_tell_tokens_for(s, b_id)
+  debug_assert(tell_toks.length() == 1, "pass 2 immediately tells B about shared profile")
+  debug_assert(s.ask_tell_gen.get(tell_toks[0]) == Some(1L), "pass 2 Tell recorded gen 1")
+
+  tb_drain_other_asks(s)
+  debug_assert(!s.passing && s.retry_at < 0L && !s.tell_retry.contains(b_id) && s.ask_tell_gen.is_empty(), "pass 2 settled cleanly")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "share tell clear gen: note_peer_reached suppresses delayed Tell/SkillTold/MovedTold/AutoTold failures, prunes departed peer, and keeps fresh refusal backoff" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-tcg-2-" + clock_monotonic_us().to_string()
+  tb_write_config(root)
+  let s = sp_sharing(root)
+  s.passing = false
+  s.retry_ms = SHARE_TELL_RETRY_MS
+
+  // 2a: inbound share request from st-b (even before st-b is in tell_retry) bumps peer_tell_clear_gen[st-b] only.
+  sd_start_pass(s, ["st-b", "st-c"])
+  let b_tells = tb_tell_tokens_for(s, "st-b")
+  let b_autos = tb_auto_tokens_for(s, "st-b")
+  let c_tells = tb_tell_tokens_for(s, "st-c")
+  let c_autos = tb_auto_tokens_for(s, "st-c")
+  debug_assert(b_tells.length() == 2 && b_autos.length() == 1 && c_tells.length() == 2 && c_autos.length() == 1, "pass 1 asks both peers")
+  s.state.hosted.set("sk-1", [("version", base_codec::json_int(1)), ("told", base_codec::json_obj([]))])
+  let req_dummy = base_codec::json_obj([("method", base_codec::json_str("share.changed"))])
+  s.outstanding += 2
+  s.ask("st-b", Some("pool-ws"), req_dummy, SkillTold("sk-1", "st-b", base_codec::json_int(1)))
+  let skill_tok = s.next
+  s.ask("st-b", Some("pool-ws"), req_dummy, MovedTold("mv-1", "st-b"))
+  let moved_tok = s.next
+
+  let inbound_b = host_mesh::PeerRequest::local("pool-ws", "st-b", "{\"method\":\"share.copilotInvalidate\",\"id\":\"none\"}", host_mesh::PlaneInbox::new())
+  s.serve(None, inbound_b)
+  debug_assert(s.tell_clear_gen == 1L && s.all_tell_clear_gen == 0L && s.peer_tell_clear_gen.get("st-b") == Some(1L), "note_peer_reached bumped only st-b gen")
+
+  // Delayed failures for st-b across all 4 variants must not rebuild tell_retry[st-b] and must keep again=true.
+  for tok in b_tells { s.handle_heard(None, tb_reply(tok, Err("peer request timed out"), true)) }
+  for tok in b_autos { s.handle_heard(None, tb_reply(tok, Err("peer request timed out"), true)) }
+  s.handle_heard(None, tb_reply(skill_tok, Err("peer request timed out"), true))
+  s.handle_heard(None, tb_reply(moved_tok, Err("peer request timed out"), true))
+  debug_assert(!s.tell_retry.contains("st-b"), "stale failures did not rebuild st-b tell_retry")
+  debug_assert(s.passing && s.again, "stale failures kept again=true while pass 1 is in flight")
+
+  // Meanwhile unrelated offline peer st-c still backs off normally.
+  for tok in c_tells { s.handle_heard(None, tb_reply(tok, Err("peer request timed out"), true)) }
+  for tok in c_autos { s.handle_heard(None, tb_reply(tok, Err("peer request timed out"), true)) }
+  debug_assert(s.tell_retry.contains("st-c"), "st-c unaffected by st-b clear")
+  debug_assert(s.passing, "pass 2 started immediately for st-b")
+  let rtok2 = sd_roster_tok(s)
+  debug_assert(rtok2 > 0L, "pass 2 asked rosters")
+  s.handle_heard(None, tb_reply(rtok2, Ok(host_mesh::PeerAnswer::of(sd_rosters_json(["st-b", "st-c"]), None)), false))
+  debug_assert(tb_tell_tokens_for(s, "st-b").length() == 2, "pass 2 immediately retries st-b")
+  debug_assert(tb_tell_tokens_for(s, "st-c").length() == 0, "pass 2 skips backed-off st-c")
+  tb_drain_other_asks(s)
+  debug_assert(!s.passing && s.ask_tell_gen.is_empty(), "pass 2 drained cleanly")
+
+  // 2b: outbound reply reaching st-b suppresses an older in-flight Tell failure.
+  s.passing = true
+  s.outstanding = 2
+  s.ask("st-b", Some("pool-ws"), req_dummy, Tell("sh-a", "st-b", base_codec::json_int(1)))
+  let old_tell = s.next
+  s.ask("st-b", Some("pool-ws"), req_dummy, Version("sh-x", "st-b", 0))
+  let newer_ver = s.next
+  s.handle_heard(None, tb_reply(newer_ver, Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("version", base_codec::json_int(1))]), None)), false))
+  s.handle_heard(None, tb_reply(old_tell, Err("peer request timed out"), true))
+  debug_assert(!s.tell_retry.contains("st-b"), "older Tell timeout after newer outbound reply did not rebuild tell_retry")
+
+  // 2c: roster departure keeps peer_tell_clear_gen while an ask is in flight, then prunes it once complete.
+  s.passing = true
+  s.outstanding = 1
+  s.ask("st-leave", Some("pool-ws"), req_dummy, Tell("sh-a", "st-leave", base_codec::json_int(1)))
+  let leave_tok = s.next
+  let _ = s.note_peer_reached("st-leave", sh_now(None))
+  s.rosters_heard(None, Ok(host_mesh::PeerAnswer::of(sd_rosters_json(["st-b"]), None)))
+  debug_assert(s.peer_tell_clear_gen.contains("st-leave"), "peer_tell_clear_gen retained while ask is in flight")
+  s.handle_heard(None, tb_reply(leave_tok, Err("peer request timed out"), true))
+  debug_assert(!s.tell_retry.contains("st-leave") && !s.ask_tell_gen.contains(leave_tok), "in-flight ask cleared and did not rebuild backoff")
+  s.rosters_heard(None, Ok(host_mesh::PeerAnswer::of(sd_rosters_json(["st-b"]), None)))
+  debug_assert(!s.peer_tell_clear_gen.contains("st-leave"), "departed peer pruned from peer_tell_clear_gen once asks settle")
+  tb_drain_other_asks(s)
+  s.passing = false
+  s.again = false
+
+  // 2d: fresh refused=true reply on Tell is not falsely treated as stale and backs off cleanly (no spin).
+  s.passing = true
+  s.outstanding = 1
+  s.ask("st-ref", Some("pool-ws"), req_dummy, Tell("sh-a", "st-ref", base_codec::json_int(1)))
+  let ref_tok = s.next
+  let ref_reply = host_mesh::PeerReply::{ token: ref_tok, result: Err("denied"), unreached: false, stopped: false, stopping: false, no_bytes: false, refused: true }
+  s.handle_heard(None, ref_reply)
+  debug_assert(s.tell_retry.contains("st-ref"), "fresh refused reply still backs off instead of spinning")
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}
+
+test "share tell clear gen: preserves 5s->10s backoff without clear and isolates per-peer clear from unrelated offline peer" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/stillfail-share-tcg-3-" + clock_monotonic_us().to_string()
+  tb_write_config(root)
+  let s = sp_sharing(root)
+  s.passing = false
+  s.retry_ms = SHARE_TELL_RETRY_MS
+
+  // First failure without any clear enters 5s backoff (next delay 10s).
+  sd_start_pass(s, ["st-b", "st-c"])
+  let c_tells1 = tb_tell_tokens_for(s, "st-c")
+  let c_autos1 = tb_auto_tokens_for(s, "st-c")
+  let t0 = sh_now(None)
+  for tok in c_tells1 { s.handle_heard(None, tb_reply(tok, Err("offline"), true)) }
+  for tok in c_autos1 { s.handle_heard(None, tb_reply(tok, Err("offline"), true)) }
+  tb_drain_other_asks(s)
+  let saved_c = match s.tell_retry.get("st-c") {
+    Some((at, next_d)) => {
+      debug_assert(at >= t0 + SHARE_TELL_RETRY_MS - 1000L && next_d == SHARE_TELL_RETRY_MS * 2L, "first failure backs off 5s with 10s next")
+      (at, next_d)
+    }
+    None => panic("st-c missing from tell_retry")
+  }
+
+  // Clearing peer st-b must leave st-c's active backoff entry completely untouched.
+  s.tell_retry.set("st-b", (t0 + SHARE_TELL_RETRY_MS, SHARE_TELL_RETRY_MS * 2L))
+  debug_assert(s.note_peer_reached("st-b", t0), "st-b cleared")
+  debug_assert(!s.tell_retry.contains("st-b"), "st-b removed from tell_retry")
+  debug_assert(s.tell_retry.get("st-c") == Some(saved_c), "st-c backoff untouched when st-b clears")
+
+  // Expire st-c, fail again after another st-b clear -> doubles cleanly to 10s (next delay 20s).
+  s.tell_retry.set("st-c", (sh_now(None) - 1L, SHARE_TELL_RETRY_MS * 2L))
+  sd_start_pass(s, ["st-b", "st-c"])
+  let c_tells2 = tb_tell_tokens_for(s, "st-c")
+  let c_autos2 = tb_auto_tokens_for(s, "st-c")
+  let _ = s.note_peer_reached("st-b", sh_now(None))
+  let t1 = sh_now(None)
+  for tok in c_tells2 { s.handle_heard(None, tb_reply(tok, Err("still offline"), true)) }
+  for tok in c_autos2 { s.handle_heard(None, tb_reply(tok, Err("still offline"), true)) }
+  tb_drain_other_asks(s)
+  match s.tell_retry.get("st-c") {
+    Some((at, next_d)) => debug_assert(at >= t1 + SHARE_TELL_RETRY_MS * 2L - 1000L && next_d == SHARE_TELL_RETRY_MS * 4L, "second failure doubles backoff to 10s (next 20s)")
+    None => panic("st-c missing after second failure")
+  }
+
+  // After share_profile clears all retries, a fresh failure in the new pass backs off at 5s again.
+  let _ = s.share_profile(None, "p-a", "{\"on\":true,\"allow\":null}", "lin@example.com")
+  debug_assert(!s.tell_retry.contains("st-c"), "share_profile cleared st-c")
+  let rtok = sd_roster_tok(s)
+  debug_assert(rtok > 0L, "share_profile started new pass")
+  s.handle_heard(None, tb_reply(rtok, Ok(host_mesh::PeerAnswer::of(sd_rosters_json(["st-b", "st-c"]), None)), false))
+  let c_tells3 = tb_tell_tokens_for(s, "st-c")
+  let c_autos3 = tb_auto_tokens_for(s, "st-c")
+  let t2 = sh_now(None)
+  for tok in c_tells3 { s.handle_heard(None, tb_reply(tok, Err("offline again"), true)) }
+  for tok in c_autos3 { s.handle_heard(None, tb_reply(tok, Err("offline again"), true)) }
+  tb_drain_other_asks(s)
+  match s.tell_retry.get("st-c") {
+    Some((at, next_d)) => debug_assert(at >= t2 + SHARE_TELL_RETRY_MS - 1000L && next_d == SHARE_TELL_RETRY_MS * 2L, "fresh failure after share_profile enters 5s backoff")
+    None => panic("st-c missing after fresh failure")
+  }
+
+  let _ = remove_tree_under_root(station_sys::tmpdir(), root)
+}

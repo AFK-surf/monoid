@@ -517,7 +517,7 @@ fn Sharing::share_profile(self : Sharing, w : Option[World], profile : String, b
   })
   match result { Err(e) => return refused(500,e); Ok(_) => () }
   sh_log(w,"share: who may use a shared profile changed: " + profile + " shared=" + on.to_string() + " by " + (if by == "" { "the station" } else { by }))
-  self.tell_retry.clear()
+  self.clear_all_tell_retry()
   self.pass(w)
   let now = profile_by_id_disk(self.data,profile).unwrap_or(p)
   reply_json(200,base_codec::json_obj([("id",base_codec::json_str(profile)),("share",jget(now,"share"))]))
