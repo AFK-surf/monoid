@@ -13,7 +13,7 @@ import { loadAddon } from "../../../station/test/support/mesh/endpoint.ts";
 import { adminRaw, LineReader, makeGrantKeysAndSigner, openAdminConn, writeLine } from "./e2e/member-door.ts";
 import { again, gone, inTask, launcher, processes, within } from "./windows_station.mjs";
 
-const { args: [binary, given, native], passed } = await inTask();
+const [binary, given, native] = await inTask();
 assert.ok(binary && given && native, "usage: windows_terminal.mjs <stillfail-station-pion.exe> <stillfail-runner.exe> <mesh.node>");
 
 const KIND = { screen: 1, out: 2, input: 16 };
@@ -186,6 +186,5 @@ for (const [name, run] of Object.entries(cases)) {
 await stations.close();
 await rm(root, { recursive: true, force: true }).catch((e) => console.log(`left ${root}: ${e.message}`));
 assert.deepEqual(failed, []);
-await passed();
 // (the addon's endpoints keep the process)
 process.exit(0);
