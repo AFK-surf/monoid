@@ -1121,10 +1121,23 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   let d_cap = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-cap"), SyncBox::new()), WS, CV2_ID, opt_only_m, cap_sha, cap_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () })
   ck(d_cap.start() is Ok(_), "cap driver started")
   ck(d_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "th1", reply_to: "", text: "x", card: "", attachments: [].to_imm() }) is Err(e) && e.contains("capability_missing"), "thread_id rejected without threads")
-  ck(d_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "r1", text: "x", card: "", attachments: [].to_imm() }) is Err(e) && e.contains("capability_missing"), "reply_to rejected without reply")
+  ck(d_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "r1", text: "x", card: "", attachments: [].to_imm() }) is Err(e) && e.contains("capability_missing"), "reply_to rejected without reply_to cap")
   ck(d_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "{\"type\":\"text\"}", attachments: [].to_imm() }) is Err(e) && e.contains("capability_missing"), "cards.text rejected when only cards.options declared")
   ck(d_cap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "x", card: "{\"type\":\"options\"}", attachments: [].to_imm() }) is Ok(_), "cards.options allowed")
   ck(d_cap.media_download("{\"id\":\"f1\"}", "1024") is Err(e) && e.contains("size out of range"), "media_download rejects size > maxBytes")
+  // Positive reply_to + threads + cards.options + cards.text check with valid manifest capability name `reply_to`.
+  let pos_m = cv2_parse_manifest(cv2_manifest_json(cap_sha, connect_caps="[\"reply_to\",\"threads\",\"cards.options\",\"cards.text\"]"))
+  let pos_tools = cv2_tools_with_heard(temp_data("cv2-r4-reply-pos"))
+  let d_pos = ConnectDriver::new(pos_tools, WS, CV2_ID, pos_m, cap_sha, cap_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () })
+  ck(d_pos.start() is Ok(_), "pos driver started")
+  ck(d_pos.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "th1", reply_to: "r1", text: "x", card: "{\"type\":\"text\"}", attachments: [].to_imm() }) is Ok(_), "reply_to + threads + cards.text allowed")
+  let mut saw_reply_fields = false
+  for pair in cv2_heard_ops(pos_tools) {
+    if pair.0 == proto::OP_CONNECT_POST && pair.1.contains("\"threadId\":\"th1\"") && pair.1.contains("\"replyTo\":\"r1\"") {
+      saw_reply_fields = true
+    }
+  }
+  ck(saw_reply_fields, "OP_CONNECT_POST carried threadId and replyTo")
   // (e) Dual-instance monoid_plugin_init config verification + connect_verify KvPut effect_forbidden check.
   let dual_tools = cv2_tools_with_heard(temp_data("cv2-r3-dual"))
   let dual_m = cv2_parse_manifest(cv2_manifest_json(cap_sha))
@@ -1140,7 +1153,7 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   ck(saw_init_a && saw_init_b, "both instances received their exact config in monoid_plugin_init")
   let v_run = Run::{ tools: dual_tools, ws: WS, id: CV2_ID, m: dual_m, cls: proto::OpClass::Connect, op: proto::OP_CONNECT_VERIFY, env: cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), given: [], deadline: 99999L, signalled: 0, fx: None, chat: None, config: proto::obj([("k", proto::js("v"))]), kv_store_id: "", media: None, max_media_bytes: MAX_CONNECT_MEDIA_BYTES.to_int64() }
   ck(v_run.check_effect_allowed(proto::Effect::KvPut(1L, "bad", "x")) is Err(pe) && pe.code == "effect_forbidden", "connect_verify KvPut returns effect_forbidden")
-  // (f) Two trailing long-polls: inflight_async == 2 -> 0 on completion; closed async_transport does not leak.
+  // (f) Two trailing long-polls recycled through real finish_async_http_job + inbox; closed async_transport does not leak.
   let lp1 = "{\"id\":1,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/p1\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
   let lp2 = "{\"id\":2,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/p2\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
   let two_wasm = cv2_wasm([
@@ -1150,16 +1163,78 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
   let two_sha = crypto::sha256_hex(two_wasm)
   let two_m = cv2_parse_manifest(cv2_manifest_json(two_sha, transports="[\"http_poll\"]"))
   let two_ch : Channel[AsyncHttpJob] = Channel::new(2)
+  let two_in = ConnectInbox::new()
   let d_two = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-two"), SyncBox::new()), WS, CV2_ID, two_m, two_sha, two_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(two_ch))
-  d_two.async_inbox = Some(ConnectInbox::new())
+  d_two.async_inbox = Some(two_in)
   ck(d_two.start() is Ok(_) && d_two.inflight_async == 2, "two trailing long-polls set inflight_async == 2")
   let two_job = match two_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected 2-req job") }
   ck(two_job.requests.length() == 2, "job holds 2 requests")
-  d_two.handle_async_done(two_job.generation, "t2", "[]", [].to_imm(), 2, None)
-  ck(d_two.inflight_async == 0, "inflight_async returned to 0 after count=2")
+  finish_async_http_job(two_job, [proto::AsyncResult::HttpResponse(1L, 200, [], "{}"), proto::AsyncResult::HttpResponse(2L, 200, [], "{}")], [].to_imm())
+  let done_items = two_in.waiting()
+  ck(done_items.length() == 1, "finish_async_http_job posted AsyncDone to inbox")
+  match done_items[0] {
+    InboxItem::AsyncDone(_, _, _, _, cnt) => ck(cnt == 2, "finish_async_http_job passed count=2")
+    _ => panic("expected AsyncDone item")
+  }
+  d_two.take(done_items[0])
+  ck(d_two.inflight_async == 0, "inflight_async returned to 0 via real inbox AsyncDone")
   let closed_ch : Channel[AsyncHttpJob] = Channel::new(1)
   closed_ch.close()
   let d_cls = ConnectDriver::new(PluginTools::new(temp_data("cv2-r3-cls"), SyncBox::new()), WS, CV2_ID, two_m, two_sha, two_wasm, FakeWire::new().wire(), cv2_env(ok_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(closed_ch))
   d_cls.async_inbox = Some(ConnectInbox::new())
   ck(d_cls.start() is Ok(_) && d_cls.inflight_async == 0, "closed async_transport did not leak inflight_async")
+  // (g) Sync batch stopped_auth aborts subsequent KvPut & ConnectHttp(timeout=0) and returns Err(auth_stopped) for post_v2.
+  let sa_kv = "{\"id\":2,\"kind\":\"kv_put\",\"key\":\"k\",\"value\":\"v\"}"
+  let sa_http = "{\"id\":3,\"kind\":\"connect_http\",\"method\":\"POST\",\"url\":\"https://api.example.com/after\",\"headers\":[],\"body\":\"no\",\"secretRef\":\"\",\"timeoutMs\":0}"
+  let sap_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"done\",\"data\":{}}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"pending\",\"effects\":[" + sa_ev + "," + sa_kv + "," + sa_http + "],\"state\":\"s2\"}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{\"messageId\":\"wrong\"}}"),
+  ])
+  let sap_sha = crypto::sha256_hex(sap_wasm)
+  let sap_m = cv2_parse_manifest(cv2_manifest_json(sap_sha, transports="[\"http_poll\"]"))
+  let mut sap_sends = 0
+  let sap_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) { sap_sends = sap_sends + 1; Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () })) },
+  }
+  let sap_data = temp_data("cv2-r4-sap")
+  let d_sap = ConnectDriver::new(PluginTools::new(sap_data, SyncBox::new()), WS, CV2_ID, sap_m, sap_sha, sap_wasm, FakeWire::new().wire(), cv2_env(sap_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () })
+  ck(d_sap.start() is Ok(_), "sap start ok")
+  let sap_res = d_sap.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "hi", card: "", attachments: [].to_imm() })
+  ck(sap_res is Err(e) && e.contains("auth_stopped"), "post_v2 returned auth_stopped error on sync stopped_auth batch")
+  ck(sap_sends == 0, "ConnectHttp after stopped_auth was never sent")
+  let sap_lock : Mutex[Map[String, Int]] = Mutex::new(Map::new())
+  ck(kv_effect(sap_lock, sap_data, WS, sap_m, proto::Effect::KvGet(1L, "k")) is proto::AsyncResult::KvValue(1L, None), "KvPut after stopped_auth was never written")
+  // (h) 3-item mixed batch [POST #1 (50s), POST #2 (0), GET #3 (50s)]: sync prefix preserves [#1, #2], only GET #3 goes async, post_v2 runs immediately.
+  let g3 = "{\"id\":3,\"kind\":\"connect_http\",\"method\":\"GET\",\"url\":\"https://api.example.com/3\",\"headers\":[],\"body\":\"\",\"secretRef\":\"\",\"timeoutMs\":50000}"
+  let mix3_wasm = cv2_wasm([
+    (proto::OP_CONNECT_START, "{\"status\":\"pending\",\"effects\":[" + p1 + "," + p2 + "," + g3 + "],\"state\":\"m3\"}"),
+    (proto::OP_CONNECT_POST, "{\"status\":\"done\",\"data\":{\"messageId\":\"fast-3\",\"threadId\":\"t3\"}}"),
+    (proto::OP_ASYNC_COMPLETE, "{\"status\":\"done\",\"data\":{}}"),
+  ])
+  let mix3_sha = crypto::sha256_hex(mix3_wasm)
+  let mix3_m = cv2_parse_manifest(cv2_manifest_json(mix3_sha, transports="[\"http_poll\"]"))
+  let mix3_order : Array[String] = []
+  let mix3_net = Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(ask, _ms) {
+      mix3_order.push(ask.body.unwrap_or(Bytes::new(0)).to_string())
+      Ok(answer_of(["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"], fn() { () }))
+    },
+  }
+  let mix3_ch : Channel[AsyncHttpJob] = Channel::new(2)
+  let d_mix3 = ConnectDriver::new(PluginTools::new(temp_data("cv2-r4-mix3"), SyncBox::new()), WS, CV2_ID, mix3_m, mix3_sha, mix3_wasm, FakeWire::new().wire(), cv2_env(mix3_net, TestClock::{ now: 1000L }, host_runtime::CancelToken::new()), fn(_m) { () }, async_transport=Some(mix3_ch))
+  d_mix3.async_inbox = Some(ConnectInbox::new())
+  ck(d_mix3.start() is Ok(_), "mix3 start ok")
+  ck(mix3_order == ["#1", "#2"], "mix3 sync prefix preserved [#1, #2] order")
+  ck(d_mix3.inflight_async == 1, "only trailing GET #3 went async")
+  let mix3_job = match mix3_ch.try_recv() { Ok(Some(j)) => j; _ => panic("expected mix3 tail job") }
+  ck(mix3_job.requests.length() == 1 && mix3_job.requests[0].url == "https://api.example.com/3", "only GET #3 queued in async_transport")
+  match d_mix3.post_v2(ConnectPostReq::{ channel: "c1", thread_id: "", reply_to: "", text: "fast", card: "", attachments: [].to_imm() }) {
+    Ok(r) => ck(r.message_id == "fast-3", "post_v2 succeeded while GET #3 still pending")
+    Err(e) => panic("post_v2 blocked or failed: " + e)
+  }
 }

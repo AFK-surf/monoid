@@ -199,16 +199,20 @@ fn is_long_poll_effect(e : proto::Effect) -> Bool {
   }
 }
 
-fn has_trailing_long_poll(effects : Array[proto::Effect]) -> Bool {
-  let mut saw_lp = false
-  for e in effects {
-    if is_long_poll_effect(e) {
-      saw_lp = true
-    } else if saw_lp {
-      return false
-    }
+fn trailing_long_poll_start(effects : Array[proto::Effect]) -> Int {
+  let mut i = effects.length()
+  while i > 0 && is_long_poll_effect(effects[i - 1]) {
+    i = i - 1
   }
-  saw_lp
+  i
+}
+
+fn auth_stopped_ran(op : Int) -> Ran {
+  if op == proto::OP_CONNECT_START || op == proto::OP_CONNECT_STOP || op == proto::OP_CONNECT_WS_FRAME || op == proto::OP_CONNECT_WS_CLOSED || op == proto::OP_CONNECT_TIMER || op == proto::OP_ASYNC_COMPLETE {
+    Ran::Answered(proto::InvokeResult::Done(proto::Json::Null))
+  } else {
+    answered("auth_stopped", "connect stopped after authentication failure")
+  }
 }
 
 fn ConnectDriver::finish_op_ran(self : ConnectDriver, ran : Ran) -> Result[proto::Json, String] {
@@ -324,20 +328,56 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
     if state != "" && steps >= steps_most {
       return self.finish_op_ran(answered("max_async_steps", "more than " + steps_most.to_string() + " continuations"))
     }
-    let sync_results = if allow_bg && state != "" && !self.in_drain && has_trailing_long_poll(effects) {
+    let can_bg = allow_bg && state != "" && !self.in_drain && match self.async_inbox {
+      Some(_) => self.async_transport.is_some() || (self.async_wake >= 0 && bg.is_some())
+      None => false
+    }
+    let sync_end = if can_bg { trailing_long_poll_start(effects) } else { effects.length() }
+    let pre_results : Array[proto::AsyncResult] = []
+    let mut awaiting = 0L
+    let plugin_id = self.id
+    let secret = fn(key : String, host : String) { (run.env.secret)(plugin_id, key, host) }
+    for idx in 0..<sync_end {
+      if self.auth_stopped {
+        return self.finish_op_ran(auth_stopped_ran(run.op))
+      }
+      let e = effects[idx]
+      let id = proto::effect_id(e)
+      let refused = match run.check_effect_allowed(e) {
+        Err(pe) => Some(pe)
+        Ok(_) =>
+        if proto::effect_awaits(e) {
+          awaiting = awaiting + 1L
+          if awaiting > self.m.limits.max_concurrent_ops { Some(proto::policy_err("concurrency", "too many operations in flight")) } else { None }
+        } else {
+          None
+        }
+      }
+      let r = match refused {
+        Some(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
+        None => run.perform_single(e, secret)
+      }
+      if id != 0L {
+        pre_results.push(r)
+      }
+    }
+    if self.auth_stopped {
+      return self.finish_op_ran(auth_stopped_ran(run.op))
+    }
+    let sync_results = if sync_end < effects.length() {
       match self.async_inbox {
-        Some(inbox) if self.async_transport.is_some() || (self.async_wake >= 0 && bg.is_some()) =>
-        match self.dispatch_long_poll(run, effects, state, inbox, bg) {
+        Some(inbox) =>
+        match self.dispatch_long_poll_tail(run, effects, sync_end, pre_results, awaiting, state, inbox, bg) {
           LongPollDispatch::Dispatched => return self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null)))
           LongPollDispatch::Immediate(rs) => rs
         }
-        _ => run.perform_all(effects)
+        None => pre_results
       }
     } else {
-      run.perform_all(effects)
+      pre_results
     }
     if self.auth_stopped {
-      return self.finish_op_ran(Ran::Answered(proto::InvokeResult::Done(proto::Json::Null)))
+      return self.finish_op_ran(auth_stopped_ran(run.op))
     }
     let (results, _) = proto::withhold_secret_echoes(self.given, sync_results)
     if state == "" {
@@ -359,24 +399,22 @@ fn ConnectDriver::drive_v2_loop(self : ConnectDriver, inst : wasm_vm::WasmInstan
   self.finish_op_ran(answered("unreachable", ""))
 }
 
-// Runs all non-long-poll effects synchronously on the driver thread in order, prepares every long-poll
-// `ConnectHttp` request (DNS, SSRF, secret injection, `bodyFile`, `stage_media` checks) into `Send`-safe
-// `AsyncHttpJob`, and dispatches non-blockingly via `async_transport.try_send` or a `shell_send` worker thread.
-// Never falls back to `run.perform_all(effects)` so prior side effects can never execute twice.
-fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : Array[proto::Effect], state : String, inbox : ConnectInbox, bg : Option[Scope]) -> LongPollDispatch {
+// Prepares the contiguous trailing long-poll `ConnectHttp` slice `effects[tail_start..]` (DNS, SSRF, secret
+// injection, `bodyFile`, `stage_media` checks) into a `Send`-safe `AsyncHttpJob` and dispatches non-blockingly.
+// Reuses `pre_results` and `awaiting` from the synchronous prefix executed immediately before it.
+fn ConnectDriver::dispatch_long_poll_tail(self : ConnectDriver, run : Run, effects : Array[proto::Effect], tail_start : Int, pre_results : Array[proto::AsyncResult], awaiting_in : Int64, state : String, inbox : ConnectInbox, bg : Option[Scope]) -> LongPollDispatch {
   let m = self.m
-  let pre_results : Array[proto::AsyncResult] = []
   let asks : Array[AsyncHttpAsk] = []
-  let mut awaiting = 0L
+  let mut awaiting = awaiting_in
   let plugin_id = self.id
   let secret = fn(key : String, host : String) { (run.env.secret)(plugin_id, key, host) }
-  for e in effects {
+  for idx in tail_start..<effects.length() {
     if self.auth_stopped {
       return LongPollDispatch::Immediate(pre_results)
     }
+    let e = effects[idx]
     let id = proto::effect_id(e)
-    let checked = run.check_effect_allowed(e)
-    let refused = match checked {
+    let refused = match run.check_effect_allowed(e) {
       Err(pe) => Some(pe)
       Ok(_) =>
       if proto::effect_awaits(e) {
@@ -391,7 +429,7 @@ fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : 
       if id != 0L {
         pre_results.push(proto::AsyncResult::Failed(id, pe.code, pe.message))
       }
-      (None, proto::Effect::ConnectHttp(_, creq)) if creq.timeout_ms > 0L =>
+      (None, proto::Effect::ConnectHttp(_, creq)) =>
       if self.inflight_async + asks.length() >= MAX_INFLIGHT_ASYNC {
         if id != 0L {
           pre_results.push(proto::AsyncResult::Failed(id, "concurrency", "too many async operations in flight"))
@@ -411,11 +449,9 @@ fn ConnectDriver::dispatch_long_poll(self : ConnectDriver, run : Run, effects : 
           }
         }
       }
-      (None, _) => {
-        let r = run.perform_single(e, secret)
-        if id != 0L {
-          pre_results.push(r)
-        }
+      (None, _) =>
+      if id != 0L {
+        pre_results.push(run.perform_single(e, secret))
       }
     }
   }
@@ -575,8 +611,8 @@ pub fn ConnectDriver::post_v2(self : ConnectDriver, req : ConnectPostReq, bg~ : 
   if self.is_v2() && req.thread_id != "" && !proto::connect_has_capability(self.m, "threads") {
     return Err("capability_missing: connect does not declare `threads`")
   }
-  if self.is_v2() && req.reply_to != "" && !proto::connect_has_capability(self.m, "reply") {
-    return Err("capability_missing: connect does not declare `reply`")
+  if self.is_v2() && req.reply_to != "" && !proto::connect_has_capability(self.m, "reply_to") {
+    return Err("capability_missing: connect does not declare `reply_to`")
   }
   let msg : Array[(String, proto::Json)] = [("thread", proto::js(req.channel)), ("text", proto::js(req.text))]
   if req.thread_id != "" {
