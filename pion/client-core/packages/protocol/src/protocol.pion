@@ -467,7 +467,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
     ])
   }
   if name == "pick" {
-    return Some([("station", req_s.0, req_s.1), ("of", req_s.0, req_s.1)])
+    return Some([("station", req_s.0, req_s.1), ("of", req_s.0, req_s.1), ("summary", ParamKind::PBool, ParamHow::HSkipFalse)])
   }
   // (`every`: the 后台任务 page's, each running job and watch whatever its age: `protocol.ts` `longJobs`)
   if name == "longJobs" {
