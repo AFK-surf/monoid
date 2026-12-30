@@ -642,6 +642,11 @@ fn handle_connect_inbound_in_db(
                 base_codec::json_str(cid_head + "@%"),
               ],
             )?
+            // (nobody here is in it: a chat that went on to another station may have been the last)
+            let left = match joined { Some(r) => station_store::json_i64(sql_db::row_val(r, "left_at")); None => Some(0L) }
+            if let Some(left) = left {
+              refuse_thread_gone(t, went, data, target_ws_str, tid, ev.connect_id, cid_head, if since > 0L { since } else { now }, left~)?
+            }
             match joined {
               Some(jrow) => {
                 target_key = text_column(jrow, "session")
@@ -695,7 +700,6 @@ fn handle_connect_inbound_in_db(
                 }
               }
               None => {
-                refuse_thread_gone(t, went, data, target_ws_str, tid, ev.connect_id, cid_head, if since > 0L { since } else { now })?
                 if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
                 if !ensure_session_in_tx()? { return Ok(false) }
                 if hidden_by == "manual" { let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)? }

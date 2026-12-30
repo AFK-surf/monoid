@@ -2028,9 +2028,12 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       } else if from_hub {
         if is_permanent_hub_connect_event_err(e) {
           // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
-          // thread, never dropped without a word; one the pool cannot tell now is given again by the Hub)
-          if hub_refused_told(owner, self.plane, home, req.workspace, request, e) is Some(false) { req.retry_hub_event(e); return }
-          req.reject(e)
+          // thread, never dropped without a word; the pool answers as that is told, and one it cannot take is given
+          // again by the Hub)
+          match hub_refused_told(owner, self.plane, home, req, request, e) {
+            None => req.reject(e)
+            Some(taken) => if !taken { req.retry_hub_event(e) }
+          }
         } else {
           // Non-whitelisted errors (SQLITE_FULL/IOERR/READONLY/NOMEM, legacy edits pending/failed,
           // workspace creation, imported connector unavailable, etc.) stay transient and un-ACKed.

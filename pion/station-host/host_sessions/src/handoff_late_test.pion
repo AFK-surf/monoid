@@ -191,6 +191,14 @@ test "handoff_late: a station says of a thread that went on from it that it did,
     ("with its files, after one that went alone", day, "a word", THREAD_WENT + ": st2"),
     ("alone, after one that went with its files", just, "a word", THREAD_WENT),
     ("alone, after one that went with its files", day, "a word", "nobody"),
+    // (the last chat that had the thread: one that is here still may have left it before that one went, or since)
+    ("alone, after one that left", just, "a word", THREAD_WENT),
+    ("alone, after one that left", just, "a mention", THREAD_WENT),
+    ("alone, after one that left", THREAD_WENT_MS, "a word", "nobody"),
+    ("alone, after one that left", THREAD_WENT_MS, "a mention", "taken"),
+    ("with its files, after one that left", day, "a mention", THREAD_WENT + ": st2"),
+    ("alone, before one that left", just, "a word", "nobody"),
+    ("alone, before one that left", just, "a mention", "taken"),
     // (that chat was another connect's, in a thread that both share)
     ("another's", just, "a word", "nobody"),
     ("another's", just, "a mention", "new chat"),
@@ -213,11 +221,12 @@ test "handoff_late: a station says of a thread that went on from it that it did,
     let its = fn(sql : String) -> Unit { jno_must_run(store.db, sql, []) }
     its("UPDATE sessions SET ws='handed:ws1'")
     if how.starts_with("with its files") { its("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-1','st2','ws1',1,1,100000)") } else { its("UPDATE thread_sessions SET left_at=100000") }
-    if how.contains(", after one") {
+    if how.contains(", after one") || how.contains(", before one") {
       hs_seed_connect(store.db, "s-0", "a", "om_1")
       its("DELETE FROM entries")
-      its("UPDATE sessions SET ws='handed:ws1' WHERE key='s-0'")
-      if how.starts_with("alone") { its("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-0','st3','ws1',1,1,99999)") } else { its("UPDATE thread_sessions SET left_at=99999 WHERE session='s-0'") }
+      if how.contains("one that went") { its("UPDATE sessions SET ws='handed:ws1' WHERE key='s-0'") }
+      if how.ends_with("one that went with its files") { its("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s-0','st3','ws1',1,1,99999)") }
+      else { its("UPDATE thread_sessions SET left_at=" + (if how.contains(", before") { "100001" } else { "99999" }) + " WHERE session='s-0'") }
     }
     if how.contains(", and st2") { hl_peers(dir, if how.ends_with("left since") { ["st1", "st9"] } else { ["st1", "st9", "st2"] }) }
     if how == "another's" { its("UPDATE thread_sessions SET connect='feishu-2'"); its("UPDATE threads SET surface='feishu'") }
@@ -229,7 +238,7 @@ test "handoff_late: a station says of a thread that went on from it that it did,
     let heard = hl_hears(store, dir, "st1", if hub { station_mesh::HUB_PEER } else { "st9" }, req, came)
     debug_assert(heard == made, how + ", " + what + ": " + heard)
     let here = chr_text(store.db, "SELECT CAST(COUNT(*) AS TEXT) AS v FROM entries", [])
-    debug_assert(here == (if made == "new chat" { "1" } else { "0" }), how + ", " + what + ": kept here: " + here)
+    debug_assert(here == (if made == "new chat" || made == "taken" { "1" } else { "0" }), how + ", " + what + ": kept here: " + here)
     store.close()
   }
 }
@@ -307,56 +316,100 @@ test "handoff_late: where a chat went on from here, a mention in its thread begi
   }
 }
 
-test "handoff_late: what the Hub kept for a station that was away as the thread went on is told to be said again, and is given again until it can be told" (w : World) {
-  station_sys::set_world(w)
-  let ws = "ws-a"
-  let data = rc_test_dir("late-hub")
-  let db = cei_open_db(data)
-  let owner = wt_test_owner(data)
-  hma_write_aliases(data, [("hub-bot@hub.ws-a", "hub-bot", hma_hub_desc(ws))])
-  hma_seed_session(db, data, "s-went", "hub-bot@hub.ws-a", "handed:" + ws)
-  jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','600.1',100)", [])
-  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-went','hub-bot@hub.ws-a',100,500)", [])
-  let (engine, plane, remoting, _) = hma_open_remoting(w, data, db, owner, "st-a", ws)
-  let pool = WaitPool::new(1, 4)
-  let told = away_key_of(ws, "hub-bot@hub", "CDEMO", "600.1")
-  let mut n = 0
-  scope(w, fn(s : Scope) -> Unit {
-    // (when the Hub kept it, whether there is room to tell its thread, what the Hub hears, what the thread is told, and what is ticked off here)
-    for row in [
-      (499L, false, "again", "", 0),
-      (499L, true, CONNECT_REFUSED + THREAD_WENT, THREAD_WENT, 0),
-      // (a thread is told once)
-      (499L, true, CONNECT_REFUSED + THREAD_WENT, "", 0),
-      (500L + THREAD_WENT_MS, true, "taken", "", 1),
-    ] {
-      let (kept, room, hears, says, ticked) = row
-      n += 1
-      let ts = "600." + (n + 1).to_string()
-      owner.cmft.pool = if room { Some(pool) } else { None }
-      let body = with_key(hma_msg_req("hub-bot@hub", hma_hub_desc(ws), "CDEMO", "600.1", ts, "word " + ts, false), "mailedAt", base_codec::json_int64(kept))
-      while plane.input.try_recv() is Ok(Some(_)) {}
-      remoting.connect_event(w, s, engine, owner, hma_hub_req(ws, body, plane, "ws://hub-late.example/ws", "st-a", n.to_int64(), "late-" + ts), body)
-      let mut heard = ""
-      while true {
-        match plane.input.try_recv() {
-          Ok(Some(host_mesh::PlaneMessage::Answered(_, Ok(_), _))) => heard = "taken"
-          Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => heard = e
-          Ok(Some(host_mesh::PlaneMessage::ConnectorRetry(_, _))) => heard = "again"
-          Ok(Some(_)) => ()
-          _ => break
-        }
-      }
-      let said = match pool.queue.try_recv() { Ok(Some(Job::ConnectRefused(job))) => job.error; _ => "" }
-      let what = n.to_string() + ": "
-      debug_assert(heard == hears, what + "the Hub hears " + heard)
-      debug_assert(said == says, what + "its thread is told " + said)
-      debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='late-" + ts + "'") == ticked, what + "ticked off here")
+/// What the Hub hears of what it handed to the station of `plane`, up to now.
+fn hl_hub_hears(plane : host_mesh::PlaneInbox) -> String {
+  let mut heard = ""
+  while true {
+    match plane.input.try_recv() {
+      Ok(Some(said)) => heard += hl_of_hub(said)
+      _ => return heard
     }
-  })
-  away_told_clear(told)
-  debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries") == 0, "none is kept here, where nobody hears it")
-  engine.close()
-  db.close()
-  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  }
+  heard
+}
+
+fn hl_of_hub(said : host_mesh::PlaneMessage) -> String {
+  match said {
+    host_mesh::PlaneMessage::Answered(_, Ok(_), _) => "taken"
+    host_mesh::PlaneMessage::Answered(_, Err(e), _) => e
+    host_mesh::PlaneMessage::ConnectorRetry(_, _) => "again"
+    _ => ""
+  }
+}
+
+test "handoff_late: what the Hub kept for a station that was away as the thread went on is told to be said again, and is given again until that was told" (w : World) {
+  station_sys::set_world(w)
+  let (ws, own, went) = ("ws-a", "hub-bot@hub.ws-a", THREAD_WENT)
+  let told = away_key_of(ws, "hub-bot@hub", "CDEMO", "600.1")
+  // (the names that its connection has here, the chat under the last; whether another left that thread before, under the first)
+  for set in [([own], false), ([own], true), (["legacy@st-old", own], false), (["legacy@st-old", own], true)] {
+    let (names, left) = set
+    let data = rc_test_dir("late-hub")
+    let db = cei_open_db(data)
+    let owner = wt_test_owner(data)
+    let known : Array[(String, String, base_codec::Json)] = []
+    for name in names { known.push((name, "hub-bot", hma_hub_desc(ws))) }
+    hma_write_aliases(data, known)
+    hma_seed_session(db, data, "s-went", own, "handed:" + ws)
+    jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T_DEMO','CDEMO','600.1',100)", [])
+    jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-went',?1,100,500)", [base_codec::json_str(own)])
+    if left {
+      hma_seed_session(db, data, "s-left", names[0], ws)
+      jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(1,'s-left',?1,10,90)", [base_codec::json_str(names[0])])
+    }
+    let (engine, plane, remoting, _) = hma_open_remoting(w, data, db, owner, "st-a", ws)
+    let pool = WaitPool::new(1, 4)
+    let mut n = 0
+    scope(w, fn(s : Scope) -> Unit {
+      // (what comes, when the Hub kept it, what becomes of its notice, what that tells the thread, and what the Hub hears then)
+      for row in [
+        ("a word", 499L, "no room for it", "", "again"),
+        ("a word", 499L, "the station stops before it", went, "again"),
+        ("a word", 499L, "it cannot be posted now", went, "again"),
+        ("a word", 499L, "posted", went, CONNECT_REFUSED + went),
+        // (a thread is told once until the agent is mentioned)
+        ("a word", 499L, "none", "", CONNECT_REFUSED + went),
+        ("a mention", 499L, "posted", went, CONNECT_REFUSED + went),
+        ("a word", 500L + THREAD_WENT_MS, "none", "", "taken"),
+      ] {
+        let (what, kept, notice, says, hears) = row
+        n += 1
+        let ts = "600." + (n + 1).to_string()
+        let about = names.length().to_string() + (if left { " and one that left, " } else { ", " }) + n.to_string() + ": "
+        owner.cmft.pool = if notice == "no room for it" { None } else { Some(pool) }
+        let body = with_key(hma_msg_req("hub-bot@hub", hma_hub_desc(ws), "CDEMO", "600.1", ts, "word " + ts, what == "a mention"), "mailedAt", base_codec::json_int64(kept))
+        let _ = hl_hub_hears(plane)
+        remoting.connect_event(w, s, engine, owner, hma_hub_req(ws, body, plane, "ws://hub-late.example/ws", "st-a", n.to_int64(), "late-" + ts), body)
+        let mut heard = hl_hub_hears(plane)
+        let said = match pool.queue.try_recv() {
+          Ok(Some(Job::ConnectRefused(job))) => {
+            debug_assert(heard == "", about + "ticked off before its thread was told: " + heard)
+            if notice == "the station stops before it" { job.refuse() } else {
+              spawn(s, fn() -> Unit { job.run(w, host_runtime::CancelToken::new()) })
+              match plane.input.recv() {
+                Some(host_mesh::PlaneMessage::ConnectorAsk(_, "connect.call", _, reply)) => {
+                  debug_assert(hl_hub_hears(plane) == "", about + "ticked off as its thread is being told")
+                  reply.tell(if notice == "posted" { Ok(host_mesh::PeerAnswer::of(base_codec::json_null(), None)) } else { Err("station mesh stopped") })
+                }
+                _ => panic(about + "its thread is told nothing")
+              }
+              heard = match plane.input.recv() { Some(then) => hl_of_hub(then); None => "" }
+            }
+            heard += hl_hub_hears(plane)
+            job.error
+          }
+          _ => ""
+        }
+        debug_assert(heard == hears, about + "the Hub hears " + heard)
+        debug_assert(said == says, about + "its thread is told " + said)
+        debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM hub_inbox_receipts WHERE dedup_id='late-" + ts + "'") == (if hears == "taken" { 1 } else { 0 }), about + "ticked off here")
+      }
+    })
+    away_told_clear(told)
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM entries") == 0, "none is kept here, where nobody hears it")
+    debug_assert(cei_count(db, "SELECT COUNT(*) AS n FROM thread_sessions WHERE left_at IS NULL") == 0, "the chat that left is not brought back")
+    engine.close()
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  }
 }

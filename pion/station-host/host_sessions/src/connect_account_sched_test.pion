@@ -473,7 +473,8 @@ test "a chat Monoid Hub hands here that this station refuses is told in its Hub 
   // What is told is read of the Hub's request alone: its connect as the Hub names it, the message's channel and
   // thread, in the event's workspace.
   let plane = host_mesh::PlaneInbox::new()
-  let job = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", request, refused) { Some(j) => j; None => panic("a refusal of a Hub chat is told") }
+  let of = fn(ws : String) -> host_mesh::PeerRequest { host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, "", plane) }
+  let job = match hub_refused_job(owner, Some(plane), Some("w1"), of("w1"), request, refused) { Some(j) => j; None => panic("a refusal of a Hub chat is told") }
   sched_must(job.connect_id == "support" && job.channel == "chan-9" && job.thread_ts == "910.1" && job.ws == "w1" && job.kind == "slack" && (job.hub is Some(h) && h.connect == "support"), "the Hub's own names: " + job.connect_id + " " + job.channel + " " + job.thread_ts)
   // It is posted through the Hub's connector, as every post in a Hub thread is (`connect.call` `post`).
   let calls : Array[(String, base_codec::Json)] = []
@@ -492,31 +493,51 @@ test "a chat Monoid Hub hands here that this station refuses is told in its Hub 
   // Told once a thread until it is mentioned again; a pool takes the job (never the sessions actor's own thread).
   let pool = WaitPool::new(1, 4)
   owner.cmft.pool = Some(pool)
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.1", false), refused) is None, "the thread was told: a later message that does not mention the bot tells nothing again")
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.1", true), refused) == Some(true), "mentioned again: told again, on the pool")
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.5", true), refused) == Some(true), "another thread: told")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), of("w1"), asked("910.1", false), refused) is None, "the thread was told: a later message that does not mention the bot tells nothing again")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), of("w1"), asked("910.1", true), refused) == Some(true), "mentioned again: told again, on the pool")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), of("w1"), asked("910.5", true), refused) == Some(true), "another thread: told")
   // The same thread of the same connect in another workspace is another thread.
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w2", asked("910.5", false), refused) == Some(true), "another workspace: told")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), of("w2"), asked("910.5", false), refused) == Some(true), "another workspace: told")
   // A pool that cannot take the job (full, or none): not told, so the Hub gives the event again, and the thread's mark
   // is undone so that event, mentioning the bot or not, tells it.
   owner.cmft.pool = Some(WaitPool::new(1, 0))
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.11", true), refused) == Some(false), "a full pool: not told")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), of("w1"), asked("910.11", true), refused) == Some(false), "a full pool: not told")
   owner.cmft.pool = None
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.11", false), refused) == Some(false), "no pool: not told, and the mark was undone")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), of("w1"), asked("910.11", false), refused) == Some(false), "no pool: not told, and the mark was undone")
   owner.cmft.pool = Some(pool)
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.11", false), refused) == Some(true), "given again with room: told")
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.11", false), refused) is None, "then told once")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), of("w1"), asked("910.11", false), refused) == Some(true), "given again with room: told")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), of("w1"), asked("910.11", false), refused) is None, "then told once")
   // A notice the Hub's connector could not post undoes its thread's mark too; one posted keeps it.
   let failing = fn(_k : String, _c : base_codec::Json) -> Result[base_codec::Json, String] { Err("hub away") }
   let mark = away_key_of("w1", "support@hub", "chan-9", "910.11")
   sched_must(hub_refused_post(ask, "support", "chan-9", "910.11", "n", away=mark) is Ok(_) && !away_told_should_post(mark, false), "posted: the mark stands")
   sched_must(hub_refused_post(failing, "support", "chan-9", "910.11", "n", away=mark) is Err(_) && away_told_should_post(mark, false), "not posted: the mark undone")
+  // What the Hub handed here is ticked off as its thread was told, or never can be; what could not be told now comes again.
+  let thread = match job.hub { Some(h) => h; None => panic("a thread of the Hub") }
+  let hears = fn() -> String {
+    match plane.input.try_recv() {
+      Ok(Some(host_mesh::PlaneMessage::Answered(_, Err(e), _))) => e
+      Ok(Some(host_mesh::PlaneMessage::ConnectorRetry(_, _))) => "again"
+      _ => "nothing"
+    }
+  }
+  sched_must(hears() == "nothing", "nothing is ticked off before")
+  let ended : Array[(Result[base_codec::Json, String], String)] = [
+    (Ok(base_codec::json_null()), refused), (Err("channel_not_found"), refused), (Err("unavailable"), "again"),
+    (Err("The Hub connector did not answer in time"), "again"), (Err("station stopping"), "again"), (Err("station mesh stopped"), "again"),
+  ]
+  for row in ended {
+    let (told, then) = row
+    thread.told_done(told)
+    let heard = hears()
+    sched_must(heard == then && hears() == "nothing", (match told { Ok(_) => "told"; Err(e) => e }) + ": the Hub hears " + heard)
+  }
   // Nothing is told of what is no refusal of a new chat, of an event that is no message, or with no way to the Hub.
-  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), "w1", asked("910.6", true), "the remote connect was not kept") is None, "another error is not a refusal")
+  sched_must(hub_refused_told(owner, Some(plane), Some("w1"), of("w1"), asked("910.6", true), "the remote connect was not kept") is None, "another error is not a refusal")
   let stop = base_codec::json_obj([("connect", base_codec::json_str("support@hub")), ("event", base_codec::json_obj([("type", base_codec::json_str("stop")), ("channel", base_codec::json_str("chan-9")), ("threadTs", base_codec::json_str("910.7")), ("ts", base_codec::json_str("910.8"))]))])
-  sched_must(hub_refused_job(owner, Some(plane), Some("w1"), "w1", stop, refused) is None && hub_refused_job(owner, None, Some("w1"), "w1", asked("910.9", true), refused) is None, "no message, or no plane: nothing told")
+  sched_must(hub_refused_job(owner, Some(plane), Some("w1"), of("w1"), stop, refused) is None && hub_refused_job(owner, None, Some("w1"), of("w1"), asked("910.9", true), refused) is None, "no message, or no plane: nothing told")
   // A connect of another station's (no Hub in its name) is that station's to tell: it hears the refusal itself.
-  sched_must(hub_refused_job(owner, Some(plane), Some("w1"), "w1", cas_request("910.10"), refused) is None, "not a Hub connect")
+  sched_must(hub_refused_job(owner, Some(plane), Some("w1"), of("w1"), cas_request("910.10"), refused) is None, "not a Hub connect")
   db.close()
 }
 
@@ -643,6 +664,7 @@ test "refused connect chats preserve refusal reason instead of showing stationAw
   let dir = sched_scratch("connect-refused-reason")
   let owner = wt_test_owner(dir)
   let plane = host_mesh::PlaneInbox::new()
+  let of = fn(ws : String) -> host_mesh::PeerRequest { host_mesh::PeerRequest::local(ws, station_mesh::HUB_PEER, "", plane) }
   let req = fn(thread : String) -> base_codec::Json {
     base_codec::json_obj([
       ("connect", base_codec::json_str("support@hub")),
@@ -657,13 +679,13 @@ test "refused connect chats preserve refusal reason instead of showing stationAw
   sched_must(refused_reason_of("the remote connect was not kept") == "", "non-refusal maps to empty")
 
   // 2. hub_refused_job preserves no profile, ACP_REFUSED, and policy refusal reasons.
-  let j_np = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", req("om_r1"), CONNECT_REFUSED + "no profile to run on") { Some(j) => j; None => panic("hub no-profile job") }
+  let j_np = match hub_refused_job(owner, Some(plane), Some("w1"), of("w1"), req("om_r1"), CONNECT_REFUSED + "no profile to run on") { Some(j) => j; None => panic("hub no-profile job") }
   sched_must(j_np.error == "no profile to run on", "hub_refused_job must preserve no profile reason, got " + j_np.error)
-  let j_acp = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", req("om_r2"), ACP_REFUSED) { Some(j) => j; None => panic("hub ACP job") }
+  let j_acp = match hub_refused_job(owner, Some(plane), Some("w1"), of("w1"), req("om_r2"), ACP_REFUSED) { Some(j) => j; None => panic("hub ACP job") }
   sched_must(j_acp.error == ACP_REFUSED, "hub_refused_job must handle and preserve ACP_REFUSED, got " + j_acp.error)
-  let j_pol = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", req("om_r3"), CONNECT_REFUSED + SCHED_REFUSED + "blocked by rule") { Some(j) => j; None => panic("hub policy job") }
+  let j_pol = match hub_refused_job(owner, Some(plane), Some("w1"), of("w1"), req("om_r3"), CONNECT_REFUSED + SCHED_REFUSED + "blocked by rule") { Some(j) => j; None => panic("hub policy job") }
   sched_must(j_pol.error == SCHED_REFUSED + "blocked by rule", "hub_refused_job must preserve policy refusal, got " + j_pol.error)
-  let j_went = match hub_refused_job(owner, Some(plane), Some("w1"), "w1", req("om_r5"), CONNECT_REFUSED + THREAD_WENT) { Some(j) => j; None => panic("hub job of a thread that went on") }
+  let j_went = match hub_refused_job(owner, Some(plane), Some("w1"), of("w1"), req("om_r5"), CONNECT_REFUSED + THREAD_WENT) { Some(j) => j; None => panic("hub job of a thread that went on") }
   sched_must(j_went.error == THREAD_WENT, "hub_refused_job must preserve that the thread went on, got " + j_went.error)
 
   // 3. refused_notice_text renders sessionFailed + handoff.noProfile (ZH & EN), never stationAway when error != "".
