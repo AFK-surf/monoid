@@ -288,7 +288,7 @@ test "r2 p1-4: expired unfired once exits on return and frees the 20-job quota" 
   occ_rm(dir)
 }
 
-test "r2 p1-5: manual trigger blocked on non-live sessions and command failures do not alert" (w : World) {
+test "r2 p1-5: manual trigger blocked on non-live sessions" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = scratch("sched-r2-trigger-check")
@@ -320,25 +320,7 @@ test "r2 p1-5: manual trigger blocked on non-live sessions and command failures 
     js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM kept_writes") == 0L, c.0 + " wrote no receipt")
     js_must(!jobs.running_once(c.0), c.0 + " started no command")
   }
-
-  // Schedule with failures=1 on non-live sessions must NOT bump to 2 or emit alerts on CheckFailed.
-  for id in ["j_f24", "j_come", "j_arch"] {
-    occ_run(db, "INSERT OR REPLACE INTO job_checks(job_id,failures,deadline) VALUES('" + id + "',1," + (t0 + 5000L).to_string() + ")")
-    da_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      job_check_note_in_tx(t, id, CheckFailed, t0 + 20L, dir)
-    }), "check note " + id)
-    js_must(jsz_check_row(db, id).0 == 1L, id + " failures stays 1")
-  }
-  js_must(jsz_check_row(db, "j_f24").1.is_none(), "handed check clears deadline")
-  js_must(jsz_check_row(db, "j_arch").1.is_none(), "archived check clears deadline")
-  js_must(entries_count(db) == 0, "no alert entries for non-live schedules")
-
-  // Non-schedule watch=1 job retains existing behavior.
-  occ_run(db, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('j_watch','live','w','true','/tmp','tok-w','running',1,0,'/tmp/w.log',1)")
-  da_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    job_check_note_in_tx(t, "j_watch", CheckFailed, t0 + 30L, dir, urgent=true)
-  }), "watch check")
-  js_must(jsz_check_row(db, "j_watch").0 == 2L && entries_count(db) == 1, "watch=1 still alerts")
+  js_must(entries_count(db) == 0, "nothing said in a chat")
   db.close()
   occ_rm(dir)
 }

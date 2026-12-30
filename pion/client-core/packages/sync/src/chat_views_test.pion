@@ -1,0 +1,398 @@
+// Saved Views (`chat_view`) integration & adversarial tests on real SQLite (`sqlite_shell`):
+// - Upgrade catch-up P0 #3: when global rev already passed old `chat_view` rows (and tombstones), client triggers
+//   bounded `sinceRev=0&kinds=...` catch-up using explicit response `rev`, never drops rows or resurrects tombstones,
+//   and marks covered only after the final page.
+// - `wsRecords{workspace, kinds: "chat_view"}` returns `TypedChatViewsView` without changing default `wsRecords`.
+// - Old station refusing `chat_view` (`400 badKind`) falls back to next station and rolls back pending on failure.
+// - Personal `workspace_pref` `chatView:<id>` CRUD, cross-workspace & cross-account isolation, corrupt row fail-closed,
+//   and `(scope, id)` merge with team `chat_view` without collision.
+// - Device prefs: `boardViews` new format validation, `chatViewOptions` two-level shallow merge / null delete,
+//   and legacy 3-key compatibility without clearing or reverse-overwriting.
+
+import "base_codec"
+import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "ws_records"
+
+fn cvt_must(ok : Bool, what : String) -> Unit {
+  if !ok { panic("chat_views_test: " + what) }
+}
+
+fn cvt_json(raw : String) -> base_codec::Json {
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => j
+    _ => panic("bad json: " + raw)
+  }
+}
+
+fn cvt_view_row(id : String, name : String, layout : String, at : Int, by : String, deleted : Bool) -> String {
+  if deleted {
+    "{\"kind\":\"chat_view\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"" + id + "\",\"rank\":\"\",\"body\":{},\"updatedAt\":" + at.to_string() + ",\"updatedBy\":\"" + by + "\",\"deletedAt\":" + at.to_string() + "}"
+  } else {
+    "{\"kind\":\"chat_view\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"" + id + "\",\"rank\":\"V\",\"body\":{\"name\":\"" + name + "\",\"display\":{\"layout\":\"" + layout + "\"}},\"updatedAt\":" + at.to_string() + ",\"updatedBy\":\"" + by + "\"}"
+  }
+}
+
+test "chat_view upgrade catch-up reads from sinceRev=0 using response rev, preserves tombstones, and isolates wsRecords default" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-cvt-catchup", held)
+  let ks = "&kinds=" + ws_records_all_kinds_query()
+  // Simulate pre-upgrade state: global rev already at 50, a stale local live row for deleted view "gone",
+  // and NO ws_record_kinds coverage marker yet.
+  wsq_in(core.db, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    match store::ws_records_put_winners(b, "ws", [cvt_json(cvt_view_row("gone", "Old Gone", "list", 5, "st1", false))], ws_records::record_wins) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    store::ws_record_rev_put(b, "ws", "st1", 50L)
+  })
+  core.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  // Must start at sinceRev=0 with full kinds, NOT sinceRev=50!
+  cvt_must(collections_paths(held.asked) == "/ws-records?sinceRev=0" + ks, "expected sinceRev=0 catch-up, got: " + collections_paths(held.asked))
+  // Page 1 (rev=15, more=true): delivers live view "v1" AND older remote_folder "rf1".
+  // Pagination MUST use response rev=15 (never reload global watermark 50!).
+  let p1 = "{\"rev\":15,\"viewer\":\"lin@example.com\",\"more\":true,\"rows\":[" +
+  cvt_view_row("v1", "Team Board", "lanes", 10, "st1", false) + "," +
+  "{\"kind\":\"remote_folder\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"rf1\",\"rank\":\"V\",\"body\":{\"name\":\"Ops\"},\"updatedAt\":10,\"updatedBy\":\"st1\"}]}"
+  held.answer("/ws-records?sinceRev=0" + ks, p1)
+  let _ = rt.run_ready()
+  cvt_must(ws_records_kinds_covered_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(15L)), "page 1 saved contiguous covered_rev=15")
+  cvt_must(collections_paths(held.asked) == "/ws-records?sinceRev=15" + ks, "page 2 must use response rev=15, got: " + collections_paths(held.asked))
+  // Page 2 containing a bad team folder row MUST be rejected whole (P1-5) without advancing covered_rev past 15.
+  let p2_bad = "{\"rev\":50,\"viewer\":\"lin@example.com\",\"more\":false,\"rows\":[" +
+  cvt_view_row("gone", "", "list", 20, "st1", true) + "," +
+  "{\"kind\":\"chat_view\",\"scope\":\"team\",\"owner\":\"\",\"id\":\"leak\",\"rank\":\"V\",\"body\":{\"name\":\"Leak\",\"display\":{\"layout\":\"lanes\",\"grouping\":\"folder\"}},\"updatedAt\":25,\"updatedBy\":\"st1\"}]}"
+  held.answer("/ws-records?sinceRev=15" + ks, p2_bad)
+  let _ = rt.run_ready()
+  cvt_must(ws_records_kinds_covered_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(15L)), "bad page kept covered_rev at 15")
+  // Retry from 15 with valid page 2 (tombstone for "gone", updatedAt=20 > 5).
+  core.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  cvt_must(collections_paths(held.asked) == "/ws-records?sinceRev=15" + ks, "retried from 15")
+  let p2 = "{\"rev\":50,\"viewer\":\"lin@example.com\",\"more\":false,\"rows\":[" + cvt_view_row("gone", "", "list", 20, "st1", true) + "]}"
+  held.answer("/ws-records?sinceRev=15" + ks, p2)
+  let _ = rt.run_ready()
+  cvt_must(held.asked.is_empty(), "catch-up finished")
+  cvt_must(ws_records_kinds_covered(core.db, "ws", "st1") is sql::SqlResult::Ok(true), "marked covered after final page")
+  cvt_must(store::ws_record_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(50L)), "rev preserved at 50")
+  // Subsequent incremental read uses global rev=50 with explicit kinds.
+  core.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  cvt_must(collections_paths(held.asked) == "/ws-records?sinceRev=50" + ks, "incremental read uses 50 with kinds: " + collections_paths(held.asked))
+  held.answer("/ws-records?sinceRev=50" + ks, "{\"rev\":50,\"viewer\":\"lin@example.com\",\"more\":false,\"rows\":[]}")
+  let _ = rt.run_ready()
+  // Default wsRecords response MUST still only contain remote_folder (100% unchanged).
+  let def_topic = protocol::Topic::{ name: "wsRecords", params: [("workspace", base_codec::json_str("ws"))] }
+  match core.evaluate_ws_records_topic(1L, def_topic) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::WsRecords(r))) => {
+      cvt_must(r.folders.items.length() == 1 && r.folders.items[0].id == "rf1", "default wsRecords unchanged")
+    }
+    _ => panic("default wsRecords must stay TypedWsRecordsView")
+  }
+  // wsRecords with kinds="chat_view" returns TypedChatViewsView: only "v1" ("gone" deleted, "leak" rejected).
+  let cv_topic = protocol::Topic::{ name: "wsRecords", params: [("workspace", base_codec::json_str("ws")), ("kinds", base_codec::json_str("chat_view"))] }
+  match core.evaluate_ws_records_topic(2L, cv_topic) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatViews(v))) => {
+      cvt_must(v.views.items.length() == 1 && v.views.items[0].id == "v1" && v.views.items[0].name == "Team Board" && v.views.items[0].layout == "lanes", "only valid live chat_view")
+    }
+    _ => panic("wsRecords kinds=chat_view must return TypedChatViewsView")
+  }
+  core.stop()
+  s.dispose()
+}
+
+test "personal workspace_pref chatView CRUD, isolation, corrupt fail-closed, and (scope,id) merge with team" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core_a = wsq_core(rt, s, "acct-cvt-a", held)
+  let core_b = wsq_core(rt, s, "acct-cvt-b", WsqHeld::{ asked: [] })
+  // Create personal view "shared-id" in ws (with private folder grouping — allowed for personal!).
+  let put_p = cvt_json("{\"workspace\":\"ws\",\"id\":\"shared-id\",\"body\":{\"name\":\"My Folder View\",\"where\":{\"field\":\"folder\",\"op\":\"in\",\"value\":[\"inbox\"]},\"display\":{\"layout\":\"lanes\",\"grouping\":\"folder\"}}}")
+  match core_a.call_chat_view_put(1L, put_p) {
+    Some(protocol::CoreEvent::Ok(_, res, _)) => cvt_must(j_str(res, "realm") == "personal" && j_str(res, "id") == "shared-id", "put ok")
+    _ => panic("chatView.put personal failed")
+  }
+  // Put a team view with the EXACT same id "shared-id" in ws_record.
+  wsq_in(core_a.db, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_records_put_winners(b, "ws", [cvt_json(cvt_view_row("shared-id", "Team Same ID", "table", 10, "st1", false))], ws_records::record_wins) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  // Unified chatViews topic keeps BOTH personal and team rows under (scope, id).
+  let topic_ws = protocol::Topic::{ name: "chatViews", params: [("workspace", base_codec::json_str("ws"))] }
+  match core_a.evaluate_chat_views_topic(2L, topic_ws) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatViews(v))) => {
+      cvt_must(v.views.items.length() == 2, "both personal and team kept: " + v.views.items.length().to_string())
+      cvt_must(v.views.items[0].realm == "personal" && v.views.items[0].id == "shared-id" && v.views.items[0].name == "My Folder View", "personal row")
+      cvt_must(v.views.items[1].realm == "team" && v.views.items[1].id == "shared-id" && v.views.items[1].name == "Team Same ID", "team row")
+    }
+    _ => panic("chatViews topic failed")
+  }
+  // Cross-workspace isolation: ws2 sees empty list.
+  let topic_ws2 = protocol::Topic::{ name: "chatViews", params: [("workspace", base_codec::json_str("ws2"))] }
+  match core_a.evaluate_chat_views_topic(3L, topic_ws2) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatViews(v))) => cvt_must(v.views.items.is_empty(), "ws2 isolated")
+    _ => panic("ws2 chatViews failed")
+  }
+  // Cross-account isolation: account B does NOT see account A's personal view.
+  match core_b.evaluate_chat_views_topic(4L, topic_ws) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatViews(v))) => cvt_must(v.views.items.is_empty(), "account B isolated")
+    _ => panic("account B chatViews failed")
+  }
+  // Update personal view "shared-id".
+  let upd_p = cvt_json("{\"workspace\":\"ws\",\"id\":\"shared-id\",\"body\":{\"name\":\"Updated\",\"display\":{\"layout\":\"list\"}}}")
+  cvt_must(core_a.call_chat_view_put(5L, upd_p) is Some(protocol::CoreEvent::Ok(_, _, _)), "update ok")
+  match store::chat_views_pref_list(core_a.db, "ws") {
+    sql::SqlResult::Ok(rows) => cvt_must(rows.length() == 1 && rows[0].name == "Updated", "updated in sqlite")
+    _ => panic("pref list failed")
+  }
+  // Delete personal view leaves team view untouched.
+  cvt_must(core_a.call_chat_view_delete(6L, cvt_json("{\"workspace\":\"ws\",\"id\":\"shared-id\"}")) is Some(protocol::CoreEvent::Ok(_, _, _)), "delete ok")
+  match core_a.evaluate_chat_views_topic(7L, topic_ws) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatViews(v))) => {
+      cvt_must(v.views.items.length() == 1 && v.views.items[0].realm == "team", "team remains after personal delete")
+    }
+    _ => panic("chatViews after delete failed")
+  }
+  // Corrupt stored personal row fails closed (storage_error, never silently ignored).
+  match store::put_workspace_pref(core_a.db, "ws", "chatView:corrupt", "{bad json") {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match core_a.evaluate_chat_views_topic(8L, topic_ws) {
+    Some(protocol::CoreEvent::Err(_, e)) => cvt_must(e.code == "storage_error", "corrupt row fails closed")
+    _ => panic("corrupt row must return storage_error")
+  }
+  core_a.stop()
+  core_b.stop()
+  s.dispose()
+}
+
+test "device prefs: boardViews format validation, chatViewOptions shallow merge/null delete, and legacy 3-key compat" {
+  let empty = base_codec::json_obj([])
+  // Valid boardViews: "board", "builtin:<plugin>/<view>", "plugin:<plugin>/<view>".
+  for good in ["board", "builtin:monoid.kanban/main", "plugin:acme-tools/sprint_board"] {
+    let p = cvt_json("{\"boardViews\":{\"ws1\":\"" + good + "\"}}")
+    cvt_must(store::apply_prefs_patch(empty, p, false, 100L) is Ok(_), "valid boardView: " + good)
+  }
+  for bad in ["list", "builtin:", "builtin:only", "builtin:a/b/c", "plugin:../x", "plugin:a/..", "plugin:bad space/x", "other:a/b"] {
+    let p = cvt_json("{\"boardViews\":{\"ws1\":\"" + bad + "\"}}")
+    cvt_must(store::apply_prefs_patch(empty, p, false, 100L) is Err(_), "invalid boardView: " + bad)
+  }
+  // chatViewOptions two-level shallow merge, null option delete, empty cleanup, outer null delete.
+  let p1 = match store::apply_prefs_patch(empty, cvt_json("{\"chatViewOptions\":{\"ws1\\nbuiltin:a/b\":{\"grouping\":\"status\",\"showEmpty\":\"false\"}}}"), false, 100L) {
+    Ok(j) => j
+    Err(e) => panic("p1: " + e)
+  }
+  let p2 = match store::apply_prefs_patch(p1, cvt_json("{\"chatViewOptions\":{\"ws1\\nbuiltin:a/b\":{\"ordering\":\"active\"}}}"), false, 101L) {
+    Ok(j) => j
+    Err(e) => panic("p2: " + e)
+  }
+  match base_codec::json_get(p2, "chatViewOptions") {
+    Some(m) => match base_codec::json_get(m, "ws1\nbuiltin:a/b") {
+      Some(o) => cvt_must(j_str(o, "grouping") == "status" && j_str(o, "showEmpty") == "false" && j_str(o, "ordering") == "active", "shallow merged")
+      None => panic("missing scope key")
+    }
+    None => panic("missing chatViewOptions")
+  }
+  // Delete single option key with null.
+  let p3 = match store::apply_prefs_patch(p2, cvt_json("{\"chatViewOptions\":{\"ws1\\nbuiltin:a/b\":{\"showEmpty\":null}}}"), false, 102L) {
+    Ok(j) => j
+    Err(e) => panic("p3: " + e)
+  }
+  match base_codec::json_get(p3, "chatViewOptions") {
+    Some(m) => match base_codec::json_get(m, "ws1\nbuiltin:a/b") {
+      Some(o) => cvt_must(base_codec::json_get(o, "showEmpty").is_none() && j_str(o, "grouping") == "status", "single option deleted")
+      None => panic("scope key should remain")
+    }
+    None => panic("missing chatViewOptions after single delete")
+  }
+  // Deleting last remaining options cleans up empty inner object and empty map.
+  let p4 = match store::apply_prefs_patch(p3, cvt_json("{\"chatViewOptions\":{\"ws1\\nbuiltin:a/b\":{\"grouping\":null,\"ordering\":null}}}"), false, 103L) {
+    Ok(j) => j
+    Err(e) => panic("p4: " + e)
+  }
+  cvt_must(base_codec::json_get(p4, "chatViewOptions").is_none(), "empty chatViewOptions removed")
+  // Invalid outer key rejected.
+  cvt_must(store::apply_prefs_patch(empty, cvt_json("{\"chatViewOptions\":{\"no-newline\":{\"a\":\"1\"}}}"), false, 104L) is Err(_), "missing newline rejected")
+  // Legacy 3-key compatibility: boardGroups=project stays stored verbatim, effective fallback maps to "state".
+  let legacy = match store::apply_prefs_patch(empty, cvt_json("{\"boardViews\":{\"ws1\":\"board\"},\"boardGroups\":{\"ws1\":\"project\"},\"boardShowEmpty\":{\"ws1\":false}}"), false, 105L) {
+    Ok(j) => j
+    Err(e) => panic("legacy: " + e)
+  }
+  let eff = store::chat_view_effective_options(legacy, "ws1", "board")
+  cvt_must(j_str(eff, "grouping") == "state" && j_str(eff, "showEmpty") == "false", "legacy fallback")
+  // New chatViewOptions overrides only the specified option without mutating legacy keys.
+  let overlaid = match store::apply_prefs_patch(legacy, cvt_json("{\"chatViewOptions\":{\"ws1\\nboard\":{\"grouping\":\"station\"}}}"), false, 106L) {
+    Ok(j) => j
+    Err(e) => panic("overlaid: " + e)
+  }
+  let eff2 = store::chat_view_effective_options(overlaid, "ws1", "board")
+  cvt_must(j_str(eff2, "grouping") == "station" && j_str(eff2, "showEmpty") == "false", "override + legacy fallback")
+  // Legacy boardGroups["ws1"] must remain "project" untouched!
+  match base_codec::json_get(overlaid, "boardGroups") {
+    Some(bg) => cvt_must(j_str(bg, "ws1") == "project", "legacy boardGroups untouched")
+    None => panic("legacy boardGroups dropped")
+  }
+  cvt_must(store::chat_view_effective_view(overlaid, "ws1") == "board", "legacy boardViews untouched")
+}
+
+test "chat_view batch falls back when old station refuses badKind and rolls back pending when all refuse" {
+  let rt = effect::Runtime::new()
+  let first = ChStation::new()
+  let second = ChStation::new()
+  let core = ch_core(rt, first)
+  core.attach_station_transport(ch_st("st1"), b6b_sim_with_http(SimStation::new(rt), first))
+  core.attach_station_transport(ch_st("st2"), b6b_sim_with_http(SimStation::new(rt), second))
+  core.start()
+  rt.advance(10)
+  let batch = "{\"workspace\":\"" + CH_WS + "\",\"ops\":[{\"op\":\"upsert\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"tv1\",\"rank\":\"V\",\"body\":{\"name\":\"Team V\",\"display\":{\"layout\":\"lanes\"}}}]}"
+  // Case 1: st1 refuses badKind, st2 accepts.
+  ch_start(core, 91, "wsRecords.batch", batch)
+  let _ = rt.run_ready()
+  cvt_must(core.ws_records_pending.length() == 1, "optimistic pending shown")
+  first.answer("POST", "/ws-records/batch", 400, "{\"code\":\"station.refused.records.badKind\"}")
+  let _ = rt.run_ready()
+  cvt_must(second.count("POST", "/ws-records/batch") == 1, "retried on st2")
+  cvt_must(core.ws_records_pending.length() == 1, "pending kept until st2 replies")
+  second.answer("POST", "/ws-records/batch", 200, "{\"rev\":2,\"rows\":[" + cvt_view_row("tv1", "Team V", "lanes", 30, "st2", false) + "]}")
+  let _ = rt.run_ready()
+  cvt_must(base_codec::json_get(ch_later(core, 91), "ok").is_some(), "st2 succeeded")
+  cvt_must(core.ws_records_pending.length() == 0, "pending cleared")
+  // Case 2: both stations refuse badKind -> pending rolled back and badKind returned.
+  ch_start(core, 92, "wsRecords.batch", batch)
+  let _ = rt.run_ready()
+  cvt_must(core.ws_records_pending.length() == 1, "pending shown for case 2")
+  first.answer("POST", "/ws-records/batch", 400, "{\"code\":\"station.refused.records.badKind\"}")
+  let _ = rt.run_ready()
+  second.answer("POST", "/ws-records/batch", 400, "{\"code\":\"station.refused.records.badKind\"}")
+  let _ = rt.run_ready()
+  cvt_must(base_codec::json_stringify(ch_later(core, 92)).contains("station.refused.records.badKind"), "badKind surfaced")
+  cvt_must(core.ws_records_pending.length() == 0, "pending rolled back")
+  core.stop()
+}
+
+test "chat_view upgrade catch-up handles old station omitting more field without premature coverage" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-cvt-old-more", held)
+  let ks = "&kinds=" + ws_records_all_kinds_query()
+  wsq_in(core.db, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    store::ws_record_rev_put(b, "ws", "st1", 20L)
+  })
+  core.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  cvt_must(collections_paths(held.asked) == "/ws-records?sinceRev=0" + ks, "starts at 0")
+  // Old station omits `more` and returns rev=12 < 20 (capped page of others' personal rows).
+  held.answer("/ws-records?sinceRev=0" + ks, "{\"rev\":12,\"viewer\":\"lin@example.com\",\"rows\":[]}")
+  let _ = rt.run_ready()
+  cvt_must(ws_records_kinds_covered_rev(core.db, "ws", "st1") is sql::SqlResult::Ok(Some(12L)), "page 1 saved contiguous covered_rev=12")
+  cvt_must(collections_paths(held.asked) == "/ws-records?sinceRev=12" + ks, "pages via response rev=12")
+  // Next page returns rev=20 with chat_view "cv-old", still omitting `more`.
+  held.answer("/ws-records?sinceRev=12" + ks, "{\"rev\":20,\"viewer\":\"lin@example.com\",\"rows\":[" + cvt_view_row("cv-old", "Recovered", "calendar", 15, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  cvt_must(collections_paths(held.asked) == "/ws-records?sinceRev=20" + ks, "confirms past rev=20")
+  // Final confirmation returns rev=20 with no advance -> now marked covered!
+  held.answer("/ws-records?sinceRev=20" + ks, "{\"rev\":20,\"viewer\":\"lin@example.com\",\"rows\":[]}")
+  let _ = rt.run_ready()
+  cvt_must(held.asked.is_empty(), "done")
+  cvt_must(ws_records_kinds_covered(core.db, "ws", "st1") is sql::SqlResult::Ok(true), "covered after confirmation")
+  let cv_topic = protocol::Topic::{ name: "wsRecords", params: [("workspace", base_codec::json_str("ws")), ("kinds", base_codec::json_str("chat_view"))] }
+  match core.evaluate_ws_records_topic(1L, cv_topic) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatViews(v))) => {
+      cvt_must(v.views.items.length() == 1 && v.views.items[0].id == "cv-old", "recovered view kept")
+    }
+    _ => panic("missing recovered view")
+  }
+  core.stop()
+  s.dispose()
+}
+
+test "personal chatView enforces max cap of 100 and supports updating existing view at cap" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-cvt-cap")
+  for i in 0..<store::CHAT_VIEW_PERSONAL_MAX {
+    let id = "v" + i.to_string()
+    let body = cvt_json("{\"name\":\"V" + i.to_string() + "\",\"display\":{\"layout\":\"list\"}}")
+    cvt_must(store::chat_view_pref_put(db, "ws", id, body) is Ok(_), "seed " + id)
+  }
+  // 101st distinct view refused.
+  cvt_must(store::chat_view_pref_put(db, "ws", "overflow", cvt_json("{\"name\":\"O\",\"display\":{\"layout\":\"list\"}}")) is Err(_), "cap enforced")
+  // Updating an existing view at cap succeeds.
+  cvt_must(store::chat_view_pref_put(db, "ws", "v0", cvt_json("{\"name\":\"Updated\",\"display\":{\"layout\":\"table\"}}")) is Ok(_), "update at cap allowed")
+  db.close()
+  s.dispose()
+}
+
+test "upgraded DB without ws_record_kinds: cold read writes nothing, catch-up creates lazily, clearAll and membership_drop clean it" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let held = WsqHeld::{ asked: [] }
+  let core = wsq_core(rt, s, "acct-cvt-legacy-kinds", held)
+  let ks = "&kinds=" + ws_records_all_kinds_query()
+  // Create only the legacy three tables (no ws_record_kinds) and seed ws_record + ws_record_rev.
+  wsq_in(core.db, fn(b) {
+    for ddl in [
+      "CREATE TABLE IF NOT EXISTS ws_record (ws TEXT NOT NULL, kind TEXT NOT NULL, scope TEXT NOT NULL, owner TEXT NOT NULL, id TEXT NOT NULL, rank TEXT NOT NULL, body TEXT NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL, deleted_at INTEGER, PRIMARY KEY (ws, kind, scope, owner, id))",
+      "CREATE TABLE IF NOT EXISTS ws_record_rev (ws TEXT NOT NULL, station TEXT NOT NULL, rev INTEGER NOT NULL, PRIMARY KEY (ws, station)) WITHOUT ROWID",
+      "CREATE TABLE IF NOT EXISTS ws_record_meta (ws TEXT NOT NULL PRIMARY KEY, viewer TEXT NOT NULL) WITHOUT ROWID",
+    ] {
+      match b.exec(ddl) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    }
+    store::ws_record_rev_put(b, "ws", "st1", 9L)
+  })
+  // Cold read must NOT create ws_record_kinds or write disk.
+  cvt_must(store::ws_record_kinds_made(core.db) is sql::SqlResult::Ok(false), "table initially absent")
+  cvt_must(store::ws_record_kinds_get(core.db, "ws", "st1") is sql::SqlResult::Ok(None), "cold read returns None")
+  cvt_must(store::ws_record_kinds_made(core.db) is sql::SqlResult::Ok(false), "cold read did not create table")
+  // Also verify read-only handle handles missing table cleanly.
+  match core.db.exec("PRAGMA query_only = ON") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic(e.message) }
+  cvt_must(ws_records_kinds_covered(core.db, "ws", "st1") is sql::SqlResult::Ok(false), "read-only cold read ok")
+  let _ = core.db.exec("PRAGMA query_only = OFF")
+  // Upgrade catch-up lazily creates ws_record_kinds in write tx and marks covered.
+  core.read_ws_records("ws/st1")
+  let _ = rt.run_ready()
+  cvt_must(collections_paths(held.asked) == "/ws-records?sinceRev=0" + ks, "triggers catch-up from 0")
+  held.answer("/ws-records?sinceRev=0" + ks, "{\"rev\":9,\"viewer\":\"lin@example.com\",\"more\":false,\"rows\":[" + cvt_view_row("v-up", "Upgraded", "list", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  cvt_must(store::ws_record_kinds_made(core.db) is sql::SqlResult::Ok(true), "lazily created on write")
+  cvt_must(ws_records_kinds_covered(core.db, "ws", "st1") is sql::SqlResult::Ok(true), "marked covered in table")
+  // Seed a second workspace row and confirm membership_drop removes only target workspace.
+  wsq_in(core.db, fn(b) {
+    match store::ws_record_kinds_put(b, "ws2", "st2", ws_records_all_kinds_key(), 0L) {
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    }
+  })
+  match exec_drop_workspace_sql(core.db, "ws", ["ws/st1"]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  cvt_must(store::ws_record_kinds_get(core.db, "ws", "st1") is sql::SqlResult::Ok(None), "membership_drop cleared ws")
+  cvt_must(store::ws_record_kinds_get(core.db, "ws2", "st2") is sql::SqlResult::Ok(Some(_)), "membership_drop kept ws2")
+  // cache.clearAll clears remaining ws_record_kinds rows.
+  match store::clear_all_kept(core.db) {
+    Ok(plan) => cvt_must(plan.ws_records, "clearAll reported ws_records")
+    Err(e) => panic(e)
+  }
+  cvt_must(store::ws_record_kinds_get(core.db, "ws2", "st2") is sql::SqlResult::Ok(None), "clearAll cleared ws2")
+  core.stop()
+  s.dispose()
+}

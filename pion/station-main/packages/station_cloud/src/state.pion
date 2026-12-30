@@ -188,6 +188,7 @@ pub struct RigPendingEntry {
 pub struct AgentLimits {
   pub own_chats : Bool
   pub own_feishu : Bool
+  pub no_claude_artifacts : Bool
   pub rev : Int64
 }
 
@@ -196,6 +197,7 @@ pub fn parse_agent_limits(raw : Option[base_codec::Json]) -> Option[AgentLimits]
     Some(v) if v is base_codec::Json::Obj(_) => {
       let own_chats = station_common::json_bool_field(v, "own_chats").unwrap_or(false)
       let own_feishu = station_common::json_bool_field(v, "own_feishu").unwrap_or(false)
+      let no_claude_artifacts = station_common::json_bool_field(v, "no_claude_artifacts").unwrap_or(false)
       let rev = match base_codec::json_get(v, "rev") {
         None => 0L
         Some(rv) => match json_int64_opt(Some(rv)) {
@@ -203,7 +205,7 @@ pub fn parse_agent_limits(raw : Option[base_codec::Json]) -> Option[AgentLimits]
           _ => return None
         }
       }
-      Some(AgentLimits::{ own_chats, own_feishu, rev })
+      Some(AgentLimits::{ own_chats, own_feishu, no_claude_artifacts, rev })
     }
     _ => None
   }
@@ -231,6 +233,7 @@ fn agent_limits_to_json(l : AgentLimits) -> base_codec::Json {
   base_codec::json_obj([
     ("own_chats", base_codec::json_bool(l.own_chats)),
     ("own_feishu", base_codec::json_bool(l.own_feishu)),
+    ("no_claude_artifacts", base_codec::json_bool(l.no_claude_artifacts)),
     ("rev", base_codec::json_int64(l.rev)),
   ])
 }
@@ -360,6 +363,48 @@ pub struct CloudState {
   pub mut controlled_workspaces : Array[ControlledWorkspace]
   pub mut inbound_controllers : Array[InboundController]
   pub mut agent_limits : Option[AgentLimits]
+  pub mut managed : Option[CloudManaged]
+}
+
+/// Platform-managed station metadata pushed by the cloud in `state` frames and persisted in `cloud.json`.
+pub struct CloudManaged {
+  pub id : String
+  pub pool : String
+  pub sleep_mode : String
+}
+
+pub fn parse_cloud_managed(raw : Option[base_codec::Json]) -> Option[CloudManaged] {
+  match raw {
+    Some(v) if v is base_codec::Json::Obj(_) => {
+      let id = match base_codec::json_get(v, "id") {
+        Some(base_codec::Json::Str(s)) => station_common::trim_ascii(s)
+        _ => ""
+      }
+      if id == "" {
+        return None
+      }
+      let pool = match base_codec::json_get(v, "pool") {
+        Some(base_codec::Json::Str("platform")) => "platform"
+        Some(base_codec::Json::Str("workspace")) => "workspace"
+        _ => "workspace"
+      }
+      let sleep_mode = match base_codec::json_get(v, "sleep_mode") {
+        Some(base_codec::Json::Str("always_on")) => "always_on"
+        Some(base_codec::Json::Str("auto")) => "auto"
+        _ => "auto"
+      }
+      Some(CloudManaged::{ id, pool, sleep_mode })
+    }
+    _ => None
+  }
+}
+
+fn cloud_managed_to_json(m : CloudManaged) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(m.id)),
+    ("pool", base_codec::json_str(m.pool)),
+    ("sleep_mode", base_codec::json_str(m.sleep_mode)),
+  ])
 }
 
 pub struct KeptLock {
@@ -1100,6 +1145,7 @@ pub fn parse_cloud_state(text : String) -> Result[CloudState, String] {
     controlled_workspaces: parse_controlled_workspaces(base_codec::json_obj_get(fields, "controlled_workspaces")),
     inbound_controllers: parse_inbound_controllers(base_codec::json_obj_get(fields, "inbound_controllers")),
     agent_limits: parse_agent_limits(base_codec::json_obj_get(fields, "agent_limits")),
+    managed: parse_cloud_managed(base_codec::json_obj_get(fields, "managed")),
   })
 }
 
@@ -1491,6 +1537,10 @@ pub fn serialize_cloud_state(s : CloudState) -> String {
   }
   match s.agent_limits {
     Some(l) => fields.push(("agent_limits", agent_limits_to_json(l)))
+    None => ()
+  }
+  match s.managed {
+    Some(m) => fields.push(("managed", cloud_managed_to_json(m)))
     None => ()
   }
   base_codec::json_stringify(base_codec::json_obj(fields))
@@ -5088,7 +5138,7 @@ pub fn prepare_join_workspace(
       ("signature", base_codec::json_str(sig)),
       ("version", base_codec::json_str(version)),
       ("locks", base_codec::json_bool(true)),
-      ("caps", str_arr_to_json([STATION_CAP_ORG_ONEWAY])),
+      ("caps", str_arr_to_json(station_current_caps())),
     ]
     if is_rig {
       req_fields.push(("rig", base_codec::json_bool(true)))

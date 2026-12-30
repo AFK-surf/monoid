@@ -1,4 +1,5 @@
 import "base_codec"
+import "sql_db"
 import "station_sys"
 
 test "a deleted session's kept transcript goes with it from the runtime's shared place, fx's note of its instructions too (lifecycle.ts deleteSession)" (w : World) {
@@ -53,4 +54,127 @@ test "a deleted session's Antigravity conversation goes from every home under th
     let k = match station_drivers::agy_kept(data + "/homes/" + h, other, "/") { Some(k) => k; None => panic("kept") }
     if station_sys::lstat_raw(k.db[0]) is None || station_sys::lstat_raw(k.brain + "/task.md") is None { panic("another conversation taken") }
   }
+}
+
+test "delete_session: switched-runtime NULL source does not expand delete scope and empty rs.runtime protects shared transcripts" (w : World) {
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+  let data = scratch("delete-null-empty-rt")
+  let real = station_sys::realpath(data).unwrap_or(data)
+  let db = match sql_db::Db::create(data + "/stillfail.db") {
+    Ok(d) => d
+    Err(e) => panic("db: " + e.message)
+  }
+  let ddl = "CREATE TABLE sessions(key TEXT PRIMARY KEY, runtime TEXT, original_runtime TEXT, profile TEXT, workspace TEXT, cwd TEXT, runtime_session_id TEXT, archived_at INTEGER, running INTEGER DEFAULT 0);" +
+  "CREATE TABLE runtime_sessions(session_key TEXT, id TEXT, runtime TEXT, profile TEXT, at INTEGER);"
+  if db.exec(ddl).is_err() { panic("ddl") }
+
+  let seg_a = "aaaaaaaa-3333-4444-8555-000000000001"
+  let seg_a2 = "aaaaaaaa-3333-4444-8555-000000000002"
+  let seg_b = "bbbbbbbb-3333-4444-8555-000000000003"
+  let seg_c = "cccccccc-3333-4444-8555-000000000004"
+  let seg_excl_single = "dddddddd-3333-4444-8555-000000000005"
+  let seg_excl_batch = "eeeeeeee-3333-4444-8555-000000000006"
+  let seg_ovr = "ffffffff-3333-4444-8555-000000000007"
+  // S switched claude -> codex (old A has rs.runtime=NULL, current B is codex).
+  // T has original_runtime='claude', current C, historical A with rs.runtime='' (empty string).
+  // U has runtime='' and original_runtime=NULL referencing A2 (fail-closed unknown runtime).
+  // S_ovr has sessions.runtime='claude' to verify default_runtime override when use_original_fallback=false.
+  let ins = db.exec(
+    "INSERT INTO sessions VALUES('S','codex','claude','p','','','" + seg_b + "',1000,0);" +
+    "INSERT INTO runtime_sessions VALUES('S','" + seg_a + "',NULL,'p',100);" +
+    "INSERT INTO runtime_sessions VALUES('S','" + seg_b + "','codex','p',200);" +
+    "INSERT INTO sessions VALUES('T','claude','claude','p','','','" + seg_c + "',NULL,0);" +
+    "INSERT INTO runtime_sessions VALUES('T','" + seg_a + "','','p',90);" +
+    "INSERT INTO runtime_sessions VALUES('T','" + seg_c + "','claude','p',190);" +
+    "INSERT INTO sessions VALUES('U','',NULL,'p','','','" + seg_a2 + "',NULL,0);" +
+    "INSERT INTO sessions VALUES('S_ovr','claude','claude','p','','','" + seg_ovr + "',1000,0);" +
+    "INSERT INTO runtime_sessions VALUES('S_ovr','" + seg_ovr + "',NULL,'p',100);",
+  )
+  if ins.is_err() { panic("insert") }
+
+  // 1) Default delete-path collect_session_sources uses caller's default_runtime and does NOT expand delete scope.
+  let del_sources = collect_session_sources(db, "S", "codex", "p")
+  let mut saw_a_claude = false
+  let mut saw_a_codex = false
+  for src in del_sources {
+    if src.1 == seg_a && src.0 == "claude" { saw_a_claude = true }
+    if src.1 == seg_a && src.0 == "codex" { saw_a_codex = true }
+  }
+  if saw_a_claude || !saw_a_codex { panic("default collect_session_sources must keep S/A under codex, not claude") }
+
+  let ovr_sources = collect_session_sources(db, "S_ovr", "codex", "p")
+  let mut saw_ovr_codex = false
+  for src in ovr_sources {
+    if src.1 == seg_ovr && src.0 == "codex" { saw_ovr_codex = true }
+  }
+  if !saw_ovr_codex { panic("default collect_session_sources must honor caller default_runtime='codex' for NULL rs.runtime") }
+
+  // 2) Single-delete & batch-delete re-check `transcript_used_elsewhere` treats rs.runtime='' and unknown sessions runtime as shared!
+  if !transcript_used_elsewhere(db, "claude", seg_a, "S") { panic("T rs.runtime='' must protect claude seg_a") }
+  if !transcript_used_elsewhere(db, "codex", seg_a, "S") { panic("T rs.runtime='' must protect codex seg_a") }
+  if !transcript_used_elsewhere(db, "claude", seg_a2, "S") { panic("U empty/NULL session runtime must fail closed for seg_a2") }
+
+  // 3) Plant shared Claude files for A (plain, .zst, subagents dir) + exclusive control files for single and batch delete.
+  let proj = data + "/homes/p/projects/-ws"
+  let sub_dir = proj + "/" + seg_a + "/subagents"
+  if !station_sys::mkdir_p(sub_dir) { panic("mkdir sub_dir") }
+  let f_plain = proj + "/" + seg_a + ".jsonl"
+  let f_zst = proj + "/" + seg_a + ".jsonl.zst"
+  let f_sub = sub_dir + "/agent-1.jsonl"
+  let f_excl_single = proj + "/" + seg_excl_single + ".jsonl"
+  let f_excl_batch = proj + "/" + seg_excl_batch + ".jsonl"
+  if !station_sys::write_file_atomic(f_plain, "{}\n".to_bytes()) { panic("write plain") }
+  if !station_sys::write_file_atomic(f_zst, "zst".to_bytes()) { panic("write zst") }
+  if !station_sys::write_file_atomic(f_sub, "{}\n".to_bytes()) { panic("write sub") }
+  if !station_sys::write_file_atomic(f_excl_single, "{}\n".to_bytes()) { panic("write excl single") }
+  if !station_sys::write_file_atomic(f_excl_batch, "{}\n".to_bytes()) { panic("write excl batch") }
+
+  // Single-delete path (`DeleteSessionCleanup::run_fs`): removes exclusive control file while keeping shared A intact!
+  let plan = DeleteSessionCleanup::{
+    data: real,
+    key: "S",
+    limit_file: data + "/none",
+    places_json: "[]",
+    exclusive_sources_json: base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_str("claude\n" + seg_a),
+      base_codec::json_str("claude\n" + seg_excl_single),
+    ])),
+    room_exclusive: false,
+    ws: "",
+    cwd: "",
+    other_job_cwds_json: "[]",
+    removed_attachments_json: "[]",
+  }
+  if plan.run_fs().is_err() { panic("single-delete plan.run_fs failed") }
+  if station_sys::lstat_raw(f_excl_single).is_some() { panic("exclusive control file was not deleted in single-delete") }
+  if station_sys::lstat_raw(f_plain).is_none() { panic("shared A.jsonl deleted in single-delete") }
+  if station_sys::lstat_raw(f_zst).is_none() { panic("shared A.jsonl.zst deleted in single-delete") }
+  if station_sys::lstat_raw(f_sub).is_none() { panic("shared A/ subagent deleted in single-delete") }
+
+  // Batch-delete path (`run_cascade_fs_batch`): removes exclusive control file while keeping shared A intact!
+  let batch_plan = DeleteSessionCleanup::{
+    data: real,
+    key: "S",
+    limit_file: data + "/none-batch",
+    places_json: "[]",
+    exclusive_sources_json: base_codec::json_stringify(base_codec::json_arr([
+      base_codec::json_str("claude\n" + seg_a),
+      base_codec::json_str("claude\n" + seg_excl_batch),
+    ])),
+    room_exclusive: false,
+    ws: "",
+    cwd: "",
+    other_job_cwds_json: "[]",
+    removed_attachments_json: "[]",
+  }
+  let deferred = run_cascade_fs_batch(real, [batch_plan], 5000L)
+  if deferred.length() != 0 { panic("batch-delete unexpectedly deferred") }
+  if station_sys::lstat_raw(f_excl_batch).is_some() { panic("exclusive control file was not deleted in batch-delete") }
+  if station_sys::lstat_raw(f_plain).is_none() { panic("shared A.jsonl deleted in batch-delete") }
+  if station_sys::lstat_raw(f_zst).is_none() { panic("shared A.jsonl.zst deleted in batch-delete") }
+  if station_sys::lstat_raw(f_sub).is_none() { panic("shared A/ subagent deleted in batch-delete") }
+
+  db.close()
+  pr13b_cleanup_dir(data)
 }

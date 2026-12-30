@@ -103,6 +103,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
   self.handoff.threads_gone.clear()
   let lock_payloads : Array[base_codec::Json] = []
   let staged_job_ops : Array[StagedJobOp] = []
+  let pending_told : Array[(String, LeftTold)] = []
   let workload_flag : Array[Bool] = [false]
   let letter_changes : Array[LetterChange] = []
   let notifications : Array[(String, base_codec::Json, Bool)] = []
@@ -270,14 +271,23 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
       let first = replaced.length()
       let changed_before = changed_chats.length()
       let updates_before = self.rd.held.updates_of(self.db.id, self.station)
-      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }) {
+      match self.apply_one_sse_event(b, ev_name, payload, changed_chats, pending_events, missed_flag, marks_dirty, newly_dirty, lock_payloads, staged_job_ops, replaced=replaced, entry_writes~, sub_ends~, live_moves=if ev_again { None } else { moves_told }, held_marks=Some(held_marks), raw=if ev_name == "overview" { ev.data } else { "" }, pending_told=Some(pending_told)) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(count) => {
           let mut n = count
           // (rows gone with their session or thread: nothing held of them told again)
-          if ev_name == "session-removed" {
+          if ev_name == "session-pending" {
+            match (j_opt_str(payload, "key"), j_opt_u64(payload, "pending")) {
+              (Some(k), Some(p)) if k.length() > 0 =>
+              shared_ops.push(BurstSharedOp::Pending(k, LeftTold::{ at: eid, pending: p, waits: base_codec::json_get(payload, "waits") }))
+              _ => ()
+            }
+          } else if ev_name == "session-removed" {
             match j_opt_str(payload, "key") {
-              Some(k) => if k.length() > 0 { shared_ops.push(BurstSharedOp::ForgetSession(k)) }
+              Some(k) => if k.length() > 0 {
+                shared_ops.push(BurstSharedOp::ForgetSession(k))
+                shared_ops.push(BurstSharedOp::ForgetPending(k))
+              }
               None => ()
             }
           } else if ev_name == "thread-removed" {
@@ -388,6 +398,12 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
           }
         }
       }
+      if event.0 == "wsRecords" {
+        match (self.on_ws_records.persist)(b, event.1) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
       notifications.push(event)
     }
     // Written down in the same write as what the events changed (`link.ts` `toKeep`): a core after this one takes up
@@ -395,7 +411,15 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
     // Keep the old cursor while it would pass a shared row still waiting for marks in memory.
     let shared_not_saved = !(held_unwritten_now[0] is SharedUnwritten::Unheld) || self.heard_held()
     if !missed_flag[0] && !shared_not_saved {
-      match self.cursor.to_keep() {
+      let keep_id = self.cursor.to_keep()
+      if keep_id.is_some() && (self.on_ws_records.pending)() {
+        // Flush any unpersisted wsRecords catch-up obligation inside the same burst transaction before advancing the cursor.
+        match (self.on_ws_records.persist)(b, base_codec::json_null()) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(_) => ()
+        }
+      }
+      match keep_id {
         Some(id) if !b.is_open() && self.heard_commit_timer.is_some() => {
           // Consume the id even when skipping, so a later marks reply cannot write it over another mirror's position.
           if self.heard_can_skip() {
@@ -505,6 +529,7 @@ fn StationEvents::apply_sse_batch_parsed(self : StationEvents, events : Array[Pa
         self.revisions.moved(th)
       }
       self.retell_overview(overview_told)
+      for pair in pending_told { self.note_left_told_entry(pair.0, pair.1) }
       for op in shared_ops { self.apply_burst_shared_op(op) }
       self.note_shared_unwritten(held_unwritten_now[0])
       if retold_marks.length() > 0 {
@@ -1413,6 +1438,28 @@ fn StationEvents::stream_loop_k(self : StationEvents, rt : effect::Runtime, k : 
       }
     }
   })
+}
+
+/// Burst-scoped callbacks for keeping `wsRecords` sync obligations atomic with the SSE cursor.
+pub struct WsRecordsHooks {
+  pub persist : (sql::Burst, base_codec::Json) -> sql::SqlResult[Unit]
+  pub pending : () -> Bool
+}
+
+pub fn ws_records_hooks_none() -> WsRecordsHooks {
+  WsRecordsHooks::{
+    persist: fn(_b : sql::Burst, _d : base_codec::Json) -> sql::SqlResult[Unit] { sql::SqlResult::Ok(()) },
+    pending: fn() -> Bool { false },
+  }
+}
+
+/// Install a burst-scoped callback that persists `wsRecords` sync obligations in the same transaction as the SSE cursor.
+pub fn StationEvents::set_on_ws_records_persist(
+  self : StationEvents,
+  cb : (sql::Burst, base_codec::Json) -> sql::SqlResult[Unit],
+  pending : () -> Bool = fn() -> Bool { false },
+) -> Unit {
+  self.on_ws_records = WsRecordsHooks::{ persist: cb, pending }
 }
 
 /// An event of what a station's searches find (`sync.ts` `SEARCHED`).

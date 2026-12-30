@@ -38,7 +38,8 @@ test "gitIdentity.setPersonal: kept at once, brought to each station that lacks 
   let core = gi_core(rt, st1, st2, gi_up(["st1", "st2"]))
   gpt_set(core, 1, " Lin ", "lin@example.com")
   ch_must(gpt_kept(core) == "{\"sub\":\"u-alice\",\"personal\":" + GPT_LIN + ",\"owed\":[\"st1\",\"st2\",\"st3\"],\"met\":[],\"old\":[],\"fold\":null}", "kept: " + gpt_kept(core))
-  ch_must(ch_text(core.gp_shown(CH_WS), ["gitName"]) == "Lin" && gi_now(core, "personalEmail") == "lin@example.com" && gi_now(core, "gitName") == "", "shown at once, the workspace's own still none")
+  guard core.gp_shown(CH_WS) is Some(gp1) else { panic("expected gp_shown") }
+  ch_must(gp1.git_name == "Lin" && gi_now(core).personal_email == Some("lin@example.com") && gi_now(core).git_name == "", "shown at once, the workspace's own still none")
   let _ = rt.run_ready()
   ch_must(st1.count("GET", "/git-identities") == 1 && st2.count("GET", "/git-identities") == 1, "each reached read once")
   st1.answer("GET", "/git-identities", 200, "{\"me\":{},\"personal\":null}")
@@ -50,7 +51,8 @@ test "gitIdentity.setPersonal: kept at once, brought to each station that lacks 
   let _ = rt.run_ready()
   ch_must(st2.count("PUT", "/git-identities") == 0, "nothing written to one from before")
   ch_must(gpt_kept(core).contains("\"owed\":[\"st3\"],\"met\":[\"st1\"],\"old\":[\"st2\"]"), "where each stands: " + gpt_kept(core))
-  ch_must(ch_text(core.gp_shown(CH_WS), ["outdated"]) == "[\"Elm\"]", "Elm named: " + base_codec::json_stringify(core.gp_shown(CH_WS)))
+  guard core.gp_shown(CH_WS) is Some(gp2) else { panic("expected gp_shown") }
+  ch_must(gp2.outdated.length() == 1 && gp2.outdated.items[0] == "Elm", "Elm named")
   // the same again: nothing moved, nothing asked
   let gets = st1.count("GET", "/git-identities")
   gpt_set(core, 2, "Lin", "lin@example.com")
@@ -107,7 +109,7 @@ test "a person's Git identity: changed before every station holds it, here or on
       let _ = rt.run_ready()
     }
     ch_must(gpt_kept(core).contains("\"gitName\":\"Ash\"") && gpt_kept(core).contains("\"owed\":[]") && gpt_kept(core).contains("\"fold\":null"), "Ash on every station: " + gpt_kept(core))
-    ch_must(gi_kept(core).contains("\"confirmed\":{\"gitName\":\"Lin\"") && gi_kept(core).contains("\"pending\":null") && gi_now(core, "gitName") == "Lin", "the workspace's own stands: " + gi_kept(core))
+    ch_must(gi_kept(core).contains("\"confirmed\":{\"gitName\":\"Lin\"") && gi_kept(core).contains("\"pending\":null") && gi_now(core).git_name == "Lin", "the workspace's own stands: " + gi_kept(core))
   }
 }
 
@@ -150,17 +152,18 @@ test "a person's Git identity: a workspace whose own says the same follows it, o
   core.attach_station_transport(ch_st("st3"), st3.transport(), workspace=CH_WS)
   gpt_own(core, "Lin", "lin@example.com")
   // nothing set yet: the workspace's own is what to begin from
-  ch_must(ch_text(core.gp_shown(CH_WS), ["suggestEmail"]) == "lin@example.com", "to begin from: " + base_codec::json_stringify(core.gp_shown(CH_WS)))
+  guard core.gp_shown(CH_WS) is Some(gp_sug) else { panic("expected gp_shown") }
+  ch_must(gp_sug.suggest_email == Some("lin@example.com"), "to begin from")
   gpt_set(core, 1, "Lin", "lin@example.com")
   ch_must(gpt_kept(core).contains("\"fold\":[\"Lin\",\"lin@example.com\"]"), "to follow: " + gpt_kept(core))
   gpt_carry(rt, st1)
   gpt_carry(rt, st2)
-  ch_must(gi_kept(core).contains("\"confirmed\":{\"gitName\":\"Lin\"") && gi_kept(core).contains("\"pending\":null") && gi_now(core, "gitName") == "Lin", "Oak not reached: the workspace's own stands: " + gi_kept(core))
+  ch_must(gi_kept(core).contains("\"confirmed\":{\"gitName\":\"Lin\"") && gi_kept(core).contains("\"pending\":null") && gi_now(core).git_name == "Lin", "Oak not reached: the workspace's own stands: " + gi_kept(core))
   up.set(ch_st("st3"), true)
   core.station_stream_opened(ch_st("st3"))
   gpt_carry(rt, st3)
   ch_must(gi_kept(core).contains("\"pending\":{\"kind\":\"clear\"") && gpt_kept(core).contains("\"fold\":null"), "every station holds it: the own cleared: " + gi_kept(core))
-  ch_must(gi_now(core, "gitName") == "" && gi_now(core, "personalName") == "Lin", "the page says it follows")
+  ch_must(gi_now(core).git_name == "" && gi_now(core).personal_name == Some("Lin"), "the page says it follows")
 }
 
 test "a person's Git identity: a workspace's own that differs stays, and one cleared again leaves every workspace its own" {
@@ -170,16 +173,17 @@ test "a person's Git identity: a workspace's own that differs stays, and one cle
   let core = gi_core(rt, st1, st2, gi_up([]))
   gpt_own(core, "Lin", "lin@work.example.com")
   gpt_set(core, 1, "Lin", "lin@example.com")
-  ch_must(gpt_kept(core).contains("\"fold\":null") && gi_now(core, "gitEmail") == "lin@work.example.com" && gi_now(core, "personalEmail") == "lin@example.com", "its own stands: " + gpt_kept(core))
+  ch_must(gpt_kept(core).contains("\"fold\":null") && gi_now(core).git_email == "lin@work.example.com" && gi_now(core).personal_email == Some("lin@example.com"), "its own stands: " + gpt_kept(core))
   // cleared: kept as such, so an older one never comes back, and nothing is named or shown of it
   gpt_set(core, 2, "", "")
   ch_must(gpt_kept(core).contains("\"gitName\":\"\",\"gitEmail\":\"\",\"rev\":1000001"), "cleared: " + gpt_kept(core))
-  ch_must(ch_text(core.gp_shown(CH_WS), ["gitEmail"]) == "" && gi_now(core, "personalEmail") == "absent", "none shown")
+  guard core.gp_shown(CH_WS) is Some(gp_clr) else { panic("expected gp_shown") }
+  ch_must(gp_clr.git_email == "" && gi_now(core).personal_email is None, "none shown")
   // set as the workspace's own, then cleared before the stations were reached: nothing left to follow
   gpt_set(core, 3, "Lin", "lin@work.example.com")
   ch_must(gpt_kept(core).contains("\"fold\":[\"Lin\",\"lin@work.example.com\"]"), "to follow: " + gpt_kept(core))
   gpt_set(core, 4, "", "")
-  ch_must(gpt_kept(core).contains("\"fold\":null") && gi_now(core, "gitEmail") == "lin@work.example.com", "its own never lost: " + gpt_kept(core))
+  ch_must(gpt_kept(core).contains("\"fold\":null") && gi_now(core).git_email == "lin@work.example.com", "its own never lost: " + gpt_kept(core))
 }
 
 test "gitIdentity.setPersonal: refusals said before anything is kept; a record that cannot be read is never written over" {

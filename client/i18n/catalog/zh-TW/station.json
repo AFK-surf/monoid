@@ -608,6 +608,8 @@
   "station.session.adoptedByAgent": "已由「{from}」收歸為子對話管理",
   "station.session.modelOff": "「{profile}」無法執行 {model}：請改用其他模型",
   "station.session.allProfilesDisabled": "能執行 {runtime} 的帳號都已停用，請先啟用一個帳號再試。",
+  "station.session.pinnedProfileUnavailable": "此對話固定使用的 {runtime} 帳號已不可用，請為對話重新選擇帳號後再試",
+  "station.session.profileUnavailable": "此對話原使用的 {runtime} 帳號已不可用，且目前未能自動切換到其他帳號，請稍後重試、重新選擇帳號或切換 station",
   "station.session.noProfile": "沒有可執行 {runtime} 的 Profile",
   "station.session.noProfileHere": "此 workspace 的對話沒有可執行 {runtime} 的 Profile：請 station 所屬 workspace 的管理員為某個 Profile 勾選此 workspace",
   "station.session.noProfileLent": "此 workspace 的對話沒有可執行 {runtime} 的 Profile：{profiles} 是從其他 station 借來的，該台 station 不在此 workspace，無法借給這裡的對話。請將該台 station 加入此 workspace 後再分享一次，或在此 workspace 的 station 上為此帳號新建 Profile",
@@ -1546,5 +1548,7 @@
   "station.questions.single": "單選",
   "station.questions.multiple": "多選",
   "station.questions.recommended": "推薦",
-  "station.questions.replyHint": "請在同一則訊息中按題號回覆您的選擇（例如：1. 選項A / 2. 選項B、選項C）。"
+  "station.questions.replyHint": "請在同一則訊息中按題號回覆您的選擇（例如：1. 選項A / 2. 選項B、選項C）。",
+  "station.move.vaultOldDest": "目標站點版本過舊，不支援安全金鑰搬遷，請先更新目標站點後重試",
+  "station.move.vaultLegacyKept": "有 {count} 條金鑰因升級前搬入、無法判斷來源站而暫留目標站；如確需刪除可再搬回一次（或再搬一次再搬回）。若其他站點搬入的聊天仍在使用這些金鑰，刪除後將失去存取。"
 }

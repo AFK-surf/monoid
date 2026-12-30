@@ -29,7 +29,7 @@ fn nfd_notice(core : ClientCore, n : Int, text : String, code : String) -> Unit 
   nfd_put(core, n, "'kind':'message','ts':'t" + n.to_string() + "','authorKind':'ember','author':'station','text':'" + text + "','noticeCode':" + code)
 }
 
-let NFD_MOVED : String = "{'key':'station.notice.runAccountChanged','args':{'was':'willow20@example.com','now':'maple.team01@example.com'}}"
+let NFD_CREDITS : String = "{'key':'station.notice.overageCredits','args':{'profile':'maple.team01@example.com','credits':'1250'}}"
 let NFD_QUEUED : String = "{'key':'station.notice.accountCapPaused','args':{'profile':'Work','active':8,'cap':8}}"
 
 fn nfd_params(query : String) -> String {
@@ -65,31 +65,31 @@ fn nfd_finds(core : ClientCore, wants : Array[(String, String)]) -> Unit {
 
 test "find in a chat: a notice is found by what its row says, and by what its station wrote" {
   let core = nfd_core(4, cfn_agent("k", 1, 5000, outcome="completed", detail=""))
-  nfd_said(core, 1, "person", "lin@example.com", "账号换到了哪个账号？")
-  nfd_notice(core, 2, "已切换账号：willow20@example.com → maple.team01@example.com", NFD_MOVED)
-  nfd_said(core, 3, "agent", "k", "换到账号 maple 了")
+  nfd_said(core, 1, "person", "lin@example.com", "积分用了多少？")
+  nfd_notice(core, 2, "账号「maple.team01@example.com」已开始使用积分，当前剩余 1250", NFD_CREDITS)
+  nfd_said(core, 3, "agent", "k", "maple 开始用积分了")
   nfd_said(core, 4, "person", "lin@example.com", "好")
   nfd_finds(core, [
     // (as its row says it, in its place among the others)
-    ("账号", "1x2 2x1 3x1"),
-    ("换到账号", "2x1 3x1"),
-    ("MAPLE 换到", "2x2 3x2"),
+    ("积分", "1x1 2x1 3x1"),
+    ("开始用积分", "2x1 3x1"),
+    ("MAPLE 开始", "2x2 3x2"),
     // (as its station wrote it, which its row says otherwise)
-    ("已切换", "2x1"),
-    ("willow20", "2x1"),
+    ("已开始", "2x1"),
+    ("当前剩余", "2x1"),
     ("说过没有", ""),
   ])
-  let listed = nfd_listed(core, "换到账号")
-  nfd_must(listed == "2 换到账号 maple.team01@example.com|3 换到账号 maple 了", "the outline has its row's words: " + listed)
-  let by_text = nfd_listed(core, "willow20")
-  nfd_must(by_text.starts_with("2 ") && by_text.contains("willow20"), "the words it was found by: " + by_text)
+  let listed = nfd_listed(core, "开始用积分")
+  nfd_must(listed == "2 …开始用积分了，还剩 1250|3 maple 开始用积分了", "the outline has its row's words: " + listed)
+  let by_text = nfd_listed(core, "当前剩余")
+  nfd_must(by_text.starts_with("2 ") && by_text.contains("当前剩余"), "the words it was found by: " + by_text)
 }
 
 test "find in a chat: a notice is found in the reader's language, whatever its station speaks" {
   let core = nfd_core(2, cfn_agent("k", 1, 5000, outcome="completed", detail=""), lang="en")
   nfd_said(core, 1, "person", "lin@example.com", "hello")
-  nfd_notice(core, 2, "已切换账号：willow20@example.com → maple.team01@example.com", NFD_MOVED)
-  nfd_finds(core, [("switched to", "2x2"), ("Switched maple", "2x2"), ("已切换", "2x1")])
+  nfd_notice(core, 2, "账号「maple.team01@example.com」已开始使用积分，当前剩余 1250", NFD_CREDITS)
+  nfd_finds(core, [("started using", "2x2"), ("Started maple", "2x2"), ("已开始", "2x1")])
 }
 
 test "find in a chat: a place in a queue is found while an agent waits for it, and not once it had it" {
@@ -107,13 +107,15 @@ test "find in a chat: a place in a queue is found while an agent waits for it, a
 }
 
 test "find in a chat: a notice edited since is found by what it says now" {
-  let core = nfd_core(5, cfn_agent("k", 1, 5000, outcome="completed", detail=""))
-  nfd_notice(core, 1, "station 重启过，正在接着做", "{'key':'station.notice.resumedRestart'}")
-  nfd_notice(core, 2, "station 重启过，正在接着做", "{'key':'station.notice.resumedRestart'}")
-  nfd_put(core, 3, "'kind':'edit','target':1,'text':'已切换账号：willow20@example.com → maple.team01@example.com','noticeCode':" + NFD_MOVED)
-  nfd_put(core, 4, "'kind':'edit','target':2,'text':'都做完了'")
-  nfd_said(core, 5, "person", "lin@example.com", "好")
-  nfd_finds(core, [("换到账号", "1x1"), ("重启过", ""), ("做完", "2x1")])
+  let core = nfd_core(7, cfn_agent("k", 1, 5000, outcome="completed", detail=""))
+  let failed = "{'key':'station.notice.cutOffRestart','failed':true}"
+  for n in 1..=3 { nfd_notice(core, n, "⚠️ station 重启打断了这轮", failed) }
+  nfd_put(core, 4, "'kind':'edit','target':1,'text':'账号「maple.team01@example.com」已开始使用积分，当前剩余 1250','noticeCode':" + NFD_CREDITS)
+  nfd_put(core, 5, "'kind':'edit','target':2,'text':'都做完了'")
+  // (gone on after all: no chat shows it any more)
+  nfd_put(core, 6, "'kind':'edit','target':3,'text':'station 重启过，正在接着做','noticeCode':{'key':'station.notice.resumedRestart'}")
+  nfd_said(core, 7, "person", "lin@example.com", "好")
+  nfd_finds(core, [("开始用积分", "1x1"), ("做完", "2x1"), ("重启", ""), ("接着做", "")])
 }
 
 test "find in a chat: what a notice says to do is found until somebody speaks after it, as its row says it" {

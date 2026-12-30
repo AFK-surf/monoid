@@ -296,6 +296,8 @@ test "本机 Station's failures say what to do next: the installer's exit, a dow
   if !local_failed_retries(j("{\"failed\":\"install.sh 7\"}")) { panic("an installer that failed is tried again") }
   if local_failed_retries(j("{\"failed\":\"busy\"}")) { panic("busy is not the installer's") }
   if local_failed_retries(j("{\"failed\":\"stillfail uninstall: nothing was changed. This station was installed as administrator\"}")) { panic("taking it away is never answered with installing it") }
+  if local_failed_retries(j("{\"failed\":\"stopped: Permission denied\"}")) { panic("a failed stop is never answered with installing it") }
+  if local_failed_retries(j("{\"failed\":\"stopped: 5\"}")) { panic("a failed stop is never answered with installing it") }
   if local_failed_words(j("{}")) != "" { panic("nothing went wrong") }
   settings::local_enroll_said("refused: the workspace's stations are full")
   if local_failed_words(j("{}")) != "refused: the workspace's stations are full" { panic("the cloud's refusal stays on the card") }

@@ -1,0 +1,6 @@
+// The station notices no chat shows any more: those `hidden` in client/i18n/notice-codes.json, which
+// test/notice-codes.test.ts holds this list to. A store keeps the ones written before; what people read of a chat
+// leaves them out.
+
+/// Whether a row of `entries` is one. CASE protects malformed JSON.
+pub let NOTICE_GONE_SQL : String = "CASE WHEN author_kind IN ('station','ember','stillfail') AND json_valid(notice) THEN COALESCE(json_extract(notice, '$.key') IN ('station.notice.jobCheckFailed', 'station.notice.jobCheckMissed', 'station.notice.jobCheckRecovered', 'station.notice.resumedRestart', 'station.notice.runAccountChanged', 'station.notice.afreshCold', 'station.notice.afreshCompactions', 'station.notice.afreshRefused'), 0) ELSE 0 END"

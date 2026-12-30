@@ -299,6 +299,72 @@ fn remote_connect_forget_locked(data : String, local : String) -> Result[Unit, S
   }
 }
 
+/// Pre-check before `connect.take` mutates `config.json`: refuses taking over a local id
+/// whose `remote-connects.json` entry is held by Monoid Hub or belongs to another workspace.
+fn remote_connect_take_conflict(data : String, local : String, workspace : String) -> Option[String] {
+  let _ = REMOTE_CONNECTS_LOCK.lock()
+  let result = remote_connect_take_conflict_locked(data, local, workspace)
+  REMOTE_CONNECTS_LOCK.unlock()
+  result
+}
+
+fn remote_connect_take_conflict_locked(data : String, local : String, workspace : String) -> Option[String] {
+  let kept = remote_connects_kept(data)
+  let had = match base_codec::json_get(kept, local) {
+    Some(r) => r
+    None => return None
+  }
+  if field(had, "station") == station_mesh::HUB_PEER {
+    return Some("that connect is held by Monoid Hub")
+  }
+  let had_ws = field(prop(had, "described"), "workspace")
+  if had_ws != "" && workspace != "" && had_ws != workspace {
+    return Some("remote connect belongs to another workspace")
+  }
+  None
+}
+
+/// Removes a taken connect's stale route from `remote-connects.json` after re-checking under
+/// `REMOTE_CONNECTS_LOCK` that it was not concurrently replaced by a Hub or other-workspace route.
+fn remote_connect_forget_for_take(data : String, local : String, workspace : String) -> Result[Unit, String] {
+  let _ = REMOTE_CONNECTS_LOCK.lock()
+  let result = remote_connect_forget_for_take_locked(data, local, workspace)
+  REMOTE_CONNECTS_LOCK.unlock()
+  result
+}
+
+fn remote_connect_forget_for_take_locked(data : String, local : String, workspace : String) -> Result[Unit, String] {
+  let kept = remote_connects_kept(data)
+  let rest : Array[(String, base_codec::Json)] = []
+  let mut had : Option[base_codec::Json] = None
+  match kept {
+    Obj(fs) => {
+      for kv in fs {
+        if kv.0 == local { had = Some(kv.1) } else { rest.push(kv) }
+      }
+    }
+    _ => ()
+  }
+  let row = match had {
+    Some(r) => r
+    None => return Ok(())
+  }
+  if field(row, "station") == station_mesh::HUB_PEER {
+    return Err("remote connect is held by Monoid Hub")
+  }
+  let had_ws = field(prop(row, "described"), "workspace")
+  if had_ws != "" && workspace != "" && had_ws != workspace {
+    return Err("remote connect belongs to another workspace")
+  }
+  if station_sys::write_file_atomic(data + "/" + REMOTE_FILE, (base_codec::json_stringify(base_codec::json_obj(rest)) + "\n").to_bytes(), mode=384) {
+    remote_meta_drop_route(data, local)
+    remote_meta_invalidate(local)
+    Ok(())
+  } else {
+    Err("the remote connect was not let go")
+  }
+}
+
 fn remote_hub_aliases(data : String, ws : String, id : String) -> Array[String] {
   let out : Array[String] = []
   match remote_connects_kept(data) {
@@ -1600,10 +1666,12 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       let auto = if workspace_channel(ev) || ev.kind == "slack-edit" || ev.explicit_runtime != "" || ev.explicit_model != "" || imported.is_some() { None } else { auto_run_of(bind) }
       // (the Hub hears no refusal: what a person said is told in its thread to say again, `hub_refused_told`)
       let went = if !from_hub { THREAD_WENT } else if is_hub_relay || ev.from_bot { "" } else { CONNECT_REFUSED + THREAD_WENT }
+      // (the Hub keeps for this station what is said while it is away: that is on its way from then on)
+      let since = match station_store::json_i64(prop(request, "mailedAt")) { Some(at) if at > 0L && at < now => at; _ => now }
       let pick = fn() { match account { Some(f) => f(ev, bind); None => (None, "") } }
       let (picked, refused) = if workspace_channel(ev) { (None, "") } else { pick() }
       let eff_cfg = if workspace_channel(ev) || !(cfg_json is Null) { cfg_json } else { config_json_from_snapshot(data) }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~)
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~)
     }
   }
 }
@@ -1698,7 +1766,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
     hub_resolved_local = Some(local)
     let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(home),base_codec::json_str(req.workspace)]
-    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND m.left_at IS NULL AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 LIMIT 1",args) {
+    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND m.left_at IS NULL AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 AND NOT EXISTS (SELECT 1 FROM thread_sessions o JOIN sessions s ON s.key=o.session WHERE o.thread=m.thread AND o.connect=m.connect AND o.left_at IS NULL AND COALESCE(s.ws,'') NOT LIKE 'handed:%' AND NOT EXISTS (SELECT 1 FROM handed_over g WHERE g.session=o.session)) ORDER BY h.at DESC LIMIT 1",args) {
       Ok(Some(row)) => text_column(row,"station")
       Ok(None) => ""
       Err(e) => {
@@ -1706,7 +1774,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         return
       }
     }
-    if target != "" && target != here {
+    if target != "" && target != here && !station_left(self.cloud_state(), req.workspace, target) {
       if relayed { req.reject("This station has handed the Hub connector chat on"); return }
       let mut out = without_key(with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true)), "hubRelayId")
       // Derive `hubRelayId` strictly from transport-authenticated `hub_key` (never trust JSON input).
@@ -1999,6 +2067,11 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     Ok(deliver) => {
       let is_dup = hub_dup.length() > 0 && hub_dup[0]
       if !is_dup {
+        // (a thread of the Hub's whose messages are taken again is told anew should one be refused, as of a connect here)
+        if from_hub && field(ev, "type") == "message" {
+          let (channel, thread_ts) = hub_message_thread(ev)
+          away_told_clear(away_key_of(req.workspace, field(request, "connect"), channel, thread_ts))
+        }
         // (each chat this event began, its rows committed: the plugins' `chat.created`)
         for k in made { chat_made(owner, k, now) }
         // (said by the station the chat begins on, whichever holds the connect: the one that passed it here says none)
@@ -2026,9 +2099,12 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       } else if from_hub {
         if is_permanent_hub_connect_event_err(e) {
           // (the Hub hears no refusal of what it gave this station's mailbox: a chat not begun here is said in its
-          // thread, never dropped without a word; one the pool cannot tell now is given again by the Hub)
-          if hub_refused_told(owner, self.plane, home, req.workspace, request, e) is Some(false) { req.retry_hub_event(e); return }
-          req.reject(e)
+          // thread, never dropped without a word; the pool answers as that is told, and one it cannot take is given
+          // again by the Hub)
+          match hub_refused_told(owner, self.plane, home, req, request, e) {
+            None => req.reject(e)
+            Some(taken) => if !taken { req.retry_hub_event(e) }
+          }
         } else {
           // Non-whitelisted errors (SQLITE_FULL/IOERR/READONLY/NOMEM, legacy edits pending/failed,
           // workspace creation, imported connector unavailable, etc.) stay transient and un-ACKed.

@@ -127,31 +127,28 @@ fn ClientCore::evaluate_status_topic(self : ClientCore, id : Int64, topic : prot
   let ws = topic_text(topic, "workspace")
   // (of no workspace: every account's waits where more than one runs here)
   let all = if ws.length() == 0 { self.status_of_all(now) } else { None }
-  let j = match all {
-    Some(v) => v
+  let v = match all {
+    Some(x) => x
     None => self.status_value_for_workspace(ws, now)
   }
-  return Some(protocol::CoreEvent::Value(id, j, None))
-  None
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::Status(v)))
 }
 
 /// The `lockPrompts` topic: every account's where more than one runs here (`lock_prompts_of_all`).
 fn ClientCore::evaluate_lock_prompts_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let _ = topic
   let (prompts, asks) = self.lock_prompts_of_all()
-  let j = views::project_lock_prompts(prompts, [], self.rt.now())
-  let fs = match j {
-    base_codec::Json::Obj(xs) => xs.copy()
-    _ => []
-  }
-  base_codec::json_obj_set(fs, "asks", base_codec::json_arr(asks))
-  base_codec::json_obj_set(fs, "pendingApprovals", base_codec::json_arr(self.pending_approvals_of_all()))
-  Some(protocol::CoreEvent::Value(id, base_codec::json_obj(fs), None))
+  let pending = self.pending_approvals_of_all()
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::LockPrompts(core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of(views::project_lock_pairing(prompts, self.rt.now())),
+    asks: core_bus::Rows::of(asks),
+    pending_approvals: core_bus::Rows::of(pending),
+  })))
 }
 
 /// This core's own new devices showing their codes, of the workspaces it reads, and the asks of the vaults it manages
 /// and holds (`vaultAsks`).
-fn ClientCore::own_lock_prompts(self : ClientCore) -> (Array[views::LockPairingPromptInput], Array[base_codec::Json]) {
+fn ClientCore::own_lock_prompts(self : ClientCore) -> (Array[views::LockPairingPromptInput], Array[core_bus::TypedVaultKeyAsk]) {
   (self.own_pairing_prompts(), self.vault_asks_rows())
 }
 
@@ -163,11 +160,7 @@ fn ClientCore::own_pairing_prompts(self : ClientCore) -> Array[views::LockPairin
     let mut all_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated()
     if all_ok {
       for j in 0..<pr.workspaces.length() {
-        let wj = pr.workspaces[j]
-        let wid = match wj {
-          base_codec::Json::Str(s) => s
-          _ => j_str(wj, "id")
-        }
+        let wid = pr.workspaces[j].id
         if wid.length() > 0 && !self.can_read_workspace(wid) {
           all_ok = false
           break
@@ -192,17 +185,17 @@ fn ClientCore::evaluate_notices_topic(self : ClientCore, id : Int64, topic : pro
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::Notices(views::notices_in_order(items))))
 }
 
-/// The `notify` topic: every account's workspaces and notices shown where more than one runs here (`notify_of_all`).
+/// The `notify` topic: every account's workspaces and notices shown where more than one runs here (`notify_of_all_typed`).
 fn ClientCore::evaluate_notify_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let _ = topic
-  match self.own_notify_value() {
-    Ok(j) => Some(protocol::CoreEvent::Value(id, self.notify_of_all(j), None))
+  match self.own_notify_typed() {
+    Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Notify(self.notify_of_all_typed(v))))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
 }
 
-/// This core's own `notify` value (its account's workspaces, the notices it shows now).
-fn ClientCore::own_notify_value(self : ClientCore) -> Result[base_codec::Json, String] {
+/// This core's own `notify` typed value (its account's workspaces, the notices it shows now).
+fn ClientCore::own_notify_typed(self : ClientCore) -> Result[core_bus::TypedNotifyView, String] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     let empty_state = views::NotifyStateInput::{
       on: self.notify_on,
@@ -214,18 +207,18 @@ fn ClientCore::own_notify_value(self : ClientCore) -> Result[base_codec::Json, S
       permission: self.notify_permission,
       in_front: self.notify_in_front,
     }
-    match views::project_notify(
+    match views::project_notify_typed(
       self.db,
       empty_state,
       [],
       lang=self.lang,
       allow_workspace=Some(fn(_w : String) -> Bool { false }),
     ) {
-      sql::SqlResult::Ok(j) => return Ok(j)
+      sql::SqlResult::Ok(v) => return Ok(v)
       sql::SqlResult::Err(e) => return Err(e.to_string())
     }
   }
-  match views::project_notify(
+  match views::project_notify_typed(
     self.db,
     self.current_notify_state(),
     self.notify_shown(),
@@ -233,7 +226,7 @@ fn ClientCore::own_notify_value(self : ClientCore) -> Result[base_codec::Json, S
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
     as_given=true,
   ) {
-    sql::SqlResult::Ok(j) => return Ok(j)
+    sql::SqlResult::Ok(v) => return Ok(v)
     sql::SqlResult::Err(e) => return Err(e.to_string())
   }
 }

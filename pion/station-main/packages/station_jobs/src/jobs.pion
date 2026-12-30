@@ -510,14 +510,25 @@ pub fn JobManager::take_once_exited(self : JobManager) -> Array[OnceRun] {
   out
 }
 
-/// Whether job `id`'s command runs once now (`run_once`), or the group of its run before is still being made to end.
-pub fn JobManager::running_once(self : JobManager, id : String) -> Bool {
+/// Whether the end of job `id`'s command run once is still to be taken (`take_once_exited`): it runs, or ended since.
+pub fn JobManager::once_end_awaited(self : JobManager, id : String) -> Bool {
+  for r in self.once_exited { if r.job_id == id { return true } }
+  self.once_under_way(id)
+}
+
+fn JobManager::once_under_way(self : JobManager, id : String) -> Bool {
   for e in self.once_runs.keys() {
     match self.once_runs.get(e) { Some(r) if r.job_id == id => return true; _ => () }
   }
   for g in self.draining_once.keys() {
     match self.draining_once.get(g) { Some(d) if d.job_id == id => return true; _ => () }
   }
+  false
+}
+
+/// Whether job `id`'s command runs once now (`run_once`), or the group of its run before is still being made to end.
+pub fn JobManager::running_once(self : JobManager, id : String) -> Bool {
+  if self.once_under_way(id) { return true }
   let mut ending = false
   for g in self.once_ending.keys() {
     if !self.ending_groups.contains(g) {
@@ -585,6 +596,20 @@ pub fn JobManager::end_once(self : JobManager, id : String, now_ms : Int64) -> U
 /// Whether this local `JobManager` currently owns a live, draining, or adopted/followed handle for `id`.
 pub fn JobManager::owns_local_job(self : JobManager, id : String) -> Bool {
   self.active_by_job.contains(id) || self.draining_jobs.contains(id) || self.followed_jobs.contains(id)
+}
+
+/// Whether any scheduled command run is currently executing, draining/ending its process group,
+/// or retained in `once_exited` awaiting completion retry.
+pub fn JobManager::has_active_once_runs(self : JobManager) -> Bool {
+  if !self.once_runs.is_empty() || !self.draining_once.is_empty() || !self.once_exited.is_empty() {
+    return true
+  }
+  for g in self.once_ending.keys() {
+    if self.ending_groups.contains(g) {
+      return true
+    }
+  }
+  false
 }
 
 /// Active schedule job IDs (`once_runs`, `draining_once`, `once_ending`) whose logs must not be evicted.

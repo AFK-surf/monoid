@@ -12,6 +12,39 @@ pub fn sql_chat_id_by_thread() -> String {
   "SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id LIMIT 1"
 }
 
+pub fn sql_chat_ids_by_thread() -> String {
+  "SELECT id FROM chat INDEXED BY chat_thread WHERE station = ? AND archived = 0 AND thread = ? ORDER BY ord, id"
+}
+
+/// All valid live chat row IDs of `(station, thread)` via `chat_thread` (no `LIMIT 1`), plus whether any row had a blank ID.
+pub fn get_chat_ids_by_thread_checked(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[(Array[String], Bool)] {
+  match db.all(sql_chat_ids_by_thread(), params=[base_codec::json_str(station), base_codec::json_int(thread)]) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(rows) => {
+      let ids : Array[String] = []
+      let mut had_blank = false
+      for r in rows {
+        let id = sql::col_text(r, 0)
+        if id.length() == 0 {
+          had_blank = true
+        } else if !ids.contains(id) {
+          ids.push(id)
+        }
+      }
+      sql::SqlResult::Ok((ids, had_blank))
+    }
+  }
+}
+
+/// All live chat row IDs of `(station, thread)` via `chat_thread` (no `LIMIT 1`).
+/// Returns `Ok([])` if any row has a blank ID so callers invalidate the whole station's marks cache.
+pub fn get_chat_ids_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Array[String]] {
+  match get_chat_ids_by_thread_checked(db, station, thread) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok((ids, had_blank)) => sql::SqlResult::Ok(if had_blank { [] } else { ids })
+  }
+}
+
 /// The id of the listed chat of `(station, thread)` (`get_chat_by_thread`'s row's `id`), none where none is listed.
 pub fn get_chat_id_by_thread(db : sql::Sql, station : String, thread : Int) -> sql::SqlResult[Option[String]] {
   let key = station + "\u{0}" + thread.to_string()
@@ -102,4 +135,71 @@ pub fn read_chat_open_head(db : sql::Sql, station : String, thread : Int, active
   keep_open_chat(db, station, thread, active, g.gens[2], row)
   if place { row_cache_put_workspace_pref_read(db, g.gens[3], place_ws, place_key, pref) }
   Some((ThreadRead::{ station, thread, gen: g.gens[0], rec }, n, g.for_table(1)))
+}
+
+pub fn sql_chat_keys_by_agent() -> String {
+  "SELECT archived, id FROM chat_agent WHERE station = ?1 AND session = ?2"
+}
+
+pub fn sql_chat_keys_by_session() -> String {
+  "SELECT archived, id FROM chat WHERE station = ?1 AND session = ?2"
+}
+
+pub fn sql_chat_keys_by_thread_member() -> String {
+  "SELECT c.archived, c.id FROM thread_member AS tm CROSS JOIN chat AS c INDEXED BY chat_thread ON c.station = tm.station AND c.thread = tm.thread WHERE tm.station = ?1 AND tm.session = ?2"
+}
+
+pub fn sql_chat_keys_remake_fallback() -> String {
+  "SELECT archived, id FROM chat WHERE station = ?1 AND archived IN (0, 1) AND instr(json, ?2) > 0"
+}
+
+/// All `(archived, id)` chat rows referencing `key` via `chat_agent` (PK), `chat.session` (`chat_session` index),
+/// or `thread_member` (PK) -> `chat_thread` index. During an unfinished `CHAT_REMAKE` index rebuild, also
+/// scan `(station, archived)` via `instr(json, ?2) > 0` so secondary agents on threadless rows are still found.
+pub fn chat_keys_for_session(db : sql::Sql, station : String, key : String) -> sql::SqlResult[Array[(Int, String)]] {
+  let out : Array[(Int, String)] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(archived : Int, id : String) -> Unit {
+    let k = archived.to_string() + "\u{0}" + id
+    if !seen.contains(k) {
+      seen.set(k, true)
+      out.push((archived, id))
+    }
+  }
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(key)]
+  match db.query_each(sql_chat_keys_by_agent(), params, fn(r : sql::SqlRow) -> Bool {
+    add(r.col_int(0), r.col_text(1))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match db.query_each(sql_chat_keys_by_session(), params, fn(r : sql::SqlRow) -> Bool {
+    add(r.col_int(0), r.col_text(1))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  match db.query_each(sql_chat_keys_by_thread_member(), params, fn(r : sql::SqlRow) -> Bool {
+    add(r.col_int(0), r.col_text(1))
+    true
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => ()
+  }
+  let remake = match has_chat_remake(db) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(v) => v
+  }
+  if remake {
+    match db.query_each(sql_chat_keys_remake_fallback(), params, fn(r : sql::SqlRow) -> Bool {
+      add(r.col_int(0), r.col_text(1))
+      true
+    }) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => ()
+    }
+  }
+  sql::SqlResult::Ok(out)
 }

@@ -141,8 +141,8 @@ export class DirectoryStations {
     return this.enrollment(sub, workspace, name, true);
   }
 
-  async enrollment(sub: string, workspace: string, name: unknown, rig = false, alone = false): Promise<{ token: string; expires_at: number }> {
-    return (await this.#mintEnrollment(sub, workspace, name, rig, alone))!;
+  async enrollment(sub: string, workspace: string, name: unknown, rig = false, alone = false, skipStationCap = false): Promise<{ token: string; expires_at: number }> {
+    return (await this.#mintEnrollment(sub, workspace, name, rig, alone, undefined, undefined, skipStationCap))!;
   }
 
   async #mintEnrollment(
@@ -153,9 +153,10 @@ export class DirectoryStations {
     alone: boolean,
     recheck?: () => boolean,
     onCommit?: (now: number) => void,
+    skipStationCap = false,
   ): Promise<{ token: string; expires_at: number } | null> {
     const clean = cleanName(name) ?? fail(400, "invalid_name");
-    if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+    if (!skipStationCap && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     // (pasted after a command: never beginning with `-`, auth.ts pastedSecret)
     const token = pastedSecret();
     const hash = await digest(token);
@@ -163,8 +164,8 @@ export class DirectoryStations {
     if (recheck && !recheck()) return null;
     if (rig) this.#db.role(sub, workspace);
     if (!this.#db.one("SELECT 1 AS x FROM workspaces WHERE id = ?", workspace)) fail(404, "workspace_not_found");
-    this.#db.enterprise.checkByod(workspace);
-    if (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace)) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+    if (!skipStationCap) this.#db.enterprise.checkByod(workspace);
+    if (!skipStationCap && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     const now = nowSeconds();
     const expires = now + ENROLLMENT_TTL_SEC;
     this.#db.ctx.storage.transactionSync(() => {
@@ -330,9 +331,15 @@ export class DirectoryStations {
     return made ? { workspace, ...made } : null;
   }
 
-  /** Whether a workspace has no room for one more whole station (`station`, counted already in its org's pool, aside). */
+  /** Whether a workspace has no room for one more whole station (`station`, counted already in its org's pool, aside).
+   * Platform-managed cloud stations do not consume the BYO `stationCap`. */
   #stationsFull(workspace: string, station: string | null = null): boolean {
-    const stations = this.#db.one("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL", workspace)!.n as number;
+    const stations = this.#db.one(
+      `SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND rig IS NULL
+       AND station NOT IN (SELECT station FROM managed_stations WHERE workspace = ? AND pool = 'platform' AND station IS NOT NULL)`,
+      workspace,
+      workspace,
+    )!.n as number;
     return stations >= this.#host.stationCap(workspace) || this.#db.enterprise.poolFull(workspace, "stations", station);
   }
 
@@ -373,8 +380,9 @@ export class DirectoryStations {
       return fail(404, "enrollment_not_found");
     }
     const byOrg = redeemed?.org ?? null;
+    const isPlatformManaged = !rig && !redeemed && Boolean(this.#db.one("SELECT 1 AS x FROM managed_stations WHERE enrollment = ? AND pool = 'platform'", hash));
     this.#db.enterprise.checkStationEnrollBoundary(station, workspace, byOrg);
-    if (!redeemed) this.#db.enterprise.checkByod(workspace);
+    if (!redeemed && !isPlatformManaged) this.#db.enterprise.checkByod(workspace);
     // A token kept by a Directory from before #rigsGone took unused tokens must not bring a departed person's rig back.
     if (rig && !this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", workspace, row!.created_by)) fail(404, "enrollment_not_found");
     const was = this.#db.memberships(station);
@@ -390,7 +398,7 @@ export class DirectoryStations {
     // Several tokens may be out at once: the last free place goes to the first redeemed.
     // Re-enrolling in the same workspace under the other mode counts toward that mode's cap.
     const sameKind = member && (existing?.rig === 1) === rig;
-    if (!sameKind && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace, station))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
+    if (!sameKind && !isPlatformManaged && (rig ? this.#rigsFull(workspace) : this.#stationsFull(workspace, station))) fail(429, rig ? "too_many_rigs" : "too_many_stations");
     if (row!.alone === 1 && !this.#alone(workspace, row!.created_by as string, station)) fail(409, "not_alone");
     const left = join ? [] : was.filter((w) => w !== workspace);
     // A whole station whose identity this cloud never enrolled before, enrolled by one who claimed a referral: the
@@ -513,7 +521,12 @@ export class DirectoryStations {
         // Theirs already, or (an owner's or admin's doing) theirs now: the rig's owner is who made it one.
         this.#db.run("UPDATE station_members SET rig = 1, enrolled_by = ? WHERE station = ? AND workspace = ?", sub, station, workspace);
       } else {
-        if (this.#stationsFull(workspace)) fail(429, "too_many_stations");
+        const isPlatform = Boolean(this.#db.one(
+          "SELECT 1 AS x FROM managed_stations WHERE workspace = ? AND station = ? AND pool = 'platform' LIMIT 1",
+          workspace,
+          station,
+        ));
+        if (!isPlatform && this.#stationsFull(workspace)) fail(429, "too_many_stations");
         this.#db.run("UPDATE station_members SET rig = NULL WHERE station = ? AND workspace = ?", station, workspace);
       }
       // Deliver urgent state to the station BEFORE queueing workspace / peer notifications so a peer client's

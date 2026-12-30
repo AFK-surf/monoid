@@ -8,6 +8,7 @@
 // through the core of the account that owns each. One account alone signed in: none of this is set, each core its own.
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "views"
 
@@ -191,19 +192,19 @@ fn ClientCore::notices_of_all(self : ClientCore) -> Array[views::NoticeItemInput
 
 /// `notify` with every account's workspaces (`#workspaces`: each once, as the first account to list it lists it), the
 /// workspaces turned off and the notices shown now of all of them.
-fn ClientCore::notify_of_all(self : ClientCore, own : base_codec::Json) -> base_codec::Json {
-  self.notify_with_rest(self.notify_of_all_cores(own))
+fn ClientCore::notify_of_all_typed(self : ClientCore, own : core_bus::TypedNotifyView) -> core_bus::TypedNotifyView {
+  self.notify_with_rest_typed(self.notify_of_all_cores_typed(own))
 }
 
-/// `notify_of_all` before its rest is put in: every core's workspaces and notices shown.
-fn ClientCore::notify_of_all_cores(self : ClientCore, own : base_codec::Json) -> base_codec::Json {
+/// `notify_of_all_typed` before its rest is put in: every core's workspaces and notices shown.
+fn ClientCore::notify_of_all_cores_typed(self : ClientCore, own : core_bus::TypedNotifyView) -> core_bus::TypedNotifyView {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return own
   }
-  let wss : Array[base_codec::Json] = []
+  let wss : Array[core_bus::TypedNotifyWorkspace] = []
   let ids : Map[String, Bool] = Map::new()
-  let show : Array[(Int64, base_codec::Json)] = []
+  let show : Array[(Int64, core_bus::TypedNotice)] = []
   // (the workspaces turned off are the device's, one list whichever core holds it: this one's, the primary's, that
   // every `notify.set` reaches first; each workspace said on or off by it)
   let muted_all = self.notify_muted
@@ -211,26 +212,19 @@ fn ClientCore::notify_of_all_cores(self : ClientCore, own : base_codec::Json) ->
     let v = if physical_equal(c, self) {
       own
     } else {
-      match c.own_notify_value() {
+      match c.own_notify_typed() {
         Ok(x) => x
         Err(_) => continue
       }
     }
-    for w in present::cj_arr(v, "workspaces") {
-      match present::cj_text(w, "id") {
-        Some(id) => if !ids.contains(id) {
-          ids.set(id, true)
-          wss.push(notify_entry_on(w, !muted_all.contains(id)))
-        }
-        None => ()
+    for w in v.workspaces.items {
+      if !ids.contains(w.id) {
+        ids.set(w.id, true)
+        wss.push(core_bus::TypedNotifyWorkspace::{ ..w, on: !muted_all.contains(w.id) })
       }
     }
-    for s in present::cj_arr(v, "show") {
-      let at = match base_codec::json_get(s, "at") {
-        Some(base_codec::Json::Num(n, _)) => n.to_int64()
-        _ => 0L
-      }
-      show.push((at, s))
+    for s in v.show.items {
+      show.push((s.at, s))
     }
   }
   // (as they came, in turn)
@@ -243,51 +237,21 @@ fn ClientCore::notify_of_all_cores(self : ClientCore, own : base_codec::Json) ->
     }
     show[j + 1] = cur
   }
-  let shown : Array[base_codec::Json] = []
+  let shown : Array[core_bus::TypedNotice] = []
   for s in show {
     shown.push(s.1)
   }
-  let muted : Array[base_codec::Json] = []
+  let muted : Array[String] = []
   for id in muted_all {
     if ids.contains(id) {
-      muted.push(base_codec::json_str(id))
+      muted.push(id)
     }
   }
-  let out : Array[(String, base_codec::Json)] = []
-  match own {
-    base_codec::Json::Obj(fs) => {
-      for f in fs {
-        if f.0 == "workspaces" {
-          out.push((f.0, base_codec::json_arr(wss)))
-        } else if f.0 == "muted" {
-          out.push((f.0, base_codec::json_arr(muted)))
-        } else if f.0 == "show" {
-          out.push((f.0, base_codec::json_arr(shown)))
-        } else {
-          out.push(f)
-        }
-      }
-    }
-    _ => return own
-  }
-  base_codec::json_obj(out)
-}
-
-/// A `notify` workspace entry said `on` as given, its other fields as they were.
-fn notify_entry_on(w : base_codec::Json, on : Bool) -> base_codec::Json {
-  match w {
-    base_codec::Json::Obj(fs) => {
-      let out : Array[(String, base_codec::Json)] = []
-      for f in fs {
-        if f.0 == "on" {
-          out.push(("on", base_codec::json_bool(on)))
-        } else {
-          out.push(f)
-        }
-      }
-      base_codec::json_obj(out)
-    }
-    _ => w
+  core_bus::TypedNotifyView::{
+    ..own,
+    workspaces: core_bus::Rows::of(wss),
+    muted: core_bus::Rows::of(muted),
+    show: core_bus::Rows::of(shown),
   }
 }
 
@@ -295,7 +259,7 @@ fn notify_entry_on(w : base_codec::Json, on : Bool) -> base_codec::Json {
 
 /// The waits of every account's core (`statusValue(null)`: every workspace's and all the device's), each station
 /// named with its workspace's where there are several.
-fn ClientCore::status_of_all(self : ClientCore, now : Int64) -> Option[base_codec::Json] {
+fn ClientCore::status_of_all(self : ClientCore, now : Int64) -> Option[core_bus::TypedStatusView] {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return None
@@ -338,7 +302,7 @@ fn ClientCore::status_of_all(self : ClientCore, now : Int64) -> Option[base_code
 
 /// The new devices showing their codes of every account's core, and the vaults' asks of every account's workspaces,
 /// each its owner's, ordered and bounded as one (`lockPrompts`: `vaultAsks` over every workspace once).
-fn ClientCore::lock_prompts_of_all(self : ClientCore) -> (Array[views::LockPairingPromptInput], Array[base_codec::Json]) {
+fn ClientCore::lock_prompts_of_all(self : ClientCore) -> (Array[views::LockPairingPromptInput], Array[core_bus::TypedVaultKeyAsk]) {
   let cores = match self.all_cores() {
     Some(cs) => cs
     None => return self.own_lock_prompts()
@@ -497,14 +461,16 @@ fn ClientCore::own_xshare_places(self : ClientCore) -> Array[XsharePlace] {
   }
   match base_codec::json_get(me, "workspaces") {
     Some(base_codec::Json::Arr(ws)) => {
+      let seen : Map[String, Bool] = Map::new()
       for w in ws {
         let id = match xs_str(w, "id") {
           Some(s) => s
           None => continue
         }
-        if xshare_place(out, id).is_some() || !self.can_read_workspace(id) {
+        if seen.contains(id) || !self.can_read_workspace(id) {
           continue
         }
+        seen.set(id, true)
         let (org, outside) = xshare_org_of(w)
         out.push(XsharePlace::{ id, name: xs_str(w, "name").unwrap_or(id), role: xs_str(w, "role"), emoji: xs_mark(w, "emoji"), icon: xs_mark(w, "icon"), org, outside, share_hidden: xshare_share_hidden_of(w) })
       }
@@ -541,6 +507,23 @@ pub fn ClientCore::xshare_places(self : ClientCore) -> Array[XsharePlace] {
 /// for `views::project_chat_row_*` (`views.ts` `#rowMenu`): those its org keeps it from left out (xshare_roles_for).
 /// Returns `None` when `/v1/me` has no workspaces loaded yet so `sfreplay_views` falls back to `store::list_workspaces`.
 fn ClientCore::xshare_place_roles(self : ClientCore, here : String) -> Option[Array[(String, Option[String])]] {
+  if self.batch_xshare_active {
+    match self.batch_xshare_roles.get(here) {
+      Some(cached) => return cached
+      None => ()
+    }
+    let all = match self.batch_xshare_places {
+      Some(ps) => ps
+      None => {
+        let built = self.xshare_places()
+        self.batch_xshare_places = Some(built)
+        built
+      }
+    }
+    let roles = xshare_roles_for(all, here)
+    self.batch_xshare_roles.set(here, roles)
+    return roles
+  }
   xshare_roles_for(self.xshare_places(), here)
 }
 

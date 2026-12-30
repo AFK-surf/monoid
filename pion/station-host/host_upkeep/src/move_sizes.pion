@@ -290,9 +290,16 @@ fn MoveSizes::run_pass(
   prune_gone : Bool,
   log_warn : Option[(String) -> Unit],
   cancelled : Option[() -> Bool],
+  yield_sleep : Option[(Int64) -> Unit] = None,
 ) -> Unit {
   while true {
     if is_cancelled(cancelled) { return }
+    if respect_quiet {
+      if let Some(do_sleep) = yield_sleep {
+        let _ = yield_for_fg_reads(fn() -> Bool { is_cancelled(cancelled) }, do_sleep)
+      }
+      if is_cancelled(cancelled) { return }
+    }
     let _ = self.pass_lock.lock()
     let batch : Array[(String, String)] = []
     let batch_keys : Array[String] = []
@@ -417,8 +424,9 @@ pub fn MoveSizes::read_pass(
   prune_gone : Bool = false,
   log_warn : Option[(String) -> Unit] = None,
   cancelled : Option[() -> Bool] = None,
+  yield_sleep : Option[(Int64) -> Unit] = None,
 ) -> Unit {
-  self.run_pass(db_path, true, prune_gone, log_warn, cancelled)
+  self.run_pass(db_path, true, prune_gone, log_warn, cancelled, yield_sleep=yield_sleep)
 }
 
 // Measures all stale entries immediately, even during a turn (`sizes.ts` `settled`); respects `cancelled` between batches.

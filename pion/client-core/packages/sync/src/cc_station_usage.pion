@@ -382,7 +382,7 @@ struct UsageMemoState {
   corrupt_keys : Map[String, Array[String]]
   usage_tags : Map[String, Option[(String, String)]]
   mut rollup_backfill_failed : Bool
-  mut ws_usage_doc : Option[(store::DbGuard, String, UsageDocCached)]
+  mut ws_usage_doc : Option[(ScopedGenGuard, String, UsageDocCached)]
   summary_cache : Map[String, UsageSummaryKept]
   view_cache : Map[String, UsageViewKept]
 }

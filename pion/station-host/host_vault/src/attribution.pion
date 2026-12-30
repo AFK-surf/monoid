@@ -225,38 +225,59 @@ fn VaultHandover::ended(self : VaultHandover, key : String, session : String, re
   })
 }
 
-fn VaultHandover::missing_grant(self : VaultHandover, db : sql_db::Db, ws : String, id : String, session : String, now : Int64) -> String {
-  let (ended,cause,started) = self.attribution.with_lock(fn(a) { (a.ended.get(held_key(ws,id)),a.startup_cause,a.started_at) })
+fn is_encrypted_use_request(r : base_codec::Json) -> Bool {
+  field(r, "vault") != "plain"
+  && base_codec::json_get(r, "save") is None
+  && base_codec::json_get(r, "browse") is None
+  && base_codec::json_get(r, "describe") is None
+  && base_codec::json_get(r, "remove") is None
+}
+
+fn VaultHandover::has_ended(self : VaultHandover, ws : String, id : String) -> Bool {
+  self.attribution.with_lock(fn(a) { a.ended.get(held_key(ws, id)).is_some() })
+}
+
+fn VaultHandover::missing_grant_err(self : VaultHandover, db : sql_db::Db, ws : String, id : String, session : String, now : Int64) -> Result[String, GrantError] {
+  let (ended, cause, started) = self.attribution.with_lock(fn(a) { (a.ended.get(held_key(ws, id)), a.startup_cause, a.started_at) })
   match ended {
-    Some((owner,reason)) => return if owner == session { reason } else { "another session's grant" }
+    Some((owner, reason)) => return Ok(if owner == session { reason } else { "another session's grant" })
     None => ()
   }
-  let args = [text(ws),text(id)]
-  let row = match db.first("SELECT session,status,body FROM vault_requests WHERE ws=? AND id=?",args) {
+  let args = [text(ws), text(id)]
+  let row = match db.first("SELECT session,status,body FROM vault_requests WHERE ws=? AND id=?", args) {
     Ok(Some(r)) => r
-    _ => return unknown_grant
+    Ok(None) => return Ok(unknown_grant)
+    Err(_) => return Err(Storage)
   }
-  let r = match from_row(row,"body") { Ok(v) => v; _ => return unknown_grant }
-  if row_text(row,"status") != "granted" || field(r,"vault") == "plain" || base_codec::json_get(r,"save") is Some(_) || base_codec::json_get(r,"browse") is Some(_) { return unknown_grant }
-  if row_text(row,"session") != session { return "another session's grant" }
-  if db.first("SELECT 1 FROM vault_revocations WHERE ws=? AND request=? LIMIT 1",args) is Ok(Some(_)) { return revoked_grant }
-  let at = integer(r,"grantedAt").unwrap_or(0L)
-  let exp = integer(r,"grantedExp").unwrap_or(0L)
-  let scope_name = field(r,"grantedScope")
-  let timeout = base_codec::json_get(r,"grantedTimeout").unwrap_or(base_codec::json_null())
+  let r = from_row(row, "body")?
+  if row_text(row, "status") != "granted" || !is_encrypted_use_request(r) { return Ok(unknown_grant) }
+  if row_text(row, "session") != session { return Ok("another session's grant") }
+  match db.first("SELECT 1 FROM vault_revocations WHERE ws=? AND request=? LIMIT 1", args) {
+    Ok(Some(_)) => return Ok(revoked_grant)
+    Ok(None) => ()
+    Err(_) => return Err(Storage)
+  }
+  let at = integer(r, "grantedAt").unwrap_or(0L)
+  let exp = integer(r, "grantedExp").unwrap_or(0L)
+  let scope_name = field(r, "grantedScope")
+  let timeout = base_codec::json_get(r, "grantedTimeout").unwrap_or(base_codec::json_null())
   let kind = field(timeout, "kind")
   if exp > 0L && now >= exp && kind != "idle" {
     let fixed = if kind == "fixed" || scope_name == "fixed" { integer(timeout, "seconds").unwrap_or(exp - at) } else { 0L }
-    return expired_grant(0L, fixed)
+    return Ok(expired_grant(0L, fixed))
   }
-  if scope_name == "once" { return "this grant was for one use or cleared before use: ask again" }
+  if scope_name == "once" { return Ok("this grant was for one use or cleared before use: ask again") }
   if at > 0L && at < started {
     match cause {
-      HostReboot => return "this grant was cleared when the host machine rebooted (encrypted grants are kept in memory only; normal station updates preserve them): ask again"
-      ProcessCold => return "this grant was cleared when the station process restarted cold without handover (crash or handover timeout; encrypted grants are kept in memory only): ask again"
-      StationCold => return "this grant was cleared when the station restarted cold (encrypted grants are kept in memory only): ask again"
+      HostReboot => return Ok("this grant was cleared when the host machine rebooted (encrypted grants are kept in memory only; normal station updates preserve them): ask again")
+      ProcessCold => return Ok("this grant was cleared when the station process restarted cold without handover (crash or handover timeout; encrypted grants are kept in memory only): ask again")
+      StationCold => return Ok("this grant was cleared when the station restarted cold (encrypted grants are kept in memory only): ask again")
       Handover => ()
     }
   }
-  "this grant ran out or ended (secret_list shows active grants): ask again"
+  Ok("this grant ran out or ended (secret_list shows active grants): ask again")
+}
+
+fn VaultHandover::missing_grant(self : VaultHandover, db : sql_db::Db, ws : String, id : String, session : String, now : Int64) -> String {
+  self.missing_grant_err(db, ws, id, session, now).unwrap_or(unknown_grant)
 }

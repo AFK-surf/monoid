@@ -1,0 +1,45 @@
+// Live token output rates of one station (`stationRates`), as the core makes it and the app reads it, whole
+// (`view_pipe.pion`). Wire shape matches `cc_station_rates.pion`: `{"online":Bool,"supported":Bool,"items":[{"key":String,"rate":Double}]}`.
+
+import "json"
+
+pub fn typed_station_rates_valid(v : TypedStationRatesView) -> Bool {
+  for it in v.items.items {
+    if !it.rate.is_finite() { return false }
+  }
+  true
+}
+
+/// Emit `stationRates` using `num_text` so JS/V8 number spelling (`42`, `1e+16`) matches `cc_station_rates.pion`.
+pub fn station_rates_to_json(v : TypedStationRatesView) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"online\":")
+  sb.write_string(if v.online { "true" } else { "false" })
+  sb.write_string(",\"supported\":")
+  sb.write_string(if v.supported { "true" } else { "false" })
+  sb.write_string(",\"items\":[")
+  for i in 0..<v.items.items.length() {
+    if i > 0 { sb.write_char(',') }
+    let it = v.items.items[i]
+    sb.write_string("{\"key\":")
+    json::write_json_string(sb, it.key)
+    sb.write_string(",\"rate\":")
+    sb.write_string(num_text(it.rate))
+    sb.write_char('}')
+  }
+  sb.write_string("]}")
+  sb.to_string()
+}
+
+#derive(Eq, Json)
+pub struct TypedStationRateItem {
+  pub key : String
+  pub rate : Double
+}
+
+#derive(Eq, Json)
+pub struct TypedStationRatesView {
+  pub online : Bool
+  pub supported : Bool
+  pub items : Rows[TypedStationRateItem]
+}

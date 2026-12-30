@@ -11,6 +11,7 @@
 //   quotes: the words the station quotes after its own (`restAt`) are an agent's, shown apart
 //   mark: what comes before its words (a relay's ↗)
 //   passing: true, of a wait in a queue: nothing is left to say of it once that is over
+//   hidden: true, and nothing beside it: no chat shows it (nobody needs it, and only a station from before writes it)
 // A key it does not name is said as it is (a failure one reportable).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -24,7 +25,7 @@ const TABLE: Record<string, Record<string, unknown>> = JSON.parse(readFileSync(n
 
 const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
 const RULES = new Set(["startReason", "compactReason", "codexUpdateReason"]);
-const MEMBERS = new Set(["external", "profileAction", "software", "words", "then", "note", "quotes", "mark", "openedChat", "passing"]);
+const MEMBERS = new Set(["external", "profileAction", "software", "words", "then", "note", "quotes", "mark", "openedChat", "passing", "hidden"]);
 
 /// The `{names}` a value takes, each once, sorted; undefined when it is not there.
 function names(value: Words[string] | undefined): string[] | undefined {
@@ -58,12 +59,26 @@ test("every key of the table is a station key every language says alike", () => 
   assert.ok(Object.keys(TABLE).length >= 60, String(Object.keys(TABLE).length));
 });
 
+test("quota notices use the time as a clock fallback and the note for the reason alone", () => {
+  for (const key of ["station.notice.rateLimitWhen", "station.notice.rateLimitWithWhy"]) {
+    const { words, then, note, external } = TABLE[key]!;
+    assert.equal(external, true);
+    assert.equal(words, "core-views.notice.rateLimit");
+    assert.equal(then, "core-views.notice.rateLimitWhenNote");
+    assert.equal(note, key === "station.notice.rateLimitWithWhy" ? "why" : undefined);
+    for (const lang of LANGS) {
+      assert.equal(part(lang, "core-views.json")[then], "{when}", lang + " " + key);
+    }
+  }
+});
+
 test("what the table says of a key is only what a client knows", () => {
   const wrong: string[] = [];
   for (const [key, entry] of Object.entries(TABLE)) {
     for (const m of Object.keys(entry)) if (!MEMBERS.has(m)) wrong.push(`${key}: ${m}?`);
     const { external, profileAction, software, words, then, note, quotes, mark, openedChat, passing } = entry;
     if (openedChat !== undefined && openedChat !== true) wrong.push(`${key}: openedChat ${JSON.stringify(openedChat)}`);
+    if (entry.hidden !== undefined && (entry.hidden !== true || Object.keys(entry).length !== 1)) wrong.push(`${key}: hidden ${JSON.stringify(entry)}`);
     if (quotes !== undefined && quotes !== true) wrong.push(`${key}: quotes ${JSON.stringify(quotes)}`);
     if (passing !== undefined && passing !== true) wrong.push(`${key}: passing ${JSON.stringify(passing)}`);
     if (passing !== undefined && then === undefined) wrong.push(`${key}: of a wait, and not what for`);
@@ -88,6 +103,16 @@ test("what the table says of a key is only what a client knows", () => {
     }
   }
   assert.deepEqual(wrong, []);
+});
+
+// A store keeps what a station from before wrote, so what the station reads of a chat itself (its last words, whether it is
+// unread, a search) leaves out the notices no chat shows by a list of its own, said once more by the tests' store.
+test("the station leaves out the very notices no chat shows", () => {
+  const hidden = Object.keys(TABLE).filter((key) => TABLE[key]!.hidden !== undefined).sort();
+  for (const file of ["pion/station/packages/builders_core/src/gone_notices.pion", "station/test/support/store/said-state.ts"]) {
+    const list = /json_extract\(notice, '\$\.key'\) IN \(([^)]*)\)/.exec(readFileSync(new URL(`../${file}`, import.meta.url), "utf8"));
+    assert.deepEqual([...(list?.[1] ?? "").matchAll(/'([^']+)'/g)].map((m) => m[1]!).sort(), hidden, file);
+  }
 });
 
 // A push said on a device (pion/client-core views `push_notice_body`) shows the code's words plain with the client core's

@@ -129,8 +129,12 @@ pub fn chat_station_held(src : Source, r : ChatRef) -> signals::Computed[Option[
 fn station_mark_at_held(src : Source, original : String, chat_row : () -> Option[TopicState]) -> signals::Computed[Option[Station]] {
   signals::computed(fn(was) {
     let row = chat_row()
-    let station = match row {
-      Some(t) => settings::text(t.value, "station")
+    let typed_row = match row {
+      Some(t) => chat_row_typed_of(t.value)
+      None => Option::None
+    }
+    let station = match typed_row {
+      Some(r) => r.station
       None => ""
     }
     let address = if station == "" { original } else { station }
@@ -147,9 +151,12 @@ fn station_mark_at_held(src : Source, original : String, chat_row : () -> Option
     // A destination known to the core can be absent from the workspace's station list.
     if found is None && address != original && w != "" && settings::workspace_of(original) == w && settings::workspace_of(address) == w {
       if row is Some(t) && !t.is_retained() && t.error is None && !t.waiting {
-        let name = settings::text(t.value, "stationName")
-        if name != "" {
-          return Some(Station::{ address, name, emoji: settings::text(t.value, "stationEmoji"), icon: settings::text(t.value, "stationIcon"), via: "" })
+        match typed_row {
+          Some(r) =>
+          if r.station_name != "" {
+            return Some(Station::{ address, name: r.station_name, emoji: r.station_emoji.unwrap_or(""), icon: r.station_icon.unwrap_or(""), via: "" })
+          }
+          _ => ()
         }
       }
     }

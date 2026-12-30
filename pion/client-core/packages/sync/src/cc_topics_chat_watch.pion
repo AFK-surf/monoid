@@ -209,11 +209,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   }
   let keys : Array[String] = []
   if route_known {
-    self.note_row_target(topic, dest, base_codec::json_obj([
-      ("id", base_codec::json_str(row.id)),
-      ("session", base_codec::json_str(row.session)),
-      ("thread", match row.thread { Some(th) => base_codec::json_int64(th); None => base_codec::Json::Null }),
-    ]))
+    self.note_row_target(topic, dest, row.thread)
   }
   let mut since = 0L
   // An alert can name any of a chat's agents. Keep one display row even when they finish

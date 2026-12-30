@@ -123,11 +123,14 @@ struct VaultMem {
   took_cache : Map[String, Option[vault::LockView]]
   /// Only the full personal chain can supply this view. Treat its maps as read-only.
   personal_lock_cache : Map[String, Result[vault::LockView, protocol::CoreError]]
+  personal_lock_order : Array[String]
   mut personal_lock_db : Option[sql::Sql]
   mut personal_lock_guard : store::DbGuard
   /// Each workspace's `vault` record as last read or written, parsed (`vault_held_kept`): good only for the database
   /// and the `workspace_pref` generation it was read at. Shared by every reader, so never written in place.
   held_kept : Map[String, VaultHeldKept]
+  held_order : Array[String]
+  mut held_raw_bytes : Int
   /// Keys held solely to resume one verified roster change, never used to open a vault.
   roster_keys : Map[String, VaultRosterKey]
   removal_keys : Map[String, VaultRemovalKey]
@@ -176,6 +179,7 @@ struct VaultMem {
   mut cache_gen : Int
   /// Per-workspace memoized batch state and answers for `with_vault_cards` / `vault_ask_answer`.
   ask_memo : Map[String, VaultAskMemo]
+  ask_memo_order : Array[String]
   /// A station's read of what it holds of the vault running (`readStation`, `scheduler.enqueue` of `<address> vault`):
   /// one at a time a station, those asked meanwhile one read after it.
   station_reads : Map[String, VaultStationRead]
@@ -231,7 +235,7 @@ struct VaultUsesRead {
 }
 
 fn VaultMem::new() -> VaultMem {
-  VaultMem::{ keys: Map::new(), pending_same_key: Map::new(), rekey_prompting: Map::new(), rekey_prompt_seq: 0L, box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), personal_lock_db: None, personal_lock_guard: store::DbGuard::new(["workspace"], require_trusted=false), held_kept: Map::new(), roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new(), copied: Map::new(), station_priors: Map::new(), station_prior_rejected: Map::new(), converging: Map::new(), converging_active: Map::new(), converging_dirty: Map::new(), prior_full_converge: Map::new(), station_read_gen: Map::new(), station_read_fresh: Map::new(), station_save_failed: Map::new(), recovering_ws: Map::new() }
+  VaultMem::{ keys: Map::new(), pending_same_key: Map::new(), rekey_prompting: Map::new(), rekey_prompt_seq: 0L, box: None, shown_signer: None, shown_box: None, keep_shown_key: None, box_making: false, box_waiters: TurnQueue::new(), dead_boxes: [], refused: Map::new(), settled: [], browse_read: Map::new(), save_read: Map::new(), came_read: Map::new(), host: None, refusals: [], warn_refusal: fn(_line : String) -> Unit { () }, spreads: Map::new(), chats_touched: false, turns: Map::new(), call_start: None, dismiss_cursors: Map::new(), cancelled_cursors: Map::new(), decided: [], out: Map::new(), before_out: Map::new(), took_cache: Map::new(), personal_lock_cache: Map::new(), personal_lock_order: [], personal_lock_db: None, personal_lock_guard: store::DbGuard::new(["workspace"], require_trusted=false), held_kept: Map::new(), held_order: [], held_raw_bytes: 0, roster_keys: Map::new(), removal_keys: Map::new(), handoff_ws: None, oauth_busy: false, oauth_waiting: TurnQueue::new(), ask_gen: Map::new(), ask_fallback: [], rec_gen: Map::new(), keeps: Map::new(), read_ok: Map::new(), disk_turns: Map::new(), keeps_ver: Map::new(), keeps_loading: Map::new(), keeps_swept: Map::new(), slot_seq: 0L, slot_owner: Map::new(), tofu_snaps: [], prereg: PreRegMem::new(), auto_boxing: Map::new(), auto_seq: 0L, opening_seq: 1L, opening_read: Map::new(), opening_person: Map::new(), cache_gen: 0, ask_memo: Map::new(), ask_memo_order: [], station_reads: Map::new(), uses_reads: Map::new(), grants: Map::new(), vault_read_seq: Map::new(), grant_signed_at: 0L, peek_pub_key: None, field_writes: Map::new(), copied: Map::new(), station_priors: Map::new(), station_prior_rejected: Map::new(), converging: Map::new(), converging_active: Map::new(), converging_dirty: Map::new(), prior_full_converge: Map::new(), station_read_gen: Map::new(), station_read_fresh: Map::new(), station_save_failed: Map::new(), recovering_ws: Map::new() }
 }
 
 pub fn ClientCore::set_vault_peek_pub_key(
@@ -324,28 +328,47 @@ fn vault_err(code : String, message : String) -> protocol::CoreError {
 fn VaultMem::clear_lock_views(self : VaultMem) -> Unit {
   self.took_cache.clear()
   self.personal_lock_cache.clear()
+  self.personal_lock_order.clear()
   self.personal_lock_db = None
   self.personal_lock_guard.clear()
 }
 
 // ── what is kept ──
 
-/// The most workspaces whose parsed `vault` record is held at once: a team's record carries every member's chains and
-/// certificates, a large post-quantum key and signature each (hundreds of KB).
-let VAULT_HELD_KEPT_MOST : Int = 8
+let VAULT_HELD_KEPT_MOST : Int = 64
+let VAULT_HELD_RAW_BYTES_MOST : Int = 8 * 1024 * 1024
 
-/// A workspace's `vault` record parsed, the database handle (itself, never an id another handle may take again) and
-/// `workspace_pref` generation it holds for, and whether a row was there (none read is the empty record, written only by an edit).
 struct VaultHeldKept {
   db : sql::Sql
   guard_ : store::DbGuard
   row : Bool
+  raw : Option[String]
+  raw_bytes : Int
   held : vault_core::VaultHeld
 }
 
+fn VaultMem::held_remove(self : VaultMem, ws : String) -> Unit {
+  if self.held_kept.get(ws) is Some(k) { self.held_raw_bytes -= k.raw_bytes; self.held_kept.remove(ws) }
+  let mut idx = -1
+  for i in 0..<self.held_order.length() { if self.held_order[i] == ws { idx = i; break } }
+  if idx >= 0 {
+    for j in idx..<(self.held_order.length() - 1) { self.held_order[j] = self.held_order[j + 1] }
+    let _ = self.held_order.pop()
+  }
+}
+
+fn VaultMem::held_clear(self : VaultMem) -> Unit {
+  self.held_kept.clear(); self.held_order.clear(); self.held_raw_bytes = 0
+}
+
+fn vault_raw_same(a : Option[String], b : Option[String]) -> Bool {
+  match (a, b) { (None, None) => true; (Some(x), Some(y)) => physical_equal(x, y) || x == y; _ => false }
+}
+
 /// The workspace's `vault` record and whether a row is kept (`held` as `change` reads it): parsed once while `self.db`
-/// and `workspace_pref` stand (writes, rollbacks and read-only switches move the guard), held only on a trusted open
-/// handle (`store::row_cache_trusted`), never from a read-only/unverified handle, failed read or unreadable record.
+/// and `workspace_pref` stand (or while the `(ws, "vault")` raw value itself is unchanged after an unrelated
+/// `workspace_pref` write), held only on a trusted open handle (`store::row_cache_trusted`), never from a read-only /
+/// unverified handle, failed read or unreadable record.
 fn ClientCore::vault_held_kept(self : ClientCore, ws : String) -> Result[(Bool, vault_core::VaultHeld), protocol::CoreError] {
   let guard_ = store::DbGuard::new(["workspace_pref"], require_trusted=true)
   let usable = !(guard_.settle(self.db) is store::DbSettle::Unusable)
@@ -358,26 +381,44 @@ fn ClientCore::vault_held_kept(self : ClientCore, ws : String) -> Result[(Bool, 
   let raw = match store::get_workspace_pref(self.db, ws, "vault") {
     sql::SqlResult::Ok(r) => r
     sql::SqlResult::Err(e) => {
-      self.vault.held_kept.remove(ws)
+      self.vault.held_remove(ws)
       return Err(vault_err("sql_error", e.to_string()))
+    }
+  }
+  if usable {
+    match self.vault.held_kept.get(ws) {
+      Some(k) => if physical_equal(k.db, self.db) && vault_raw_same(raw, k.raw) {
+        if guard_.is_current(self.db) {
+          self.vault_keep_held(ws, guard_, k.row, raw, k.held)
+        }
+        return Ok((k.row, k.held))
+      }
+      None => ()
     }
   }
   match vault_core::held_of(ws, raw) {
     Ok(h) => {
-      if usable && guard_.is_current(self.db) { self.vault_keep_held(ws, guard_, raw.is_some(), h) }
+      if usable && guard_.is_current(self.db) { self.vault_keep_held(ws, guard_, raw.is_some(), raw, h) }
       Ok((raw.is_some(), h))
     }
     Err(e) => {
-      self.vault.held_kept.remove(ws)
+      self.vault.held_remove(ws)
       Err(vault_err("vault_disk_unreadable", e.to_string()))
     }
   }
 }
 
-fn ClientCore::vault_keep_held(self : ClientCore, ws : String, guard_ : store::DbGuard, row : Bool, h : vault_core::VaultHeld) -> Unit {
+fn ClientCore::vault_keep_held(self : ClientCore, ws : String, guard_ : store::DbGuard, row : Bool, raw : Option[String], h : vault_core::VaultHeld) -> Unit {
   let kept = self.vault.held_kept
-  if !kept.contains(ws) && kept.length() >= VAULT_HELD_KEPT_MOST { kept.clear() }
-  kept.set(ws, VaultHeldKept::{ db: self.db, guard_, row, held: h })
+  let add_bytes = match raw { Some(s) => s.length(); None => 0 }
+  self.vault.held_remove(ws)
+  while kept.length() > 0 && (kept.length() >= VAULT_HELD_KEPT_MOST || self.vault.held_raw_bytes + add_bytes > VAULT_HELD_RAW_BYTES_MOST) {
+    if self.vault.held_order.length() == 0 { self.vault.held_clear(); break }
+    self.vault.held_remove(self.vault.held_order[0])
+  }
+  self.vault.held_order.push(ws)
+  self.vault.held_raw_bytes += add_bytes
+  kept.set(ws, VaultHeldKept::{ db: self.db, guard_, row, raw, raw_bytes: add_bytes, held: h })
 }
 
 /// The workspace's `vault` record (`held`): empty where none is kept; Err where one is kept and cannot be read.
@@ -426,7 +467,7 @@ fn ClientCore::vault_change(self : ClientCore, ws : String, f : (VaultHeldEdit) 
       self.vault.copied.remove(ws)
       let guard_ = store::DbGuard::new(["workspace_pref"], require_trusted=true)
       if !(guard_.settle(self.db) is store::DbSettle::Unusable) {
-        self.vault_keep_held(ws, guard_, true, written)
+        self.vault_keep_held(ws, guard_, true, Some(text), written)
       }
       // (the teammates' chains and roles a person's own lock is read with may have moved: nothing found before kept)
       self.vault.clear_lock_views()
@@ -1111,7 +1152,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.before_out.clear()
   self.vault.rekey_prompting.clear()
   self.vault.clear_lock_views()
-  self.vault.held_kept.clear()
+  self.vault.held_clear()
   self.vault.grants.clear()
   self.vault.ask_gen.clear()
   self.vault.ask_fallback.clear()
@@ -1124,6 +1165,7 @@ fn ClientCore::vault_let_go_account(self : ClientCore) -> Unit {
   self.vault.auto_boxing.clear()
   self.vault.cache_gen += 1
   self.vault.ask_memo.clear()
+  self.vault.ask_memo_order.clear()
   // (spreads waiting let go of, each told it ran: what it was asked under went)
   let waiting : Array[() -> Unit] = []
   let ks = self.vault.spreads.keys()
@@ -1183,10 +1225,11 @@ fn ClientCore::vault_let_go_workspace(self : ClientCore, ws : String) -> Unit {
   self.vault.out.remove(ws)
   self.vault.before_out.remove(ws)
   self.vault.clear_lock_views()
-  self.vault.held_kept.remove(ws)
+  self.vault.held_remove(ws)
   self.vault.grants.remove(ws)
   self.vault.cache_gen += 1
   self.vault.ask_memo.clear()
+  self.vault.ask_memo_order.clear()
   for key in self.vault.ask_gen.keys() {
     if key.starts_with(ws + "/") {
       self.vault.ask_gen.remove(key)

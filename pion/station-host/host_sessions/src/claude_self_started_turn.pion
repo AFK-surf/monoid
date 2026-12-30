@@ -209,7 +209,7 @@ fn request_self_turn(input : RunnerInput, stamp : String) -> Option[WarmTurn] {
 
 fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, stamp : String) -> Option[WarmTurn] {
   let slot = match owner.warm.get(key) {
-    Some(r) if r.stamp == stamp && r.signature != "" && !host_runtime::cancelled(r.stop) && !warm_runner_outlived(r, clock_now_ms(w)) => r
+    Some(r) if r.stamp == stamp && r.signature != "" && !r.recycle_on_end && !host_runtime::cancelled(r.stop) && !warm_runner_outlived(r, clock_now_ms(w)) => r
     _ => return None
   }
   // (a suspended turn, a nudge waiting for its lent account among them, starts on this process next: two turns open at
@@ -217,6 +217,19 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   if owner.cmft.reopen_on_end.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) || owner.stopping.contains(key) || owner.clearing.contains(key) || owner.switching.contains(key) || owner.suspending.contains(key) || owner.afresh_pending.contains(key) || owner.rooms.held(key) { return None }
   let target = base_codec::json_str(key)
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [target]) { Ok(Some(r)) => r; _ => return None }
+  // Real-time org `no_claude_artifacts` check closes any watcher delay window before registering a self-started turn.
+  if text_column(row, "runtime") == "claude" && slot.claude_artifacts && owner.data != "" {
+    let cloud = cloud_of(owner.data)
+    let row_ws = text_column(row, "ws")
+    let eff_ws = if row_ws != "" { row_ws } else { home_workspace(w, owner.data).unwrap_or("") }
+    if ws_no_claude_artifacts(cloud, eff_ws) {
+      slot.signature = ""
+      slot.recycle_on_end = true
+      if slot.id != "" { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), slot.id) }
+      if slot.idle_at >= 0L && !host_runtime::cancelled(slot.stop) { host_runtime::cancel(slot.stop) }
+      return None
+    }
+  }
   // (nor in a conversation that it asked to leave: what goes on goes on in the new one)
   if !(asks_to_leave(db, owner, key, text_column(row, "runtime_session_id")) is Ok(false)) { return None }
   let thread = match session_notice_thread(db,key) { Ok(Some(t)) => t; Ok(None) => 0L; Err(_) => return None }
@@ -229,7 +242,20 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   let made : Result[host_runtime::Mailbox[String],String] = host_runtime::Mailbox::new(4)
   let steer = match made { Ok(m) => m; Err(_) => return None }
   let by = base_codec::json_obj([("profile",sql_db::row_val(row,"profile")),("thread",sql_db::int64_to_json(thread))])
+  let gated = match owner.notices.sleep_plane {
+    Some(p) => {
+      if !p.try_begin_work() {
+        steer.release(w)
+        return None
+      }
+      true
+    }
+    None => false
+  }
   if e.start_turn_for(owner.wall_ms(w),turn,target,"input",by).is_err() {
+    if gated {
+      match owner.notices.sleep_plane { Some(p) => p.end_begin_work(); None => () }
+    }
     steer.release(w)
     return None
   }
@@ -242,6 +268,15 @@ fn self_started(w : World, e : SessionEngine, db : sql_db::Db, owner : TurnOwner
   let profile = text_column(row,"profile")
   // `self_started` requires `r.signature != ""`, so it never matches pre-upgrade TUI runners lacking STILLFAIL_TUI_STEER=1.
   owner.active_put(key,Running::{queue: steer_queue("claude"),progress_post:false,progress_seq:0L,pending:None,tried:[profile],profile:profile,prompt:"",steerable:true,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:thread,trigger_ts:"",opening:false,direct_ack:0,compact:false})
+  if gated {
+    match owner.notices.sleep_plane {
+      Some(p) => {
+        p.note_turn_running()
+        p.end_begin_work()
+      }
+      None => ()
+    }
+  }
   sync_owner_read_procs(owner)
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   owner.borrow.sync_local_active(owner)

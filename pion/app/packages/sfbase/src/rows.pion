@@ -1332,7 +1332,7 @@ pub fn stations_at_glance(src : Source, ws : String) -> (sf::GlyphCounts, String
 /// The stations at a glance as the topics say them now (stations_at_glance's getter).
 fn stations_at_glance_now(src : Source, ws : String) -> (sf::GlyphCounts, String) {
   let chats = chats_topic(src, ws)
-  let status = src.topic("status", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value
+  let status = view_status(src.topic("status", ({ let pairs : Array[(String, codec::Json)] = [("workspace", codec::Json::String(ws))]; collections::ordered_map_from_array(pairs) })).get().value)
   let empty_glyph = sf::GlyphCounts::{ online: 0, dim: 0, failing: 0, working: 0, connecting: 0, asleep: false }
   let (glyph, label) = match chats.value {
     Some(v) => match chats_typed_of(v) {
@@ -1347,7 +1347,8 @@ fn stations_at_glance_now(src : Source, ws : String) -> (sf::GlyphCounts, String
     }
     None => (empty_glyph, "")
   }
-  let said = if glyph.asleep && settings::text(status, "text") != "" { settings::text(status, "text") } else { label }
+  let status_text = match status { Some(st) => st.text.unwrap_or(""); None => "" }
+  let said = if glyph.asleep && status_text != "" { status_text } else { label }
   let words = match chats_trouble_of(chats.value) {
     _ if said == "" => ""
     Some((t, _)) => sf::t("android-chat.home.stations.trouble", args=[("said", said), ("trouble", t)])

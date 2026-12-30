@@ -415,9 +415,9 @@ test "Android TV scan: legacy TCP ADB candidate confirms on-TV prompt and adds d
   t.tap(cx, cy)
   t.run_for(ui::move_most_ms)
   if !(t.find("配对进度：1/1（局域网 ADB）") is Some(_)) { panic("assertion failed at devices_test.mbt:411: expected true") }
-  if !(t.find("已在电视上允许，验证连接") is Some(_)) { panic("assertion failed at devices_test.mbt:412: expected true") }
+  if !(t.find("下一步") is Some(_)) { panic("assertion failed at devices_test.mbt:412: expected true") }
   if !(t.audit() == []) { panic("assert_eq failed at devices_test.mbt:413") }
-  let (vx, vy) = collections::opt_unwrap(t.find_last("已在电视上允许，验证连接"))
+  let (vx, vy) = collections::opt_unwrap(t.find_last("下一步"))
   t.tap(vx, vy)
   t.run_for(ui::move_most_ms)
   if !(t.find("给它起个名字") is Some(_)) { panic("assertion failed at devices_test.mbt:417: expected true") }
@@ -432,7 +432,7 @@ test "Android TV scan: legacy TCP ADB candidate confirms on-TV prompt and adds d
 }
 
 ///|
-test "Android TV manual IP probe: probes host, enters pairing, and cancels cleanly on Escape" {
+test "Android TV manual IP probe: probes host, enters pairing, 下一步 as wide and where it was from step to step, and cancels cleanly on Escape" {
   let calls : Array[sfapptest::Made] = []
   let t = sfapptest::wide_tester(calls, mode="place-stations-devices", loc="src/sfapp_pages_test/devices_test.mbt:431:11-431:60@stillfail")
   sfbase::app.nav.replace(.Place("stations"))
@@ -471,6 +471,19 @@ test "Android TV manual IP probe: probes host, enters pairing, and cancels clean
   let probes = collections::arr_iter(calls).filter(fn(m) { m.name == "device.scan" && settings::text(Some(m.params), "host") == "192.168.1.88" }).collect()
   if !(probes.length() == 1) { panic("assert_eq failed at devices_test.mbt:466") }
   if !(t.find("与电视完成配对") is Some(_)) { panic("assertion failed at devices_test.mbt:467: expected true") }
+  // The last step, allowed on the TV itself, keeps the button of the step before
+  let next = fn() {
+    let (x, _, w, h) = t.get(.Button, label="下一步").rect
+    (x, w, h)
+  }
+  let was = next()
+  t.type_text("A3F19C")
+  t.frame()
+  t.click(.Button, label="下一步")
+  t.run_for(ui::move_most_ms)
+  if !(t.find("配对进度：2/2（局域网 ADB）") is Some(_)) { panic("the last step never came") }
+  let now = next()
+  if now != was { panic("下一步 at \{now.0}, \{now.1} wide, \{now.2} tall; \{was.0}, \{was.1} wide, \{was.2} tall in the step before") }
   // Closing pairing panel cancels active pairing session on station
   t.key(ui::key_escape)
   t.run_for(ui::move_most_ms)

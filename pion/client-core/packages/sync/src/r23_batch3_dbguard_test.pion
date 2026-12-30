@@ -485,6 +485,7 @@ test "r23_batch5: vault_held_kept rejects reuse in ROLLBACK observer, external w
   let rb_delta = [0L]
   let wp_during = [-1L]
   let reads_during = [0]
+  let err_during = [false]
   db.observe_writes(fn(stmt : String) -> Unit {
     if stmt == "ROLLBACK" {
       saw_rb[0] = true
@@ -493,7 +494,7 @@ test "r23_batch5: vault_held_kept rejects reuse in ROLLBACK observer, external w
       let mark = w.sh.ran.length()
       // Clear store's row_cache so only held_kept's own guard can suppress the SQL read.
       db.row_caches.clear()
-      let _ = vhk_held(core)
+      err_during[0] = match core.vault_held(LW_WS) { Err(_) => true; Ok(_) => false }
       reads_during[0] = vhk_pref_reads(w, mark)
     }
   })
@@ -502,7 +503,9 @@ test "r23_batch5: vault_held_kept rejects reuse in ROLLBACK observer, external w
   r23b3_must(saw_rb[0], "vault_held_kept observe_writes saw ROLLBACK")
   r23b3_must(rb_delta[0] == 1L, "soon_rollback_count bumped before ROLLBACK observer")
   r23b3_must(wp_during[0] == wp_gen0, "workspace_pref gen unchanged during ROLLBACK observer")
-  r23b3_must(reads_during[0] >= 1, "vault_held_kept must miss and re-read during ROLLBACK observer")
+  r23b3_must(err_during[0] && reads_during[0] == 0, "vault_held_kept fails closed with 0 SQL during settling ROLLBACK observer")
+  let mark_after = w.sh.ran.length()
+  r23b3_must(vhk_held(core).text() == "{\"keeps\":[\"one\"]}" && vhk_pref_reads(w, mark_after) >= 1, "vault_held_kept must miss and re-read after rollback_soon")
 
   // External write invalidates cached record.
   vhk_put(core, "{\"keeps\":[\"two\"]}")
@@ -575,6 +578,7 @@ test "r23_batch5: vault_ws_locked guards ROLLBACK observer, read-only, close, an
   let saw_rb = [false]
   let rb_delta = [0L]
   let ws_during = [-1L]
+  let locked_during = [true]
   let reads_during = [0]
   db.observe_writes(fn(stmt : String) -> Unit {
     if stmt == "ROLLBACK" {
@@ -582,7 +586,7 @@ test "r23_batch5: vault_ws_locked guards ROLLBACK observer, read-only, close, an
       rb_delta[0] = db.soon_rollback_count() - rb0
       ws_during[0] = db.table_generation("workspace")
       let mark = ws_reads[0]
-      let _ = core.vault_ws_locked(OPS_WS)
+      locked_during[0] = core.vault_ws_locked(OPS_WS)
       reads_during[0] = ws_reads[0] - mark
     }
   })
@@ -591,7 +595,9 @@ test "r23_batch5: vault_ws_locked guards ROLLBACK observer, read-only, close, an
   r23b3_must(saw_rb[0], "vault_ws_locked observe_writes saw ROLLBACK")
   r23b3_must(rb_delta[0] == 1L, "soon_rollback_count bumped before ROLLBACK observer")
   r23b3_must(ws_during[0] == ws_gen0, "workspace gen unchanged during ROLLBACK observer")
-  r23b3_must(reads_during[0] >= 1, "vault_ws_locked must miss and re-read during ROLLBACK observer")
+  r23b3_must(!locked_during[0] && reads_during[0] == 0, "vault_ws_locked fails closed with 0 SQL during settling ROLLBACK observer")
+  let mark_after = ws_reads[0]
+  r23b3_must(core.vault_ws_locked(OPS_WS) && ws_reads[0] - mark_after >= 1, "vault_ws_locked must miss and re-read after rollback_soon")
 
   // In-read workspace mutation must refuse backfill.
   core.overview_cache.ws_locked.clear()
@@ -654,6 +660,7 @@ test "r23_batch5: screen_names hits 0 SQL, invalidates on chat/chat_agent writes
   let chat_during = [-1L]
   let agent_during = [-1L]
   let ran_during = [0]
+  let names_during_empty = [false]
   db.observe_writes(fn(stmt : String) -> Unit {
     if stmt == "ROLLBACK" {
       saw_rb[0] = true
@@ -661,7 +668,8 @@ test "r23_batch5: screen_names hits 0 SQL, invalidates on chat/chat_agent writes
       chat_during[0] = db.table_generation("chat")
       agent_during[0] = db.table_generation("chat_agent")
       let mark = s.ran.length()
-      let _ = c.screen_names(EMS_ST, screens)
+      let got = c.screen_names(EMS_ST, screens)
+      names_during_empty[0] = got.get("own") != Some(Some(("a", Some("One"))))
       ran_during[0] = s.ran.length() - mark
     }
   })
@@ -670,7 +678,10 @@ test "r23_batch5: screen_names hits 0 SQL, invalidates on chat/chat_agent writes
   r23b3_must(saw_rb[0], "screen_names observe_writes saw ROLLBACK")
   r23b3_must(rb_delta[0] == 1L, "soon_rollback_count bumped before ROLLBACK observer")
   r23b3_must(chat_during[0] == chat_gen0 && agent_during[0] == agent_gen0, "chat/chat_agent gens unchanged during ROLLBACK observer")
-  r23b3_must(ran_during[0] > 0, "screen_names must miss and re-read during ROLLBACK observer")
+  r23b3_must(names_during_empty[0] && ran_during[0] == 0, "screen_names fails closed with 0 SQL during settling ROLLBACK observer")
+  let mark_after = s.ran.length()
+  let m_after = c.screen_names(EMS_ST, screens)
+  r23b3_must(m_after.get("own") == Some(Some(("a", Some("One")))) && s.ran.length() > mark_after, "screen_names must miss and re-read after rollback_soon")
   c.stop()
   db.close()
   s.dispose()

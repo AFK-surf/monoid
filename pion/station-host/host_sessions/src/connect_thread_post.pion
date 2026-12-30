@@ -95,6 +95,13 @@ fn external_questions_fallback(w : World, job : ConnectPostJob) -> ConnectPostJo
   let rec_tag = words.tr("station.questions.recommended", [])
   let reply_hint = words.tr("station.questions.replyHint", [])
   let lines : Array[String] = []
+  let title = field(card, "title").trim()
+  let ctx = field(card, "context").trim()
+  let quote_line = card_quote_fallback_line(card, job.quotes_raw)
+  if title != "" { lines.push("**" + title + "**") }
+  if ctx != "" { lines.push(ctx) }
+  if quote_line != "" { lines.push(quote_line) }
+  if title != "" || ctx != "" || quote_line != "" { lines.push("") }
   for qi in 0..<qs.length() {
     let q = qs[qi]
     let q_text = field(q, "question").trim()
@@ -134,6 +141,65 @@ fn is_questions_card_raw(card_raw : Option[String]) -> Bool {
   }
 }
 
+fn has_card_context_raw(card_raw : Option[String]) -> Bool {
+  match card_raw {
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(v) => field(v, "title").trim() != "" || field(v, "context").trim() != "" || card_has_quote_raw(v)
+      Err(_) => false
+    }
+    None => false
+  }
+}
+
+// Prepends optional card `title` / `context` / `quote` on the outbound transport copy for non-`questions` cards so
+// external channels render decision context while keeping the stored DB `text` clean.
+fn external_card_context_fallback(job : ConnectPostJob) -> ConnectPostJob {
+  let raw = match job.card_raw {
+    Some(r) => r
+    None => return job
+  }
+  let card = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(_) => return job
+  }
+  if field(card, "type") == "questions" {
+    return job
+  }
+  let title = field(card, "title").trim()
+  let ctx = field(card, "context").trim()
+  let quote_line = card_quote_fallback_line(card, job.quotes_raw)
+  if title == "" && ctx == "" && quote_line == "" {
+    return job
+  }
+  let head : Array[String] = []
+  if title != "" { head.push("**" + title + "**") }
+  if ctx != "" { head.push(ctx) }
+  if quote_line != "" { head.push(quote_line) }
+  let block = head.join("\n")
+  let text = if job.text.trim() == "" { block } else { block + "\n\n" + job.text }
+  ConnectPostJob::{ ..job, text }
+}
+
+// Maps a single non-`card-` quote to Feishu `reply_to` when none was passed explicitly; otherwise prepends
+// lightweight `> author: excerpt` lines on the outbound transport copy only (DB `text` and `quotes` stay clean).
+fn external_quotes_fallback(job : ConnectPostJob) -> ConnectPostJob {
+  if job.quotes_raw.is_none() {
+    return job
+  }
+  let is_feishu = !job.is_slack && !job.is_group && !job.is_comma && !job.is_weixin && !job.is_telegram && !job.is_plugin
+  if is_feishu && job.explicit_reply_to.is_none() {
+    if let Some(qts) = single_non_card_quote_ts(job.quotes_raw) {
+      return ConnectPostJob::{ ..job, explicit_reply_to: Some(qts) }
+    }
+  }
+  let prefix = external_quotes_prefix(job.quotes_raw)
+  if prefix == "" {
+    return job
+  }
+  let text = if job.text.trim() == "" { prefix } else { prefix + "\n\n" + job.text }
+  ConnectPostJob::{ ..job, text }
+}
+
 fn post_to_connect_thread(w : World, job : ConnectPostJob, staged_files : Array[String], feishu_base : String = "", slack_ordered~ : Bool = false) -> ThreadPosted {
   match connect_post_open(job, staged_files) {
     Some(step) => posted_remotely(step.settled())
@@ -149,6 +215,7 @@ fn post_to_own_connect(
   slack_ordered~ : Bool = false,
   db_text~ : Option[String] = None,
   db_card_raw~ : Option[String] = None,
+  db_quotes_raw~ : Option[String] = None,
 ) -> ThreadPosted {
   let mut begun : Option[BegunThread] = None
   let mut attachments : Option[String] = None
@@ -157,7 +224,7 @@ fn post_to_own_connect(
   let mut message_position = ""
   let res : Result[String, String] = {
     if job.is_group {
-      group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, edit_ts=job.edit_ts_opt, db_text=db_text, db_card_raw=db_card_raw)
+      group_post_message(w, job.group_bridge, job.data, job.session, job.identity, job.state, job.connect_id, job.want_ws, job.channel, job.reply_ts_opt.unwrap_or(""), job.text, job.card_raw, staged_files, edit_ts=job.edit_ts_opt, db_text=db_text, db_card_raw=db_card_raw, db_quotes_raw=db_quotes_raw)
     } else if job.is_comma {
       let card_opt = match job.card_raw {
         Some(cr) => match base_codec::json_parse(cr) { Ok(v) => Some(v); Err(_) => None }

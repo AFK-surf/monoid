@@ -180,8 +180,15 @@ pub fn VaultDoor::run(self : VaultDoor,w : World,caller : Caller,home : String,i
   let db = match self.foreground_db() { Ok(db) => db; Err(_) => return Err("vault storage unavailable") }
   let plain = fn() -> Bool { plain_library(w,self.data,caller.workspace) }
   // (a grant of a vault is held here in memory alone; any other is the plain library's, which holds while its
-  // workspace has no security mode: secrets.ts `#plainHeld`)
-  let local = !self.actor.holds_granted(caller.workspace,id) && plain()
+  // workspace has no security mode: secrets.ts `#plainHeld`. Route missing encrypted grants to missing_grant.)
+  let local = if plain() && !self.actor.holds_granted(caller.workspace, id) {
+    match is_plain_grant_target(self.actor, db, caller.workspace, id) {
+      Ok(v) => v
+      Err(e) => { db.close(); return Err(grant_error(e)) }
+    }
+  } else {
+    false
+  }
   if !local && !(self.access(w,caller.workspace) is Locked(_)) { db.close(); return Err("workspace authorization unavailable") }
   let mode = match read_mode(self.actor,db,caller,home,id,local,clock_now_ms(w)/1000L) {
     Ok(m) if m == "env" || m == "ssh" || m == "proxy" || m == "file" => m
@@ -499,6 +506,24 @@ fn VaultActor::holds_granted(self : VaultActor,ws : String,id : String) -> Bool 
   out
 }
 
+fn is_plain_grant_target(actor : VaultActor, db : sql_db::Db, ws : String, id : String) -> Result[Bool, GrantError] {
+  if actor.handover.has_ended(ws, id) { return Ok(false) }
+  match db.first("SELECT 1 FROM vault_grants WHERE ws=? AND id=? LIMIT 1", [text(ws), text(id)]) {
+    Ok(Some(_)) => return Ok(true)
+    Ok(None) => ()
+    Err(_) => return Err(Storage)
+  }
+  match db.first("SELECT status, body FROM vault_requests WHERE ws=? AND id=? LIMIT 1", [text(ws), text(id)]) {
+    Ok(Some(row)) if row_text(row, "status") == "granted" =>
+    match from_row(row, "body") {
+      Ok(r) => Ok(!is_encrypted_use_request(r))
+      Err(e) => Err(e)
+    }
+    Ok(_) => Ok(true)
+    Err(_) => Err(Storage)
+  }
+}
+
 fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id : String,plain : Bool,now : Int64) -> Result[String,GrantError] {
   if plain {
     let session = authenticate(db,caller,home)?
@@ -510,7 +535,7 @@ fn read_mode(actor : VaultActor,db : sql_db::Db,caller : Caller,home : String,id
     match held.get(held_key(caller.workspace,id)) {
       Some(Granted(g,_,_)) if g.session == session => Ok(g.mode)
       Some(Granted(_,_,_)) => Err(Refused(403,"this grant is another session's"))
-      _ => Err(Refused(403,actor.handover.missing_grant(conn,caller.workspace,id,session,now)))
+      _ => Err(Refused(403, actor.handover.missing_grant_err(conn, caller.workspace, id, session, now)?))
     }
   })
 }

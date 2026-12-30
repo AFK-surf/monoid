@@ -523,7 +523,7 @@ test "a chat read back on 小屏 with a finger and on 大屏 with a mouse: a scr
   }
   if !(faults == []) { panic("assert_eq failed at chat_window_wbtest.mbt:494: " + faults.join(" | ")) }
   if !(collections::arr_map(fastests, fn(f) { dmath::round_half_up(f).to_int() }) == [41, 30, 41, 30]) { panic("assert_eq failed at chat_window_wbtest.mbt:495: " + ui::list_text(collections::arr_map(fastests, fn(f) { dmath::round_half_up(f).to_int().to_string() }))) }
-  // (20 more each time less than a screen was above what showed: 600 points at the least, while what shows moved 40.5
+  // (20 more each time less than a screen was above what showed: 680 points at the least, while what shows moved 40.5
   // points a frame at the most under the finger and 30 a turn of the wheel, the core answering in a frame; read back
   // through two of them, from the first frame the list left its end: nothing asked while it sat there as it opened)
   if !(said == [

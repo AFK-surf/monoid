@@ -1,4 +1,4 @@
-import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
+import { L4ES_SUMMARY_COLUMNS, notifyCloudQuotaSiblings, workspaceL4es } from "./l4es";
 import { GARDEN_SUMMARY_COLUMNS, workspaceGarden } from "./garden";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
@@ -393,29 +393,119 @@ export class DirectoryAdmin {
   }
 
   /**
-   * The admin sets how many people and full stations a workspace may hold (its rigs the shared cap). `reset` (or members null)
-   * gives it back to its creator's plan: no limits of its own, an enterprise one no more.
+   * The admin sets how many people and full stations a workspace may hold (its rigs the shared cap), and optionally
+   * explicit platform cloud station limits (`cloud_stations` 0..100 or null, `cloud_station_size` `"standard" | "large"` or null)
+   * and encrypted replica storage limits (`storage_gib` 0..100000 or null, `replica_monthly_puts` 0..100000000 or null).
+   * `reset` (or members null with no cloud/replica limit fields) gives it back to its creator's plan and clears overrides.
    */
-  adminSetLimits(workspace: string, input: { members?: unknown; stations?: unknown; reset?: unknown }): { members: number; stations: number; reset?: true } {
-    const prev = this.#db.one("SELECT max_members, max_stations FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+  adminSetLimits(
+    workspace: string,
+    input: { members?: unknown; stations?: unknown; cloud_stations?: unknown; cloud_station_size?: unknown; storage_gib?: unknown; replica_monthly_puts?: unknown; reset?: unknown },
+  ): { members: number; stations: number; cloud_stations?: number | null; cloud_station_size?: "standard" | "large" | null; storage_gib?: number | null; replica_monthly_puts?: number | null; reset?: true } {
+    const prev = this.#db.one("SELECT created_by, max_members, max_stations, cloud_stations, cloud_station_size, storage_gib, replica_monthly_puts FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
     const wasEnterprise = prev.max_members !== null && prev.max_stations !== null;
-    if (input.reset === true || input.members === null) {
-      this.#db.run("UPDATE workspaces SET max_members = NULL, max_stations = NULL WHERE id = ?", workspace);
-      if (wasEnterprise) {
+    const hasCloudCount = input.cloud_stations !== undefined;
+    const hasCloudSize = input.cloud_station_size !== undefined;
+    const hasStorageGib = input.storage_gib !== undefined;
+    const hasReplicaPuts = input.replica_monthly_puts !== undefined;
+    const hasAnyOverride = hasCloudCount || hasCloudSize || hasStorageGib || hasReplicaPuts;
+    if (input.reset === true || (input.members === null && !hasAnyOverride)) {
+      this.#db.run("UPDATE workspaces SET max_members = NULL, max_stations = NULL, cloud_stations = NULL, cloud_station_size = NULL, storage_gib = NULL, replica_monthly_puts = NULL WHERE id = ?", workspace);
+      if (wasEnterprise || prev.cloud_stations !== null || prev.cloud_station_size !== null || prev.storage_gib !== null || prev.replica_monthly_puts !== null) {
         this.#host.hubChanged(workspace);
         this.#host.changed(workspace, false, [], null, "none");
+      }
+      if (prev.cloud_stations !== null) {
+        notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (prev.created_by as string | null) ?? null);
       }
       this.adminChanged("workspaces");
       return { members: this.#host.memberCap(workspace), stations: this.#host.stationCap(workspace), reset: true };
     }
-    const limits = limitsOf(input);
-    this.#db.run("UPDATE workspaces SET max_members = ?, max_stations = ? WHERE id = ?", limits.members, limits.stations, workspace);
-    if (!wasEnterprise) {
-      this.#host.hubChanged(workspace);
-      this.#host.changed(workspace, false, [], null, "none");
+    const sets: string[] = [];
+    const args: SqlStorageValue[] = [];
+    let nextCloud: number | null | undefined;
+    let nextCloudSize: "standard" | "large" | null | undefined;
+    let nextStorageGib: number | null | undefined;
+    let nextReplicaPuts: number | null | undefined;
+    let autoClearedSize = false;
+    let enterpriseChanged = false;
+    let cloudChanged = false;
+    let replicaChanged = false;
+    if (input.members !== undefined || input.stations !== undefined || !hasAnyOverride) {
+      const limits = limitsOf(input);
+      sets.push("max_members = ?", "max_stations = ?");
+      args.push(limits.members, limits.stations);
+      enterpriseChanged = !wasEnterprise;
+    }
+    if (hasCloudCount) {
+      const value = input.cloud_stations === null
+        ? null
+        : typeof input.cloud_stations === "number" && Number.isInteger(input.cloud_stations) && input.cloud_stations >= 0 && input.cloud_stations <= 100
+          ? input.cloud_stations
+          : fail(400, "invalid_limits");
+      nextCloud = value;
+      sets.push("cloud_stations = ?");
+      args.push(value);
+      cloudChanged = cloudChanged || prev.cloud_stations !== value;
+      if ((value === 0 || value === null) && !hasCloudSize) {
+        sets.push("cloud_station_size = ?");
+        args.push(null);
+        nextCloudSize = null;
+        autoClearedSize = true;
+        cloudChanged = cloudChanged || prev.cloud_station_size !== null;
+      }
+    }
+    if (hasCloudSize) {
+      const value = input.cloud_station_size === null
+        ? null
+        : input.cloud_station_size === "standard" || input.cloud_station_size === "large"
+          ? input.cloud_station_size
+          : fail(400, "invalid_limits");
+      nextCloudSize = value;
+      sets.push("cloud_station_size = ?");
+      args.push(value);
+      cloudChanged = cloudChanged || prev.cloud_station_size !== value;
+    }
+    if (hasStorageGib) {
+      const value = input.storage_gib === null
+        ? null
+        : typeof input.storage_gib === "number" && Number.isInteger(input.storage_gib) && input.storage_gib >= 0 && input.storage_gib <= 100_000
+          ? input.storage_gib
+          : fail(400, "invalid_limits");
+      nextStorageGib = value;
+      sets.push("storage_gib = ?");
+      args.push(value);
+      replicaChanged = replicaChanged || prev.storage_gib !== value;
+    }
+    if (hasReplicaPuts) {
+      const value = input.replica_monthly_puts === null
+        ? null
+        : typeof input.replica_monthly_puts === "number" && Number.isInteger(input.replica_monthly_puts) && input.replica_monthly_puts >= 0 && input.replica_monthly_puts <= 100_000_000
+          ? input.replica_monthly_puts
+          : fail(400, "invalid_limits");
+      nextReplicaPuts = value;
+      sets.push("replica_monthly_puts = ?");
+      args.push(value);
+      replicaChanged = replicaChanged || prev.replica_monthly_puts !== value;
+    }
+    const effectiveCloud = hasCloudCount ? nextCloud! : (prev.cloud_stations as number | null);
+    const effectiveCloudSize = hasCloudSize ? nextCloudSize! : (autoClearedSize ? null : (prev.cloud_station_size as "standard" | "large" | null));
+    if (effectiveCloudSize !== null && (effectiveCloud === null || effectiveCloud === 0)) fail(400, "invalid_limits");
+    this.#db.run(`UPDATE workspaces SET ${sets.join(", ")} WHERE id = ?`, ...args, workspace);
+    if (enterpriseChanged) this.#host.hubChanged(workspace);
+    if (enterpriseChanged || cloudChanged || replicaChanged) this.#host.changed(workspace, false, [], null, "none");
+    if ((prev.cloud_stations === null) !== (effectiveCloud === null)) {
+      notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (prev.created_by as string | null) ?? null);
     }
     this.adminChanged("workspaces");
-    return limits;
+    return {
+      members: this.#host.memberCap(workspace),
+      stations: this.#host.stationCap(workspace),
+      ...(hasCloudCount ? { cloud_stations: nextCloud! } : {}),
+      ...(hasCloudSize ? { cloud_station_size: nextCloudSize! } : {}),
+      ...(hasStorageGib ? { storage_gib: nextStorageGib! } : {}),
+      ...(hasReplicaPuts ? { replica_monthly_puts: nextReplicaPuts! } : {}),
+    };
   }
 
   /**
@@ -561,7 +651,7 @@ export class DirectoryAdmin {
       const paidPlan = !admin ? (paidPlans.get(w.sub as string) ?? null) : null;
       return workspaceCapsOf(w, capsOf(admin, !admin && Boolean(w.beta), standard, steps.get(w.sub as string) ?? 0, paidPlan));
     };
-    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta, u.billing_env,
+    const rows = this.#db.rows(`SELECT w.id, w.name, w.created_at, w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, w.storage_gib, w.replica_monthly_puts, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, u.sub, u.email, u.name AS user_name, ${SHOWN_PICTURE} AS picture, u.admitted, u.beta, u.billing_env,
       EXISTS (SELECT 1 FROM members m WHERE m.sub = u.sub) AS member,
       w.l4es_enabled FROM workspaces w
       LEFT JOIN users u ON u.sub = w.created_by${w.sql} ORDER BY w.created_at DESC, w.id`, ...w.args);
@@ -590,6 +680,10 @@ export class DirectoryAdmin {
       ...((policy) => (policy ? { ui_config: policy } : {}))(((kept) => (w.org ? { ...kept, chats_mine_only: kept?.chats_mine_only ?? true } : kept))(parseUiConfig(w.ui_config))),
       ...(l4es.has(w.id) ? { l4es: l4es.get(w.id) } : {}),
       ...(garden.has(w.id) ? { garden: garden.get(w.id) } : {}),
+      ...(typeof w.cloud_stations === "number" ? { cloud_stations: w.cloud_stations } : {}),
+      ...(w.cloud_station_size === "standard" || w.cloud_station_size === "large" ? { cloud_station_size: w.cloud_station_size } : {}),
+      ...(typeof w.storage_gib === "number" ? { storage_gib: w.storage_gib } : {}),
+      ...(typeof w.replica_monthly_puts === "number" ? { replica_monthly_puts: w.replica_monthly_puts } : {}),
       // What memberCap, stationCap and rigCap refuse by, its creator's referrals counted.
       ...seatsOf(caps(w)),
     }));

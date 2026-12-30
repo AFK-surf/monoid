@@ -5,6 +5,7 @@
 // and advances `last_event_id` after the burst succeeds. A cursor alone may commit later.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "mesh"
 import "outbox"
@@ -337,15 +338,12 @@ fn j_int64(j : base_codec::Json, k : String, fallback : Int64 = 0.to_int64()) ->
 
 fn j_opt_int64(j : base_codec::Json, k : String) -> Option[Int64] {
   match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Num(n, repr)) => {
-      if repr.length() > 0 && !repr.contains(".") && !repr.contains("e") && !repr.contains("E") {
-        match base_codec::parse_int64_str(repr) {
-          Some(v) => Some(v)
-          None => Some(n.to_int64())
-        }
-      } else {
-        Some(n.to_int64())
-      }
+    Some(base_codec::Json::Num(n, repr)) => if repr != "" {
+      core_bus::parse_exact_json_i64(repr)
+    } else if n.is_finite() && n == n.floor() && n >= -9223372036854775808.0 && n < 9223372036854775808.0 {
+      Some(n.to_int64())
+    } else {
+      None
     }
     _ => None
   }
@@ -658,6 +656,7 @@ pub struct StationEvents {
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
+  mut on_ws_records : WsRecordsHooks
   mut last_entry_write_stmts : Int
   mut entry_write_ctx : Option[(sql::Sql, Int64, Int)]
   mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)], Array[Int]) -> Unit
@@ -879,6 +878,7 @@ pub fn StationEvents::new(
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
+    on_ws_records: ws_records_hooks_none(),
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)], _unread : Option[UnreadTold], _observed : Option[(Int64, Int64)]) -> Unit {},
@@ -1280,6 +1280,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_admission_needed = fn(_st : String) -> Unit { }
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
+  self.on_ws_records = ws_records_hooks_none()
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
   self.on_entry_numbers = fn(_, _, _, _) -> Unit {}

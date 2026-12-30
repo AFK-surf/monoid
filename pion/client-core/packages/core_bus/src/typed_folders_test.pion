@@ -1,0 +1,143 @@
+import "json"
+
+fn tf_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("typed_folders_test: " + msg) }
+}
+
+test "typed folders: summary and list round-trip, omit None, accept null, skip unknown, and validate i64" {
+  let full = TypedPersonalFoldersView::{
+    items: Rows::of([
+      TypedPersonalFolderSummary::{ id: "f_1", name: "Design", icon: Some("glyph:folder:blue"), rev: 3L, updated_at: 1791277200000L },
+      TypedPersonalFolderSummary::{ id: "f_2", name: "Build", icon: None, rev: 1L, updated_at: 0L },
+    ]),
+    next_cursor: Some("2"),
+  }
+  let (tname, wire) = view_text(TypedView::Folders(full))
+  tf_must(tname == "folders", "topic name")
+  let want = "{\"items\":[{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:folder:blue\",\"rev\":3,\"updatedAt\":1791277200000},{\"id\":\"f_2\",\"name\":\"Build\",\"rev\":1,\"updatedAt\":0}],\"nextCursor\":\"2\"}"
+  tf_must(wire == want, "wire mismatch: " + wire)
+  tf_must(is_view_topic("folders") && !view_is_sensitive(TypedView::Folders(full)), "topic registration")
+  match view_read("folders", wire) {
+    Some(TypedView::Folders(back)) => tf_must(back == full && same_view(Some(TypedView::Folders(back)), Some(TypedView::Folders(full))), "round-trip eq")
+    _ => tf_must(false, "view_read failed")
+  }
+  // Explicit null on optional fields and exact i64 encodings (-0.0, 2.0, 1e2), plus unknown keys.
+  let compat = "{\"extra\":123,\"items\":[{\"id\":\"f_3\",\"name\":\"Ops\",\"icon\":null,\"rev\":2.0,\"updatedAt\":1e2,\"unknown\":[]},{\"id\":\"f_4\",\"name\":\"Zero\",\"rev\":-0.0,\"updatedAt\":9223372036854775807}],\"nextCursor\":null}"
+  match view_read("folders", compat) {
+    Some(TypedView::Folders(v)) => {
+      tf_must(v.items.length() == 2 && v.next_cursor is None, "compat len/cursor")
+      tf_must(v.items.items[0].icon is None && v.items.items[0].rev == 2L && v.items.items[0].updated_at == 100L, "2.0 / 1e2 / null icon")
+      tf_must(v.items.items[1].rev == 0L && v.items.items[1].updated_at == 9223372036854775807L, "-0.0 / i64::MAX")
+    }
+    _ => tf_must(false, "compat rejected")
+  }
+  // Minimal empty page.
+  let empty = "{\"items\":[]}"
+  match view_read("folders", empty) {
+    Some(TypedView::Folders(v)) => tf_must(v.items.length() == 0 && v.next_cursor is None, "empty page")
+    _ => tf_must(false, "empty rejected")
+  }
+  // Reject invalid summaries and list frames.
+  let bad = [
+    "{}",
+    "{\"items\":null}",
+    "{\"items\":[{\"name\":\"NoId\",\"rev\":1,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"rev\":1,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":null,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1.5,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":9223372036854775808,\"updatedAt\":0}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1,\"updatedAt\":-9223372036854775809}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"rev\":1,\"updatedAt\":1e-1}]}",
+    "{\"items\":[{\"id\":\"f\",\"name\":\"N\",\"icon\":7,\"rev\":1,\"updatedAt\":0}]}",
+    "{\"items\":[],\"nextCursor\":1}",
+  ]
+  for s in bad {
+    tf_must(view_read("folders", s) is None, "accepted invalid folders: " + s)
+  }
+  tf_must(folder_summary_wire_len(full.items.items[1]) == "{\"id\":\"f_2\",\"name\":\"Build\",\"rev\":1,\"updatedAt\":0}".to_bytes().length(), "summary wire len")
+  tf_must(json_str_wire_len("a\"b") == "\"a\\\"b\"".to_bytes().length(), "str wire len")
+}
+
+test "typed folder: detail and gone round-trip, explicit null for refs/sessions, unknown keys, and rejections" {
+  let full = TypedPersonalFolderView::{
+    id: "f_1",
+    name: Some("Design"),
+    gone: None,
+    icon: Some("glyph:layers:blue"),
+    prompt: Some("Keep it clean"),
+    refs: Some(Rows::of(["https://example.com/spec"])),
+    rev: Some(4L),
+    updated_at: Some(1791277200001L),
+    sessions: Some(Rows::of(["ws1/st1/s1"])),
+    next_cursor: Some("1"),
+  }
+  let (tname, wire) = view_text(TypedView::Folder(full))
+  tf_must(tname == "folder", "topic name")
+  let want = "{\"id\":\"f_1\",\"name\":\"Design\",\"icon\":\"glyph:layers:blue\",\"prompt\":\"Keep it clean\",\"refs\":[\"https://example.com/spec\"],\"rev\":4,\"updatedAt\":1791277200001,\"sessions\":[\"ws1/st1/s1\"],\"nextCursor\":\"1\"}"
+  tf_must(wire == want, "wire mismatch: " + wire)
+  tf_must(is_view_topic("folder") && !view_is_sensitive(TypedView::Folder(full)), "topic registration")
+  match view_read("folder", wire) {
+    Some(TypedView::Folder(back)) => tf_must(back == full && same_view(Some(TypedView::Folder(back)), Some(TypedView::Folder(full))), "round-trip eq")
+    _ => tf_must(false, "view_read failed")
+  }
+  // Minimal gone page.
+  let gone = TypedPersonalFolderView::{
+    id: "f_del", name: None, gone: Some(true), icon: None, prompt: None,
+    refs: None, rev: None, updated_at: None, sessions: None, next_cursor: None,
+  }
+  let (_, gone_wire) = view_text(TypedView::Folder(gone))
+  tf_must(gone_wire == "{\"id\":\"f_del\",\"gone\":true}", "gone wire: " + gone_wire)
+  match view_read("folder", gone_wire) {
+    Some(TypedView::Folder(back)) => tf_must(back == gone, "gone round-trip")
+    _ => tf_must(false, "gone view_read failed")
+  }
+  // Explicit nulls on every optional field including refs/sessions (2:?*1), plus exact i64 encodings.
+  let nulls = "{\"id\":\"f_null\",\"name\":null,\"gone\":null,\"icon\":null,\"prompt\":null,\"refs\":null,\"rev\":-0.0,\"updatedAt\":1e2,\"sessions\":null,\"nextCursor\":null,\"extra\":true}"
+  match view_read("folder", nulls) {
+    Some(TypedView::Folder(v)) => {
+      tf_must(v.id == "f_null" && v.name is None && v.gone is None && v.icon is None && v.prompt is None, "null scalars")
+      tf_must(v.refs is None && v.sessions is None && v.next_cursor is None, "null refs/sessions/cursor")
+      tf_must(v.rev == Some(0L) && v.updated_at == Some(100L), "exact i64 on detail")
+    }
+    _ => tf_must(false, "nulls rejected")
+  }
+  // Empty arrays on refs/sessions stay Some([]) and serialize back as [].
+  let empty_arrs = "{\"id\":\"f_empty\",\"name\":\"Empty\",\"refs\":[],\"sessions\":[]}"
+  match view_read("folder", empty_arrs) {
+    Some(TypedView::Folder(v)) => {
+      guard v.refs is Some(rs) && rs.length() == 0 && v.sessions is Some(ss) && ss.length() == 0 else {
+        tf_must(false, "empty arrays should stay Some([])")
+        return
+      }
+      let (_, w) = view_text(TypedView::Folder(v))
+      tf_must(w == empty_arrs, "empty arrays wire: " + w)
+    }
+    _ => tf_must(false, "empty_arrs rejected")
+  }
+  // Cross-variant equality is false.
+  let list_v = TypedView::Folders(TypedPersonalFoldersView::{ items: Rows::of([]), next_cursor: None })
+  tf_must(!same_view(Some(list_v), Some(TypedView::Folder(gone))), "cross-variant same_view")
+  // Reject invalid frames.
+  let bad = [
+    "{}",
+    "{\"id\":1}",
+    "{\"id\":\"f\",\"gone\":\"true\"}",
+    "{\"id\":\"f\",\"refs\":\"bad\"}",
+    "{\"id\":\"f\",\"refs\":[1]}",
+    "{\"id\":\"f\",\"sessions\":\"bad\"}",
+    "{\"id\":\"f\",\"sessions\":[null]}",
+    "{\"id\":\"f\",\"rev\":1.5}",
+    "{\"id\":\"f\",\"rev\":9223372036854775808}",
+    "{\"id\":\"f\",\"updatedAt\":-9223372036854775809}",
+    "{\"id\":\"f\",\"updatedAt\":1e-1}",
+    "{\"id\":\"f\",\"nextCursor\":false}",
+  ]
+  for s in bad {
+    tf_must(view_read("folder", s) is None, "accepted invalid folder: " + s)
+  }
+  // Direct json::from_str smoke check (`#derive(Json)` reads exact integer literals; `view_read` normalizes `2.0`/`1e2`/`-0.0`).
+  let dec : Result[TypedPersonalFolderView, json::DecodeError] = json::from_str("{\"id\":\"f_ok\",\"rev\":2}")
+  tf_must(dec is Ok(_), "from_str smoke")
+}

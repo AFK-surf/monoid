@@ -885,7 +885,7 @@ test "history_sidecar: v2 512-bid posting codec, 69B bitmap, intersect and legac
   }
   let (enc_list, crc_list) = history_posting_encode(0x616263, 2L, list48)
   hsc_expect((enc_list[0].to_int() & 0xFF) == SIDECAR_LIST_TAG, "48 locals stay list")
-  match history_posting_verify_crc(0x616263, 2L, enc_list) {
+  match spec_posting_verify_crc(HISTORY_POSTING_SPEC, 0x616263, 2L, enc_list) {
     Ok((_, c)) => hsc_expect(c == crc_list, "list crc matches")
     Err(e) => panic("list verify: " + e)
   }
@@ -924,15 +924,15 @@ test "history_sidecar: v2 512-bid posting codec, 69B bitmap, intersect and legac
   let (enc_bm, crc_bm) = history_posting_encode(0x616263, 1L, bm49)
   hsc_expect((enc_bm[0].to_int() & 0xFF) == SIDECAR_BITMAP_TAG, "49 locals promote to bitmap")
   hsc_expect(enc_bm.length() == HISTORY_BITMAP_BYTES && HISTORY_BITMAP_BYTES == 69, "bitmap is exactly 69 bytes")
-  match history_posting_verify_crc(0x616263, 1L, enc_bm) {
+  match spec_posting_verify_crc(HISTORY_POSTING_SPEC, 0x616263, 1L, enc_bm) {
     Ok((plen, c)) => hsc_expect(plen == 65 && c == crc_bm, "bitmap payload 65 and crc matches")
     Err(e) => panic("bitmap verify: " + e)
   }
-  hsc_expect(history_posting_verify_crc(0x616264, 1L, enc_bm).is_err(), "wrong gram salt rejected")
-  hsc_expect(history_posting_verify_crc(0x616263, 2L, enc_bm).is_err(), "wrong chunk salt rejected")
+  hsc_expect(spec_posting_verify_crc(HISTORY_POSTING_SPEC, 0x616264, 1L, enc_bm).is_err(), "wrong gram salt rejected")
+  hsc_expect(spec_posting_verify_crc(HISTORY_POSTING_SPEC, 0x616263, 2L, enc_bm).is_err(), "wrong chunk salt rejected")
   let bad_bm_len = Bytes::new(517)
   bad_bm_len[0] = SIDECAR_BITMAP_TAG as Byte
-  hsc_expect(history_posting_verify_crc(0x616263, 1L, bad_bm_len).is_err(), "517B legacy bitmap rejected")
+  hsc_expect(spec_posting_verify_crc(HISTORY_POSTING_SPEC, 0x616263, 1L, bad_bm_len).is_err(), "517B legacy bitmap rejected")
 
   let dec_bm = match history_posting_decode(0x616263, 1L, enc_bm) {
     Ok(p) => p

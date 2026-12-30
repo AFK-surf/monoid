@@ -197,7 +197,7 @@ test("the client core says every station key, and the words and classes of notic
   assert.deepEqual(keys, ["core-views.in_table", "core-views.notice.broke", "core-views.notice.mends", "core-views.offline", "core-views.plain.link", "station.notice.x", "station.ok"]);
   assert.match(
     core,
-    /"station\.notice\.x" => Some\(NoticeCodeClass::\{ external: "startReason", profile_action: "", software: "codex", prefer_repair: true, words: "core-views\.notice\.broke", then: "core-views\.notice\.mends", note: "why", quotes: false, mark: "", opened_chat: false, passing: false \}\)/,
+    /"station\.notice\.x" => Some\(NoticeCodeClass::\{ external: "startReason", profile_action: "", software: "codex", prefer_repair: true, words: "core-views\.notice\.broke", then: "core-views\.notice\.mends", note: "why", quotes: false, mark: "", opened_chat: false, passing: false, hidden: false \}\)/,
   );
   writeFileSync(join(root, codes), JSON.stringify({ "station.notice.gone": {} }));
   assert.throws(() => generateClientCore(root), /station\.notice\.gone is not a key of station\.json/);

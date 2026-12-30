@@ -30,6 +30,7 @@ fn hub_client_pool(sess : RuntimeSession, temporary : Bool = false) -> sync::Hub
             return
           }
         }
+        let hub_req_seq = sess.core.membership.next_cloud_seq()
         sync::cloud_raw_k(sess.sh, origin, sess_lang(sess), "POST", "/v1/hub/token",
           Some(base_codec::json_obj([("pk_sha256", base_codec::json_str(hash))])), auth,
           fn(result : Result[sync::CloudReply, protocol::CoreError]) -> Unit {
@@ -37,7 +38,42 @@ fn hub_client_pool(sess : RuntimeSession, temporary : Bool = false) -> sync::Hub
               k(effect::Exit::Interrupted)
             } else {
               match result {
-                Ok(reply) if reply.status == 200 => k(effect::Exit::Succeeded(reply.body))
+                Ok(reply) if reply.status == 200 => {
+                  sess.hub_sso_asked_for = None
+                  let blocked = sync::json_strs(reply.body, "sso_blocked")
+                  if blocked.length() > 0 {
+                    if let Some(cs) = sess.cloud {
+                      let _ = runtime_sso_required_many(sess, cs, blocked, sync::CloudSsoRequired::{ org: "", label: "" }, req_seq=hub_req_seq)
+                    }
+                  }
+                  k(effect::Exit::Succeeded(reply.body))
+                }
+                Ok(reply) if reply.status == 403 && (match base_codec::json_get(reply.body, "error") { Some(base_codec::Json::Str("sso_required")) => true; _ => false }) => {
+                  if let Some(cs) = sess.cloud {
+                    let sso = sync::cloud_sso_required_of_obj(reply.body).unwrap_or(sync::CloudSsoRequired::{ org: "", label: "" })
+                    if sso.org.length() > 0 {
+                      let target_wss : Array[String] = []
+                      for ws in sess.core.hub_routes().keys() {
+                        if sess.core.workspace_org_id(ws) == sso.org {
+                          target_wss.push(ws)
+                        }
+                      }
+                      if target_wss.length() > 0 {
+                        let _ = runtime_sso_required_many(sess, cs, target_wss, sso, req_seq=hub_req_seq)
+                      }
+                    }
+                    // A 403 may omit other blocked orgs sharing this Hub; trigger one controlled `/v1/me?sso=1` refresh
+                    // per distinct `linked_hub_routes` key set (never cleared by `forget_refusals`, preventing 403 -> /v1/me loops).
+                    let route_keys = linked_hub_routes(sess).keys()
+                    route_keys.sort()
+                    let asked_for = Some(route_keys.join(","))
+                    if sess.hub_sso_asked_for != asked_for && !cs.has_pending_me_reconcile() {
+                      sess.hub_sso_asked_for = asked_for
+                      cs.trigger_me_reconcile()
+                    }
+                  }
+                  k(effect::Exit::Failed(effect::EffectError::Custom(sync::HUB_TOKEN_REFUSED)))
+                }
                 Ok(reply) if reply.status == 401 || reply.status == 403 || reply.status == 404 =>
                 k(effect::Exit::Failed(effect::EffectError::Custom(sync::HUB_TOKEN_REFUSED)))
                 Err(err) if err.code == "signed_out" || err.code == "unauthorized" || err.code == "forbidden" || err.code == "not_found" =>
@@ -85,12 +121,12 @@ fn hub_client_pool(sess : RuntimeSession, temporary : Bool = false) -> sync::Hub
       })
       sess.core.set_hub_connector_pool(Some(pool), fn() -> Unit {
         if !sess.stopped {
-          emit_topic_refresh(sess, "connects")
-          emit_topic_refresh(sess, "connect")
-          emit_topic_refresh(sess, "connectCandidates")
-          emit_topic_refresh(sess, "hub")
+          refresh_later(sess, "connects")
+          refresh_later(sess, "connect")
+          refresh_later(sess, "connectCandidates")
+          refresh_later(sess, "hub")
           // (a Hub connect's model control: its options and binding read of the Hub's list)
-          emit_topic_refresh(sess, "pick")
+          refresh_later(sess, "pick")
         }
       })
       pool
@@ -135,7 +171,7 @@ fn linked_hub_routes(sess : RuntimeSession, owners : Option[Map[String, String]]
   }
   for ws in all_routes.keys() {
     if sess.core.push_only && !targets.contains(ws) { continue }
-    if !linked.contains(ws) {
+    if !linked.contains(ws) || sess.core.sso_required_in(ws) {
       continue
     }
     match owned {
@@ -231,8 +267,8 @@ fn station_transport_for(
   mesh_hold_k=Some(fn(reason : String, body : ((effect::Exit[Unit]) -> Unit) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
     ctrl.with_hold_k(reason, body, k)
   }),
-  mesh_wrote_k=Some(fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
-    ctrl.request_wrote_k(method_name, path, headers, body, wrote, k)
+  mesh_wrote_k=Some(fn(method_name : String, path : String, headers : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, may : () -> Bool, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+    ctrl.request_wrote_k(method_name, path, headers, body, wrote, k, may=may)
   }),
   trace_fence=fn(headers) { ctrl.trace_fence(headers) },
   on_path=Some(fn(headers, path) { sess.core.note_request_path(headers, path) }),

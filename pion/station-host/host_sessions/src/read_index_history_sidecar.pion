@@ -236,7 +236,7 @@ fn ReadIndexBuilder::step_history_sidecar(
     state.logged_backoff_until = 0L
     state.consecutive_rebuilds = 0
     state.reset_multi_unidx_heal()
-    state.backoff_until_ms = 0L; state.legacy_v1_cleaned_fid = ""; state.logged_cfg_err_sig = ""
+    state.backoff_until_ms = 0L; state.racy_evict_rescan_due_ms = 0L; state.racy_evict_rescan_attempts = 0; state.racy_evict_saw_in_scan = false; state.legacy_v1_cleaned_fid = ""; state.logged_cfg_err_sig = ""
   }
   let now = now_ms()
   if state.backoff_until_ms > now {
@@ -256,7 +256,7 @@ fn ReadIndexBuilder::step_history_sidecar(
     _ => ()
   }
   // Precheck due racy retries BEFORE touching reader/writer or legacy cleanup (peek only when stable).
-  if state.scan_done && state.writer.is_none() && builders_search::history_sidecar_urgent_pending() == 0 {
+  if state.scan_done && state.writer.is_none() && builders_search::history_sidecar_urgent_pending() == 0 && !builders_search::has_history_sidecar_urgent_overflow() && !(state.racy_evict_rescan_due_ms > 0L && now >= state.racy_evict_rescan_due_ms) {
     match state.precheck_due_racy_retry(now, read_wall()) {
       Some(idle) => return Ok(idle)
       None => ()
@@ -278,6 +278,7 @@ fn ReadIndexBuilder::step_history_sidecar(
     }
     _ => ()
   }
+  state.consume_due_rescan_triggers(now)
   // Detect missing/suspect/unverified published generation at startup (once) and when scan completes.
   let is_startup_seal_check = !state.scan_initialized && !state.startup_seal_checked
   if (state.scan_done || is_startup_seal_check) && state.writer.is_none() && !(state.active_is_new && state.active_gen > 0L) {
@@ -292,7 +293,7 @@ fn ReadIndexBuilder::step_history_sidecar(
             }
             None => false
           }
-          if db_changed || builders_search::history_sidecar_urgent_pending() > 0 { state.reset_scan() }
+          if db_changed || builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow() { state.reset_scan() }
         }
       }
       Ok(g) => {
@@ -366,7 +367,7 @@ fn ReadIndexBuilder::step_history_sidecar(
   }
   // Step 1: urgent queue (or due racy retry) always precedes background scan (max 1 file/step).
   let urgent_item = match builders_search::pop_history_sidecar_urgent_item() {
-    Some(item) => Some((item.0, item.1, true, item.2, 0))
+    Some(item) => { state.racy_evict_rescan_attempts = 0; Some((item.0, item.1, true, item.2, 0)) }
     None => match state.pop_due_racy_retry(now) {
       Some(item) => Some((item.0, item.1, false, item.2, item.3))
       None => None
@@ -468,7 +469,7 @@ fn ReadIndexBuilder::step_history_sidecar(
         return Ok(false)
       }
       if state.scan_sess_idx >= state.scan_sessions.length() {
-        state.scan_done = true
+        state.scan_done = true; if !state.racy_evict_saw_in_scan && state.racy_evict_rescan_due_ms == 0L { state.racy_evict_rescan_attempts = 0 }
         state.scan_sessions = []
         state.scan_paths = []
         state.scan_path_idx = 0

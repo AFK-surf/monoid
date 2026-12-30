@@ -84,7 +84,7 @@ test "a chat the Hub's Slack connect begins here says its link in the thread onc
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
 
-test "a queue notice links a chat handed here only where the thread is its alone" (w : World) {
+test "a queue notice links a chat handed here, or begun after the thread's first went on, only where the thread is its alone" (w : World) {
   station_sys::set_world(w)
   let (store, owner) = cap_example()
   let db = store.db
@@ -97,13 +97,15 @@ test "a queue notice links a chat handed here only where the thread is its alone
   debug_assert(remote_connect_learn(owner.data, "one@hub", station_mesh::HUB_PEER, slack("single-session"), wire_id="one").is_ok(), "learn one")
   debug_assert(db.exec(
     "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES" +
-    "(10,'slack:T1','C1','10.1','many@hub',1),(11,'slack:T1','C1','11.1','many@hub',1),(12,'slack:T1','C1','12.1','many@hub',1),(13,'slack:T1','C2','13.1','one@hub',1);" +
+    "(10,'slack:T1','C1','10.1','many@hub',1),(11,'slack:T1','C1','11.1','many@hub',1),(12,'slack:T1','C1','12.1','many@hub',1),(13,'slack:T1','C2','13.1','one@hub',1),(14,'slack:T1','C1','14.1','many@hub',1),(15,'slack:T1','C2','15.1','one@hub',1);" +
     "INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES" +
     "('handoff:a:1','many@hub','thread','claude','cc',0,'opus','/w','t1',1,1,'w1')," +
     "('handoff:b:1','many@hub','thread','claude','cc',0,'opus','/w','t2',1,1,'w1')," +
-    "('handoff:c:1','one@hub','thread','claude','cc',0,'opus','/w','t3',1,1,'w1');" +
+    "('handoff:c:1','one@hub','thread','claude','cc',0,'opus','/w','t3',1,1,'w1')," +
+    "('many@hub:s-d','many@hub','thread','claude','cc',0,'opus','/w','t4',1,1,'w1')," +
+    "('one@hub:s-e','one@hub','all','claude','cc',0,'opus','/w','t5',1,1,'w1');" +
     "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES" +
-    "(10,'handoff:a:1','many@hub',1),(11,'handoff:b:1','many@hub',1),(12,'handoff:b:1','many@hub',1),(13,'handoff:c:1','one@hub',1);" +
+    "(10,'handoff:a:1','many@hub',1),(11,'handoff:b:1','many@hub',1),(12,'handoff:b:1','many@hub',1),(13,'handoff:c:1','one@hub',1),(14,'many@hub:s-d','many@hub',1),(15,'one@hub:s-e','one@hub',1);" +
     "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,notice,at) SELECT id,1,'message','n'||id,'station','station','queued','{\"key\":\"station.notice.accountCapChoice\",\"args\":{\"profile\":\"A\",\"active\":1,\"cap\":1}}',10 FROM threads WHERE id>=10;",
   ).is_ok(), "seed threads")
   let words = host_upkeep::Words::{ lang: station_ops::lang_of(Some("en")), product: station_ops::stillfail_product() }
@@ -120,5 +122,7 @@ test "a queue notice links a chat handed here only where the thread is its alone
   debug_assert(linked(10L, "handoff:a:1"), "a chat handed here links in its one thread")
   debug_assert(!linked(11L, "handoff:b:1"), "none where the chat is in another thread too")
   debug_assert(!linked(13L, "handoff:c:1"), "none on a single-session connect")
+  debug_assert(linked(14L, "many@hub:s-d"), "one begun after the thread's first went on links there")
+  debug_assert(!linked(15L, "one@hub:s-e"), "none for a single-session connect's one chat")
   cap_close(store, owner)
 }

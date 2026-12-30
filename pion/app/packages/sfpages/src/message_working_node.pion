@@ -1,7 +1,7 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "motion"
-import "settings"
 import "sf"
 import "sfbase"
 import "signals"
@@ -41,11 +41,21 @@ struct AgentFace {
   pic : signals::Ref[Option[view::View]]
 }
 
+fn working_live_now(live : Option[core_bus::TypedLiveView]) -> Option[core_bus::TypedActivityNow] {
+  match live {
+    Some(lv) => match lv.activity {
+      Some(act) => Some(act.now)
+      Option::None => Option::None
+    }
+    Option::None => Option::None
+  }
+}
+
 ///|
 /// What agent `a` says it does now, as its row reads it (activity_row's `said`): queued at its account's concurrency
 /// cap, else what it waits on (important: a wait is read), else what the core's `live` says it does (`now`), else that
 /// it is at work.
-fn working_said(a : sfbase::Agent, live : Option[codec::Json], offline? : Bool) -> ActivitySaid {
+fn working_said(a : sfbase::Agent, live : Option[core_bus::TypedLiveView], offline? : Bool) -> ActivitySaid {
   // (its station offline: that, not a step it can no longer be said to take)
   if offline == Some(true) {
     return ActivitySaid::{ key: "offline", words: sf::t("web-main.activity.offline"), mono: true, important: false }
@@ -57,12 +67,13 @@ fn working_said(a : sfbase::Agent, live : Option[codec::Json], offline? : Bool) 
   match a.wait {
     Some((_, _, w)) =>
     ActivitySaid::{ key: "wait", words: if w != "" { w } else { sf::t("web-main.activity.waiting") }, mono: true, important: true }
-    Option::None => {
-      let n = settings::field(settings::field(live, "activity"), "now")
-      match settings::text(n, "text") {
-        "" => ActivitySaid::{ key: "busy", words: sf::t("web-main.activity.busy"), mono: true, important: false }
-        s => ActivitySaid::{ key: settings::text(n, "key"), words: s, mono: true, important: settings::flag(n, "important") }
+    Option::None => match working_live_now(live) {
+      Some(n) => if n.text != "" {
+        ActivitySaid::{ key: n.key, words: n.text, mono: true, important: n.important == Some(true) }
+      } else {
+        ActivitySaid::{ key: "busy", words: sf::t("web-main.activity.busy"), mono: true, important: false }
       }
+      Option::None => ActivitySaid::{ key: "busy", words: sf::t("web-main.activity.busy"), mono: true, important: false }
     }
   }
 }
@@ -159,8 +170,9 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
       _ => here.station
     }
   })
-  let live = fn() {
-    sfbase::hold(src, sfbase::chat_scope(here.station, here.session), "live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(th_st())), ("key", codec::Json::String(a().key))]; collections::ordered_map_from_array(pairs) })).get().value
+  let live = fn() -> Option[core_bus::TypedLiveView] {
+    let raw = sfbase::hold(src, sfbase::chat_scope(here.station, here.session), "live", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(th_st())), ("key", codec::Json::String(a().key))]; collections::ordered_map_from_array(pairs) })).get().value
+    sfbase::live_view_of(raw)
   }
   let said = fn() { working_said(a(), live(), offline=(row.offline)()) }
   // (by who is in the chat, not by who is at work now: no line taller or lower as another begins or ends)
@@ -338,7 +350,11 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
               tail.pick(fn() { if (row.offline)() { Some((-1.0, Some(-1.0))) } else { working_clock_from(a()) } }, fn(k, from) {
                 if signals::untracked(fn() { (row.offline)() }) {
                   let words = fn() {
-                    working_offline_words(settings::text(settings::field(settings::field(live(), "activity"), "now"), "lastProgressClock"))
+                    let clock = match working_live_now(live()) {
+                      Some(n) => n.last_progress_clock.unwrap_or("")
+                      Option::None => ""
+                    }
+                    working_offline_words(clock)
                   }
                   sf::words_node(k, words, fn() { activity_clock }, loc="src/sfpages/message_working_node.pion@stillfail") |> ignore
                   k.reacts(words, fn(s) { clock_said.set(s) })
@@ -361,14 +377,10 @@ fn working_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
                         if a().wait is Some(_) {
                           (working_clock_words(since, Option::None, now), false)
                         } else {
-                          let n = settings::field(settings::field(live(), "activity"), "now")
-                          let num = fn(k : String) {
-                            match settings::field(n, k) {
-                              Some(codec::Json::Number(t, _)) => Some(t)
-                              _ => Option::None
-                            }
+                          match working_live_now(live()) {
+                            Some(n) => working_turn_clock(since, collections::opt_map(n.since, fn(t) { t.to_double() }), collections::opt_map(n.last_progress_at, fn(t) { t.to_double() }), n.mono == Some(true), now)
+                            Option::None => working_turn_clock(since, Option::None, Option::None, false, now)
                           }
-                          working_turn_clock(since, num("since"), num("lastProgressAt"), settings::flag(n, "mono"), now)
                         }
                       }
                     }

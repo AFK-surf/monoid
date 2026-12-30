@@ -478,3 +478,34 @@ test "harness: OP_UI_DATA omits config so exact 16384B payload passes through un
   ck(h.call(proto::OP_UI_DATA, req).is_done(), "OP_UI_DATA call succeeded")
   ck(seen_len == proto::CHAT_LIST_WINDOW_MAX_BYTES && !had_config, "exact 16384B without config, got " + seen_len.to_string())
 }
+
+test "harness: refuses v1alpha2 connect plugins and ops before invoking guest" {
+  let mut invoked = 0
+  let v1 = Harness::of_text(manifest_text(), fn(op : Int, t : String) -> String {
+    ignore(op)
+    ignore(t)
+    invoked = invoked + 1
+    done(proto::Json::Null)
+  })
+  for op in [proto::OP_CONNECT_WS_CLOSED, proto::OP_CONNECT_EDIT, proto::OP_CONNECT_DELETE, proto::OP_CONNECT_TYPING, proto::OP_CONNECT_VERIFY, proto::OP_CONNECT_MEDIA_DOWNLOAD] {
+    match v1.call(op, proto::obj([])).result {
+      proto::InvokeResult::Err("unsupported_surface", _) => ()
+      _ => ck(false, "expected unsupported_surface for op " + op.to_string())
+    }
+  }
+  let v2_text = manifest_text().replace(
+    "\"contributes\":{",
+    "\"apiVersions\":{\"connect\":\"v1alpha2\"},\"contributes\":{",
+  )
+  let v2 = Harness::of_text(v2_text, fn(op : Int, t : String) -> String {
+    ignore(op)
+    ignore(t)
+    invoked = invoked + 1
+    done(proto::Json::Null)
+  })
+  match v2.call(proto::OP_CONNECT_START, proto::obj([])).result {
+    proto::InvokeResult::Err("unsupported_surface", _) => ()
+    _ => ck(false, "expected unsupported_surface for v1alpha2 connect start")
+  }
+  ck(invoked == 0, "guest was never invoked for unsupported v1alpha2 connect calls")
+}

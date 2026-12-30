@@ -26,14 +26,14 @@ fn hat_refused(a : Plane, ws : String, to : String, method : String, code : Stri
   (hp_drain_outbox(a), hp_reply_pop(rq))
 }
 
-test "a chat's change or slot counts asked of a station asleep are not told through its mailbox: the teller hears it is asleep" (w : World) {
+test "a chat's change, slot counts or a station's word on itself asked of a station asleep are not told through its mailbox: the teller hears it is asleep" (w : World) {
   station_sys::set_world(w)
   let ws = "01HZZZZZZZZZZZZZZZZZZZZZZZ"
   let id_a = hss_hex_id(1)
   let id_b = hss_hex_id(2)
   let peers_json = "[{\"id\":\"" + id_a + "\",\"name\":\"a\"},{\"id\":\"" + id_b + "\",\"name\":\"b\"}]"
   let a = hp_make_plane(id_a, ws, peers_json, MemFs::{ files: Map::new() }, "/hub-asleep-a", "resident", false, true)
-  for method in ["comma.changed", "share.slots"] {
+  for method in ["comma.changed", "share.slots", "share.autoChats"] {
     let (sent, heard) = hat_refused(a, ws, id_b, method, "sleeping")
     hp_must(sent.length() == 0, method + ": no second request to the hub, " + sent.length().to_string() + " sent")
     match heard {
@@ -44,7 +44,7 @@ test "a chat's change or slot counts asked of a station asleep are not told thro
   // Every other tell is kept by the hub, and wakes: told through the mailbox as before.
   let (sent, heard) = hat_refused(a, ws, id_b, "session.message", "sleeping")
   hp_must(sent.length() == 1 && hub_text(sent[0], "type") == "tell" && heard is None, "a message to one asleep goes to its mailbox")
-  // A station away and not asleep (`no_link`) is told through its mailbox, these two tells too: the hub keeps them.
+  // A station away and not asleep (`no_link`) is told through its mailbox, these three tells too: the hub keeps them.
   let (sent, heard) = hat_refused(a, ws, id_b, "comma.changed", "no_link")
   hp_must(sent.length() == 1 && hub_text(sent[0], "type") == "tell" && heard is None, "a chat's change to one away goes to its mailbox")
 }

@@ -6,7 +6,15 @@ import "collections"
 /// within a first dial's grace, a running agent's): no swipe, no question, so nothing is archived unasked.
 test "whole row: the list's row never gives back a swipe its whole row took away" {
   let row = fn(fields : Array[(String, codec::Json)]) -> codec::Json {
-    let base : Array[(String, codec::Json)] = [("id", codec::Json::String("c1")), ("session", codec::Json::String("c1")), ("station", codec::Json::String("w/a")), ("title", codec::Json::String("t"))]
+    let base : Array[(String, codec::Json)] = [
+      ("id", codec::Json::String("c1")),
+      ("session", codec::Json::String("c1")),
+      ("title", codec::Json::String("t")),
+      ("agents", codec::Json::Array([])),
+      ("unread", codec::Json::False),
+      ("station", codec::Json::String("w/a")),
+      ("stationName", codec::Json::String("Alpha")),
+    ]
     for f in fields {
       base.push(f)
     }

@@ -11,6 +11,7 @@ import "views"
 pub struct CloudMeChanges {
   pub account : Bool
   pub workspaces : Array[String]
+  pub list_changed : Bool
 }
 
 /// The workspaces whose chat lists turned to or from the viewer's own chats alone since last asked (`ui_config` or the
@@ -40,7 +41,7 @@ fn ClientCore::note_mine_only_turned(self : ClientCore, ws : String, was : Bool)
 
 pub fn ClientCore::take_cloud_me_changes(self : ClientCore) -> CloudMeChanges {
   let changes = self.cloud_me_changes
-  self.cloud_me_changes = CloudMeChanges::{ account: false, workspaces: [] }
+  self.cloud_me_changes = CloudMeChanges::{ account: false, workspaces: [], list_changed: false }
   changes
 }
 
@@ -457,7 +458,7 @@ pub fn ClientCore::commit_cloud_me(
     Some(old) => !present::cj_eq(present::cj_without(old, "workspaces"), present::cj_without(effective_me_json, "workspaces"))
     None => true
   }
-  self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws }
+  self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws, list_changed: account_changed || changed_ws.length() > 0 || !me_same || tombstone }
 
   // SQLite transaction committed atomically! Now update in-memory caches, cred/auth gens, and roles.
   // (whether each workspace's lists show the viewer's own chats alone, before its `ui_config` and role are taken)
@@ -517,6 +518,8 @@ pub fn ClientCore::commit_cloud_me(
   let paused_ws_seen : Map[String, Bool] = Map::new()
   let resumed_ws : Array[String] = []
   let resumed_ws_seen : Map[String, Bool] = Map::new()
+  let newly_readable_ws : Array[String] = []
+  let newly_readable_seen : Map[String, Bool] = Map::new()
   for i in 0..<me.workspaces.length() {
     let wref = me.workspaces[i]
     if !applies(wref.id) {
@@ -551,7 +554,10 @@ pub fn ClientCore::commit_cloud_me(
             self.membership.set_role(wref.id, wref.role)
           }
         }
-        None => if is_valid_workspace_role(wref.role) { self.membership.set_role(wref.id, wref.role) }
+        None => if is_valid_workspace_role(wref.role) {
+          self.membership.set_role(wref.id, wref.role)
+          push_unique_str(newly_readable_ws, newly_readable_seen, wref.id)
+        }
       }
     } else if is_valid_workspace_role(wref.role) {
       self.membership.set_role(wref.id, wref.role)
@@ -593,7 +599,10 @@ pub fn ClientCore::commit_cloud_me(
   // in-flight detail response rejected by the newer seq never strands Cloud confirmation.
   for i in 0..<me.workspaces.length() {
     let wid = me.workspaces[i].id
-    if (patch_workspace.is_none() || patch_workspace == Some(wid)) && self.membership.has_pending_auth_confirm(wid) &&
+    if (patch_workspace.is_none() || patch_workspace == Some(wid)) &&
+    !self.sso_required_in(wid) &&
+    (match raw_me_ws_items.get(wid) { Some(it) => cloud_sso_required_of(it).is_none(); None => true }) &&
+    self.membership.has_pending_auth_confirm(wid) &&
     (!self.can_read_confirmed_key(wid, "workspace:" + wid) ||
       !self.can_read_confirmed_key(wid, "stations:" + wid)) {
       push_unique_str(ws_refresh_ws, ws_refresh_seen, wid)
@@ -606,12 +615,16 @@ pub fn ClientCore::commit_cloud_me(
   }
 
   self.membership.leave_commit_guard()
+  self.ws_records_purge_stale_queued()
 
   for i in 0..<paused_ws.length() {
     self.pause_workspace_streams_if_unadmitted(paused_ws[i])
   }
   for i in 0..<resumed_ws.length() {
     self.resume_workspace_streams(resumed_ws[i])
+  }
+  for i in 0..<newly_readable_ws.length() {
+    self.ws_records_workspace_ready(newly_readable_ws[i])
   }
 
   // Post-critical-section async host mirror & runtime callbacks.
@@ -642,6 +655,7 @@ pub fn ClientCore::commit_cloud_me(
     }
     None => ()
   }
+  let had_me_error = self.membership.cloud_me_error.is_some()
   self.membership.cloud_me_error = None
   if skipped_removal {
     match self.on_me_reconcile_needed {
@@ -650,8 +664,40 @@ pub fn ClientCore::commit_cloud_me(
     }
   }
   if !tombstone {
+    match patch_workspace {
+      Some(pw) => match raw_me_ws_items.get(pw) {
+        Some(item) => match cloud_sso_required_of(item) {
+          Some(sso) => {
+            if self.sso_required_said(pw, sso, req_seq=req_seq) == DeviceAccessMoved::Blocked &&
+            !self.device_access.sso_blocked.contains(pw) {
+              self.device_access.sso_blocked.push(pw)
+            }
+          }
+          None => ()
+        }
+        None => ()
+      }
+      None => { let _ = self.sso_sync_from_me(effective_me_json, req_seq=req_seq) }
+    }
     self.personal_retry_awaiting_roster()
   }
+  let list_changed = account_changed ||
+  changed_ws.length() > 0 ||
+  !me_same ||
+  tombstone ||
+  had_me_error ||
+  rejoin_pending.length() > 0 ||
+  rejoined.length() > 0 ||
+  paused_ws.length() > 0 ||
+  resumed_ws.length() > 0 ||
+  newly_readable_ws.length() > 0 ||
+  cred_refresh_ws.length() > 0 ||
+  ws_refresh_ws.length() > 0 ||
+  self.ui_config_changed_ws.length() > 0 ||
+  self.device_access.touched ||
+  self.device_access.sso_blocked.length() > 0 ||
+  self.device_access.sso_opened.length() > 0
+  self.cloud_me_changes = CloudMeChanges::{ account: account_changed, workspaces: changed_ws, list_changed }
   Ok(true)
 }
 
@@ -920,6 +966,7 @@ pub fn ClientCore::commit_cloud_workspace(
   }
 
   let mut role_changed = false
+  let mut role_newly_readable = false
   let mut downgraded = false
   let mut upgraded = false
   if is_valid_workspace_role(new_role) {
@@ -935,7 +982,10 @@ pub fn ClientCore::commit_cloud_workspace(
           }
         }
       }
-      None => self.membership.set_role(ws.id, new_role)
+      None => {
+        self.membership.set_role(ws.id, new_role)
+        role_newly_readable = true
+      }
     }
     if ws.id == self.workspace {
       self.viewer_role = new_role
@@ -1068,6 +1118,10 @@ pub fn ClientCore::commit_cloud_workspace(
     None => ()
   }
   self.personal_retry_awaiting_roster()
+  self.ws_records_purge_stale_queued()
+  if role_newly_readable {
+    self.ws_records_workspace_ready(ws.id)
+  }
   Ok(true)
 }
 

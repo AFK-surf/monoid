@@ -144,6 +144,8 @@ export async function begin(to: string, name: string): Promise<void> {
     state: pending.state, code_challenge: await challenge(pending.verifier), code_challenge_method: "S256",
     redirect_uri: pending.redirectUri, name,
   });
+  const rawOrg = new URLSearchParams(location.search).get("org");
+  if (rawOrg && /^org_[0-9A-HJKMNP-TV-Z]{26}$/.test(rawOrg)) query.set("org", rawOrg);
   if (select) query.set("prompt", "select_account");
   location.assign(`/v1/auth/google/start?${query}`);
 }

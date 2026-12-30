@@ -91,41 +91,36 @@ pub fn chosen_of(v : Option[codec::Json]) -> Chosen {
 }
 
 ///|
-/// The topic's value read (None while the core has not said it).
-pub fn browse_view_of(v : Option[codec::Json]) -> Option[BrowseView] {
-  match v {
-    Some(codec::Json::Object(_)) => {
-      let folders : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
-      match settings::field(v, "folders") {
-        Some(codec::Json::Object(m)) =>
-        { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
-          folders.set(k, words_of(x))
-        }, None => break } } } }
-        _ => ()
-      }
-      let widths : collections::OrderedMap[String, Double] = collections::ordered_map_new()
-      match settings::field(v, "widths") {
-        Some(codec::Json::Object(m)) =>
-        { { let it = collections::ordered_map_iter_lazy(m); while true { match (it.next)() { Some((k, x)) => {
-          match x {
-            codec::Json::Number(n, _) => widths.set(k, n)
-            _ => ()
-          }
-        }, None => break } } } }
-        _ => ()
-      }
-      Some(BrowseView::{
-        arrangement: arrangement_of(settings::field(v, "arrangement")),
-        folders: folders,
-        count_text: settings::opt_text(v, "countText"),
-        chosen: chosen_of(settings::field(v, "chosen")),
-        open: words_of(settings::field(v, "open").unwrap_or(codec::Json::Null)),
-        widths: widths,
-        keys: words_of(settings::field(v, "keys").unwrap_or(codec::Json::Null)),
-      })
-    }
-    _ => Option::None
+/// Convert a typed `driveBrowse` view (`core_bus::TypedDriveBrowseView`) into `BrowseView`.
+pub fn browse_view_from_typed(v : core_bus::TypedDriveBrowseView) -> BrowseView {
+  let folders : collections::OrderedMap[String, Array[String]] = collections::ordered_map_new()
+  for entry in v.folders.items {
+    folders.set(entry.folder, entry.names.items.to_array())
   }
+  let widths : collections::OrderedMap[String, Double] = collections::ordered_map_new()
+  for entry in v.widths.items {
+    widths.set(entry.folder, entry.width.to_double())
+  }
+  BrowseView::{
+    arrangement: Arrangement::{ by: v.arrangement.by, down: v.arrangement.down, hidden: v.arrangement.hidden },
+    folders,
+    count_text: v.count_text,
+    chosen: Chosen::{
+      folder: v.chosen.folder,
+      names: v.chosen.names.items.to_array(),
+      anchor: v.chosen.anchor,
+      lead: v.chosen.lead,
+    },
+    open: v.open.items.to_array(),
+    widths,
+    keys: v.keys.items.to_array(),
+  }
+}
+
+///|
+/// The topic's value read via `drive_browse_view` (None while the core has not said it).
+pub fn browse_view_of(v : Option[codec::Json]) -> Option[BrowseView] {
+  collections::opt_map(drive_browse_view(v), browse_view_from_typed)
 }
 
 ///|

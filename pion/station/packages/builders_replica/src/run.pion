@@ -372,6 +372,7 @@ pub fn answer_envelope(id : String, answer : String, cpu_ms : String, diag : Opt
 /// `--builder replica-export --db <file> [--replica <dir>] [--data-dir <dir>] [--origin <id>] [--sep <sep>] ...`
 /// 1:1 aligned with `station/mb/src/reader/main.mbt:650-762,1130-1138`.
 pub fn run_replica_export(argv : Array[String], db : String) -> Int {
+  let _ = host_shim::set_thread_background_io()
   let replica = match flag_first(argv, "--replica") {
     Some(r) => r
     None => builders_core::beside(db, "replica")

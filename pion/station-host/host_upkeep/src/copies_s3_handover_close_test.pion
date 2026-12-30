@@ -46,15 +46,19 @@ fn s3hc_seed_verified_pack(real : String, ws : String, target : station_replica:
   entries.set("b:s:" + vpt_hex64("entry-" + ws + "-" + target.id), true)
   let packs : Map[String, LiveVerifiedPack] = Map::new()
   let loc = vpt_make_locator(vpt_hex64("pack-" + ws), vpt_hex64("dir-" + ws), 0, 128)
-  packs.set(loc, LiveVerifiedPack::{ entries: entries, verified_at_mono_ms: mono_ms })
+  packs.set(loc, LiveVerifiedPack::{
+    entries: entries,
+    expires_at_mono_ms: mono_ms + LIVE_VERIFIED_PACKS_TTL_MS,
+    expires_at_wall_ms: wall_ms + LIVE_VERIFIED_PACKS_TTL_MS,
+  })
   let wire = match s3_verified_packs_encode(packs, wall_ms, mono_ms) { Some(b) => b; None => panic("encode verified_packs") }
   let key = base_codec::hex_decode(target.encryption_key).unwrap_or(Bytes::new(0))
   let nonce = match ca_nonce() { Ok(n) => n; Err(e) => panic(e) }
   let sealed = match station_replica::sfb1_seal(key, s3_verified_packs_ctx(ws, target, origin), wire, nonce) { Ok(b) => b; Err(e) => panic(e) }
-  debug_assert(station_sys::mkdir_p(real + "/replica"), "mkdir replica")
-  let path = s3_verified_packs_path(real, ws, target.id, origin)
-  debug_assert(unsafe { upkeep_write_private(path.as_cstr(), bytes_data_ptr(sealed), sealed.length()) } == 1, "write verified_packs")
-  path
+  debug_assert(station_sys::ensure_dir_mode_under_nofollow(real, "replica", 448).is_ok(), "mkdir replica")
+  let rel = s3_verified_packs_rel(ws, target.id, origin)
+  debug_assert(station_sys::write_atomic_under_nofollow(real, rel, sealed, 384, sync=false).is_ok(), "write verified_packs")
+  real + "/" + rel
 }
 
 fn s3hc_spawn_exports_mock(

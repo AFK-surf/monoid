@@ -406,10 +406,7 @@ test "remote-budget parity: mirrors_of_k, slot_busy_reason_k, room_has_exclusive
   let stopped_jobs : Array[String] = []
   let base_disp = sessions_core::SessionDispatch::stub()
   let dispatch = sessions_core::SessionDispatch::{
-    mirror_actor: base_disp.mirror_actor,
-    live_event: base_disp.live_event,
-    live_end: base_disp.live_end,
-    live_called: base_disp.live_called,
+    ..base_disp,
     jobs_called_k: fn(op : String, args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
       if op == "stop" {
         match sessions_core::str_of(Some(args[0])) {
@@ -419,14 +416,6 @@ test "remote-budget parity: mirrors_of_k, slot_busy_reason_k, room_has_exclusive
       }
       k(effect::Exit::Succeeded(base_codec::json_null()))
     },
-    jstore_get_job_k: base_disp.jstore_get_job_k,
-    remote_called_k: base_disp.remote_called_k,
-    remote_changed_k: base_disp.remote_changed_k,
-    queue_of_locked_k: base_disp.queue_of_locked_k,
-    agents_told: base_disp.agents_told,
-    agents_take: base_disp.agents_take,
-    handle_due: base_disp.handle_due,
-    is_stub: base_disp.is_stub,
   }
   let state = RemoteState::new_with_fmt(test_fmt_num)
   state.root = "/data/remote"

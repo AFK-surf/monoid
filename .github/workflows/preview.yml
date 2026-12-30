@@ -580,24 +580,44 @@ jobs:
           fi </dev/null >/dev/null 2>&1 &
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 1
           sparse-checkout: &preview-ios-paths |
-            .github
-            scripts
-            pion/app
-            pion/ui
-            pion/client-core
-            pion/base
-            pion/rules
-            pion/sched
-            pion/wasm_vm
-            pion/station/packages/sqlite_ffi
-            pion/plugin_registry/packages/plugin_registry
-            pion/plugin_sdk/packages/plugin_proto
-            shared
-            client
-            libs/mesh-transport
-            vendor
-            web/public/avatars
+            /.github/
+            /.node-version
+            /package.json
+            /scripts/
+            /pion/app/
+            /pion/ui/
+            /pion/client-core/
+            /pion/base/
+            /pion/rules/
+            /pion/sched/
+            /pion/wasm_vm/
+            /pion/station/pion.toml
+            /pion/station/packages/sqlite_ffi/
+            /pion/plugin_registry/pion.toml
+            /pion/plugin_registry/packages/plugin_registry/
+            /pion/plugin_sdk/pion.toml
+            /pion/plugin_sdk/packages/plugin_proto/
+            /shared/
+            /client/
+            /libs/mesh-transport/
+            /vendor/
+            /web/public/avatars/
+            !*_test.pion
+            !/pion/app/e2e/
+            !/pion/app/screens/
+            !/pion/app/android/
+            !/pion/client-core/test/
+            # Re-include *_test.pion files explicitly named in pion.toml [targets]
+            /pion/app/packages/core/src/no_engine_native_test.pion
+            /pion/app/packages/core/src/pion_client_core_e2e_test.pion
+            /pion/app/packages/sf_smoke/src/core_bridge_test.pion
+            /pion/app/packages/sfreplay/src/platform_native_test.pion
+            /pion/app/packages/sfscreens/src/platform_native_test.pion
+            /pion/app/packages/stillfail/src/crash_pending_test.pion
+            /pion/app/packages/sflink_native/src/station_ask_test.pion
+          sparse-checkout-cone-mode: false
         id: checkout
         timeout-minutes: 1
         continue-on-error: true
@@ -606,7 +626,9 @@ jobs:
         run: rm -rf .git
       - uses: actions/checkout@v7
         with:
+          fetch-depth: 1
           sparse-checkout: *preview-ios-paths
+          sparse-checkout-cone-mode: false
         if: steps.checkout.outcome != 'success'
         timeout-minutes: 1
       - name: Wait for iOS SDK 27.1 check
@@ -630,6 +652,7 @@ jobs:
         run: echo "$$-$(date +%s)-$RANDOM" > "$RUNNER_TEMP/build-tree"
       # (node for scripts/native.ts, which finds the shell by its key)
       - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
       # (its icon, drawn by scripts/mac-icon.swift run with swift and compiled by actool, made once for that script, as
       # the build does, not again on each fresh runner)
       - uses: actions/cache@v6
@@ -651,7 +674,7 @@ jobs:
       # (link-stillfail.sh ios: pionc's ios_arm64), main's kept as testflight.yml's release's seed
       - id: pion-ui
         uses: ./.github/actions/pion-ui
-        with: { slot: preview-ios, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: preview-ios, bucket-minutes: '20', token: "${{ secrets.PION_TOKEN }}" }
       # Always unsigned. TestFlight signing/upload is a separate manual workflow.
       # (the shell's cargo build, its dependencies kept, as main's newest that built it left it)
       - if: steps.shell.outputs.cache-hit != 'true'
@@ -708,7 +731,7 @@ jobs:
         uses: ./.github/actions/pion-ui
         timeout-minutes: 1
         continue-on-error: true
-        with: { mode: save, slot: preview-ios, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}" }
+        with: { mode: save, slot: preview-ios, key: "${{ steps.pion-ui.outputs.cas-key }}", hit: "${{ steps.pion-ui.outputs.cas-hit }}", git-hit: "${{ steps.pion-ui.outputs.git-hit }}", partial: "${{ steps.build.outcome != 'success' }}" }
 
   windows:
     needs: [what, updater-cross]

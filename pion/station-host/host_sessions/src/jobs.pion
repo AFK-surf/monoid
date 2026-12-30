@@ -215,14 +215,35 @@ fn spawn_mcp_job_start(
   port : Option[Int],
   watch : Bool,
   summary~ : String = "",
+  sleep_plane~ : Option[host_mesh::PlaneInbox] = None,
 ) -> base_codec::Json {
+  let gated = match sleep_plane {
+    Some(p) => {
+      if !p.try_begin_work() {
+        return text_result("the station is going to sleep; try again shortly", true)
+      }
+      true
+    }
+    None => false
+  }
   let req = station_jobs::JobStartRequest::{session:session,name:name,command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
-  let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
+  let job = match jobs.start(req,now) {
+    Ok(j) => j
+    Err(e) => {
+      if gated { match sleep_plane { Some(p) => p.end_begin_work(); None => () } }
+      return text_result(e,true)
+    }
+  }
   let saved = saved_job(job)
   match station_store::insert_job(db,saved) {
-    Err(e) => { let _ = jobs.stop(job.id,now,true); text_result(e.message,true) }
+    Err(e) => {
+      let _ = jobs.stop(job.id,now,true)
+      if gated { match sleep_plane { Some(p) => p.end_begin_work(); None => () } }
+      text_result(e.message,true)
+    }
     Ok(_) => {
       if summary != "" { let _ = job_runs::job_set_summary(db,job.id,summary) }
+      if gated { match sleep_plane { Some(p) => { p.note_job_running(); p.end_begin_work() }; None => () } }
       note_job_committed(jobs, job.id, prev_running=Some(false))
       text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false)
     }
@@ -246,7 +267,7 @@ fn finish_mcp_job_start(
 ) -> base_codec::Json {
   match validate_mcp_job_start(db, rooms, session, port, cwd, owner=owner) {
     Some(err) => err
-    None => spawn_mcp_job_start(now, probe_ready, db, jobs, session, name, command, cwd, port, watch, summary=summary)
+    None => spawn_mcp_job_start(now, probe_ready, db, jobs, session, name, command, cwd, port, watch, summary=summary, sleep_plane=match owner { Some(o) => o.notices.sleep_plane; None => None })
   }
 }
 
@@ -501,13 +522,7 @@ fn open_jobs(w : World, data : String, port : Int, db : sql_db::Db, schedule : J
     if !already_in_db {
       // (how it ended, told its agent next, in the same write)
       let words = jobs.telling
-      let check_ended = j.watch && (j.state is station_jobs::JobState::Exited || j.state is station_jobs::JobState::Failed) && job_store_state(db, j.id) == "running"
-      let extra = if words == "" && !check_ended { None } else { Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-        let at = host_shim::wall_ms()
-        if check_ended { job_check_watch_exit_in_tx(t, j.id, j.exit_code.unwrap_or(1), at, data)? }
-        if words == "" { Ok(()) } else { notices.ahead_in_tx(t, j.session, words, "", at) }
-      }) }
-      match persist_job_state(db, schedule, j, jobs=Some(jobs), also=extra) {
+      match persist_job_state(db, schedule, j, jobs=Some(jobs), also=if words == "" { None } else { Some(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { notices.ahead_in_tx(t, j.session, words, "", host_shim::wall_ms()) }) }) {
         Some(e) => { notices.ahead = None; io_eprintln(w, e) }
         None => ()
       }
@@ -767,7 +782,7 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
       schedule.pending_starts.push(PendingJobStart::Mcp(session, start.name.unwrap_or(""), command, cwd, port, watch, rpc_id, probe_ready, done, summary))
       return None
     }
-    return Some(spawn_mcp_job_start(now, probe_ready, db, jobs, session, start.name.unwrap_or(""), command, cwd, port, watch, summary=summary))
+    return Some(spawn_mcp_job_start(now, probe_ready, db, jobs, session, start.name.unwrap_or(""), command, cwd, port, watch, summary=summary, sleep_plane=match owner { Some(o) => o.notices.sleep_plane; None => None }))
   }
   let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
   let id = query.id
@@ -877,11 +892,7 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
       let outcome = match field(args, "outcome") { "" => "changed"; o => o }
       if !job_runs::job_run_outcome_ok(outcome) { return text_result("outcome is changed, ok, noop or failed", true) }
       let was_running = job_store_state(db, id) == "running"
-      match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
-        let reported = job_runs::job_run_report_in_tx(t, id, outcome, summary, now)?
-        if reported { job_check_report_in_tx(t, id, outcome, now, jobs.data_dir)? }
-        Ok(reported)
-      }) {
+      match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::job_run_report_in_tx(t, id, outcome, summary, now) }) {
         Ok(true) => { note_job_committed(jobs, id, prev_running=Some(was_running)); text_result("Reported " + outcome + ".", false) }
         Ok(false) => text_result("unknown job", true)
         Err(e) => text_result(e.message, true)
@@ -900,11 +911,12 @@ fn job_manage(db : sql_db::Db, jobs : station_jobs::JobManager, id : String, arg
 }
 
 // `stillfail-job report [--outcome …] <words>` (`POST /jobs/report`, its token the job's as notify's): what came of its
-// run, `{outcome?, summary}` or its words as they are (job_manage's `report`).
-fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, told~ : (String) -> Unit = fn(_) {}) -> host_http::Reply {
+// run, `{outcome?, summary}` or its words as they are (job_manage's `report`). Where a schedule's command says that it
+// failed, its agent is told through `notices` (job_checks.pion): a rig has none.
+fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String, body : String, now : Int64, notices~ : Option[InboxNotices], log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}, told~ : (String) -> Unit = fn(_) {}) -> host_http::Reply {
   if body.length() > station_jobs::JOB_NOTIFY_BODY_LIMIT { return reply(400,"{\"error\":\"length limit exceeded\"}") }
   let token = if auth.starts_with("Bearer ") { auth.slice(7,auth.length()) } else { "" }
-  let row = match db.first("SELECT id, session_key FROM jobs WHERE token=? AND token!=''",[base_codec::json_str(token)]) {
+  let row = match db.first("SELECT id, session_key, state, kind = 'schedule' AS scheduled FROM jobs WHERE token=? AND token!=''",[base_codec::json_str(token)]) {
     Ok(Some(r)) => r
     Ok(None) => return reply(400,"{\"error\":\"unknown job token\"}")
     Err(e) => return reply(409,e.message)
@@ -917,14 +929,19 @@ fn job_report_at(db : sql_db::Db, jobs : station_jobs::JobManager, auth : String
   if !job_runs::job_run_outcome_ok(outcome) { return reply(400,"{\"error\":\"outcome is changed, ok, noop or failed\"}") }
   if summary == "" { return reply(400,"{\"error\":\"empty report\"}") }
   let id = text_column(row,"id")
-  let was_running = job_store_state(db, id) == "running"
-  match db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
-    let reported = job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true)?
-    if reported { job_check_report_in_tx(t, id, outcome, now, jobs.data_dir)? }
-    Ok(reported)
+  let was_running = text_column(row,"state") == "running"
+  let failed = outcome == "failed" && int_column(row,"scheduled") != 0L
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let _ = job_runs::job_run_report_in_tx(t,id,outcome,summary,now,cli=true)?
+    if failed { job_failure_said_in_tx(t,id,summary) } else { Ok(()) }
   }) {
     // (its chat told changed: a report comes in no turn, whose end would tell it)
-    Ok(_) => { note_job_committed(jobs, id, prev_running=Some(was_running)); told(text_column(row,"session_key")); reply(200,"{\"ok\":true}") }
+    Ok(_) => {
+      note_job_committed(jobs, id, prev_running=Some(was_running))
+      if failed && notices is Some(n) { job_failure_told(db, jobs, n, id, log_err~) }
+      told(text_column(row,"session_key"))
+      reply(200,"{\"ok\":true}")
+    }
     Err(e) => reply(409,e.message)
   }
 }
@@ -1091,7 +1108,7 @@ fn drain_rig_notices(remote : Remoting, requests : host_runtime::Mailbox[Request
       remote.finish_jobs_ends(req_id, res)
     },
     on_report=fn(auth : String, text : String, done : host_http::Pending) -> Unit {
-      let _ = done.send(job_report_at(remote.db, remote.jobs, auth, text, clock_now_ms(remote.world())))
+      let _ = done.send(job_report_at(remote.db, remote.jobs, auth, text, clock_now_ms(remote.world()), notices=None))
     },
     on_fence=on_fence,
     on_remote_notice=fn(job_id : String, text : String) -> Unit {

@@ -79,6 +79,7 @@ fn run_change_named(part : RunPart, lang : String, change : String) -> Option[St
   match part {
     Effort => Some(i18n::tr(lang, "core-logic.notice.run.effort", args))
     Speed => Some(i18n::tr(lang, "core-logic.notice.run.speed", args))
+    Account => Some(i18n::tr(lang, "core-logic.notice.run.account", args))
     _ => None
   }
 }
@@ -99,13 +100,6 @@ pub fn run_change_fields(change : base_codec::Json, lang : String) -> Array[(Str
     match part.0 {
       Account if differs.length() > 1 => ()
       _ => changes.push(part)
-    }
-  }
-  // (another account alone is said as a move to one is, whoever asked for it: the run is the same)
-  if differs.length() == 1 {
-    match differs[0] {
-      (Account, _, now) => return [("words", base_codec::json_str(i18n::tr(lang, "core-views.notice.accountNow", [("now", now)])))]
-      _ => ()
     }
   }
   let was_line = i18n::tr(lang, "core-logic.notice.run.was", [("run", run_text(before, lang))])

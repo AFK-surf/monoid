@@ -29,7 +29,7 @@ test "main chain review: scoped status yields a status value after a workspace i
 
 fn r4_count_url(x : Mcx, path : String) -> Int {
   let mut n = 0
-  for c in x.h.held { if c.op == "fetch" && call_url(c) == IT_ORIGIN + path { n += 1 } }
+  for c in x.h.held { if c.op == "fetch" && fetch_url_matches(c, IT_ORIGIN + path) { n += 1 } }
   n
 }
 
@@ -57,14 +57,14 @@ test "main chain review: network me fetched on a workspaces event recovers the H
   let grant_before = r4_count_url(x, "/v1/hub/token")
   x.step(Mc::Event(0, 0, 0))
   for c in x.pending(mc_is_cloud_fetch) {
-    if call_url(c) == IT_ORIGIN + "/v1/me" { x.answer_fetch(c, 0) }
+    if fetch_url_matches(c, IT_ORIGIN + "/v1/me") { x.answer_fetch(c, 0) }
   }
   let me_list = r4_count_url(x, "/v1/me") - me_before
   let grant_list = r4_count_url(x, "/v1/hub/token") - grant_before
   let before_control = r4_count_url(x, "/v1/hub/token")
   x.step(Mc::ReadMe)
   for c in x.pending(mc_is_cloud_fetch) {
-    if call_url(c) == IT_ORIGIN + "/v1/me" { x.answer_fetch(c, 0) }
+    if fetch_url_matches(c, IT_ORIGIN + "/v1/me") { x.answer_fetch(c, 0) }
   }
   let grant_full = r4_count_url(x, "/v1/hub/token") - before_control
   if me_list == 0 || grant_list == 0 {

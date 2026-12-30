@@ -1,0 +1,143 @@
+// Unit tests for `TypedDriveBrowseView` JSON codec, bounds, duplicate keys, optionals, and equality.
+
+test "driveBrowse: empty, full, u32 boundaries, optional omission, and explicit null" {
+  let empty_raw = "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}"
+  guard view_read("driveBrowse", empty_raw) is Some(TypedView::DriveBrowse(empty)) else {
+    panic("empty driveBrowse failed")
+  }
+  if view_is_sensitive(TypedView::DriveBrowse(empty)) {
+    panic("driveBrowse must not be sensitive")
+  }
+  let (en, et) = view_text(TypedView::DriveBrowse(empty))
+  if en != "driveBrowse" || et != empty_raw {
+    panic("empty driveBrowse wire mismatch: " + et)
+  }
+
+  let full_raw = "{\"arrangement\":{\"by\":\"size\",\"down\":true,\"hidden\":true},\"folders\":{\"\":[\"src\",\"a.txt\"],\"src\":[\"main.pion\"]},\"countText\":\"1 folder · 1 file\",\"chosen\":{\"folder\":\"src\",\"names\":[\"main.pion\"],\"anchor\":\"main.pion\",\"lead\":\"main.pion\"},\"open\":[\"src\"],\"widths\":{\"\":0,\"src\":4294967295,\"docs\":2147483648},\"keys\":[\"ArrowDown\",\"mod+a\"]}"
+  guard view_read("driveBrowse", full_raw) is Some(TypedView::DriveBrowse(full)) else {
+    panic("full driveBrowse failed")
+  }
+  if full.arrangement != (TypedDriveArrangement::{ by: "size", down: true, hidden: true }) {
+    panic("arrangement mismatch")
+  }
+  if full.count_text != Some("1 folder · 1 file") {
+    panic("countText mismatch")
+  }
+  if full.chosen.anchor != Some("main.pion") || full.chosen.lead != Some("main.pion") {
+    panic("chosen anchor/lead mismatch")
+  }
+  if full.width_of("") != Some(0L) || full.width_of("src") != Some(4294967295L) || full.width_of("docs") != Some(2147483648L) || full.width_of("none") != None {
+    panic("widths u32 boundary mismatch")
+  }
+  if !full.is_open("src") || full.is_open("other") || !full.has_key("ArrowDown") || full.has_key("Delete") {
+    panic("open/keys helper mismatch")
+  }
+  match full.folder_of("src") {
+    Some(ns) => if ns.length() != 1 || ns.items[0] != "main.pion" { panic("folder_of mismatch") }
+    None => panic("missing folder src")
+  }
+  let (fnm, ft) = view_text(TypedView::DriveBrowse(full))
+  if fnm != "driveBrowse" || ft != full_raw {
+    panic("full driveBrowse wire mismatch: " + ft)
+  }
+
+  let nulls_raw = "{\"arrangement\":{\"by\":\"time\",\"down\":false,\"hidden\":false},\"folders\":{},\"countText\":null,\"chosen\":{\"folder\":\"\",\"names\":[],\"anchor\":null,\"lead\":null},\"open\":[],\"widths\":{},\"keys\":[]}"
+  guard view_read("driveBrowse", nulls_raw) is Some(TypedView::DriveBrowse(nulls)) else {
+    panic("null optionals driveBrowse failed")
+  }
+  if nulls.count_text != None || nulls.chosen.anchor != None || nulls.chosen.lead != None {
+    panic("explicit null optionals must decode to None")
+  }
+  let nulls_out = view_text(TypedView::DriveBrowse(nulls)).1
+  if nulls_out.contains("countText") || nulls_out.contains("anchor") || nulls_out.contains("lead") {
+    panic("None optionals must be omitted on encode: " + nulls_out)
+  }
+}
+
+test "driveBrowse: duplicate keys overwrite in place, optionals are last-write-wins, unknown keys skipped" {
+  let raw = "{\"extra\":1,\"arrangement\":{\"by\":\"kind\",\"down\":false,\"hidden\":true,\"x\":true},\"folders\":{\"a\":[\"1\"],\"b\":[\"2\"],\"a\":[\"3\",\"4\"]},\"chosen\":{\"folder\":\"\",\"names\":[],\"anchor\":\"a1\",\"unknown\":[1,2]},\"open\":[],\"widths\":{\"a\":10,\"b\":20,\"a\":300},\"keys\":[]}"
+  guard view_read("driveBrowse", raw) is Some(TypedView::DriveBrowse(v)) else {
+    panic("duplicate/unknown driveBrowse failed")
+  }
+  let got = view_text(TypedView::DriveBrowse(v)).1
+  let want = "{\"arrangement\":{\"by\":\"kind\",\"down\":false,\"hidden\":true},\"folders\":{\"a\":[\"3\",\"4\"],\"b\":[\"2\"]},\"chosen\":{\"folder\":\"\",\"names\":[],\"anchor\":\"a1\"},\"open\":[],\"widths\":{\"a\":300,\"b\":20},\"keys\":[]}"
+  if got != want {
+    panic("duplicate key ordering/overwrite mismatch:\ngot:  " + got + "\nwant: " + want)
+  }
+  guard view_read("driveBrowse", want) is Some(TypedView::DriveBrowse(canon)) else {
+    panic("canonical driveBrowse failed")
+  }
+  if !same_view(Some(TypedView::DriveBrowse(v)), Some(TypedView::DriveBrowse(canon))) {
+    panic("same_view failed after duplicate overwrite")
+  }
+}
+
+test "driveBrowse: rejects invalid DriveSortBy, u32 overflow/fraction, missing keys, and wrong types" {
+  let bad = [
+    "{}",
+    "{\"arrangement\":{\"by\":\"date\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":1,\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":null,\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{}}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\"},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"a\":-1},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"a\":4294967296},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"a\":1.5},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"a\":4294967295.0000001},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"a\":\"200\"},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{\"a\":null},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{\"a\":[1]},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[1]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[1],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[1]}",
+    "{\"arrangement\":null,\"folders\":{},\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+    "{\"arrangement\":{\"by\":\"name\",\"down\":false,\"hidden\":false},\"folders\":null,\"chosen\":{\"folder\":\"\",\"names\":[]},\"open\":[],\"widths\":{},\"keys\":[]}",
+  ]
+  for raw in bad {
+    if view_read("driveBrowse", raw) is Some(_) {
+      panic("invalid driveBrowse accepted: " + raw)
+    }
+  }
+}
+
+test "driveBrowse: same_view distinguishes every field and variant" {
+  let base = TypedDriveBrowseView::{
+    arrangement: TypedDriveArrangement::{ by: "name", down: false, hidden: false },
+    folders: Rows::of([TypedDriveBrowseFolder::{ folder: "", names: Rows::of(["a"]) }]),
+    count_text: Some("1 file"),
+    chosen: TypedDriveChosen::{ folder: "", names: Rows::of(["a"]), anchor: Some("a"), lead: Some("a") },
+    open: Rows::of(["d"]),
+    widths: Rows::of([TypedDriveBrowseWidth::{ folder: "", width: 200L }]),
+    keys: Rows::of(["ArrowDown"]),
+  }
+  if !same_view(Some(TypedView::DriveBrowse(base)), Some(TypedView::DriveBrowse(base))) {
+    panic("same driveBrowse differed")
+  }
+  let diffs = [
+    TypedDriveBrowseView::{ ..base, arrangement: TypedDriveArrangement::{ by: "size", down: false, hidden: false } },
+    TypedDriveBrowseView::{ ..base, folders: Rows::of([TypedDriveBrowseFolder::{ folder: "", names: Rows::of(["b"]) }]) },
+    TypedDriveBrowseView::{ ..base, count_text: None },
+    TypedDriveBrowseView::{ ..base, chosen: TypedDriveChosen::{ folder: "", names: Rows::of(["a"]), anchor: None, lead: Some("a") } },
+    TypedDriveBrowseView::{ ..base, open: Rows::of([]) },
+    TypedDriveBrowseView::{ ..base, widths: Rows::of([TypedDriveBrowseWidth::{ folder: "", width: 201L }]) },
+    TypedDriveBrowseView::{ ..base, keys: Rows::of([]) },
+  ]
+  for d in diffs {
+    if same_view(Some(TypedView::DriveBrowse(base)), Some(TypedView::DriveBrowse(d))) {
+      panic("changed driveBrowse equated")
+    }
+  }
+  if same_view(Some(TypedView::DriveBrowse(base)), Some(TypedView::Releases(TypedReleasesView::{ told: 0L }))) {
+    panic("cross-variant equated")
+  }
+}

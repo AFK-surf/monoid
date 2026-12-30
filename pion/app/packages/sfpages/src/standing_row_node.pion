@@ -199,6 +199,16 @@ fn standing_title_look(ring : StandingRing) -> ui::TextStyle {
 }
 
 ///|
+/// Fill each line, moving a word down only to avoid a short last line. An inline wait has its own break rules.
+fn standing_prose(v : view::View, words : () -> String, look : () -> ui::TextStyle) -> Unit {
+  let loc = "src/sfpages/standing_row_node.pion@stillfail"
+  v.words(.By(words), loc=loc)
+  .words_look(.By(fn() { view::WordsLook::{ ..ui::style_words(look()), pretty: true } }), loc=loc)
+  .ink(.By(fn() { ui::style_ink(look()) }), loc=loc)
+  |> ignore
+}
+
+///|
 /// How far over its baseline the middle of the ink of `words` is, said in `look` in `v`: of Chinese, Japanese and Korean by
 /// their own letters in the font that says them, which one system's has lower than another's; else, and where the host
 /// does not say how they stand, as words are centred anywhere (ui::ink_middle).
@@ -230,8 +240,9 @@ fn standing_ink_middle(v : view::View, words : String, look : ui::TextStyle) -> 
 
 ///|
 /// The mark of row `s` in `v`, in its ring (StandingRing) as an agent at work wears its picture (working_said_node), its
-/// middle on that of the first line's ink beside it (the row lines up by baselines: standing_row).
-fn standing_face_node(v : view::View, here : MessageNodeHere, s : () -> Standing) -> Unit {
+/// middle on that of the first line's ink beside it (the row lines up by baselines: standing_row). `within`: in the
+/// row's own room, else out in the margin.
+fn standing_face_node(v : view::View, s : () -> Standing, within : () -> Bool) -> Unit {
   let loc = "src/sfpages/standing_row_node.pion@stillfail"
   // (how far under its top that line has its baseline: as far under its middle as the line's ink has its own over it. By
   // the ink, never the middle of the line's box, which Chinese stands over, by as much as each system's font has it)
@@ -247,7 +258,7 @@ fn standing_face_node(v : view::View, here : MessageNodeHere, s : () -> Standing
     // (what the row takes for its first line: nothing drawn, no room taken)
     at.box(fn(k) { k.height(.By(fn() { Some(foot()) }), loc=loc).margin(.By(fn() { (0.0, 0.0, 0.0, -foot()) }), loc=loc) |> ignore }, loc=loc) |> ignore
     at.box(fn(face) {
-      sf::style_node(face, fn() { if message_inline(here) { activity_face() } else { activity_face_out() } }, loc=loc)
+      sf::style_node(face, fn() { if within() { activity_face() } else { activity_face_out() } }, loc=loc)
       face.pick(fn() { s().face is .Agent(_, _) }, fn(of, agent) {
         if agent {
           let who = fn() { match s().face { .Agent(maker, runtime) => (maker, runtime), .Mark(_) => ("", "") } }
@@ -303,9 +314,20 @@ fn standing_whose(v : view::View, s : () -> Standing) -> Unit {
 }
 
 ///|
-/// Row `s` across the chat in `v`, what it offers done as `does` says, with what the notice it is of holds besides
-/// (`notice`); each as it changes.
+/// Row `s` in `v`, what it offers done as `does` says, with what the notice it is of holds besides (`notice`); each as it
+/// changes. What goes on by itself, or only was, is a row at the agent's place; what stands still till a person has it go
+/// on, and what is under way for it then, is a card in the middle of the chat.
 fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, s : () -> Standing, does : StandingDoes, notice? : StandingNotice) -> Unit {
+  let loc = "src/sfpages/standing_row_node.pion@stillfail"
+  v.pick(fn() { s().ring is .Stopped || s().ring is .Turns }, fn(at, card) {
+    if card { sf::style_node(at, fn() { chat_card_place() }, loc=loc) }
+    standing_said_row_node(at, src, here, s, does, notice?=notice, card~)
+  }, loc=loc)
+}
+
+///|
+/// standing_row_node's row, as a `card` or not.
+fn standing_said_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, s : () -> Standing, does : StandingDoes, notice? : StandingNotice, card~ : Bool) -> Unit {
   let loc = "src/sfpages/standing_row_node.pion@stillfail"
   let n = fn() { match notice { Some(of) => (of.n)(), Option::None => chat_body_none } }
   // (what failed stands under 详情; a report of it beside, where there is nothing to unfold it from; neither while
@@ -348,7 +370,8 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     }
   }
   // (when it was, as the time of any message; how it goes on is said as what else there is to know)
-  let after_ink = fn() -> ui::Color { if clock.get() != "" || s().goes != "" { .Muted } else { .Subtle } }
+  let goes_on = fn() { clock.get() != "" || s().goes != "" }
+  let after_ink = fn() -> ui::Color { if goes_on() { .Muted } else { .Subtle } }
   // (smaller words beside what happened stand in its middle, as Chinese, Japanese and Korean letters of two sizes do:
   // on its baseline they are as much lower; Latin ones keep to that)
   let up = v.memo(fn() {
@@ -356,9 +379,6 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     if standing_breaks_within(words) { standing_ink_middle(v, words, standing_title_look(s().ring)) - standing_ink_middle(v, words, standing_after) } else { 0.0 }
   })
   let raised = fn() { (0.0, -up()) }
-  // (kept whole, whatever room is left on its line: words that break only at their spaces run on after what happened, no
-  // space of theirs breaking; those that break anywhere stand as a part of their own, taking the next line together)
-  let runs_on = fn() { after() != "" && !standing_breaks_within(after()) }
   let quiet = fn(line : view::View, others : Array[StandingAct], detailed : Bool, reported : Bool) {
     sf::style_node(line, fn() { standing_acts() }, in_row=true, loc=loc)
     line.wraps(.Is(Some(2.0)), loc=loc).min_height(.Is(Some(20.0)), loc=loc).shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
@@ -381,9 +401,11 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
   let beside = fn() { (s().others, detailed(), reported()) }
   let has_beside = fn(b : (Array[StandingAct], Bool, Bool)) { b.0.length() > 0 || b.1 || b.2 }
   v.box(fn(row) {
-    sf::style_node(row, fn() { if message_inline(here) { standing_row_narrow() } else { standing_row() } }, loc=loc)
+    let within = fn() { card || message_inline(here) }
+    sf::style_node(row, fn() { if card { standing_card() } else if within() { standing_row_narrow() } else { standing_row() } }, in_row=card, loc=loc)
+    if card { sf::ask_glass_surface_decorate(row, radius=opened_card_radius) |> ignore }
     sfbase::toast_keeps_off(row, chat=Some((here.station, here.session)))
-    standing_face_node(row, here, s)
+    standing_face_node(row, s, within)
     row.box(fn(col) {
       sf::style_node(col, fn() { standing_words() }, loc=loc)
       // (whose it is, over what happened: as the messages of that agent are headed, its history a press away, and whole:
@@ -393,7 +415,7 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         sf::style_node(k, fn() { standing_name() }, loc=loc)
         message_name_node(k, src, here, fn() { who().1 }, fn() { message_agent_of(here, who().0) }, fn() { "" }, whole=true)
       }, loc=loc)
-      col.box(fn(head) {
+      col.by_room(fn(head, room) {
         sf::style_node(head, fn() { standing_head() }, loc=loc)
         head.wraps(.Is(Some(4.0)), loc=loc).lines_up_baseline(.Is(true), loc=loc) |> ignore
         head.box(fn(said) {
@@ -404,27 +426,39 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
           .shrink(.Is(1.0), loc=loc)
           .min_width(.Is(Some(0.0)), loc=loc)
           |> ignore
+          let look = fn() { standing_title_look(s().ring) }
+          let title_w = said.memo(fn() {
+            let l = ui::style_words(look())
+            sf::node_words_w(s().title, ui::sp_at(said.words_scale(), l.size), weight=l.weight).ceil()
+          })
+          let runs = fn() {
+            let th = ui::tree_theme()
+            [
+              text::span(s().title),
+              text::span("  " + after().split(" ").join("\u{A0}"), weight=400, color=th.color(after_ink()), scale=th.text_size(.Meta).0 / th.text_size(.Ui).0, tabular=Some(true)),
+            ]
+          }
+          // Nonbreaking spaces keep a Latin wait together. A CJK wait beside a single line needs its own offset
+          // to align the ink. On a wrapped title, include it only if the whole wait fits on the last line.
+          let runs_on = said.memo(fn() {
+            let next = after()
+            if next == "" { return false }
+            if !standing_breaks_within(next) { return true }
+            if !goes_on() || title_w() <= room.width() { return false }
+            let height = fn(parts : Array[text::Run]) {
+              ui::host_runs_measure(parts, ui::style_words(look()), view::runs_plain, room.width(), said.words_scale()).1
+            }
+            let parts = runs()
+            height(parts) <= height([parts[0]])
+          })
           said.pick(runs_on, along_row=true, fn(w, on) {
             w.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
-            let look = fn() { standing_title_look(s().ring) }
             if on {
-              sf::runs_node(w, fn() {
-                let th = ui::tree_theme()
-                [
-                  text::span(s().title),
-                  text::span("  " + after().split(" ").join("\u{A0}"), weight=400, color=th.color(after_ink()), scale=th.text_size(.Meta).0 / th.text_size(.Ui).0, tabular=Some(true)),
-                ]
-              }, look, loc=loc)
-              |> ignore
+              sf::runs_node(w, runs, look, loc=loc) |> ignore
             } else {
-              // (as wide as it is on one line, whatever its lines come to once evened out: what follows it stands beside
-              // it where it is one line, else under it, never beside the first of two)
-              w.basis(.By(fn() {
-                let l = ui::style_words(look())
-                Some(sf::node_words_w(s().title, ui::sp_at(w.words_scale(), l.size), weight=l.weight).ceil())
-              }), loc=loc)
-              |> ignore
-              sf::words_node(w, fn() { s().title }, look, loc=loc) |> ignore
+              // (a timestamp or a wait that needs a line of its own never stands beside the first of two)
+              w.basis(.By(fn() { Some(title_w()) }), loc=loc) |> ignore
+              standing_prose(w, fn() { s().title }, look)
             }
           }, loc=loc)
           said.show(fn() { after() != "" && !runs_on() }, along_row=true, fn(k) {
@@ -444,7 +478,7 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
         }, loc=loc)
       }, loc=loc)
       |> ignore
-      col.show(fn() { s().note != "" }, fn(k) { sf::words_node(k, fn() { s().note }, fn() { standing_note }, loc=loc) |> ignore }, loc=loc)
+      col.show(fn() { s().note != "" }, fn(k) { standing_prose(k, fn() { s().note }, fn() { standing_note }) }, loc=loc)
       col.show(fn() { n().notice_said != "" }, fn(k) { standing_said_node(k, here, n) }, loc=loc)
       col.show(fn() { !in_line() && (s().main is Some(_) || has_beside(beside())) }, fn(foot) {
         foot.pick(fn() { (s().main, beside()) }, fn(line, now) {

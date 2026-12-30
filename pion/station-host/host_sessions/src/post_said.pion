@@ -61,7 +61,9 @@ fn card_post_said(card : Option[String], ts : String) -> String {
     "login" => " People finish the login from the card (or its link) in their own browser; when it ends you get a station notice and the card closes."
     _ => " People can write their answer in the card's field; it reaches you as their message quoting this one." + CARD_CLOSED_BY
   }
-  how + " Card message ts: " + ts + "."
+  let title = field(c, "title").trim()
+  let titled = if title != "" { " Card title: " + base_codec::json_stringify(base_codec::json_str(title)) + "." } else { "" }
+  how + titled + " Card message ts: " + ts + "."
 }
 
 // A post that went up off the actor, its answer waiting for what the actor alone knows its agent has not read.

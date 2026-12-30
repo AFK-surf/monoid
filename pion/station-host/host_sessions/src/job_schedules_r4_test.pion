@@ -7,7 +7,7 @@ import "sql_db"
 import "station_jobs"
 import "station_sys"
 
-test "r4 p1: expire_job_checks and job_check_note_in_tx avoid full scans under stale ANALYZE" (w : World) {
+test "r4 p1: expire_job_checks avoids full scans under stale ANALYZE" (w : World) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let dir = scratch("sched-r4-p1-checks")
@@ -38,12 +38,11 @@ test "r4 p1: expire_job_checks and job_check_note_in_tx avoid full scans under s
       observed.push((sql, params, vm))
     }
   }))
-  da_ok(expire_job_checks(db, t0 + 200L, dir), "expire 64 checks")
+  da_ok(expire_job_checks(db, t0 + 200L), "expire 64 checks")
   db.set_query_observer(None)
 
   let mut saw_due = false
   let mut saw_reread = false
-  let mut saw_note = false
   for item in observed {
     let (sql, params, vm) = item
     let plan : Array[String] = []
@@ -59,14 +58,11 @@ test "r4 p1: expire_job_checks and job_check_note_in_tx avoid full scans under s
     } else if sql.contains("c.deadline FROM job_checks") {
       saw_reread = true
       js_must(joined.contains("sqlite_autoindex_job_checks_1") && joined.contains("sqlite_autoindex_jobs_1") && vm < 500, "reread plan=" + joined + " vm=" + vm.to_string())
-    } else if sql.contains("COALESCE(c.failures, 0)") {
-      saw_note = true
-      js_must(joined.contains("sqlite_autoindex_jobs_1") && joined.contains("sqlite_autoindex_job_checks_1") && vm < 500, "note plan=" + joined + " vm=" + vm.to_string())
     }
   }
-  js_must(saw_due && saw_reread && saw_note, "observed due, reread, and note PK-indexed SQL")
+  js_must(saw_due && saw_reread, "observed due and reread PK-indexed SQL")
   js_must(total_vm[0] > 0 && total_vm[0] < 100000, "64-check expire total vm_steps=" + total_vm[0].to_string())
-  js_must(entries_count(db) == 64, "all 64 missed checks alerted once")
+  js_must(next_job_check_due(db).unwrap_or(Some(0L)).is_none() && entries_count(db) == 0, "all 64 let go of, nothing said in a chat")
   db.close()
   occ_rm(dir)
 }

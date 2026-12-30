@@ -68,6 +68,20 @@ fn LocalOutbox::replace_queued_message(self : LocalOutbox, msg : OutboxMessage) 
   }
 }
 
+fn LocalOutbox::replace_queued_if(self : LocalOutbox, expected : OutboxMessage, next : OutboxMessage) -> Bool {
+  for slot in self.by_client.slots(outbox_message_key(expected.station, expected.thread, expected.client_key)) {
+    if physical_equal(slot.value, expected) {
+      self.detach_uploads(slot)
+      self.count_failed(slot.value, -1)
+      slot.value = next
+      self.count_failed(next, 1)
+      self.attach_uploads(slot)
+      return true
+    }
+  }
+  false
+}
+
 // Held for one step. Only the separately tracked POST can move to a different lane.
 struct OutboxAttempt {
   key : String
@@ -247,10 +261,12 @@ fn LocalOutbox::keep_message_ack(
     let inline_done = self.settle_inline_ack_slot(slot, reply_body)
     self.set_message_state(m, "sent")
     m.seq = Some(n)
-    match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let (db0, ep0) = (self.db, self.station_epoch(st))
+    match self.in_fresh_station_tx(db0, st, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       self.write_thread_outbox_in_burst(b, st, th)
     }) {
       sql::SqlResult::Ok(_) => {
+        if !self.same_outbox_ctx(db0, st, ep0) { return false }
         self.set_awaiting(st, slot, false)
         self.outbox.tell(CoreEvent::OutboxResolved(st, th, key, n))
         match inline_done {
@@ -260,6 +276,7 @@ fn LocalOutbox::keep_message_ack(
         return true
       }
       sql::SqlResult::Err(_) => {
+        if !self.same_outbox_ctx(db0, st, ep0) { return false }
         self.detach_uploads(slot)
         self.set_message_state(m, prior)
         m.seq = seq
@@ -366,13 +383,30 @@ fn LocalOutbox::retry_inline_as_upload(
         ..cur,
         raw_json: ol_with(ol_with(cur.raw_json, "inlineFallbackKey", base_codec::json_str(fk_key)), "queued", base_codec::json_bool(true)),
       }
-      if !self.replace_queued_message(next) { return false }
-      match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        self.write_thread_outbox_in_burst(b, cur.station, cur.thread)
+      let fk = thread_flight_key(cur.station, cur.thread)
+      if self.in_flight_threads.get(fk).is_some() || self.delivering_threads.get(fk).is_some() {
+        return false
+      }
+      let fallback_attempt = OutboxAttempt::{ key: cur.client_key }
+      self.in_flight_threads.set(fk, fallback_attempt)
+      let (db0, ep0) = (self.db, self.station_epoch(cur.station))
+      match self.in_fresh_station_tx(db0, cur.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        if !self.owns_thread_slot(fk, ep0, cur.station, fallback_attempt) || !self.holds_message(cur) {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "outbox message replaced" })
+        }
+        self.write_thread_outbox_in_burst(b, cur.station, cur.thread, replace=Some((cur, next)))
       }) {
-        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Ok(_) => {
+          if !self.same_outbox_ctx(db0, cur.station, ep0) { return false }
+          let owned = self.release_thread_slot(fk, ep0, cur.station, fallback_attempt)
+          if !owned || !self.replace_queued_if(cur, next) {
+            return false
+          }
+        }
         sql::SqlResult::Err(_) => {
-          let _ = self.replace_queued_message(cur)
+          if physical_equal(self.db, db0) {
+            let _ = self.release_thread_slot(fk, ep0, cur.station, fallback_attempt)
+          }
           return false
         }
       }
@@ -484,13 +518,39 @@ fn LocalOutbox::dispatch_inline_upload(
       error: msg.error,
       raw_json: raw,
     }
+    let db0 = self.db
     // (taken back meanwhile: nothing more of it)
-    if !self.replace_queued_message(next) {
+    if !self.holds_message(msg) {
       let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
       return
     }
-    let burst = sql::Burst::new(self.db)
-    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
+    let kept = match self.keep_refused() {
+      Some(e) => sql::SqlResult::Err(e)
+      None => self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        if !self.owns_thread_slot(fk, epoch, msg.station, attempt) || !self.holds_message(msg) {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "outbox message replaced" })
+        }
+        match self.keep_refused() {
+          Some(e) => return sql::SqlResult::Err(e)
+          None => ()
+        }
+        self.write_thread_outbox_in_burst(b, msg.station, msg.thread, replace=Some((msg, next)))
+      })
+    }
+    match kept {
+      sql::SqlResult::Err(e) => {
+        let owned = self.release_thread_slot(fk, epoch, msg.station, attempt)
+        if owned && physical_equal(self.db, db0) && self.holds_message(msg) {
+          self.mark_message_storage_failed(msg, e)
+        }
+        return
+      }
+      sql::SqlResult::Ok(_) =>
+      if !physical_equal(self.db, db0) || !self.replace_queued_if(msg, next) {
+        let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+        return
+      }
+    }
     match base_codec::json_get(file, "path") {
       Some(base_codec::Json::Str(p)) => (self.on_inline_uploaded)(msg.station, p, msg.text)
       _ => ()
@@ -514,7 +574,7 @@ fn LocalOutbox::dispatch_inline_upload(
       }
       UploadOut::Unreached => failed("network_error", network_error_hint(msg.station), None)
     }
-  }, stands=fn() -> Bool { self.owns_thread_slot(fk, epoch, msg.station, attempt) }, max_retries=0)
+  }, stands=fn() -> Bool { self.owns_thread_slot(fk, epoch, msg.station, attempt) }, request_wrote_k=(self.upload_writer_of)(msg.station), max_retries=0)
 }
 
 /// How a file sent up to a station came out (`requests.ts` `uploadPart`): up, as the station keeps it; refused for what
@@ -649,7 +709,7 @@ fn station_upload_k(
   went : (Int) -> Unit,
   k : (UploadOut) -> Unit,
   stands~ : () -> Bool = fn() -> Bool { true },
-  request_wrote_k~ : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
+  request_wrote_k~ : Option[(String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit] = None,
   max_retries~ : Int = UPLOAD_PART_MAX_RETRIES,
   retry_delay_ms~ : Int = UPLOAD_PART_RETRY_DELAY_MS,
   may_retry~ : () -> Bool = fn() -> Bool { true },
@@ -681,8 +741,12 @@ fn station_upload_k(
     on_wrote : (Int) -> Unit,
     rk : (effect::Exit[HttpReply]) -> Unit,
   ) -> Unit {
+    if !stands() {
+      rk(effect::Exit::Failed(effect::EffectError::Custom("auth_stale")))
+      return
+    }
     match request_wrote_k {
-      Some(f) => f(method_name, path, req_headers, body, on_wrote, rk)
+      Some(f) => f(method_name, path, req_headers, body, on_wrote, stands, rk)
       None => (transport.request_k)(method_name, path, req_headers, body, rk)
     }
   }
@@ -729,6 +793,10 @@ fn station_upload_k(
           }
         }, fn(ex : effect::Exit[HttpReply]) -> Unit {
           fk(effect::Exit::Succeeded(()))
+          if !stands() {
+            finish_out(UploadOut::Failed(0, "auth_stale".to_bytes()))
+            return
+          }
           answer(ex, fn(r : HttpReply) -> Unit {
             match base_codec::json_parse(bytes_to_str(r.body)) {
               base_codec::JsonParseResult::Ok(file) => {
@@ -786,8 +854,12 @@ fn upload_named(u : UploadParts, sha : String) -> Unit {
       (u.k)(UploadOut::Failed(0, "auth_stale".to_bytes()))
       return
     }
-    (u.transport.request_k)("POST", path, u.headers, Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+    (u.send_req_k)("POST", path, u.headers, Bytes::new(0), fn(_n : Int) -> Unit { () }, fn(ex : effect::Exit[HttpReply]) -> Unit {
       fk(effect::Exit::Succeeded(()))
+      if !(u.stands)() {
+        (u.k)(UploadOut::Failed(0, "auth_stale".to_bytes()))
+        return
+      }
       match station_http_outcome(ex) {
         effect::Exit::Succeeded(r) => if r.status >= 200 && r.status < 300 {
           match base_codec::json_parse(bytes_to_str(r.body)) {
@@ -936,6 +1008,10 @@ fn upload_part_send(u : UploadParts, have : Int, part : Bytes, retries~ : Int = 
         attempt_done[0] = true
         release_part()
         fk(effect::Exit::Succeeded(()))
+        if !(u.stands)() {
+          k(UploadOut::Failed(0, "auth_stale".to_bytes()))
+          return
+        }
         match station_http_outcome(ex) {
           effect::Exit::Succeeded(r) =>
           if r.status == 404 || r.status == 405 {
@@ -1102,13 +1178,39 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           error: msg.error,
           raw_json: raw,
         }
+        let db0 = self.db
         // (taken back meanwhile: nothing more of it)
-        if !self.replace_queued_message(next) {
+        if !self.holds_message(msg) {
           let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
           return
         }
-        let burst = sql::Burst::new(self.db)
-        let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
+        let kept = match self.keep_refused() {
+          Some(e) => sql::SqlResult::Err(e)
+          None => self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+            if !self.owns_thread_slot(fk, epoch, msg.station, attempt) || !self.holds_message(msg) {
+              return sql::SqlResult::Err(shell::ShellError::{ message: "outbox message replaced" })
+            }
+            match self.keep_refused() {
+              Some(e) => return sql::SqlResult::Err(e)
+              None => ()
+            }
+            self.write_thread_outbox_in_burst(b, msg.station, msg.thread, replace=Some((msg, next)))
+          })
+        }
+        match kept {
+          sql::SqlResult::Err(e) => {
+            let owned = self.release_thread_slot(fk, epoch, msg.station, attempt)
+            if owned && physical_equal(self.db, db0) && self.holds_message(msg) {
+              self.mark_message_storage_failed(msg, e)
+            }
+            return
+          }
+          sql::SqlResult::Ok(_) =>
+          if !physical_equal(self.db, db0) || !self.replace_queued_if(msg, next) {
+            let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+            return
+          }
+        }
         let ids : Array[String] = []
         for i in 0..<due.length() {
           ids.push(due[i].0)
@@ -1145,10 +1247,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           self.set_message_state(msg, "failed")
           msg.unreached = false
           msg.error = Some(e.message)
-          let burst = sql::Burst::new(self.db)
-          let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
-          self.tell_send_rollback(msg, e.code, e.message)
-          self.pump_thread(rt, msg.station, msg.thread)
+          self.persist_refused_and_pump(rt, msg, e.code, e.message)
         }
       }
     }

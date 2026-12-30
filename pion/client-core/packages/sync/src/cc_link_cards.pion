@@ -15,6 +15,7 @@
 // confirmed again (`kept_observation`'s fences), each kept within the same bounds as in memory.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -38,10 +39,15 @@ struct CardSaid {
   mut shown : Option[CardShown]
 }
 
+enum CardShownValue {
+  Json(base_codec::Json)
+  FilePeek(core_bus::TypedFilePeekView)
+}
+
 struct CardShown {
   clock : present::PresentClock
   until : Option[Int64]
-  value : base_codec::Json
+  value : CardShownValue
 }
 
 /// The cards' memory, by station and its link's memory key (`<station>\n<key>`); the order each kind was put in, by
@@ -176,7 +182,7 @@ fn LinkCards::put(
   // (said again as it was, its card as made then: `output.ts` keeps what went out of an item that is as it was, its
   // words of time made again only as the minute moves on)
   let shown = match self.held.get(at) {
-    Some(was) if protocol::json_equal(was.said, said) => was.shown
+    Some(was) if (if kind == "filePeek" { json_exact_eq(was.said, said) } else { protocol::json_equal(was.said, said) }) => was.shown
     _ => None
   }
   self.held.set(at, CardSaid::{ said, gen, shown })
@@ -595,46 +601,58 @@ fn card_num(v : base_codec::Json, k : String) -> Option[Double] {
   }
 }
 
-/// A card's topic's value as the clients show it (`present.ts` `linkPreview` / `filePeek` / `messagePeek`, then `times`
-/// and its shape).
-fn card_value(name : String, v : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
-  if name == "messagePeek" {
-    return match present::message_peek(v, c) {
-      Some(shown) => present::as_shaped("MessagePeek", present::present_times(shown, c))
-      None => base_codec::json_null()
-    }
-  }
+/// `linkPreview` value as the clients show it (`present.ts` `linkPreview`, then `times` and its shape).
+fn card_value(_name : String, v : base_codec::Json, c : present::PresentClock) -> base_codec::Json {
   let stamp_of = fn(shown : base_codec::Json, field : String) -> base_codec::Json {
     match card_num(shown, field) {
       Some(at) => if at > 0.0 { shape_set(shown, "time", base_codec::json_obj([(field, present::present_stamp(at, c))])) } else { shown }
       None => shown
     }
   }
-  if name == "linkPreview" {
-    let shown = link_shown(v)
-    let run = match base_codec::json_get(shown, "kind") {
-      Some(base_codec::Json::Str(k)) => k == "github_actions_run"
-      _ => false
-    }
-    let value = match card_num(shown, "startedAt") {
-      Some(started) =>
-      if run && started > 0.0 {
-        // (`shown.finishedAt ?? c.now`: only none or null is not finished)
-        let finished = match base_codec::json_get(shown, "finishedAt") {
-          None | Some(base_codec::Json::Null) => c.now.to_double()
-          Some(base_codec::Json::Num(n, _)) => n
-          Some(_) => 0.0 / 0.0
-        }
-        let left = finished - started
-        shape_set(shown, "elapsed", base_codec::json_str(present::fmt_duration(if left > 0.0 { left } else { 0.0 }, c.lang)))
-      } else {
-        stamp_of(shown, "updatedAt")
-      }
-      None => stamp_of(shown, "updatedAt")
-    }
-    return present::as_shaped("LinkPreview", present::present_times(value, c))
+  let shown = link_shown(v)
+  let run = match base_codec::json_get(shown, "kind") {
+    Some(base_codec::Json::Str(k)) => k == "github_actions_run"
+    _ => false
   }
-  present::as_shaped("FilePeek", present::present_times(stamp_of(peek_shown(v), "mtime"), c))
+  let value = match card_num(shown, "startedAt") {
+    Some(started) =>
+    if run && started > 0.0 {
+      // (`shown.finishedAt ?? c.now`: only none or null is not finished)
+      let finished = match base_codec::json_get(shown, "finishedAt") {
+        None | Some(base_codec::Json::Null) => c.now.to_double()
+        Some(base_codec::Json::Num(n, _)) => n
+        Some(_) => 0.0 / 0.0
+      }
+      let left = finished - started
+      shape_set(shown, "elapsed", base_codec::json_str(present::fmt_duration(if left > 0.0 { left } else { 0.0 }, c.lang)))
+    } else {
+      stamp_of(shown, "updatedAt")
+    }
+    None => stamp_of(shown, "updatedAt")
+  }
+  present::as_shaped("LinkPreview", present::present_times(value, c))
+}
+
+fn card_file_words_until(v : core_bus::TypedFilePeekView, c : present::PresentClock) -> Option[Int64] {
+  let mut until : Option[Int64] = None
+  match v.time {
+    Some(fields) => {
+      for field in fields.items {
+        if field.key == "mtime" && v.mtime > 0L {
+          let next = stamp_words_until(v.mtime, c)
+          if next < until.unwrap_or(9223372036854775807L) { until = Some(next) }
+        } else {
+          let at = field.stamp.at
+          if at.is_finite() && at >= -9223372036854775808.0 && at < 9223372036854775808.0 {
+            let next = stamp_words_until(at.floor().to_int64(), c)
+            if next < until.unwrap_or(9223372036854775807L) { until = Some(next) }
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  until
 }
 
 fn card_words_until(v : base_codec::Json, c : present::PresentClock) -> Option[Int64] {
@@ -686,13 +704,52 @@ fn ClientCore::evaluate_card_topic(self : ClientCore, id : Int64, topic : protoc
       if topic.name == "messagePeek" {
         let th = match topic.param_num("thread") { Some(n) => Some(n.to_int()); None => None }
         let hydrated = self.hydrate_message_peek(st, th, v.said)
-        return Some(protocol::CoreEvent::Value(id, card_value(topic.name, hydrated, clock), None))
+        return match present::message_peek_typed(hydrated, clock) {
+          Some(mv) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::MessagePeek(mv)))
+          None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+        }
+      }
+      if topic.name == "filePeek" {
+        let fp = match v.shown {
+          Some(shown) if shown.is_current(clock) =>
+          match shown.value {
+            CardShownValue::FilePeek(fv) => Some(fv)
+            CardShownValue::Json(_) => {
+              let made = present::file_peek_typed(peek_shown(v.said), clock)
+              match made {
+                Some(fv) => v.shown = Some(CardShown::{ clock, until: card_file_words_until(fv, clock), value: CardShownValue::FilePeek(fv) })
+                None => v.shown = None
+              }
+              made
+            }
+          }
+          _ => {
+            let made = present::file_peek_typed(peek_shown(v.said), clock)
+            match made {
+              Some(fv) => v.shown = Some(CardShown::{ clock, until: card_file_words_until(fv, clock), value: CardShownValue::FilePeek(fv) })
+              None => v.shown = None
+            }
+            made
+          }
+        }
+        return match fp {
+          Some(fv) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::FilePeek(fv)))
+          None => Some(protocol::CoreEvent::Value(id, base_codec::json_null(), None))
+        }
       }
       let value = match v.shown {
-        Some(shown) if shown.is_current(clock) => shown.value
+        Some(shown) if shown.is_current(clock) =>
+        match shown.value {
+          CardShownValue::Json(jv) => jv
+          CardShownValue::FilePeek(_) => {
+            let jv = card_value(topic.name, v.said, clock)
+            v.shown = Some(CardShown::{ clock, until: card_words_until(jv, clock), value: CardShownValue::Json(jv) })
+            jv
+          }
+        }
         _ => {
           let value = card_value(topic.name, v.said, clock)
-          v.shown = Some(CardShown::{ clock, until: card_words_until(value, clock), value })
+          v.shown = Some(CardShown::{ clock, until: card_words_until(value, clock), value: CardShownValue::Json(value) })
           value
         }
       }

@@ -81,6 +81,7 @@ fn enroll_ask_test_core(
     local_install: fn(_) { },
     open_link: fn(_) { },
     vault_oauth: fn(_, _, _, _, _) { },
+    org_sso: fn(_, _, _) { },
     open_screen: fn(_, _) { },
     pick_picture: fn(_) { false },
     bars: fn() { ([], 0) },

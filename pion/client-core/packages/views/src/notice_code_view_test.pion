@@ -28,30 +28,39 @@ fn ncc_msg(n : Int, text : String, code : String = "", extra : String = "", at :
 }
 
 /// The messages of a chat of thread 42 with `entries`, shown to a reader of `lang`.
-fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "{}", now : Int64 = 1700000000000L, offset : Int = 0) -> Array[base_codec::Json] {
+fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "{}", now : Int64 = 1700000000000L, offset : Int = 0, quota_seq : Int = 0) -> Array[base_codec::Json] {
+  j_arr(ncc_view(entries, lang, overview~, now~, offset~, quota_seq~), "messages")
+}
+
+/// That chat as its page shows it, read up to `read`.
+fn ncc_view(entries : Array[(Int, String)], lang : String, overview : String = "{}", now : Int64 = 1700000000000L, offset : Int = 0, quota_seq : Int = 0, read : Int = 0) -> base_codec::Json {
   let fake = ViewsFakeDb::new()
   let db = match sql::Sql::open(fake.shell, "acct") {
     sql::SqlResult::Ok(d) => d
     sql::SqlResult::Err(e) => panic(e.message)
   }
   let station = "ws/st-1"
+  let seq = quota_seq.to_string()
+  let agents = if quota_seq > 0 {
+    ncc_parse(nc_agent("{\"kind\":\"input\",\"outcome\":\"failed\",\"detail\":\"rate_limit: 429\",\"endedAt\":11,\"about\":{\"thread\":42,\"seq\":" + seq + ",\"ts\":\"t" + seq + "\"}}"))
+  } else { base_codec::json_arr([]) }
   fake.threads.set(station + ":42", FakeThreadRow::{
     id: 42,
     last: Some(entries.length()),
-    read: Some(0),
+    read: Some(read),
     unread: Some(0),
     sort_at: now,
     created_at: now,
     surface: Some("chat"),
     first_member: Some("alice@example.com"),
-    json: "{\"title\":\"T\"}",
+    json: if quota_seq > 0 { "{\"title\":\"T\",\"sessions\":[{\"session\":\"k\"}]}" } else { "{\"title\":\"T\"}" },
   })
   fake.entries.set(station + ":42", entries)
   let ov = match base_codec::json_parse(overview) {
     base_codec::JsonParseResult::Ok(j) => j
     base_codec::JsonParseResult::Err(e) => panic(e)
   }
-  let view = match ct_view_res(project_chat(
+  match ct_view_res(project_chat(
     db,
     store::MdStore::new(db, station),
     station,
@@ -61,13 +70,12 @@ fn ncc_chat(entries : Array[(Int, String)], lang : String, overview : String = "
     rows=30,
     utc_offset_min=offset,
     lang=lang,
-    chat_meta=Some(base_codec::json_obj([("agents", base_codec::json_arr([]))])),
+    chat_meta=Some(base_codec::json_obj([("agents", agents)])),
     notices=Some(NoticeContext::new(ov, false, "still.fail")),
   )) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  j_arr(view, "messages")
 }
 
 fn ncc_notice(m : base_codec::Json) -> base_codec::Json {
@@ -90,14 +98,14 @@ test "quota notice: the date follows local midnight and the entry supplies the U
   let at = 1798553400000L // Dec 29 at 14:10 UTC
   let read = fn(when : String, offset : Int, now : Int64) -> String {
     let code = "{\"key\":\"station.notice.rateLimitWhen\",\"failed\":true,\"args\":{\"when\":" + when + "}}"
-    let m = ncc_chat([ncc_msg(1, "⚠️ Out of quota", code~, at=Some(at))], "en", offset~, now~)[0]
-    ncc_same(ncc_words(m), "Ran out of quota", "what happened, true whenever it is read")
-    ncc_note(m)
+    let n = ncc_notice(ncc_chat([ncc_msg(1, "⚠️ Out of quota", code~, at=Some(at))], "en", offset~, now~, quota_seq=1)[0])
+    ncc_same(j_str(n, "words"), "Ran out of quota", "the fact stays short")
+    j_str(nc_get(n, "standing"), "then")
   }
   let reset = "{\"key\":\"station.rateLimit.when.resetOnly\",\"args\":{\"reset\":\"16:05 UTC\"}}"
   ncc_same(read(reset, 480, at), "Expected to reset around 12-30 00:05", "crosses midnight in Shanghai")
   ncc_same(read(reset, 345, at), "Expected to reset around 21:50", "a quarter-hour offset")
-  ncc_same(read(reset, 480, at + 86400000L * 3L), "Expected to reset around 12-30 00:05", "history keeps the original date")
+  ncc_same(read(reset, 480, at + 86400000L * 3L), "Expected to reset around 12-30 00:05", "the entry keeps its original date")
   let retry = "{\"key\":\"station.rateLimit.when.retryOnly\",\"args\":{\"retry\":\"12-30 01:05 UTC\"}}"
   ncc_same(read(retry, -480, at), "Reset time is currently unknown; will retry at 17:05", "same day in Los Angeles")
   let both = "{\"key\":\"station.rateLimit.when.resetAuto\",\"args\":{\"reset\":\"12-31 20:00 UTC\"}}"
@@ -116,10 +124,76 @@ test "quota notice: an edit supplies its own day and only quota arguments change
   let edit = (2, "{\"kind\":\"edit\",\"target\":1,\"at\":1798639800000,\"text\":\"⚠️ Out of quota\",\"noticeCode\":" +
     "{\"key\":\"station.notice.rateLimitWhen\",\"failed\":true,\"args\":{\"when\":{\"key\":\"station.rateLimit.when.resetOnly\",\"args\":{\"reset\":\"16:05 UTC\"}}}}}")
   let now = 1798726200000L + 86400000L
-  let page = ncc_chat([first, edit], "en", now~, offset=480)
-  ncc_same(ncc_words(page[0]) + ": " + ncc_note(page[0]), "Ran out of quota: Expected to reset around 12-31 00:05", "the Dec 30 edit crosses midnight")
+  let page = ncc_chat([first, edit], "en", now~, offset=480, quota_seq=1)
+  ncc_same(ncc_words(page[0]), "Ran out of quota", "the edited fact")
+  ncc_same(j_str(nc_get(ncc_notice(page[0]), "standing"), "then"), "Expected to reset around 12-31 00:05", "the Dec 30 edit crosses midnight")
   let plain = ncc_msg(1, "Please check 16:05 UTC", at=Some(1798553400000L))
   ncc_same(ncc_words(ncc_chat([plain], "en", now~, offset=480)[0]), "Please check 16:05 UTC", "an uncoded notice")
+}
+
+test "quota notice: the reason and clocks leave together, the fact and provider error stay" {
+  let at = 1798553400000L
+  let when = "{\"key\":\"station.rateLimit.when.resetAndRetry\",\"args\":{\"reset\":\"01-02 17:00 UTC\",\"retry\":\"01-01 06:00 UTC\"}}"
+  let why = "{\"key\":\"station.rateLimit.why.singleStation\"}"
+  let text = "⚠️ Out of quota.\n\n```\n429 Too Many Requests\n```"
+  let next = (2, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"ts\":\"t2\",\"text\":\"Continue\",\"at\":1798553420000}")
+  for pair in [
+    ("{\"key\":\"station.notice.rateLimitWhen\",\"failed\":true,\"args\":{\"when\":" + when + "}}", ""),
+    ("{\"key\":\"station.notice.rateLimitWithWhy\",\"failed\":true,\"args\":{\"why\":" + why + ",\"when\":" + when + "}}", "This chat stays on this station, so it did not switch automatically"),
+  ] {
+    let entry = ncc_msg(1, text, code=pair.0, at=Some(at))
+    let active = ncc_notice(ncc_chat([entry], "en", now=at, offset=480, quota_seq=1)[0])
+    ncc_same(j_str(active, "note"), pair.1, "the reason alone")
+    ncc_same(j_str(nc_get(active, "standing"), "then"), "Expected to reset around 01-03 01:00; will retry automatically at 01-01 14:00", "local times, no final stop")
+    let past = ncc_notice(ncc_chat([entry, next], "en", now=at, offset=480)[0])
+    for key in ["note", "then", "standing"] {
+      ncc_must(base_codec::json_get(past, key).is_none(), "no past " + key)
+    }
+    for n in [active, past] {
+      ncc_same(j_str(n, "words"), "Ran out of quota", "the same short fact")
+      ncc_same(j_str(n, "detail"), "429 Too Many Requests", "the original error")
+    }
+  }
+}
+
+test "quota notice: a stopped turn keeps a manual fallback but never promises a retry" {
+  let reset = "{\"key\":\"station.rateLimit.when.resetOnly\",\"args\":{\"reset\":\"16:05 UTC\"}}"
+  let unknown = "{\"key\":\"station.rateLimit.when.unknown\"}"
+  for pair in [(reset, "预计 01-01 16:05 恢复"), (unknown, "恢复时间暂时未知，请稍后手动重试")] { // non-ui: expected manual guidance
+    let code = nc_code("station.notice.rateLimitWhen", args="{\"when\":" + pair.0 + "}")
+    for detail in ["limit: weekly", "rate_limit: 429"] {
+      let (n, st) = nc_standing_of(code, nc_turn("failed", detail), overview="{\"cancelRefill\":true}")
+      ncc_same(j_str(st, "state"), "stopped", detail)
+      ncc_must(nv_int(st, "at").is_none() && j_str(n, "retrySession") == "", "no clock or cancel offer")
+      ncc_same(j_str(st, "then"), pair.1, detail)
+    }
+  }
+  for when in [
+    "{\"key\":\"station.rateLimit.when.resetAuto\",\"args\":{\"reset\":\"16:05 UTC\"}}",
+    "{\"key\":\"station.rateLimit.when.retryOnly\",\"args\":{\"retry\":\"16:00 UTC\"}}",
+    "{\"key\":\"station.rateLimit.when.resetAndRetry\",\"args\":{\"reset\":\"16:05 UTC\",\"retry\":\"16:00 UTC\"}}",
+  ] {
+    let code = nc_code("station.notice.rateLimitWithWhy", args="{\"why\":{\"key\":\"station.rateLimit.why.singleStation\"},\"when\":" + when + "}")
+    let (n, st) = nc_standing_of(code, nc_turn("failed", "other: stopped while waiting"))
+    ncc_same(j_str(st, "state"), "stopped", when)
+    ncc_must(base_codec::json_get(st, "then").is_none(), "no promise after cancellation")
+    ncc_same(j_str(n, "note"), "当前对话固定在本站，未自动换站", "why, no final stop") // non-ui: expected station reason
+    let (past, _) = nc_standing_of(code, nc_turn("aborted", "other: stopped while waiting"))
+    ncc_must(base_codec::json_get(past, "standing").is_none() && base_codec::json_get(past, "note").is_none(), "aborting clears both lines")
+  }
+}
+
+test "quota notice: without a provider error the reason remains in history behind details" {
+  let code = nc_code("station.notice.rateLimitWithWhy", args="{\"why\":{\"key\":\"station.rateLimit.why.singleStation\"},\"when\":{\"key\":\"station.rateLimit.when.unknown\"}}")
+  let first = ncc_msg(1, "⚠️ Out of quota", code~)
+  let next = (2, "{\"kind\":\"message\",\"authorKind\":\"person\",\"author\":\"lin@example.com\",\"ts\":\"t2\",\"text\":\"Continue\"}")
+  let active = ncc_notice(ncc_chat([first], "en", quota_seq=1)[0])
+  let past = ncc_notice(ncc_chat([first, next], "en")[0])
+  let why = "This chat stays on this station, so it did not switch automatically"
+  ncc_same(j_str(active, "note"), why, "the visible reason")
+  ncc_same(j_str(active, "detail"), why, "the row hides identical detail")
+  ncc_same(j_str(past, "detail"), why, "the reason stays available")
+  ncc_must(base_codec::json_get(past, "note").is_none() && base_codec::json_get(past, "standing").is_none(), "only the fact remains visible")
 }
 
 fn ncc_parse(s : String) -> base_codec::Json {
@@ -193,18 +267,12 @@ test "a failure's notice: what happened, why beside it, what failed said under i
   }
 }
 
-test "what happened to an agent, its context, its account or its Codex, says no more than that: nothing of what comes next" {
-  let moved = fn(was : String, now : String) -> String { "{\"was\":\"" + was + "\",\"now\":\"" + now + "\"}" }
+test "what happened to an agent's context, its account or its Codex says no more than that: nothing of what comes next" {
   for c in [
-    ("station.notice.afresh", "", "已换新上下文"), ("station.notice.afreshCold", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
-    ("station.notice.afreshCompactions", "", "已换新上下文"), ("station.notice.afreshContinuing", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
-    ("station.notice.afreshRefused", "", "已换新上下文"), ("station.notice.afreshWaiting", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
-    ("station.notice.cleared", "", "已清空上下文"), ("station.notice.codexUpdating", "", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
-    ("station.notice.resumedRestart", "", "station 重启过"), // non-ui: the catalog's zh words, expected
+    ("station.notice.afresh", "", "已换新上下文"), ("station.notice.afreshContinuing", "", "已换新上下文"), // non-ui: the catalog's zh words, expected
+    ("station.notice.afreshWaiting", "", "已换新上下文"), ("station.notice.cleared", "", "已清空上下文"), // non-ui: the catalog's zh words, expected
+    ("station.notice.codexUpdating", "", "Codex 版本太旧，已开始更新"), // non-ui: the catalog's zh words, expected
     // (an account by its whole name: another may be the same before its @)
-    ("station.notice.runAccountChanged", moved("ana@example.com", "lin.team@example.com"), "换到账号 lin.team@example.com"), // non-ui: the catalog's zh words, expected
-    ("station.notice.runAccountChanged", moved("lin@example.com", "lin@example.net"), "换到账号 lin@example.net"), // non-ui: the catalog's zh words, expected
-    ("station.notice.runAccountChanged", moved("ana@example.com", "Work"), "换到账号 Work"), // non-ui: the catalog's zh words, expected
     ("station.notice.overageCreditsUnlimited", "{\"profile\":\"lin.team@example.com\"}", "lin.team@example.com 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
     ("station.notice.overageCreditsUnlimited", "{\"profile\":\"Work @ home\"}", "Work @ home 开始用积分了（不限额）"), // non-ui: the catalog's zh words, expected
   ] {
@@ -333,6 +401,38 @@ test "opened-chat notices are marked openedChat in both coded and legacy paths" 
   ncc_must(base_codec::json_get(ncc_notice(ms[2]), "openedChat").is_none(), "rateLimit omits openedChat")
   ncc_must(j_bool(ncc_notice(ms[3]), "openedChat"), "legacy zh opened chat sets openedChat")
   ncc_must(j_bool(ncc_notice(ms[4]), "openedChat"), "legacy en opened chat sets openedChat")
+}
+
+test "a notice about a job's check is not in the chat, which is read to its end all the same" {
+  let agent = fn(n : Int) -> (Int, String) { (n, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"done\",\"at\":" + n.to_string() + "}") }
+  let check = fn(n : Int, what : String, more : String) -> (Int, String) {
+    ncc_msg(n, "⚠️ nightly", code="{\"key\":\"station.notice.jobCheck" + what + "\"" + more)
+  }
+  let named = ",\"args\":{\"name\":\"nightly\"},\"failed\":true}"
+  let view = ncc_view([
+    agent(1), check(2, "Failed", named + ",\"change\":{\"jobId\":\"j1\"}"), agent(3), check(4, "Missed", named),
+    check(5, "Recovered", ",\"args\":{\"name\":\"nightly\"}}"),
+    // (what a chat leaves out is known by its key alone)
+    check(6, "Failed", "}"),
+  ], "zh", read=1)
+  let shown : Array[String] = []
+  for m in j_arr(view, "messages") { shown.push(j_opt_int(m, "seq").unwrap_or(0).to_string()) }
+  ncc_same(shown.join(","), "1,3", "what is shown")
+  ncc_must(j_opt_int(view, "unreadLine") == Some(3), "new from the first message shown: " + base_codec::json_stringify(view))
+  ncc_must(j_opt_int(view, "lastEntry") == Some(6), "its end is the last of them")
+}
+
+test "what came right by itself is not in the chat: a restart gone through, a context or an account changed for the agent" {
+  let agent = fn(n : Int) -> (Int, String) { (n, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"author\":\"k\",\"text\":\"done\",\"at\":" + n.to_string() + "}") }
+  let rows = [agent(1)]
+  for key in ["resumedRestart", "runAccountChanged", "afreshCompactions", "afreshCold", "afreshRefused"] {
+    rows.push(ncc_msg(rows.length() + 1, "went on by itself", code="{\"key\":\"station.notice." + key + "\"}"))
+  }
+  rows.push(ncc_msg(7, "stopped", code="{\"key\":\"station.notice.stopped\"}"))
+  rows.push(agent(8))
+  let shown : Array[String] = []
+  for m in ncc_chat(rows, "zh") { shown.push(j_opt_int(m, "seq").unwrap_or(0).to_string()) }
+  ncc_same(shown.join(","), "1,7,8", "what is shown")
 }
 
 test "only a region refusal routes the profile action to the station environment" {

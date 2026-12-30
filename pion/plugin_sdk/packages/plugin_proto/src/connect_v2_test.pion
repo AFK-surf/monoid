@@ -1,0 +1,458 @@
+// Comprehensive positive and negative security tests for `contributes.connect` `v1alpha2`:
+// manifest extensions, `url_path` secret injection, `EmitConnectEvent`, `ConnectHttp`,
+// `MediaStaged` secret echo blocking, and backwards compatibility with `v1alpha1`.
+
+fn cv2_manifest(api : String, connect_fields : String, caps : String) -> String {
+  "{\"schema\":1,\"id\":\"acme.bot\",\"version\":\"0.1.0\",\"name\":\"Bot\",\"abi\":\"monoid-plugin-v1\"," +
+  (if api.length() > 0 { "\"apiVersions\":{\"connect\":\"" + api + "\"}," } else { "" }) +
+  "\"wasm\":{\"file\":\"p.wasm\",\"sha256\":\"" +
+  SHA +
+  "\"},\"contributes\":{\"connect\":{\"kind\":\"bot\"" +
+  connect_fields +
+  "}}" +
+  caps +
+  "}"
+}
+
+fn cv2_parse(text : String) -> Manifest {
+  match parse_manifest(text) {
+    Ok(m) => m
+    Err(xs) => panic("unexpected manifest refusal: " + xs[0].path + "#" + xs[0].code + ": " + xs[0].message)
+  }
+}
+
+fn cv2_code(m : Manifest, c : OpClass, e : Effect) -> String {
+  match check_effect(m, c, e) {
+    Ok(_) => "ok"
+    Err(pe) => pe.code
+  }
+}
+
+fn cv2_req(
+  url : String,
+  secret_ref : String,
+  timeout_ms~ : Int64 = 0L,
+  body~ : String = "",
+  body_file~ : Option[HttpBodyFile] = None,
+  response_mode~ : String = "",
+  method~ : String = "GET",
+  headers~ : Array[Header] = [],
+) -> ConnectHttpReq {
+  ConnectHttpReq::{
+    method,
+    url,
+    headers,
+    body,
+    secret_ref,
+    body_encoding: BODY_UTF8,
+    timeout_ms,
+    body_file,
+    response_mode,
+  }
+}
+
+fn cv2_caps_url_path() -> String {
+  ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+  "\"secrets\":[{\"key\":\"bot_tok\",\"label\":\"Bot Token\",\"mode\":\"inject\"," +
+  "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"url_path\"}}]}"
+}
+
+fn cv2_caps_header() -> String {
+  ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+  "\"secrets\":[{\"key\":\"bot_tok\",\"label\":\"Bot Token\",\"mode\":\"inject\"," +
+  "\"inject\":{\"hosts\":[\"api.example.com\"],\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]}"
+}
+
+test "connect v2 manifest: defaults preserve v1alpha1 and new fields validate strictly" {
+  let v1 = cv2_parse(cv2_manifest("", "", ""))
+  match v1.contributes.connect {
+    Some(cc) => {
+      ck(cc.label == "", "default label")
+      ck(cc.transports == ["ws"], "default transports")
+      ck(cc.capabilities.length() == 0, "default capabilities")
+      ck(cc.config_schema is None, "default configSchema")
+    }
+    None => panic("missing connect")
+  }
+  ck(!connect_v2(v1), "default connect is not v2")
+
+  let v2 = cv2_parse(
+    cv2_manifest(
+      "v1alpha2",
+      ",\"label\":\"My Bot\",\"transports\":[\"ws\",\"http_poll\"],\"capabilities\":[\"threads\",\"attachments_in\",\"attachments_out\",\"cards.options\",\"verify\"],\"configSchema\":{\"type\":\"object\",\"properties\":{\"channel\":{\"type\":\"string\"}}}",
+      cv2_caps_url_path(),
+    ),
+  )
+  ck(connect_v2(v2), "v1alpha2 is v2")
+  // Keep host advertisement at v1alpha1 until C3 wires `host_sessions` to ConnectDriver v2.
+  ck(check_point_api(v2, "connect", true) is ApiCompat::HostTooOld(_, _, _), "current host refuses v1alpha2 connect until C3")
+  ck(
+    check_surface_api(
+      v2,
+      "connect",
+      [SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 1L }, SurfaceApiSupport::{ major: 1L, max_minor: 0L, stage: ApiStage::Alpha, pre: 2L }],
+      true,
+    ) is ApiCompat::Compatible(_),
+    "host speaking v1alpha1+v1alpha2 accepts v1alpha2 connect",
+  )
+  ck(connect_has_transport(v2, "ws") && connect_has_transport(v2, "http_poll"), "both transports")
+  ck(connect_has_capability(v2, "attachments_in") && !connect_has_capability(v2, "typing"), "capabilities")
+  match v2.contributes.connect {
+    Some(cc) => {
+      ck(cc.label == "My Bot", "label")
+      ck(cc.config_schema is Some(_), "configSchema kept")
+    }
+    None => panic("missing connect")
+  }
+
+  // Label bounds and control/bidi rejection
+  let long_label = StringBuilder::new()
+  for _ in 0..<65 {
+    long_label.write_string("a")
+  }
+  refused(cv2_manifest("v1alpha2", ",\"label\":\"" + long_label.to_string() + "\"", ""), "contributes.connect.label#invalid")
+  refused(cv2_manifest("v1alpha2", ",\"label\":\"bad\\u202ename\"", ""), "contributes.connect.label#invalid")
+  refused(cv2_manifest("v1alpha2", ",\"label\":\"bad\\u0007name\"", ""), "contributes.connect.label#invalid")
+
+  // Transports closed allowlist, non-empty, dedup
+  refused(cv2_manifest("v1alpha2", ",\"transports\":[]", ""), "contributes.connect.transports#missing")
+  refused(cv2_manifest("v1alpha2", ",\"transports\":[\"grpc\"]", ""), "contributes.connect.transports[0]#invalid")
+  refused(cv2_manifest("v1alpha2", ",\"transports\":[\"ws\",\"ws\"]", ""), "contributes.connect.transports[1]#duplicate")
+
+  // Capabilities closed allowlist and dedup
+  refused(cv2_manifest("v1alpha2", ",\"capabilities\":[\"exec\"]", ""), "contributes.connect.capabilities[0]#invalid")
+  refused(cv2_manifest("v1alpha2", ",\"capabilities\":[\"edit\",\"edit\"]", ""), "contributes.connect.capabilities[1]#duplicate")
+
+  // configSchema type, depth and size bounds
+  refused(cv2_manifest("v1alpha2", ",\"configSchema\":[]", ""), "contributes.connect.configSchema#type")
+  let deep = "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{}}}}}}}}}}"
+  refused(cv2_manifest("v1alpha2", ",\"configSchema\":" + deep, ""), "contributes.connect.configSchema#invalid")
+  let big_val = StringBuilder::new()
+  for _ in 0..<(MAX_CONNECT_CONFIG_SCHEMA_BYTES + 1) {
+    big_val.write_string("x")
+  }
+  refused(cv2_manifest("v1alpha2", ",\"configSchema\":{\"d\":\"" + big_val.to_string() + "\"}", ""), "contributes.connect.configSchema#too_large")
+}
+
+test "connect v2 manifest: InjectSpec location url_path validation" {
+  let ok_m = cv2_parse(cv2_manifest("v1alpha2", "", cv2_caps_url_path()))
+  match ok_m.capabilities.secrets[0].inject {
+    Some(sp) => ck(sp.location == "url_path" && sp.header == "" && sp.prefix == "", "url_path defaults empty header/prefix")
+    None => panic("missing inject")
+  }
+  let ok_empty = cv2_parse(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"bot_tok\",\"label\":\"Bot Token\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"url_path\",\"header\":\"\",\"prefix\":\"\"}}]}",
+    ),
+  )
+  ck(ok_empty.capabilities.secrets[0].inject is Some(_), "explicit empty header/prefix allowed")
+
+  // Invalid location
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"bot_tok\",\"label\":\"Bot Token\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"query\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.location#invalid",
+  )
+  // Non-empty header / prefix refused for url_path
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"bot_tok\",\"label\":\"Bot Token\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"url_path\",\"header\":\"Authorization\",\"prefix\":\"Bearer \"}}]}",
+    ),
+    "capabilities.secrets[0].inject.header#invalid",
+  )
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"bot_tok\",\"label\":\"Bot Token\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"url_path\",\"prefix\":\"bot\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.prefix#invalid",
+  )
+  // IP host refused for url_path
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://1.2.3.4/*\"]}," +
+      "\"secrets\":[{\"key\":\"bot_tok\",\"label\":\"Bot Token\",\"mode\":\"inject\"," +
+      "\"inject\":{\"hosts\":[\"1.2.3.4\"],\"location\":\"url_path\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.hosts[0]#invalid",
+  )
+  // signin cannot use url_path
+  refused(
+    cv2_manifest(
+      "v1alpha2",
+      "",
+      ",\"capabilities\":{\"http\":{\"outbound\":[\"https://api.example.com/*\"]}," +
+      "\"secrets\":[{\"key\":\"acct\",\"label\":\"Account\",\"mode\":\"signin\"," +
+      "\"inject\":{\"hosts\":[\"api.example.com\"],\"location\":\"url_path\"}," +
+      "\"signin\":{\"flow\":\"device\",\"site\":\"example.com\",\"clientId\":\"cid\",\"codeUrl\":\"https://api.example.com/code\",\"tokenUrl\":\"https://api.example.com/token\"}}]}",
+    ),
+    "capabilities.secrets[0].inject.location#invalid",
+  )
+}
+
+test "connect v2 gating: v1alpha1 and non-connect ops cannot use EmitConnectEvent or ConnectHttp" {
+  let v1 = cv2_parse(cv2_manifest("v1alpha1", "", cv2_caps_header()))
+  let v2 = cv2_parse(cv2_manifest("v1alpha2", "", cv2_caps_header()))
+  let ev = Effect::EmitConnectEvent(1L, obj([("type", js("status")), ("state", js("connected"))]))
+  let req = Effect::ConnectHttp(2L, cv2_req("https://api.example.com/get", ""))
+
+  ck(!effect_allowed_for(v1, OpClass::Connect, ev), "v1alpha1 connect cannot EmitConnectEvent")
+  ck(!effect_allowed_for(v1, OpClass::Connect, req), "v1alpha1 connect cannot ConnectHttp")
+  ck(cv2_code(v1, OpClass::Connect, ev) == "effect_forbidden", "v1alpha1 policy rejects EmitConnectEvent")
+  ck(cv2_code(v1, OpClass::Connect, req) == "effect_forbidden", "v1alpha1 policy rejects ConnectHttp")
+
+  ck(effect_allowed_for(v2, OpClass::Connect, ev), "v1alpha2 connect may EmitConnectEvent")
+  ck(effect_allowed_for(v2, OpClass::Connect, req), "v1alpha2 connect may ConnectHttp")
+  for cls in [OpClass::Tool, OpClass::Hook, OpClass::Ui, OpClass::Chat, OpClass::Stt, OpClass::Runtime, OpClass::Sched] {
+    ck(!effect_allowed_for(v2, cls, ev), op_class_name(cls) + " cannot EmitConnectEvent")
+    ck(!effect_allowed_for(v2, cls, req), op_class_name(cls) + " cannot ConnectHttp")
+    ck(cv2_code(v2, cls, ev) == "effect_forbidden", op_class_name(cls) + " rejected EmitConnectEvent")
+    ck(cv2_code(v2, cls, req) == "effect_forbidden", op_class_name(cls) + " rejected ConnectHttp")
+  }
+}
+
+test "connect v2 security: url_path secret checks and apply_url_path_secret" {
+  let m_url = cv2_parse(cv2_manifest("v1alpha2", "", cv2_caps_url_path()))
+  let m_hdr = cv2_parse(cv2_manifest("v1alpha2", "", cv2_caps_header()))
+  let ok_url = "https://api.example.com/bot" + WS_SECRET_PLACEHOLDER + "/getUpdates"
+
+  ck(cv2_code(m_url, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(ok_url, "bot_tok"))) == "ok", "valid url_path secret")
+  // 0 placeholders
+  ck(cv2_code(m_url, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req("https://api.example.com/getUpdates", "bot_tok"))) == "secret_placeholder", "0 placeholders rejected")
+  // 2 placeholders
+  ck(cv2_code(m_url, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req("https://api.example.com/" + WS_SECRET_PLACEHOLDER + "/" + WS_SECRET_PLACEHOLDER, "bot_tok"))) == "secret_placeholder", "2 placeholders rejected")
+  // Placeholder in query
+  ck(cv2_code(m_url, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req("https://api.example.com/get?token=" + WS_SECRET_PLACEHOLDER, "bot_tok"))) == "secret_placeholder", "query placeholder rejected")
+  // Placeholder in host
+  ck(cv2_code(m_url, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req("https://" + WS_SECRET_PLACEHOLDER + ".example.com/get", "bot_tok"))) != "ok", "host placeholder rejected")
+  // Placeholder in fragment
+  ck(cv2_code(m_url, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req("https://api.example.com/get#" + WS_SECRET_PLACEHOLDER, "bot_tok"))) != "ok", "fragment placeholder rejected")
+  // Plaintext HTTP
+  ck(cv2_code(m_url, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req("http://api.example.com/bot" + WS_SECRET_PLACEHOLDER + "/get", "bot_tok"))) != "ok", "http plaintext rejected")
+  // IP host (defense-in-depth in secret_plan / check_effect even on a hand-built manifest)
+  let m_ip = Manifest::{
+    ..m_url,
+    capabilities: Capabilities::{
+      ..m_url.capabilities,
+      http: NetCap::{ outbound: ["https://8.8.8.8/*"], allow_private_ip: false },
+      secrets: [
+        SecretDecl::{
+          key: "bot_tok",
+          label: "Bot Token",
+          mode: "inject",
+          inject: Some(InjectSpec::{ hosts: ["8.8.8.8"], header: "", prefix: "", location: "url_path" }),
+          signin: None,
+        },
+      ],
+    },
+  }
+  ck(cv2_code(m_ip, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req("https://8.8.8.8/bot" + WS_SECRET_PLACEHOLDER + "/get", "bot_tok"))) != "ok", "IP host rejected")
+  // Header secret with placeholder in URL must be rejected
+  ck(cv2_code(m_hdr, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(ok_url, "bot_tok"))) == "secret_placeholder_unexpected", "header secret forbids placeholder in URL")
+  // url_path secret cannot be used in ws_send
+  let parsed_ok = match parse_url("wss://api.example.com/ws") {
+    Ok(u) => u
+    Err(e) => panic(e)
+  }
+  ck(check_ws_send_secret(m_url, "bot_tok", parsed_ok, "{\"t\":\"" + WS_SECRET_PLACEHOLDER + "\"}", false) is Err(_), "url_path secret forbidden in ws_send")
+  // plan_secret is header-only (fail-closed for existing host call sites); plan_secret_any returns url_path
+  let parsed_https = match parse_url(ok_url) {
+    Ok(u) => u
+    Err(e) => panic(e)
+  }
+  match plan_secret(m_url, "bot_tok", parsed_https) {
+    Err(pe) => ck(pe.code == "secret_location", "plan_secret rejects url_path: " + pe.code)
+    Ok(_) => panic("plan_secret must reject url_path")
+  }
+  match plan_secret_any(m_url, "bot_tok", parsed_https) {
+    Ok(plan) => ck(plan.location == "url_path", "plan_secret_any returns url_path")
+    Err(pe) => panic("plan_secret_any failed: " + pe.code + ": " + pe.message)
+  }
+  ck(cv2_code(m_url, OpClass::Connect, Effect::HttpRequest(1L, "GET", ok_url, [], "", "bot_tok", BODY_UTF8)) == "secret_location", "HttpRequest rejects url_path secret")
+  let m_ws_url = Manifest::{
+    ..m_url,
+    capabilities: Capabilities::{
+      ..m_url.capabilities,
+      ws: NetCap::{ outbound: ["wss://api.example.com/*"], allow_private_ip: false },
+    },
+  }
+  ck(cv2_code(m_ws_url, OpClass::Connect, Effect::WsConnect(1L, "wss://api.example.com/ws", "bot_tok")) == "secret_location", "WsConnect rejects url_path secret")
+  let m_rt_url = Manifest::{
+    ..m_url,
+    contributes: Contributes::{
+      ..m_url.contributes,
+      provider: Some("runtime"),
+      runtime: Some(RuntimeContrib::{ label: "R", transports: ["http_sse"], framing: "sse", capabilities: [] }),
+    },
+  }
+  ck(cv2_code(m_rt_url, OpClass::Runtime, Effect::RuntimeHttpStreamOpen(1L, "POST", ok_url, [], "{}", "bot_tok", BODY_UTF8)) == "secret_location", "RuntimeHttpStreamOpen rejects url_path secret")
+
+  // apply_url_path_secret positive + adversarial cases
+  match apply_url_path_secret(ok_url, "123456:ABC-def_9") {
+    Ok(out) => ck(out == "https://api.example.com/bot123456:ABC-def_9/getUpdates", "substituted: " + out)
+    Err(pe) => panic("expected ok, got " + pe.code + ": " + pe.message)
+  }
+  for bad in ["abc/def", "abc?x=1", "abc#frag", "abc\\def", "abc%2fdef", "abc def", "abc\ndef", "abc..def", "ab"] {
+    ck(apply_url_path_secret(ok_url, bad) is Err(_), "secret rejected: `" + bad + "`")
+  }
+  ck(apply_url_path_secret("https://api.example.com/get", "123456:valid") is Err(_), "0 placeholder apply rejected")
+  ck(apply_url_path_secret("https://api.example.com/" + WS_SECRET_PLACEHOLDER + "/" + WS_SECRET_PLACEHOLDER, "123456:valid") is Err(_), "2 placeholder apply rejected")
+  ck(apply_url_path_secret("https://api.example.com/get?t=" + WS_SECRET_PLACEHOLDER, "123456:valid") is Err(_), "query placeholder apply rejected")
+  ck(apply_url_path_secret("http://api.example.com/bot" + WS_SECRET_PLACEHOLDER + "/get", "123456:valid") is Err(_), "http apply rejected")
+}
+
+test "connect v2 security: ConnectHttp timeout, bodyFile and responseMode checks" {
+  let no_media = cv2_parse(cv2_manifest("v1alpha2", "", cv2_caps_header()))
+  let with_media = cv2_parse(
+    cv2_manifest("v1alpha2", ",\"capabilities\":[\"attachments_in\",\"attachments_out\"]", cv2_caps_header()),
+  )
+  let base = "https://api.example.com/x"
+
+  ck(cv2_code(no_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", timeout_ms=MAX_CONNECT_HTTP_TIMEOUT_MS))) == "ok", "max timeout ok")
+  ck(cv2_code(no_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", timeout_ms=MAX_CONNECT_HTTP_TIMEOUT_MS + 1L))) == "http_timeout", "timeout > 90000 rejected")
+  ck(cv2_code(no_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", timeout_ms=-1L))) == "http_timeout", "negative timeout rejected")
+
+  // bodyFile checks
+  let bf_ok = HttpBodyFile::{ kind: "multipart", file_id: "file_123", field_name: "photo", filename: "cat.png", content_type: "image/png", fields: [("chat_id", "1")] }
+  ck(cv2_code(no_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="POST", body_file=Some(bf_ok)))) == "capability_missing", "attachments_out required")
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="POST", body_file=Some(bf_ok)))) == "ok", "valid multipart upload")
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="POST", body="non-empty", body_file=Some(bf_ok)))) == "http_body", "bodyFile + non-empty body rejected")
+  for bad_method in ["GET", "HEAD", "DELETE"] {
+    ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method=bad_method, body_file=Some(bf_ok)))) == "http_method", "bodyFile rejects method " + bad_method)
+  }
+  let req_b64_bf = ConnectHttpReq::{ ..cv2_req(base, "", method="POST", body_file=Some(bf_ok)), body_encoding: BODY_BASE64 }
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, req_b64_bf)) == "http_body", "bodyFile rejects base64 bodyEncoding")
+  let bf_file_ok = HttpBodyFile::{ kind: "file", file_id: "file_123", field_name: "", filename: "cat.png", content_type: "image/png", fields: [] }
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="PUT", body_file=Some(bf_file_ok)))) == "ok", "valid file upload")
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="PUT", body_file=Some(HttpBodyFile::{ ..bf_file_ok, fields: [("k", "v")] })))) == "http_body", "file bodyFile rejects fields")
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="PUT", body_file=Some(HttpBodyFile::{ ..bf_file_ok, field_name: "photo" })))) == "http_body", "file bodyFile rejects fieldName")
+
+  for bad_id in ["", "../etc/passwd", "a/b", "a\\b", ".", "foo..bar", "bad\nid"] {
+    let bf_bad = HttpBodyFile::{ ..bf_ok, file_id: bad_id }
+    ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="POST", body_file=Some(bf_bad)))) == "http_body", "bad fileId rejected: " + bad_id)
+  }
+  let bf_bad_kind = HttpBodyFile::{ ..bf_ok, kind: "stream" }
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="POST", body_file=Some(bf_bad_kind)))) == "http_body", "bad bodyFile kind rejected")
+  let many_fields : Array[(String, String)] = []
+  for i in 0..<(MAX_CONNECT_HTTP_FIELDS + 1) {
+    many_fields.push(("k" + i.to_string(), "v"))
+  }
+  let bf_many = HttpBodyFile::{ ..bf_ok, fields: many_fields }
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", method="POST", body_file=Some(bf_many)))) == "http_body", "too many fields rejected")
+
+  // responseMode checks
+  ck(cv2_code(no_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", response_mode="stage_media"))) == "capability_missing", "stage_media requires attachments_in")
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", response_mode="stage_media"))) == "ok", "stage_media ok with attachments_in")
+  ck(cv2_code(with_media, OpClass::Connect, Effect::ConnectHttp(1L, cv2_req(base, "", response_mode="binary"))) == "http_response_mode", "invalid responseMode rejected")
+}
+
+test "connect v2 security: EmitConnectEvent validation and MediaStaged secret echo blocking" {
+  let m = cv2_parse(cv2_manifest("v1alpha2", "", cv2_caps_header()))
+
+  // Valid message event
+  let msg_ok = obj([
+    ("type", js("message")),
+    ("channel", js("room-1")),
+    ("externalUid", js("u-42")),
+    ("messageId", js("m-1")),
+    ("text", js("hello")),
+    ("threadId", js("t-1")),
+    ("replyTo", js("m-0")),
+    ("attachments", Json::Arr([obj([("id", js("att_1")), ("name", js("doc.pdf")), ("ref", js("r-1")), ("size", ji(123L))])])),
+  ])
+  ck(check_connect_event(m, msg_ok).is_ok(), "valid message event")
+  ck(check_connect_event(m, obj([("type", js("status")), ("state", js("connected")), ("detail", js("ok"))])).is_ok(), "valid status event")
+  ck(check_connect_event(m, obj([("type", js("message.edited")), ("channel", js("room-1")), ("messageId", js("m-1")), ("text", js("edited"))])).is_ok(), "edited without externalUid ok")
+  let card_ok = obj([
+    ("type", js("card.answered")),
+    ("channel", js("room-1")),
+    ("externalUid", js("u-1")),
+    ("messageId", js("m-c1")),
+    ("cardId", js("card-1")),
+    ("choices", Json::Arr([js("approve")])),
+  ])
+  let card_text_ok = obj([
+    ("type", js("card.answered")),
+    ("channel", js("room-1")),
+    ("externalUid", js("u-1")),
+    ("messageId", js("m-c2")),
+    ("cardId", js("card-2")),
+    ("text", js("confirmed")),
+  ])
+  let reaction_ok = obj([
+    ("type", js("reaction")),
+    ("channel", js("room-1")),
+    ("externalUid", js("u-1")),
+    ("messageId", js("m-r1")),
+    ("emoji", js("+1")),
+    ("action", js("add")),
+  ])
+  for ev in [card_ok, card_text_ok, reaction_ok] {
+    ck(check_connect_event(m, ev).is_ok(), "valid event: " + json_text(ev))
+    let eff = Effect::EmitConnectEvent(1L, ev)
+    match effect_of_json(effect_json(eff)) {
+      Ok(back) => ck(json_text(effect_json(back)) == json_text(effect_json(eff)), "round-trip event")
+      Err(why) => panic("event round-trip failed: " + why)
+    }
+  }
+  ck(check_connect_event(m, obj([("type", js("card.answered")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-c3")), ("choices", Json::Arr([js("yes")]))])).is_err(), "card.answered requires cardId")
+  ck(check_connect_event(m, obj([("type", js("card.answered")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-c4")), ("cardId", js("card-4"))])).is_err(), "card.answered requires choices or non-empty text")
+  ck(check_connect_event(m, obj([("type", js("card.answered")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-c5")), ("cardId", js("card-5")), ("choices", Json::Arr([]))])).is_err(), "card.answered rejects empty choices")
+  ck(check_connect_event(m, obj([("type", js("reaction")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-r2")), ("action", js("add"))])).is_err(), "reaction requires emoji")
+  ck(check_connect_event(m, obj([("type", js("reaction")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-r3")), ("emoji", js("ok")), ("action", js("toggle"))])).is_err(), "reaction rejects unknown action")
+  ck(check_connect_event(m, obj([("type", js("reaction")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-r4")), ("emoji", js("bad\n")), ("action", js("remove"))])).is_err(), "reaction rejects ctrl emoji")
+
+  // Negative cases
+  ck(check_connect_event(m, obj([("type", js("exec"))])).is_err(), "invalid type rejected")
+  ck(check_connect_event(m, obj([("type", js("status")), ("state", js("hijacked"))])).is_err(), "invalid status.state rejected")
+  let long_detail = StringBuilder::new()
+  for _ in 0..<(MAX_CONNECT_STATUS_DETAIL + 1) {
+    long_detail.write_string("d")
+  }
+  ck(check_connect_event(m, obj([("type", js("status")), ("state", js("error")), ("detail", js(long_detail.to_string()))])).is_err(), "long status.detail rejected")
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("CHAT/123")), ("externalUid", js("u-1")), ("messageId", js("m-1"))])).is_err(), "reserved channel rejected")
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("member:alice")), ("messageId", js("m-1"))])).is_err(), "invalid externalUid rejected")
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("messageId", js("m-1"))])).is_err(), "message requires externalUid")
+  let long_text = StringBuilder::new()
+  for _ in 0..<(MAX_MESSAGE_TEXT + 1) {
+    long_text.write_string("x")
+  }
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-1")), ("text", js(long_text.to_string()))])).is_err(), "oversized text rejected")
+  let too_many_att : Array[Json] = []
+  for i in 0..<(MAX_CONNECT_EVENT_ATTACHMENTS + 1) {
+    too_many_att.push(obj([("id", js("a" + i.to_string())), ("name", js("f")), ("ref", js("r")), ("size", ji(1L))]))
+  }
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-1")), ("attachments", Json::Arr(too_many_att))])).is_err(), "too many attachments rejected")
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-1")), ("attachments", Json::Arr([obj([("id", js("../x")), ("name", js("f")), ("ref", js("r")), ("size", ji(1L))])]))])).is_err(), "traversal attachment id rejected")
+  ck(check_connect_event(m, obj([("type", js("message")), ("channel", js("room-1")), ("externalUid", js("u-1")), ("messageId", js("m-1")), ("attachments", Json::Arr([obj([("id", js("a")), ("name", js("f")), ("ref", js("r")), ("size", ji(-1L))])]))])).is_err(), "negative attachment size rejected")
+
+  // MediaStaged secret echo blocking
+  let clean = AsyncResult::MediaStaged(1L, 200, [Header::{ name: "Content-Type", value: "image/png" }], "handle-ok", 10L, "deadbeef", "image/png")
+  let echo_handle = AsyncResult::MediaStaged(2L, 200, [], "handle-s3cr3t-tok", 10L, "deadbeef", "image/png")
+  let echo_ct = AsyncResult::MediaStaged(3L, 200, [], "handle-ok", 10L, "deadbeef", "image/s3cr3t-tok")
+  let echo_hdr = AsyncResult::MediaStaged(4L, 200, [Header::{ name: "X-Leak", value: "s3cr3t-tok" }], "handle-ok", 10L, "deadbeef", "image/png")
+  let (filtered, blocked) = withhold_secret_echoes(["s3cr3t-tok"], [clean, echo_handle, echo_ct, echo_hdr])
+  ck(blocked == 3, "three echoed media_staged results blocked")
+  ck(filtered[0] is AsyncResult::MediaStaged(1L, 200, _, "handle-ok", 10L, _, _), "clean media_staged preserved")
+  ck(filtered[1] is AsyncResult::Failed(2L, "secret_echo_blocked", _), "echoed mediaHandle blocked")
+  ck(filtered[2] is AsyncResult::Failed(3L, "secret_echo_blocked", _), "echoed contentType blocked")
+  ck(filtered[3] is AsyncResult::Failed(4L, "secret_echo_blocked", _), "echoed header blocked")
+}

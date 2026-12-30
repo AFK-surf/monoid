@@ -173,13 +173,13 @@ fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, ms
     msg.unreached = false
     msg.error = Some(reason)
     msg.raw_json = j_set_field(msg.raw_json, "restoreFailed", base_codec::json_bool(true))
-    let _ = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-      self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
-    })
-    self.tell_send_rollback(msg, code, reason)
+    self.persist_refused_and_pump(rt, msg, code, reason)
+    return
   } else {
     msg.raw_json = j_without_keys(msg.raw_json, ["restoreFailed"])
+    let (db0, ep0) = (self.db, self.station_epoch(msg.station))
     self.mark_message_transient_failed(msg, code, reason, SendFailure::RestoreFailed)
+    if !self.same_outbox_ctx(db0, msg.station, ep0) { return }
   }
   self.pump_thread(rt, msg.station, msg.thread)
 }
@@ -209,12 +209,13 @@ fn LocalOutbox::restore_for_send_done(self : LocalOutbox, rt : effect::Runtime, 
       msg.raw_json = j_without_keys(msg.raw_json, ["restore"])
     }
   }
-  let burst = sql::Burst::new(self.db)
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let (db0, ep0) = (self.db, self.station_epoch(station))
+  match self.in_fresh_station_tx(db0, station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, station, thread)
   }) {
-    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Ok(_) => if !self.same_outbox_ctx(db0, station, ep0) { return }
     sql::SqlResult::Err(e) => {
+      if !self.same_outbox_ctx(db0, station, ep0) { return }
       for item in cleared {
         item.0.raw_json = item.1
       }

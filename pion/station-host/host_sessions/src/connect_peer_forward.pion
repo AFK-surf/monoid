@@ -506,6 +506,7 @@ fn maybe_forward_connect_inbound(
         attempt: 0,
         next: RouteNext::Single,
         dropping: false,
+        been: [],
       }))
       if route is ForwardFailed {
         let _ = thread_route_finish(rkey)
@@ -782,10 +783,10 @@ fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundI
   }
 }
 
-/// Core settlement state machine shared by `settle_connect_route_in_actor` and unit tests:
-/// persists or clears `connect_threads`, fails closed without replaying locally if the pin write fails,
-/// otherwise delivers the settled local item and replays queued same-thread events in FIFO order, unless the item
-/// is routed again (a chat the scheduling policy placed here that this station then has no account for).
+/// Core settlement state machine shared by `settle_connect_route_in_actor` and unit tests: lets go of the mark of the station that took the
+/// message (`taken_by`: it writes no pin, as that was written before the hand-off) or of the thread's pin (`drop_old`), then delivers the
+/// settled local item and replays queued same-thread events in FIFO order, unless the item is routed again (a chat the scheduling policy
+/// placed here that this station then has no account for).
 fn settle_connect_route_core(
   s : Scope,
   db : sql_db::Db,
@@ -793,36 +794,15 @@ fn settle_connect_route_core(
   cid : String,
   ch : String,
   tts : String,
-  pin_st : String,
+  taken_by : String,
   drop_old : Bool,
   on_err : (String) -> Unit,
   // (true: the item is being routed again, so the thread's turn is not over and what waits behind it keeps waiting)
   on_local : (Scope, PendingInboundItem) -> Bool,
   on_replay : (Scope, PendingInboundItem) -> Unit,
-  on_fail : (PendingInboundItem) -> Unit,
-  // (the pin left marked not yet taken by its station: connect_route_intents.pion)
-  unsure : Bool = false,
 ) -> Unit {
-  if pin_st != "" {
-    match db.run(
-      "INSERT OR REPLACE INTO connect_threads(connect, channel, thread_ts, station) VALUES(?1,?2,?3,?4)",
-      [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts), base_codec::json_str(pin_st)],
-    ) {
-      Ok(_) => ()
-      Err(e) => {
-        on_err("connect_threads pin write failed for " + cid + "/" + ch + "/" + tts + " -> " + pin_st + ": " + e.message)
-        match take_settled_local_item(route_key) {
-          Some(item) => on_fail(item)
-          None => ()
-        }
-        for item in thread_route_finish(route_key) {
-          on_fail(item)
-        }
-        return
-      }
-    }
-    // (taken by its station: the pin kept, its mark let go)
-    if !unsure { match route_intent_forget(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) } }
+  if taken_by != "" {
+    match route_intent_taken(db, cid, ch, tts, taken_by) { Ok(_) => (); Err(e) => on_err(e) }
   } else if drop_old && cid != "" {
     match route_pin_and_intent_drop(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) }
   }
@@ -853,10 +833,9 @@ fn settle_connect_route_in_actor(
   cid : String,
   ch : String,
   tts : String,
-  pin_st : String,
+  taken_by : String,
   drop_old : Bool,
   on_delivered : Option[(World, Scope) -> Unit] = None,
-  unsure : Bool = false,
 ) -> Unit {
   let notify_delivered = fn(s : Scope) -> Unit {
     match on_delivered { Some(f) => f(w, s); None => () }
@@ -870,7 +849,7 @@ fn settle_connect_route_in_actor(
     cid,
     ch,
     tts,
-    pin_st,
+    taken_by,
     drop_old,
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
     fn(s : Scope, item : PendingInboundItem) -> Bool {
@@ -954,15 +933,13 @@ fn settle_connect_route_in_actor(
         }
       }
     },
-    fn(item : PendingInboundItem) -> Unit { fail_pending_item_callback(w, connect_pool, item) },
-    unsure=unsure,
   )
 }
 
 /// A fresh conversation's station chosen by its route job (`Request::ConnectRouteChosen`): the thread pinned to it and
 /// marked not yet taken there in one transaction, then the job run again to hand it the message. Not written, nothing
 /// is handed and the platform is not told (it gives the message again); written but the job not run, the mark stays,
-/// so the message given again goes to that station.
+/// so the message given again goes to that station. So too for a thread that went on from its station (`followed`).
 fn connect_route_chosen_in_actor(
   w : World,
   db : sql_db::Db,
@@ -976,13 +953,11 @@ fn connect_route_chosen_in_actor(
   attempt : Int,
   now : Int64,
 ) -> Unit {
-  let job = match take_route_chosen_job(route_key) {
-    Some(j) if j.hand_to == station => j
-    _ => return
-  }
-  let failed = match route_intent_write(db, cid, ch, tts, station, attempt, now) {
+  let job = match take_route_chosen_job(route_key) { Some(j) if j.hand_to == station || j.hand_to == "" => j; _ => return }
+  let placed = if job.hand_to == "" { job.followed(db, station) } else { match route_intent_write(db, cid, ch, tts, station, attempt, now) { Ok(_) => Ok(job); Err(e) => Err(e) } }
+  let failed = match placed {
     Err(e) => Some(e)
-    Ok(_) => if submit_routed_forward(connect_pool, waits, Job::PeerConnectRoute(job)) is ForwardFailed { Some("connect.event hand-off to " + station + " dropped: both connect_pool and waits full") } else { None }
+    Ok(job) => if submit_routed_forward(connect_pool, waits, Job::PeerConnectRoute(job)) is ForwardFailed { Some("connect.event hand-off to " + station + " dropped: both connect_pool and waits full") } else { None }
   }
   match failed {
     Some(e) => {
@@ -1281,7 +1256,7 @@ fn group_call_post(
   let timeout_ms = host_connects::group_post_timeout_ms(w)
   let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms
   let cancelled = AtomicInt::new(0)
-  let meta = host_connects::GroupPostMeta::{ session: "", identity: "", state: "", db_text: None, db_card_raw: None }
+  let meta = host_connects::GroupPostMeta::{ session: "", identity: "", state: "", db_text: None, db_card_raw: None, db_quotes_raw: None }
   let reply : Channel[Result[String, String]] = Channel::new(1)
   if !bridge.send_outbound(local, host_connects::GroupOutboundCmd::Post(workspace, space, topic, text, card_raw, out_files.to_imm(), meta, deadline_ms, cancelled, reply)) {
     return Err("group connect " + local + " is not connected")
@@ -1344,7 +1319,7 @@ fn group_call_edit(
   let timeout_ms = host_connects::group_post_timeout_ms(w)
   let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms
   let cancelled = AtomicInt::new(0)
-  let meta = host_connects::GroupPostMeta::{ session: "", identity: "", state: "", db_text: None, db_card_raw: None }
+  let meta = host_connects::GroupPostMeta::{ session: "", identity: "", state: "", db_text: None, db_card_raw: None, db_quotes_raw: None }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   if !bridge.send_outbound(local, host_connects::GroupOutboundCmd::Edit(workspace, space, topic, ts, text, meta, deadline_ms, cancelled, reply)) {
     return Err("group connect " + local + " is not connected")

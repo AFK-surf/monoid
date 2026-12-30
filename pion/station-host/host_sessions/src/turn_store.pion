@@ -1,0 +1,168 @@
+// The writes a session's turns are kept by (store.ts `startTurnFor`, `endTurn`, `setRunning`, `setRuntimeSessionId`),
+// each kept whole or not at all on the sessions actor's connection. `SessionEngine::store` makes them by name, as the
+// plugins' hooks know them (plugin_hooks_door.pion), and tells what each changed once it is kept.
+import "base_codec"
+import "job_runs"
+import "sessions_core"
+import "sql_db"
+
+// Whom a turn no person started works for (rows.ts `AUTOMATED_PERSON`): its own row in usage, never the last person
+// who spoke.
+let AUTOMATED_PERSON : String = "system:auto"
+
+// How a turn ended, as its end says it.
+struct TurnEnd {
+  at : base_codec::Json
+  outcome : base_codec::Json
+  detail : base_codec::Json
+  declared : base_codec::Json
+  wait_seconds : base_codec::Json
+}
+
+// Makes the write `name` with `args` at `now` (wall ms) in `db`: what it changed.
+// None: there is no such write.
+fn turn_store_write(
+  db : sql_db::Db, name : String, args : Array[base_codec::Json], now : Double,
+) -> Result[Option[Array[base_codec::Json]], sql_db::SqlError] {
+  let (key, at) = (arg_str(args, 0), sessions_core::jnum(now))
+  match name {
+    // (nothing is kept: what the session is in memory changed, and is told as a write is)
+    "notify" => Ok(Some([store_change("session", "key", key)]))
+    "setRunning" => {
+      let on = base_codec::json_int(if sessions_core::truthy(arg(args, 1)) { 1 } else { 0 })
+      let _ = db.run("UPDATE sessions SET running = ?1, last_active_at = ?2 WHERE key = ?3", [on, at, base_codec::json_str(key)])?
+      Ok(Some([store_change("session", "key", key)]))
+    }
+    "setRuntimeSessionId" => {
+      keep_runtime_session(db, key, arg(args, 1))?
+      Ok(Some([store_change("session", "key", key), store_change("conversation", "key", key)]))
+    }
+    "startTurnFor" => Ok(Some(keep_turn_start(db, args, at)?))
+    "endTurn" => Ok(Some(keep_turn_end(db, args, at)?))
+    _ => Ok(None)
+  }
+}
+
+// Session `key` runs in runtime session `id` from now on: another than it had has not been compacted yet, and with any
+// written nothing is left to read back to it (`session_read_back`).
+fn keep_runtime_session(db : sql_db::Db, key : String, id : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+  let k = base_codec::json_str(key)
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run("DELETE FROM session_compactions WHERE session = ?2 AND EXISTS (SELECT 1 FROM sessions WHERE key = ?2 AND runtime_session_id IS NOT ?1)", [id, k])?
+    let _ = t.run("UPDATE sessions SET compactions = CASE WHEN runtime_session_id IS ?1 THEN compactions ELSE NULL END, runtime_session_id = ?1 WHERE key = ?2", [id, k])?
+    let _ = t.run("DELETE FROM session_read_back WHERE session = ?1", [k])?
+    Ok(())
+  })
+}
+
+// `startTurnFor`: turn `args[0]` of session `args[1]` begins, of kind `args[2]`, for whom `args[3]` says (`profile`,
+// `person`, `thread`). With it are kept the end the turn before it is owed (`args[5]`, `OwedEnds::said`), first, and,
+// where `args[6]` asks, that its session is at work: a turn that is here and that nothing ran, its process gone by
+// then, is one cut off as the next sees it. Quiet (`args[4]`), its session is told of only for an end that was owed.
+fn keep_turn_start(
+  db : sql_db::Db, args : Array[base_codec::Json], at : base_codec::Json,
+) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+  let (turn, key, kind) = (arg_str(args, 0), arg_str(args, 1), arg_str(args, 2))
+  let (by, owed, k) = (arg(args, 3), arg(args, 5), base_codec::json_str(key))
+  let (person, thread) = (prop(by, "person"), prop(by, "thread"))
+  let worked_for = if turn_is_automated(kind, person, thread) { base_codec::json_str(AUTOMATED_PERSON) } else { person }
+  let settled = db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
+    let settled = if owed is Obj(_) { owed_end_in_tx(t, key, owed)? } else { [] }
+    // (a session runs one turn at a time: one still open is run by nothing any more, and nobody else would end it)
+    let _ = t.run_outflow_session("UPDATE turns SET ended_at = started_at, outcome = 'aborted', detail = 'other: cut off' WHERE session_key = ?1 AND ended_at IS NULL", [k], key)?
+    let _ = t.run_outflow_session(
+      "INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, (SELECT person FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)), COALESCE(?7, (SELECT thread FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)))",
+      [base_codec::json_str(turn), k, base_codec::json_str(kind), at, prop(by, "profile"), worked_for, thread],
+      key,
+    )?
+    turn_marked_in_tx(t, turn, false)?
+    // (the job runs a turn before it took and left unsettled, saying no state: this one goes on with them)
+    let _ = job_runs::job_runs_inherit(job_runs::RunsDb::of(t), key, turn, kind)?
+    if arg(args, 6) is Bool(true) {
+      let _ = t.run("UPDATE sessions SET running = 1, last_active_at = ?1 WHERE key = ?2", [at, k])?
+    }
+    Ok(settled)
+  })?
+  let told = !(arg(args, 4) is Bool(true)) || owed is Obj(_)
+  Ok(turn_changes(if told { key } else { "" }, settled))
+}
+
+// Whether something other than a person starts a turn afresh: no person and no thread given, of a kind that does not go
+// on with the turn before it (`AUTOMATED_TURN_KINDS`: a job ending, a watch or notice, another agent's letter, the
+// runtime starting one by itself).
+fn turn_is_automated(kind : String, person : base_codec::Json, thread : base_codec::Json) -> Bool {
+  person is Null && thread is Null && (kind == "input" || kind == "job")
+}
+
+// `endTurn`: turn `args[0]` ends as `args[1]` to `args[4]` say. With it are kept that session `args[5]`, where given, is
+// idle, and what its leader is owed of it (`args[7]`, job_runs `opener_owe`). Quiet (`args[6]`), only the jobs whose
+// runs it settled are told of.
+fn keep_turn_end(
+  db : sql_db::Db, args : Array[base_codec::Json], at : base_codec::Json,
+) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+  let (turn, idle) = (arg_str(args, 0), arg_str(args, 5))
+  let end = TurnEnd::{ at, outcome: arg(args, 1), detail: arg(args, 2), declared: arg(args, 3), wait_seconds: arg(args, 4) }
+  let (key, settled) = db.tx(fn(t : sql_db::Db) -> Result[(String, Array[String]), sql_db::SqlError] {
+    let key = match t.first("SELECT session_key FROM turns WHERE id = ?", [base_codec::json_str(turn)])? {
+      Some(r) => text_column(r, "session_key")
+      None => ""
+    }
+    let settled = turn_ended_in_tx(t, turn, key, end)?
+    let _ = job_runs::opener_owe(job_runs::RunsDb::of(t), key, arg(args, 7))?
+    if idle != "" {
+      let _ = t.run("UPDATE sessions SET running = 0, last_active_at = ?1 WHERE key = ?2", [at, base_codec::json_str(idle)])?
+    }
+    Ok((key, settled))
+  })?
+  let told = if arg(args, 6) is Bool(true) { "" } else if key != "" { key } else { idle }
+  Ok(turn_changes(told, settled))
+}
+
+// The end `owed` says a turn of session `key` has yet to have (owed_ends.pion), kept as it was then, if that turn is
+// still open: the jobs whose runs it settled.
+fn owed_end_in_tx(t : sql_db::Db, key : String, owed : base_codec::Json) -> Result[Array[String], sql_db::SqlError] {
+  let turn = field(owed, "turn")
+  let open = t.first("SELECT 1 FROM turns WHERE id = ? AND session_key = ? AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)])?
+  if open is None { return Ok([]) }
+  let end = TurnEnd::{
+    at: prop(owed, "at"), outcome: prop(owed, "status"), detail: prop(owed, "detail"), declared: prop(owed, "declared"),
+    wait_seconds: prop(owed, "waitSeconds"),
+  }
+  let settled = turn_ended_in_tx(t, turn, key, end)?
+  let _ = job_runs::opener_owe(job_runs::RunsDb::of(t), key, prop(owed, "opener"))?
+  Ok(settled)
+}
+
+// Turn `turn` of session `key` ended as `end` says: what came of the job runs it took (job_runs `job_runs_turn_ended`),
+// its row, and its state, final where the card it waited on was closed already. The jobs whose runs it settled.
+fn turn_ended_in_tx(t : sql_db::Db, turn : String, key : String, end : TurnEnd) -> Result[Array[String], sql_db::SqlError] {
+  let text = fn(j : base_codec::Json) -> Option[String] { match j { Str(s) => Some(s); _ => None } }
+  let settled = job_runs::job_runs_turn_ended(
+    job_runs::RunsDb::of(t), turn, text(end.outcome).unwrap_or(""), text(end.detail), text(end.declared),
+    match end.at { Num(n, _) => n.to_int64(); _ => 0L },
+  )?
+  let id = base_codec::json_str(turn)
+  let _ = t.run_outflow_session(
+    "UPDATE turns SET ended_at = ?, outcome = ?, detail = ?, declared = ?, wait_seconds = ? WHERE id = ?",
+    [end.at, end.outcome, end.detail, end.declared, end.wait_seconds, id],
+    key,
+  )?
+  turn_marked_in_tx(t, turn, true)?
+  let _ = t.run_outflow_session(
+    "UPDATE turns SET declared = 'final', wait_seconds = NULL WHERE id = ? AND declared IN ('block', 'need_help', 'need_human', 'need_decision') AND about_n IS NOT NULL AND EXISTS (SELECT 1 FROM closed_cards c WHERE c.thread = turns.about_thread AND c.n = turns.about_n)",
+    [id],
+    key,
+  )?
+  Ok(settled)
+}
+
+// What a turn's write is told as: its session `key` ("": untold), and each job whose runs it settled.
+fn turn_changes(key : String, settled : Array[String]) -> Array[base_codec::Json] {
+  let changes : Array[base_codec::Json] = if key == "" { [] } else { [store_change("session", "key", key)] }
+  for job in settled { changes.push(store_change("job", "id", job)) }
+  changes
+}
+
+fn store_change(kind : String, name : String, of : String) -> base_codec::Json {
+  base_codec::json_obj([("type", base_codec::json_str(kind)), (name, base_codec::json_str(of))])
+}

@@ -47,12 +47,16 @@ fn redeem_enroll(
   while pi < plane.enroll_prefixes.length() {
     let prefix = plane.enroll_prefixes[pi]
     let sig = station_cloud::enroll_token_signature(prefix, origin, token, key.id, key)?
+    let caps_json : Array[base_codec::Json] = []
+    for c in station_cloud::station_current_caps() {
+      caps_json.push(base_codec::json_str(c))
+    }
     let req_fields : Array[(String, base_codec::Json)] = [
       ("token", base_codec::json_str(token)),
       ("station", base_codec::json_str(key.id)),
       ("signature", base_codec::json_str(sig)),
       ("version", base_codec::json_str(version)),
-      ("caps", base_codec::json_arr([base_codec::json_str(station_cloud::STATION_CAP_ORG_ONEWAY)])),
+      ("caps", base_codec::json_arr(caps_json)),
     ]
     if rig {
       req_fields.push(("rig", base_codec::json_bool(true)))
@@ -217,6 +221,7 @@ pub fn enroll_station(
     controlled_workspaces: [],
     inbound_controllers: [],
     agent_limits: None,
+    managed: None,
   }
 
   // (before the state, which the running station acts on as it is written)

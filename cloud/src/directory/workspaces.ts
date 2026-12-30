@@ -4,7 +4,7 @@ import { clock, nowSeconds, type EmailProof, type Identity } from "../auth";
 import { publicOrigins } from "../compat";
 import { allRelayUrls, MAX_RELAYS, parseRelays, relays, sameUrl, WAY_KINDS, waysOf } from "../relays";
 import type { AccountEvent, AddedView, InvitationView, MeView, MemberView, Role, ViewTold, WorkspaceOrgRef, WorkspaceSummary, WorkspaceUiConfig, WorkspaceUiPolicy, WorkspaceView } from "../types";
-import { isWorkspaceL4esAllowed, managedGuard, managedViews, readWorkspaceL4es } from "./l4es";
+import { isWorkspaceL4esAllowed, managedGuard, managedViews, parsePlatformL4es, platformCloudStationUsed, readWorkspaceL4es } from "./l4es";
 import { readWorkspaceGarden } from "./garden";
 import { deletingInvariantOk, workspaceMembersWithDeleting } from "./members";
 import { activeProvisionKeys } from "./stations";
@@ -130,7 +130,7 @@ export class DirectoryWorkspaces {
 
   /** `#alike`, with the workspace's `hub_enabled` and `transport_mode` of the same read of its row (`#told`'s). */
   #alikeOf(id: string, includeManager = true): { view: AlikeView; hubEnabled: unknown; transportMode: "hub_only" | null; org?: WorkspaceOrgRef } | null {
-    const w = this.#db.one(`SELECT w.id, w.name, w.created_at, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config FROM workspaces w WHERE w.id = ?`, id);
+    const w = this.#db.one(`SELECT w.id, w.name, w.created_by, w.created_at, w.relays, w.ways_off, w.emoji, w.icon, w.hub_enabled, w.transport_mode, w.operator_provision, w.ui_config, w.cloud_stations, w.cloud_station_size FROM workspaces w WHERE w.id = ?`, id);
     if (!w) return null;
     const org = this.#db.enterprise.workspaceOrgRef(id);
     return { view: this.#alikeFrom(id, w, includeManager, org), hubEnabled: w.hub_enabled ?? null, transportMode: w.transport_mode === "hub_only" ? "hub_only" : null, ...(org ? { org } : {}) };
@@ -149,12 +149,25 @@ export class DirectoryWorkspaces {
     const waysOff = parseRelays(w.ways_off);
     const l4es = includeManager ? readWorkspaceL4es(this.#db, id) : null;
     const l4esAllowed = includeManager && isWorkspaceL4esAllowed(this.#db, id);
+    const cloudStation = (() => {
+      if (!includeManager || !parsePlatformL4es(this.#db.env)) return null;
+      const caps = this.workspaceCaps(id);
+      if (caps.cloud_stations <= 0) return null;
+      const explicit = typeof w.cloud_stations === "number";
+      const used = platformCloudStationUsed(this.#db, id, (w.created_by as string | null) ?? null, explicit);
+      return {
+        limit: caps.cloud_stations,
+        used,
+        size: (caps.cloud_station_size ?? "standard") as "standard" | "large",
+        scope: (explicit ? "workspace" : "account") as "account" | "workspace",
+      };
+    })();
     const garden = readWorkspaceGarden(this.#db, id);
     const managed = managedViews(this.#db, id);
     const provisionKeys = includeManager ? activeProvisionKeys(this.#db, id) : [];
     const hubUrl = this.#host.hubUrlForWorkspace(id, w.hub_enabled);
     const transportMode = org && hubUrl && w.transport_mode === "hub_only" ? ("hub_only" as const) : undefined;
-    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(l4esAllowed ? { l4es_allowed: true as const } : {}), ...(garden ? { garden } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...(includeManager && w.operator_provision === 1 ? { operator_provision: true as const } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(org ? { org } : {}), ...(transportMode ? { transport_mode: transportMode } : {}), ...policyField(w.ui_config), rigs: org ? [...this.#db.rigViews(id), ...this.#db.enterprise.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
+    return { id, name: w.name as string, ...(l4es ? { l4es } : {}), ...(l4esAllowed ? { l4es_allowed: true as const } : {}), ...(cloudStation ? { cloud_station: cloudStation } : {}), ...(garden ? { garden } : {}), ...(managed.length > 0 ? { managed } : {}), ...(provisionKeys.length > 0 ? { provision_keys: provisionKeys } : {}), ...(includeManager && w.operator_provision === 1 ? { operator_provision: true as const } : {}), ...marks(w.emoji, w.icon), created_at: w.created_at as number, members, stations, ...(org ? { org } : {}), ...(transportMode ? { transport_mode: transportMode } : {}), ...policyField(w.ui_config), rigs: org ? [...this.#db.rigViews(id), ...this.#db.enterprise.orgOnewayRigViews(id)] : this.#db.rigViews(id), invitations, added, relays: ownRelays, ...(waysOff.length > 0 ? { ways_off: waysOff } : {}), ways: waysOf(this.#db.relays(this.#host.meshRelays()), ownRelays, waysOff), lock: this.#host.lockHead(id), ...(this.#host.locked(id) ? { locked: true } : {}) };
   }
 
   /**
@@ -355,7 +368,7 @@ export class DirectoryWorkspaces {
     );
   }
 
-  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string): { created: boolean; instanceId: string } {
+  upsertUser(identity: Identity, proof?: EmailProof, expectedInstanceId?: string, onlyOrg?: string): { created: boolean; instanceId: string } {
     const tx = this.#db.ctx.storage.transactionSync(() => {
       const old = this.#db.one("SELECT email, name, picture, instance_id FROM users WHERE sub = ?", identity.sub);
       if (expectedInstanceId !== undefined) {
@@ -378,7 +391,7 @@ export class DirectoryWorkspaces {
       );
       const instanceId = typeof old?.instance_id === "string" && old.instance_id.length > 0 ? old.instance_id : nextInstanceId;
       const validProof = proof === "code" || proof === "google_workspace" ? proof : undefined;
-      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof);
+      this.#db.enterprise.onUserSignIn(identity.sub, identity.email, validProof, onlyOrg);
       this.#joinAdded(identity.sub, identity.email);
       this.#takePending(identity.sub, identity.email);
       return { old, nextName, nextPicture, instanceId };
@@ -707,7 +720,7 @@ export class DirectoryWorkspaces {
 
   /** What a workspace may hold: its own limits (rigs the shared cap), or its creator's (accountCaps). */
   workspaceCaps(workspace: string): WorkspaceCaps {
-    const w = this.#db.one("SELECT w.max_members, w.max_stations, u.sub, u.email FROM workspaces w LEFT JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
+    const w = this.#db.one("SELECT w.max_members, w.max_stations, w.cloud_stations, w.cloud_station_size, w.storage_gib, w.replica_monthly_puts, u.sub, u.email FROM workspaces w LEFT JOIN users u ON u.sub = w.created_by WHERE w.id = ?", workspace);
     // (an org's workspace holds what its org's pool gives, whoever made it)
     const org = this.#db.enterprise.workspaceCaps(workspace);
     const creator = !org && w && w.sub !== null ? this.accountCaps(w.sub as string, isAdmin(this.#db.env, w.email as string, w.sub as string)) : null;
@@ -760,7 +773,7 @@ export class DirectoryWorkspaces {
     const memberships = includeMemberships && manager ? this.#db.stationMemberships(id) : undefined;
     const now = kept?.now ?? this.#alike(id, manager)!;
     // (a view kept before policies says `ui_config`; neither it nor the policy is the reader's to see)
-    const { rigs, invitations, added, l4es, l4es_allowed, provision_keys, operator_provision, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
+    const { rigs, invitations, added, l4es, l4es_allowed, cloud_station, provision_keys, operator_provision, ui_policy: _, ui_config: __, ...alike } = now as AlikeView & { ui_config?: unknown };
     const policy = policyOfView(now);
     const teams = now.org && namesTeams(policy) ? this.#db.enterprise.readerTeams(sub, [now.org.id]) : null;
     const ui = resolveUiConfig(policy, { manager, sub, teamPaths: teams?.paths ?? [], teamPathById: teams?.byId ?? new Map(), org: Boolean(now.org) });
@@ -771,6 +784,7 @@ export class DirectoryWorkspaces {
       ...(ui ? { ui_config: ui } : {}),
       ...(manager && l4es ? { l4es } : {}),
       ...(manager && l4es_allowed ? { l4es_allowed } : {}),
+      ...(manager && cloud_station ? { cloud_station } : {}),
       ...(manager && provision_keys && provision_keys.length > 0 ? { provision_keys } : {}),
       ...(manager && operator_provision ? { operator_provision } : {}),
       role,
@@ -934,6 +948,7 @@ export class DirectoryWorkspaces {
           this.#host.enqueueHubKickTx(id, sub, at);
         }
       }
+      this.#host.replicaRemoveWorkspaceTx(id);
       for (const table of ["members", "activity_push", "invitations", "added", "added_mails", "added_mail_retries", "station_members", "stations_taken_out", "enrollments", "revocations", "lock_entries", "lock_turned_off", "lock_moved_returns", "devices", "lock_requests", "provision_keys", "workspace_l4es", "l4es_grants", "managed_stations", "workspace_garden", "garden_grants", "told"]) this.#db.run(`DELETE FROM ${table} WHERE workspace = ?`, id);
       this.#db.run("DELETE FROM workspaces WHERE id = ?", id);
       if (org) this.#db.enterprise.onWorkspaceDeletedTx(org, id, old!.name as string, actor);

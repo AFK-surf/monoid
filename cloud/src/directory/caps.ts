@@ -1,4 +1,5 @@
 import { RIGS_PER_WORKSPACE } from "../../../client/limits.ts";
+import type { ManagedSize } from "./l4es";
 import { PLANS, type AccountCaps, type OrgCaps, type PaidPlan, type WorkspaceCaps } from "./types";
 
 // ── what accounts and workspaces may hold, computed once ────────────────
@@ -20,6 +21,10 @@ export function freeCaps(steps: number): AccountCaps {
     members: Math.min(top.members, free.members + steps),
     stations: Math.min(top.stations, free.stations + steps * 3),
     rigs: Math.min(top.rigs, free.rigs + steps * 3),
+    cloud_stations: 0,
+    cloud_station_size: null,
+    storage_gib: 0,
+    replica_monthly_puts: 0,
   };
 }
 
@@ -35,13 +40,40 @@ export function capsOf(admin: boolean, beta: boolean, standard: boolean, steps: 
 }
 
 /** What a workspace may hold: an org's (its pool, lowered by the workspace's own sub-limits where set), its own limits
- * (one the admin made for a company, rigs the shared cap), else its creator's (none left: the free plan's). */
+ * (one the admin made for a company, rigs the shared cap), else its creator's (none left: the free plan's).
+ * Explicit `own.cloud_stations`, `own.storage_gib`, and `own.replica_monthly_puts` override both personal and org/enterprise workspaces. */
 export function workspaceCapsOf(own: Readonly<Record<string, unknown>>, creator: AccountCaps | null, org: OrgCaps | null = null): WorkspaceCaps {
+  const explicitCloud = typeof own.cloud_stations === "number"
+    ? {
+        cloud_stations: own.cloud_stations,
+        cloud_station_size: (own.cloud_station_size === "large" ? "large" : own.cloud_stations > 0 ? "standard" : null) as ManagedSize | null,
+      }
+    : null;
+  const explicitStorage = typeof own.storage_gib === "number" ? { storage_gib: own.storage_gib } : null;
+  const explicitPuts = typeof own.replica_monthly_puts === "number" ? { replica_monthly_puts: own.replica_monthly_puts } : null;
   if (org) {
     const sub = (v: unknown, pool: number) => (typeof v === "number" ? Math.min(v, pool) : pool);
-    return { plan: "enterprise", members: sub(own.max_members, org.max_seats), stations: sub(own.max_stations, org.max_stations), rigs: Math.min(RIGS_PER_WORKSPACE, org.max_rigs) };
+    return {
+      plan: "enterprise",
+      members: sub(own.max_members, org.max_seats),
+      stations: sub(own.max_stations, org.max_stations),
+      rigs: Math.min(RIGS_PER_WORKSPACE, org.max_rigs),
+      ...(explicitCloud ?? { cloud_stations: 0, cloud_station_size: null }),
+      ...(explicitStorage ?? { storage_gib: 0 }),
+      ...(explicitPuts ?? { replica_monthly_puts: 0 }),
+    };
   }
-  if (own.max_members != null && own.max_stations != null) return { plan: "enterprise", members: own.max_members as number, stations: own.max_stations as number, rigs: RIGS_PER_WORKSPACE };
+  if (own.max_members != null && own.max_stations != null) {
+    return {
+      plan: "enterprise",
+      members: own.max_members as number,
+      stations: own.max_stations as number,
+      rigs: RIGS_PER_WORKSPACE,
+      ...(explicitCloud ?? { cloud_stations: 0, cloud_station_size: null }),
+      ...(explicitStorage ?? { storage_gib: 0 }),
+      ...(explicitPuts ?? { replica_monthly_puts: 0 }),
+    };
+  }
   const { workspaces: _, ...caps } = creator ?? freeCaps(0);
-  return caps;
+  return { ...caps, ...(explicitCloud ?? {}), ...(explicitStorage ?? {}), ...(explicitPuts ?? {}) };
 }

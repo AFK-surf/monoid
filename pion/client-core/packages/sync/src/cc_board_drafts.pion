@@ -927,7 +927,7 @@ fn ClientCore::call_board_drafts(self : ClientCore, id : Int64, params : base_co
 /// reach it. Its first showing takes in what the prefs kept before (`start`'s `#takeKept`). A record that could not be
 /// read is an error, never an empty list: the board answers its list whole (`board.drafts`), and an empty one taken for
 /// it would end every draft kept.
-fn ClientCore::board_drafts_value(self : ClientCore, ws : String) -> Result[base_codec::Json, String] {
+fn ClientCore::board_drafts_value(self : ClientCore, ws : String) -> Result[core_bus::TypedBoardDraftsView, String] {
   match self.progress_who(ws) {
     Some(sub) => {
       self.board_take_kept(ws)?

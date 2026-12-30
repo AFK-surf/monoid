@@ -129,10 +129,18 @@ pub fn Fields::write_json[T : Field](self : Fields[T], sb : StringBuilder) -> Un
 pub fn Fields::read_json[T : Field](r : json::Reader) -> Result[Fields[T], json::DecodeError] {
   r.begin_object()?
   let items : Array[T] = []
+  let idx : Map[String, Int] = Map::new()
   while r.next_key()? {
     let name = r.key()
     let got : Result[T, json::DecodeError] = T::read_value(name, r)
-    items.push(json::at_key(got, name)?)
+    let entry = json::at_key(got, name)?
+    match idx.get(name) {
+      Some(i) => items[i] = entry
+      None => {
+        idx.set(name, items.length())
+        items.push(entry)
+      }
+    }
   }
   Ok(Fields::of(items))
 }

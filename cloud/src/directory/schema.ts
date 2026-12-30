@@ -169,6 +169,96 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
   if (!marked.has("l4es_enabled")) db.run("ALTER TABLE workspaces ADD COLUMN l4es_enabled INTEGER");
+  if (!marked.has("cloud_stations")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations INTEGER");
+  if (!marked.has("cloud_station_size")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_station_size TEXT");
+  if (!marked.has("storage_gib")) db.run("ALTER TABLE workspaces ADD COLUMN storage_gib INTEGER");
+  if (!marked.has("replica_monthly_puts")) db.run("ALTER TABLE workspaces ADD COLUMN replica_monthly_puts INTEGER");
+  db.ctx.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS replica_tokens (
+      workspace TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS replica_fences (
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      source TEXT NOT NULL,
+      pin_owner TEXT NOT NULL,
+      pin_epoch INTEGER NOT NULL,
+      pin_revision INTEGER NOT NULL,
+      pin_hash TEXT NOT NULL,
+      pin_ledger TEXT,
+      root TEXT,
+      etag TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace, key)
+    );
+    CREATE TABLE IF NOT EXISTS replica_objects (
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      sha256 TEXT,
+      etag TEXT,
+      created_at INTEGER NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 1,
+      state TEXT NOT NULL DEFAULT 'committed',
+      expires_at INTEGER,
+      next_check_at INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (workspace, key)
+    );
+    CREATE INDEX IF NOT EXISTS replica_objects_presigned_expiry ON replica_objects (next_check_at, expires_at) WHERE state = 'presigned';
+    CREATE TABLE IF NOT EXISTS replica_monthly_usage (
+      scope TEXT NOT NULL,
+      month TEXT NOT NULL,
+      puts INTEGER NOT NULL,
+      PRIMARY KEY (scope, month)
+    );
+    CREATE INDEX IF NOT EXISTS replica_monthly_usage_by_month ON replica_monthly_usage (month);
+    CREATE TABLE IF NOT EXISTS replica_workspace_totals (
+      workspace TEXT PRIMARY KEY,
+      committed_bytes INTEGER NOT NULL DEFAULT 0,
+      reserved_bytes INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS replica_seq (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      next_gen INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS replica_inflight_puts (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      delta_bytes INTEGER NOT NULL,
+      target_size INTEGER,
+      target_sha256 TEXT,
+      created_at INTEGER NOT NULL,
+      next_check_at INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS replica_inflight_by_created ON replica_inflight_puts (next_check_at, created_at);
+    CREATE INDEX IF NOT EXISTS replica_inflight_by_workspace ON replica_inflight_puts (workspace);
+    CREATE TABLE IF NOT EXISTS replica_fence_locks (
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      op_id TEXT NOT NULL,
+      inflight_id TEXT,
+      source TEXT NOT NULL,
+      started_at INTEGER NOT NULL DEFAULT 0,
+      expires_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace, key)
+    );
+    CREATE TABLE IF NOT EXISTS replica_cleanup (
+      workspace TEXT PRIMARY KEY,
+      created_by TEXT,
+      explicit_storage INTEGER NOT NULL,
+      pending_bytes INTEGER NOT NULL,
+      created_at INTEGER NOT NULL,
+      next_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS replica_cleanup_due ON replica_cleanup (next_at);
+    CREATE INDEX IF NOT EXISTS replica_cleanup_by_creator ON replica_cleanup (created_by, explicit_storage);
+  `);
   db.ctx.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS hub_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -200,7 +290,14 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "failed_code")) db.run("ALTER TABLE managed_stations ADD COLUMN failed_code TEXT");
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "failed_why")) db.run("ALTER TABLE managed_stations ADD COLUMN failed_why TEXT");
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "read_at")) db.run("ALTER TABLE managed_stations ADD COLUMN read_at INTEGER");
+  // NULL or 'workspace': workspace-bound L4ES OAuth; 'platform': platform-managed L4ES pool.
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "pool")) db.run("ALTER TABLE managed_stations ADD COLUMN pool TEXT");
+  // NULL or 'auto': sleep when idle; 'always_on': stay running 24x7.
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "sleep_mode")) db.run("ALTER TABLE managed_stations ADD COLUMN sleep_mode TEXT");
   db.run("CREATE INDEX IF NOT EXISTS managed_stations_starting ON managed_stations (read_at, created_at) WHERE station IS NULL AND failed IS NULL");
+  // Platform-managed cloud station creates cancelled in flight wait here until L4ES confirms sandbox and volume deleted.
+  db.run("CREATE TABLE IF NOT EXISTS platform_l4es_cleanup (id TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+  db.run("CREATE INDEX IF NOT EXISTS platform_l4es_cleanup_by_at ON platform_l4es_cleanup (at)");
   // A granted L4ES token no binding holds any more (disconnected, replaced by connecting again, its workspace deleted
   // by anyone: every way a binding goes, as these triggers see it) waits here until L4ES took it back (RFC 7009,
   // l4es.ts revokeRetired): L4ES never revokes a client's earlier tokens itself.

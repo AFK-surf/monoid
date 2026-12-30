@@ -201,7 +201,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
   let tabs = fn() -> sfbase::FilesTabs {
     match sfbase::files_tabs(src, ws) {
       Some(Some(t)) if t.tabs.length() > 0 => t
-      _ => sfbase::FilesTabs::{ tabs: [sfbase::FilesTab::{ id: "", panes: [here()], front: 0 }], current: "", front: here() }
+      _ => sfbase::FilesTabs::{ tabs: [sfbase::FilesTab::{ id: "", panes: [here()], front: 0L }], current: "", front: here() }
     }
   }
   let tab = fn() {
@@ -221,15 +221,15 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
       let arrive = ws + "\n" + h.station + "\n" + h.root.unwrap_or("") + "\n" + h.path
       if on && files_arrived.v != arrive {
         files_arrived.v = arrive
-        sfbase::files_tabs_act(src, ws, "arrive", pane=h, fn(_) { })
+        sfbase::files_tabs_act_quiet(src, ws, "arrive", pane=h)
       }
     })
   }
   // another tab or side brought in front: the address says it
   let show = fn(act : String, pane : Option[sfbase::DriveAt], id : Option[String], side : Option[Int]) {
-    sfbase::files_tabs_act(src, ws, act, pane?=pane, id?=id, side?=side, fn(next) {
+    sfbase::files_tabs_act_front(src, ws, act, pane?=pane, id?=id, side?=side, fn(next) {
       match next {
-        Some(n) => if !sfbase::same_pane(n.front, signals::untracked(here)) { files_go(n.front) }
+        Some(front) => if !sfbase::same_pane(front, signals::untracked(here)) { files_go(front) }
         Option::None => ()
       }
     })
@@ -237,7 +237,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
   // the side in front is where the address is: drawn from it, not from what is kept (which follows it)
   let pane_at = fn(x : sfbase::FilesTab, i : Int) -> sfbase::DriveAt {
     let t = tab()
-    if x.id == t.id && i == t.front {
+    if x.id == t.id && i.to_int64() == t.front {
       here()
     } else {
       collections::arr_get(x.panes, i).unwrap_or(here())
@@ -274,7 +274,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
       ws: ws,
       st: station_of(p),
       at: p,
-      front: fn() { i == tab().front },
+      front: fn() { i.to_int64() == tab().front },
       // (a side's room: the page's, less its own room either side; split, its half)
       room: fn() { if split_on() { width() / 2.0 - body_in_half } else { width() - body_in } },
       // (its operation state handed to the folder it opens, read on as that one loads: open_handing)
@@ -325,7 +325,8 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
         held.row(.Is(true), loc="src/sfpages/files_page_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/files_page_node.pion@stillfail") |> ignore
         held.pick(fn() {
           let t = tab()
-          (t.id, t.front, pane_at(t, t.front))
+          let fi = sfbase::tab_front_index(t)
+          (t.id, fi, pane_at(t, fi))
         }, at_once=true, fn(a, which) {
           let (_, front, at) = which
           let f = folder_of(front, at)
@@ -333,7 +334,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
             let t = tab()
             let out : Array[FolderOf] = []
             for i in 0..<t.panes.length() {
-              if i != t.front {
+              if i.to_int64() != t.front {
                 out.push(folder_of(i, pane_at(t, i)))
               }
             }
@@ -365,7 +366,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
         side.grow(.Is(1.0), loc="src/sfpages/files_page_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/files_page_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/files_page_node.pion@stillfail") |> ignore
         side_node(side, src, i, tab, pane_at, folder_of, split_on, fn() {
           let t = signals::untracked(tab)
-          if i != t.front {
+          if i.to_int64() != t.front {
             show("front", Option::None, Option::None, Some(i))
           }
         })
@@ -397,7 +398,7 @@ pub fn files_shell_node(parent : view::View, src : sfbase::Source, ws : String, 
 /// it in front first (`front_it`, as the web's side takes the pointer going down first); a station not among the
 /// workspace's, said so.
 fn side_node(parent : view::View, src : sfbase::Source, i : Int, tab : () -> sfbase::FilesTab, pane_at : (sfbase::FilesTab, Int) -> sfbase::DriveAt, folder_of : (Int, sfbase::DriveAt) -> FolderOf, split_on : () -> Bool, front_it : () -> Unit) -> Unit {
-  let front = fn() { tab().front == i }
+  let front = fn() { tab().front == i.to_int64() }
   parent.box(fn(s) {
     sf::style_node(s, fn() { if split_on() { side_half() } else { side_one() } }, in_row=true, loc="src/sfpages/files_page_node.pion@stillfail")
     s.box(fn(line) {
@@ -464,7 +465,7 @@ fn tab_row_node(parent : view::View, stations : () -> Array[sfbase::DvStation], 
         let p = fn() {
           match collections::arr_get(panes(id), k) {
             Option::Some(p) => p
-            Option::None => pane_at(sfbase::FilesTab::{ id: id, panes: [], front: 0 }, 0)
+            Option::None => pane_at(sfbase::FilesTab::{ id: id, panes: [], front: 0L }, 0)
           }
         }
         pp.row(.Is(true), loc="src/sfpages/files_page_node.pion@stillfail").gap(.Is(ui::Space::px(.S1_5)), loc="src/sfpages/files_page_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/files_page_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/files_page_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/files_page_node.pion@stillfail") |> ignore

@@ -162,7 +162,7 @@ test "sidebar hover: undo restores only the archived chat at its old position" {
 ///|
 /// Chat `id` as a list's row: on station `station`, pinned or not, in `project` ("": none).
 fn acted_row(id : String, pinned~ : Bool = false, project~ : String = "", station~ : String = "s") -> codec::Json {
-  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("id", codec::Json::String(id)), ("session", codec::Json::String(id)), ("title", codec::Json::String(id)), ("pinned", if pinned { codec::Json::True } else { codec::Json::False })]
+  let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(station)), ("stationName", codec::Json::String(station)), ("id", codec::Json::String(id)), ("session", codec::Json::String(id)), ("title", codec::Json::String(id)), ("agents", codec::Json::Array([])), ("unread", codec::Json::False), ("pinned", if pinned { codec::Json::True } else { codec::Json::False })]
   if project != "" {
     pairs.push(("pinFolder", codec::Json::String(project)))
   }

@@ -950,6 +950,9 @@ let local_face : String = "local:"
 // origin: faces.mbt:717:1:36:48
 let share_face_asked : signals::Ref[Bool] = signals::ref_new(false)
 
+// monoid-process-global: whether a share card asked for or waited on the carried share face in this run, reset by faces_reset
+let share_face_wanted : signals::Ref[Bool] = signals::ref_new(false)
+
 // origin: faces.mbt:748:1:41:53
 let share_face_whole_asked : signals::Ref[Int] = signals::ref_new(0)
 
@@ -1397,7 +1400,7 @@ pub let notice_state : NoticeState = NoticeState::{
   synced: false,
   token: "",
   src: Option::None,
-  withdrawn_seq: 0.0,
+  withdrawn_seq: 0L,
 }
 
 // monoid-process-global: the system answers a link opened for the app, not for a window. The ways to monoid not tried yet.
@@ -2540,6 +2543,12 @@ pub let service_tab_held_wire : signals::Ref[(String, String) -> Bool] = signals
 pub let vault_oauth_of : signals::Ref[(String, String, String, String, (Result[String, String]) -> Unit) -> Unit] = signals::ref_new(fn(_, _, _, _, done) {
   done(Err(""))
 })
+
+// monoid-process-global: installed once by stillfail main so sfpages can launch org SSO via sfcore's browser flow
+pub let org_sso_of : signals::Ref[Option[(String, String, String, (Result[String, String]) -> Unit) -> Unit]] = signals::ref_new(Option::None)
+
+// monoid-process-global: installed once by stillfail main so sfpages can cancel active org SSO browser listeners
+pub let org_sso_cancel_of : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
 
 // origin: settings_core.mbt:36:5:60:72
 pub let share_card_of : signals::Ref[(Source, Workspace) -> Unit] = signals::ref_new(fn(_, _) { })
@@ -5980,4 +5989,7 @@ let init_station_reads : Unit = {
   settings::pending_logins_read.v = station_part_logins_of
   settings::workspaces_view_read.v = workspaces_view_of
   settings::joinable_view_read.v = joinable_view_of
+  settings::terminals_view_read.v = terminals_view
+  settings::terminals_typed_only.v = terminals_typed_only
+  settings::lock_prompts_view_read.v = lock_prompts_view
 }

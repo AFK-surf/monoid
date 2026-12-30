@@ -212,9 +212,9 @@ test "w28a: runtime_topics_view real projections" {
     2000L,
     5000L,
   )
-  w28a_must(j_str(st, "state") == "slow", "status state is slow")
-  w28a_must(j_arr(st, "items").length() == 1, "identical slow waits coalesced")
-  w28a_must(j_str(j_arr(st, "items")[0], "text").contains("×2"), "coalesced count shown")
+  w28a_must(st.state == Some("slow"), "status state is slow")
+  w28a_must(st.items.length() == 1, "identical slow waits coalesced")
+  w28a_must(st.items.items[0].text.contains("×2"), "coalesced count shown")
 
   let lp = project_lock_prompts(
     [
@@ -301,8 +301,8 @@ test "w28a: runtime_topics_view real projections" {
     ],
     5000L,
   )
-  w28a_must(j_arr(lp, "pairing").length() == 1 && j_str(j_arr(lp, "pairing")[0], "device") == "dev-live", "expired pairing dropped")
-  w28a_must(j_arr(lp, "asks").length() == 2 && j_str(j_arr(lp, "asks")[0], "device") == "dev-new", "asks sorted newest-first")
+  w28a_must(lp.pairing.length() == 1 && lp.pairing.items[0].device == "dev-live", "expired pairing dropped")
+  w28a_must(lp.asks.length() == 2 && lp.asks.items[0].device == "dev-new", "asks sorted newest-first")
 }
 
 test "w28a: notice body UTF-8 multibyte truncation preserves 50 CJK chars and cleanly cuts 150 CJK chars to 139 + ellipsis" {
@@ -330,8 +330,8 @@ test "w28a: notice body UTF-8 multibyte truncation preserves 50 CJK chars and cl
       workspace: "ws-1",
       station_id: "st-a",
       session: "s-50",
-      thread: Some(1),
-      seq: Some(1),
+      thread: Some(1L),
+      seq: Some(1L),
       title: "CJK50",
       body: s50,
       tag: "ws-1/st-a/s-50",
@@ -347,8 +347,8 @@ test "w28a: notice body UTF-8 multibyte truncation preserves 50 CJK chars and cl
       workspace: "ws-1",
       station_id: "st-a",
       session: "s-150",
-      thread: Some(2),
-      seq: Some(2),
+      thread: Some(2L),
+      seq: Some(2L),
       title: "CJK150",
       body: s150,
       tag: "ws-1/st-a/s-150",

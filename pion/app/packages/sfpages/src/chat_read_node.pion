@@ -64,7 +64,7 @@ fn chat_read_max_seq_and_group_through(rs : ChatBodyNow, idx : Int) -> (Double, 
         .Said(m) => {
           if m.notice_last_seq > best {
             best = m.notice_last_seq
-            group_key = if sfbase::notice_fold_kind(m) > 0 { k } else { "" }
+            group_key = if sfbase::notice_fold_kind(m) > 0 || (m.system && (m.notice_failed || m.notice_last_seq > m.seq)) { k } else { "" }
           }
           if !m.joined {
             break
@@ -170,13 +170,25 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   // and popped in one go, or an entry of the same chat made over the one drawn) takes nothing of the chat's read, tells
   // the core nothing, and leaves the one drawn its own; drawn_once, register below)
   let drawn_once = signals::ref_new(false)
+  // (put by now: between on_rest and its wake)
+  let resting = signals::ref_new(false)
   // (while the chat is open, none once it is left, and its page is drawn)
   let live = fn() {
-    drawn_once.v && collections::ordered_map_get_mapkey(chat_reads, k) is Some(now) && physical_equal(now, a) && signals::untracked(shows)
+    drawn_once.v &&
+    !resting.v &&
+    v.alive() &&
+    (a.page is Some(pv) && pv.tree_id() == v.tree_id() && pv.id() == v.id()) &&
+    collections::ordered_map_get_mapkey(chat_reads, k) is Some(now) &&
+    physical_equal(now, a) &&
+    signals::untracked(shows)
   }
   // what is in sight taken as it changes, the hand on it or not, as the old page's list read it each frame (sfbase's
   // read_place): where it is (where it was left, to the pixel, as it is left there: chat_read_left) and the last
   // message seen whole
+  let quiet_awaiting_draw = signals::ref_new(false)
+  let quiet_can_read = fn() -> Bool {
+    !quiet || (!quiet_awaiting_draw.v && signals::untracked(fn() { chat_read_window_ready(here_wid, true) }))
+  }
   // Track the `NoticeGroup` keys that actually contributed `endSeq` and `whole` in the laid-out sight (including across
   // trailing non-message rows such as `.Working`), reusing the backward walk with zero extra `rs.get` calls.
   let sight_group_keys : signals::Signal[(String, String)] = signals::signal(("", ""), same=fn(a, b) { a == b })
@@ -210,7 +222,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     // long message seen whole is not the message seen whole but where it is its last
     let mut g_whole = ""
     match s.whole {
-      Some(w) if !cv.newer => {
+      Some(w) if !cv.newer && quiet_can_read() => {
         let (seq, gk) = chat_read_whole_seq_and_group(rs, w, s.whole_slice)
         g_whole = gk
         if seq > a.whole {
@@ -245,7 +257,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     // following its foot held short of it, a tall answer come at its foot shown from its top (ListPlace::follow_from,
     // chat_follows_foot): the reader is at the chat's end as its list has it, the end it tells the last laid out in
     // sight. Only while the app is in front, what comes behind it not read)
-    if sfbase::in_front_of(here_wid) {
+    if chat_read_window_ready(here_wid, quiet) && quiet_can_read() {
       chat_read_focus(src, r, cv, a, !cv.newer && (s.foot_whole || chat_read_held_following(scroll)), quiet)
     }
     // (where it is, the app in front or not: a glide that ends as it goes behind still leaves it there)
@@ -262,16 +274,65 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
       flush_tell()
     })
   }
-  // (a chat's window of its own shown again: the core told anew that it shows the chat there, what is in sight read
-  // as it was, its end seen marked read without a scroll)
-  if here_wid > 0 {
-    v.reacts(fn() { ui::window_visible_of(here_wid) }, fn(on) {
-      if on && live() {
-        a.told_focus = ""
+  let v_ = v; ()
+  let rechecking = signals::ref_new(false)
+  let recheck_force_tell = signals::ref_new(false)
+  let recheck_after_draw = fn(force_tell : Bool) {
+    if force_tell {
+      recheck_force_tell.v = true
+    }
+    guard !rechecking.v else { return }
+    rechecking.v = true
+    ui::after_drawn_frame(fn() {
+      let force = recheck_force_tell.v
+      recheck_force_tell.v = false
+      rechecking.v = false
+      if quiet { quiet_awaiting_draw.v = false }
+      guard v_.alive() && live() && !resting.v else { return }
+      if quiet && !signals::untracked(fn() { chat_read_window_ready(here_wid, true) }) {
+        return
+      }
+      let moving = signals::untracked(fn() { scroll.in_hand() }) || scroll.glides_till() is Some(_)
+      let cur_s = if moving {
+        match place.sight_live() {
+          Some(s) => s
+          Option::None => match place.sight_now() {
+            Some(s) => s
+            Option::None => return
+          }
+        }
+      } else {
+        match place.sight_now() {
+          Some(s) => s
+          Option::None => match place.sight_live() {
+            Some(s) => s
+            Option::None => return
+          }
+        }
+      }
+      let prev_end = a.sight_end_seq
+      let prev_whole = a.whole
+      taken(cur_s)
+      if a.sight_end_seq != prev_end || a.whole != prev_whole || force {
         tell()
       }
-    }, at_start=false)
+    })
   }
+  // (this window ready again, including the main window `here_wid == 0`: ordinary chats re-report `client.focus`;
+  // quiet side chats require focus as well as visibility and wait for a drawn frame without clearing `told_focus` dedup)
+  v.reacts(fn() { chat_read_window_ready(here_wid, quiet) }, fn(on) {
+    if quiet {
+      if on && live() {
+        quiet_awaiting_draw.v = true
+        recheck_after_draw(true)
+      } else {
+        quiet_awaiting_draw.v = false
+      }
+    } else if on && live() {
+      a.told_focus = ""
+      tell()
+    }
+  }, at_start=false)
   on_reopened.v = fn(clear_stale) {
     if clear_stale {
       deferred.v = false
@@ -287,7 +348,6 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   // stroke, which eases not, leaves it at rest at once, told then, as the old page did
   let owed = signals::ref_new(false)
   let due : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  let v_ = v; ()
   let seen = fn(s : view::Sight[String]) {
     guard drawn_once.v && live() else { return }
     taken(s)
@@ -296,12 +356,9 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     chat_read_node_settle(due, live, owed, placing, scroll, tell, v_)
   }
   place.on_sight(seen)
-  // (put by now: between on_rest and its wake)
-  let resting = signals::ref_new(false)
   // Never advance `a.sight_end_seq` or `a.whole` synchronously before layout from stale `a.sight` + new `rows`.
   // When a visible contributing `NoticeGroup` changes membership or tail seq, schedule one deduplicated post-draw
   // re-check that reads the newly laid-out Sight from `place.sight_now()` (falling back to `place.sight_live()`).
-  let rechecking = signals::ref_new(false)
   v.reacts(fn() {
     let (g_last, g_whole) = sight_group_keys.get()
     if g_last == "" && g_whole == "" {
@@ -312,25 +369,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     let s_whole = if g_whole != "" && g_whole != g_last { (rows.seqs.read)(g_whole).unwrap_or((-1.0, -1.0)) } else { s_last }
     (gv, s_last, s_whole)
   }, fn(_) {
-    guard !rechecking.v else { return }
-    rechecking.v = true
-    ui::after_drawn_frame(fn() {
-      rechecking.v = false
-      guard v_.alive() && live() && !resting.v else { return }
-      let cur_s = match place.sight_now() {
-        Some(s) => s
-        Option::None => match place.sight_live() {
-          Some(s) => s
-          Option::None => return
-        }
-      }
-      let prev_end = a.sight_end_seq
-      let prev_whole = a.whole
-      taken(cur_s)
-      if a.sight_end_seq != prev_end || a.whole != prev_whole {
-        tell()
-      }
-    })
+    recheck_after_draw(false)
   }, at_start=false)
   // (what it has in sight this moment while the list still goes by itself (a fling's glide, a notch easing in) or is in
   // the hand: what was last told is where it was let go, not where it is. At rest what was last told is where it is,
@@ -391,7 +430,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
   let covered_at = signals::ref_new(-1)
   let covered = fn() {
     let cv = signals::untracked(view)
-    if sfbase::in_front_of(here_wid) {
+    if chat_read_window_ready(here_wid, quiet) && quiet_can_read() {
       chat_read_focus(src, r, cv, a, false, quiet)
     }
     chat_read_place(src, r, cv, a, exact=true)
@@ -406,6 +445,7 @@ fn chat_read_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
         covered()
       }
     }
+    quiet_awaiting_draw.v = false
     resting.v = true
     // (put by never drawn (an entry over another of its chat, kept left before a frame drew it): nothing told of it
     // leaving, what it read let go of all the same, as a drawn one's chat_read_left lets go)
@@ -601,6 +641,19 @@ fn chat_find_drawn(rs : ChatBodyNow, words : Array[String], seqs : Array[Double]
 /// shown from its top, the next still followed), not at it nor on its glide back to it.
 fn chat_read_held_following(scroll : view::Scroll) -> Bool {
   signals::untracked(fn() { scroll.follows_now() && !scroll.at_foot_now() && !scroll.glides_to_foot() })
+}
+
+///|
+/// Whether window `here_wid` is ready to mark messages read: ordinary chats require visibility; quiet side chats
+/// also require focus so an unfocused window never bypasses the core's `f.focused` gate.
+fn chat_read_window_ready(here_wid : Int, quiet : Bool) -> Bool {
+  if here_wid < 0 {
+    sfbase::app_in_front()
+  } else if quiet {
+    ui::window_visible_of(here_wid) && ui::window_focused_of(here_wid)
+  } else {
+    ui::window_visible_of(here_wid)
+  }
 }
 
 ///|

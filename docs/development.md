@@ -50,14 +50,16 @@ Where a seed decides what a simulated run leaves open (jitter, how writes are cu
 What cannot be made the same every run (real processes and signals, the native addon and iroh-relay over real sockets,
 networks made up at random) is the side run's: `sh scripts/side.sh` (each package's `side/`; Rust's
 `#[ignore = "side: …"]`; the locks and a rig end to end, `scripts/e2e-local.sh locks-all` and
-`rigs-all`; a station's things moved to another and back with faults, `move-all`: CI runs the parts of it that fit a
-job, `E2E_MOVE_ONLY`, the rest by hand, as they take hours), every four hours on main in CI (`.github/workflows/side.yml`, each
-part on a runner of its own; run it by hand with `gh workflow run side --ref <branch>`), blocking nothing. Part 2 checks
+`rigs-all`; the tasks two stations give each other, `run-all e2e/tasks.ts`; a station's things moved to another and back
+with faults, `move-all`: CI runs the parts of it that fit a job, `E2E_MOVE_ONLY`, the rest by hand, as they take hours),
+every four hours on main in CI (`.github/workflows/side.yml`, each
+part on a runner of its own; run it by hand with `gh workflow run side --ref <branch>`, or narrow to one part with
+`-f part=move -f move_only="3a 3e"`), blocking nothing. Part 2 checks
 the unshared-login refusal, part 2k moves its non-shareable login first, and each positive single-chat move part that
 needs the target station to borrow A's Claude login shares it first and unshares it on exit. CI runs `1 2 7`
 (including `2k`), and the remaining parts run by hand. A side failure goes to an agent, which reproduces it as a test CI runs, failing the same way every
 time, and fixes it; one it cannot reproduce is let be. Never a retry, a longer deadline or a looser bound to make a
-test pass. A failed locks, rigs or move leaves its logs (the cloud's, the relay's, each station's apart), each device's record
+test pass. A failed locks, rigs, move or tasks leaves its logs (the cloud's, the relay's, each station's apart), each device's record
 of what its links did, what its agents were handed and answered, and the stations' locks as the run's artifact `side-<part>-<run>-<attempt>`, kept 3 days
 (`gh run download <run>`; `scripts/e2e-local.sh`, `kept`, says what is in it); in the job's log a device's lines begin
 with its name (`E| …`).

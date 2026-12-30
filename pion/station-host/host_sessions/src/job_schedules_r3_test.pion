@@ -145,13 +145,13 @@ test "r3 p1-3: resume grants wake grace atomically and expire_job_checks re-read
   schedule_wakes_retold_for_session(db, jobs, notices, "s-grace", now_ms=t0 + 400L)
   js_must(jsz_check_row(db, "j_grace").1 == Some(t0 + 300L), "retold does not mutate deadline out of tx")
 
-  // Atomic resume grants grace; running expire_job_checks at 410 before redelivery produces zero alerts.
+  // Atomic resume grants grace: a look at 410, before redelivery, leaves it.
   let _ = da_ok(db.tx(fn(t : sql_db::Db) -> Result[Array[String], sql_db::SqlError] {
     job_runs::resume_suspended_schedules_in_tx(w, t, "s-grace", t0 + 400L)
   }), "resume with grace")
   js_must(jsz_check_row(db, "j_grace") == (0L, Some(t0 + 400L + job_runs::CHECK_GRACE_MS)), "grace deadline extended atomically")
-  da_ok(expire_job_checks(db, t0 + 410L, dir), "expire after resume")
-  js_must(jsz_check_row(db, "j_grace").0 == 0L && entries_count(db) == 0, "no Missed alert at 410")
+  da_ok(expire_job_checks(db, t0 + 410L), "expire after resume")
+  js_must(jsz_check_row(db, "j_grace").1 == Some(t0 + 400L + job_runs::CHECK_GRACE_MS), "still waited for at 410")
 
   // expire_job_checks re-reads deadline inside tx so a row bumped after the outer snapshot is skipped.
   jsz_seed_session(db, "s-bump", Some("coming:ws-1"))
@@ -161,9 +161,8 @@ test "r3 p1-3: resume grants wake grace atomically and expire_job_checks re-read
   jsz_seed_sched(db, "j_second", "s-second", spec, None)
   jsz_arm_check(db, "j_second", t0 + 100L)
   occ_run(db, "CREATE TRIGGER trig_bump_second AFTER UPDATE OF deadline ON job_checks WHEN NEW.job_id = 'j_first' BEGIN UPDATE job_checks SET deadline = " + (t0 + 999999L).to_string() + " WHERE job_id = 'j_second'; END")
-  da_ok(expire_job_checks(db, t0 + 110L, dir), "expire with concurrent bump")
+  da_ok(expire_job_checks(db, t0 + 110L), "expire with concurrent bump")
   js_must(jsz_check_row(db, "j_second") == (0L, Some(t0 + 999999L)), "j_second skipped after in-tx reread")
-  js_must(entries_count(db) == 0, "no Missed alert for bumped j_second")
   db.close()
   occ_rm(dir)
 }
@@ -235,12 +234,14 @@ test "r3 p2-2: settle checks job_id, waking marks only first NULL->0, and OnceRu
   let wait1 = schedules_wait(db, spy_jobs, notices, t0 + 100L, log_err=fn(m : String) -> Unit { errs.push(m) })
   js_must(wait1 == 1000L, "retry waits SCHEDULE_RETRY_MS, got " + wait1.to_string())
   js_must(spy_jobs.once_exited.length() == 1, "failed OnceRun retained for retry")
+  js_must(spy_jobs.has_active_once_runs(), "failed once_exited keeps station awake")
   js_must(notified[0] == 0 && errs.length() == 1, "not notified on failed exit write")
   js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE id='r_retry' AND exit_code IS NULL AND outcome='running'") == 1L, "run stays exit_code NULL")
 
   occ_run(db, "DROP TRIGGER trig_abort_exit")
   let _ = schedules_wait(db, spy_jobs, notices, t0 + 1100L, log_err=fn(m : String) -> Unit { errs.push(m) })
   js_must(spy_jobs.once_exited.length() == 0, "OnceRun drained after retry succeeds")
+  js_must(!spy_jobs.has_active_once_runs(), "idle again after once_exited drained")
   js_must(notified[0] == 1, "notified once after retry succeeds")
   js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE id='r_retry' AND exit_code=0 AND outcome='running'") == 1L, "exit_code=0 committed on retry")
   db.close()

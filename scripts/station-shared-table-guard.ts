@@ -85,7 +85,7 @@ const ALLOWLIST: Pair[] = [
   // The receiver makes arriving sessions visible in the target workspace.
   [HOST + "host_upkeep/src/handover_in.pion", "sessions"],
   // The sender marks sessions as handed over.
-  [HOST + "host_upkeep/src/handover_out.pion", "sessions"],
+  [HOST + "host_upkeep/src/handover_handed.pion", "sessions"],
   // The sender marks transferred messages as delivered.
   [HOST + "host_upkeep/src/handover_out.pion", "deliveries"],
   // The sender marks only the letters included in the transfer.

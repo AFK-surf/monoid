@@ -2,6 +2,7 @@ import "builders_core"
 import "builders_index"
 import "builders_legacy"
 import "builders_requested"
+import "builders_search"
 import "builders_stateful"
 import "host_runtime"
 import "job_runs"
@@ -20,6 +21,8 @@ import "station_store"
 let KEY_JOB_ENDS : String = "\u{0}job_ends"
 let KEY_SCHEDULE_UNBOUND_INDEX : String = "\u{0}schedule_unbound_index"
 let KEY_SCHEDULE_SESSION_INDEX : String = "\u{0}schedule_session_index"
+let KEY_THREADS_LIVE_INDEX : String = "\u{0}threads_live_index"
+let KEY_OPENED_CHATS_LED_WAITING_INDEX : String = "\u{0}opened_chats_led_waiting_index"
 let KEY_JOB_ENDED_TIME : String = "\u{0}job_ended_time"
 let KEY_JOB_WORKLOAD_ENDED : String = "\u{0}job_workload_ended"
 let KEY_TURN_WORKLOAD_ENDED : String = "\u{0}turn_workload_ended"
@@ -62,6 +65,7 @@ pub struct ReadIndexBuilder {
   handover_open : AtomicInt
   fg_writes : AtomicInt
   bg_busy : AtomicInt
+  last_work_was_bg : AtomicInt
   woken : AtomicInt
   started : AtomicInt
   wake : Channel[Bool]
@@ -223,6 +227,7 @@ pub fn ReadIndexBuilder::new(
     handover_open: AtomicInt::new(if handover_open { 1 } else { 0 }),
     fg_writes: AtomicInt::new(0),
     bg_busy: AtomicInt::new(0),
+    last_work_was_bg: AtomicInt::new(0),
     woken: AtomicInt::new(0),
     started: AtomicInt::new(0),
     wake: Channel::new(1),
@@ -297,7 +302,7 @@ pub fn ReadIndexBuilder::start(
 }
 
 fn startup_preenqueue_keys() -> Array[String] {
-  [KEY_SCHEDULE_UNBOUND_INDEX, KEY_SCHEDULE_SESSION_INDEX, KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_CHAT_SHARE, KEY_SEARCH_SIDECAR, KEY_JOBS_SEARCH_SIDECAR, KEY_HISTORY_SIDECAR]
+  [KEY_SCHEDULE_UNBOUND_INDEX, KEY_SCHEDULE_SESSION_INDEX, KEY_THREADS_LIVE_INDEX, KEY_OPENED_CHATS_LED_WAITING_INDEX, KEY_JOB_ENDS, KEY_JOB_ENDED_TIME, KEY_JOB_WORKLOAD_ENDED, KEY_TURN_WORKLOAD_ENDED, KEY_WORKSPACE_ACTIVITY, KEY_AWAKE_WAITS, KEY_LEGACY_SAID, KEY_LEGACY_AGENT, KEY_LEGACY_LOGIN, KEY_LEGACY_EDITS, KEY_CHAT_SHARE, KEY_SEARCH_SIDECAR, KEY_JOBS_SEARCH_SIDECAR, KEY_HISTORY_SIDECAR]
 }
 
 fn ReadIndexBuilder::activate(self : ReadIndexBuilder) -> Unit {
@@ -318,6 +323,7 @@ pub fn ReadIndexBuilder::start_with_gate(
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
   b.started.store(1)
   b.activate()
+  // Intentionally do not lower OS priority: this thread holds `stillfail.db` write locks, so it uses off-lock cooperative yielding to avoid SQLITE_BUSY priority inversion.
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("read_index_builder", fn() -> Unit { b.run(w) }) })
   b
 }
@@ -483,6 +489,8 @@ enum ReadIndexWork {
   SandboxNames
   ScheduleUnboundIndex
   ScheduleSessionIndex
+  ThreadsLiveIndex
+  OpenedChatsLedWaitingIndex
   JobEnds
   JobEndedTime
   JobWorkloadEnded
@@ -531,7 +539,7 @@ fn pick_rr_key(p : Map[String, Bool], q : Array[String], prefix : String) -> Opt
   picked
 }
 
-fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
+fn ReadIndexBuilder::next_work(self : ReadIndexBuilder, history_in_backoff~ : Bool = false) -> ReadIndexWork {
   self.take_search_asks()
   self.pending.with_lock(fn(p) {
     self.bg_keys.with_lock(fn(bg) {
@@ -640,6 +648,10 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                                         ReadIndexWork::ScheduleUnboundIndex
                                       } else if p.contains(KEY_SCHEDULE_SESSION_INDEX) {
                                         ReadIndexWork::ScheduleSessionIndex
+                                      } else if p.contains(KEY_THREADS_LIVE_INDEX) {
+                                        ReadIndexWork::ThreadsLiveIndex
+                                      } else if p.contains(KEY_OPENED_CHATS_LED_WAITING_INDEX) {
+                                        ReadIndexWork::OpenedChatsLedWaitingIndex
                                       } else if p.contains(KEY_JOB_ENDS) {
                                         ReadIndexWork::JobEnds
                                       } else if p.contains(KEY_JOB_ENDED_TIME) {
@@ -665,6 +677,13 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                                           } else if p.contains(KEY_JOBS_SEARCH_SIDECAR) {
                                             ReadIndexWork::JobsSearchSidecar
                                           } else if p.contains(KEY_HISTORY_SIDECAR) {
+                                            ReadIndexWork::HistorySidecar
+                                          } else if !history_in_backoff &&
+                                          !host_runtime::cancelled(self.stop) &&
+                                          !host_runtime::cancelled(self.parent_stop) &&
+                                          (builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow()) {
+                                            p.set(KEY_HISTORY_SIDECAR, false)
+                                            bg.set(KEY_HISTORY_SIDECAR, true)
                                             ReadIndexWork::HistorySidecar
                                           } else {
                                             ReadIndexWork::NoneWork
@@ -777,13 +796,15 @@ fn ReadIndexBuilder::run_work_with(
     _ => ()
   }
   let is_bg_lane = match work {
-    ScheduleUnboundIndex | ScheduleSessionIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit | SearchSidecar | JobsSearchSidecar | HistorySidecar => true
+    ScheduleUnboundIndex | ScheduleSessionIndex | ThreadsLiveIndex | OpenedChatsLedWaitingIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit | SearchSidecar | JobsSearchSidecar | HistorySidecar => true
     _ => false
   }
+  self.last_work_was_bg.store(if is_bg_lane { 1 } else { 0 })
   if is_bg_lane {
     self.bg_busy.store(1)
     if self.fg_writes.load() > 0 {
       self.bg_busy.store(0)
+      self.last_work_was_bg.store(0)
       return Ok(false)
     }
   }
@@ -831,6 +852,14 @@ fn ReadIndexBuilder::run_work_with(
       Err(e) => Err(builders_core::StepError::Sql(e))
     }
     ScheduleSessionIndex => match job_runs::install_schedule_by_session_index(db) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(builders_core::StepError::Sql(e))
+    }
+    ThreadsLiveIndex => match station_store::install_threads_live_index(db) {
+      Ok(_) => Ok(true)
+      Err(e) => Err(builders_core::StepError::Sql(e))
+    }
+    OpenedChatsLedWaitingIndex => match station_store::install_opened_chats_led_waiting_index(db) {
       Ok(_) => Ok(true)
       Err(e) => Err(builders_core::StepError::Sql(e))
     }
@@ -918,6 +947,28 @@ fn ReadIndexBuilder::run_work_with(
       }
     }
   }
+}
+
+fn ReadIndexBuilder::has_fg_waiters(self : ReadIndexBuilder) -> Bool {
+  self.waiters.with_lock(fn(ws_map) {
+    for k in ws_map.keys() {
+      match ws_map.get(k) {
+        Some(ws) => {
+          for waiter in ws {
+            if !host_runtime::cancelled(waiter.cancel) {
+              return true
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    false
+  })
+}
+
+fn ReadIndexBuilder::should_yield_for_fg_reads(self : ReadIndexBuilder) -> Bool {
+  self.last_work_was_bg.load() != 0 && !self.has_fg_waiters()
 }
 
 fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {

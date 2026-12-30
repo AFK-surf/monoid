@@ -50,7 +50,17 @@ fn nc_why(code : base_codec::Json) -> Option[base_codec::Json] {
 }
 
 fn nc_none() -> i18n::NoticeCodeClass {
-  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false, passing: false }
+  i18n::NoticeCodeClass::{ external: "", profile_action: "", software: "", prefer_repair: false, words: "", then: "", note: "", quotes: false, mark: "", opened_chat: false, passing: false, hidden: false }
+}
+
+/// Whether no chat shows the entry `raw`: a notice of a key `notice-codes.json` hides, which stations wrote once and an
+/// older one writes still.
+pub fn notice_hidden(raw : base_codec::Json) -> Bool {
+  guard base_codec::json_get(raw, "noticeCode") is Some(code) else { return false }
+  match nc_key(code) {
+    Some(k) => match i18n::notice_code_class(k) { Some(c) => c.hidden; None => false }
+    None => false
+  }
 }
 
 /// What `notice-codes.json` says of a code as a notice, and the code its words are of: of a
@@ -121,10 +131,10 @@ pub fn notice_code_passes(code : base_codec::Json) -> Bool {
   i18n::code_valid(code) && nc_entry_of(code).0.passing
 }
 
-/// `said`, a sentence of the station's or more, with no stop at its end, as every note is.
-fn nc_unstopped(said : String) -> String {
-  let whole = g_nv_end_stop.replace(nv_trim(said), "")
-  if whole.ends_with(".") && !whole.ends_with("..") { whole.slice(0, whole.length() - 1) } else { whole }
+/// A notice's secondary lines drop a translated sentence's final stop. Preserve a provider's own trailing period.
+fn nc_note_line(text : String, translated : Bool) -> String {
+  let said = g_nv_end_stop.replace(nv_trim(text), "")
+  if translated && said.ends_with(".") && !said.ends_with("..") { said.slice(0, said.length() - 1) } else { said }
 }
 
 /// What else a notice has to say (`NoticeCodeClass.note`): its own reason where the table says `why`, a station's in the
@@ -135,12 +145,11 @@ fn nc_note(entry : i18n::NoticeCodeClass, code : base_codec::Json, lang : String
     return ""
   }
   if entry.note != "why" {
-    return nc_unstopped(i18n::tr_branded(lang, entry.note, origin, i18n::code_args_said(code, lang, origin, own=true)))
+    return nc_note_line(i18n::tr_branded(lang, entry.note, origin, i18n::code_args_said(code, lang, origin, own=true)), true)
   }
   for a in i18n::code_args_said(code, lang, origin) {
     if a.0 == "why" {
-      // (what failed said is left as it is)
-      return if nc_why(code) is Some(base_codec::Json::Obj(_)) { nc_unstopped(a.1) } else { g_nv_end_stop.replace(nv_trim(a.1), "") }
+      return nc_note_line(a.1, nc_why(code) is Some(base_codec::Json::Obj(_)))
     }
   }
   ""
@@ -291,7 +300,8 @@ pub fn notice_from_code(
     out.push(("note", base_codec::json_str(note)))
   }
   if entry.then != "" {
-    out.push(("then", base_codec::json_str(i18n::tr_branded(lang, entry.then, origin, i18n::code_args_said(of, lang, origin, own=true)))))
+    let then = i18n::tr_branded(lang, entry.then, origin, i18n::code_args_said(of, lang, origin, own=true))
+    out.push(("then", base_codec::json_str(nc_note_line(then, true))))
   }
   if said != "" {
     out.push(("said", base_codec::json_str(said)))

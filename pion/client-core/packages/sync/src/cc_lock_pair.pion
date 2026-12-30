@@ -662,6 +662,7 @@ fn pair_live(d : lock::Device, now : Double) -> Bool {
 fn ClientCore::call_lock_prompt(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   if name == "lockPrompt.state" {
     return match self.evaluate_lock_prompts_topic(id, protocol::Topic::{ name: "lockPrompts", params: [] }) {
+      Some(protocol::CoreEvent::View(i, v)) => Some(protocol::CoreEvent::Ok(i, protocol::view_as_json(v), None))
       Some(protocol::CoreEvent::Value(i, v, _)) => Some(protocol::CoreEvent::Ok(i, v, None))
       other => other
     }

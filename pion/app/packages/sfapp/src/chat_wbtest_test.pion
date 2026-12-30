@@ -875,12 +875,17 @@ test "a chat's run changed: what changed on a line, else what it runs on now; pr
   // (the words drawn, each whole: what a row left out is of no size)
   let shown = fn() { collections::arr_map(collections::arr_filter(t.words(), fn(w) { w.3 > 0.0 }), fn(w) { w.0 }) }
   let first = shown()
-  // each side after the mark of who made its model
-  if !(first.contains("Opus 5.5 · 高") && first.contains("Sonnet 5.5 · 中")) { panic("assertion failed at chat_wbtest.mbt:869: " + first.join(" | ")) }
+  // two in a row take one line, the last's
+  if first.contains("Opus 5.5 · 高") || !first.contains("还有 1 条") { panic("both shown before the line is pressed: " + first.join(" | ")) }
   // too long for a phone's line: what it runs on now alone, whole, after 换成 and its mark
   if !(!first.contains("Claude Code · Sonnet 5.5 · 中 · 标准")) { panic("assertion failed at chat_wbtest.mbt:871: " + first.join(" | ")) }
   if !(first.contains("换成") && first.contains("Codex · GPT-6 Astra · 高 · Fast")) { panic("assertion failed at chat_wbtest.mbt:872: " + first.join(" | ")) }
   if !(t.lines_of("Codex · GPT-6 Astra · 高 · Fast") == ["Codex · GPT-6 Astra · 高 · Fast"]) { panic("assert_eq failed at chat_wbtest.mbt:873") }
+  t.tap_text("还有 1 条")
+  t.run_for(ui::move_most_ms)
+  // each side after the mark of who made its model
+  let both = shown()
+  if !(both.contains("Opus 5.5 · 高") && both.contains("Sonnet 5.5 · 中") && both.contains("Codex · GPT-6 Astra · 高 · Fast")) { panic("assertion failed at chat_wbtest.mbt:869: " + both.join(" | ")) }
   let (x, y) = collections::opt_unwrap(t.find("Opus 5.5 · 高"))
   t.tap(x, y)
   t.run_for(ui::move_most_ms)

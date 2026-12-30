@@ -420,14 +420,15 @@ fn stuck_words_x(t : ui::Tester, says : String) -> Double {
 }
 
 ///|
-test "a stuck chat's row at the chat's foot, no notice of its own to stand in, stands where its notice's does" {
+test "a stuck chat's row at the chat's foot, no notice of its own to stand in, stands where a notice does that waits for a person" {
   for wide in [true, false] {
-    let xs = collections::arr_map(["chat-stuck", "chat-switch-station"], fn(mode) {
+    let at = fn(mode : String, says : String) {
       let t = decide_core([], mode, wide=wide)
       t.run_for(ui::move_most_ms)
-      stuck_words_x(t, "额度用完了")
-    })
-    if (xs[0] - xs[1]).abs() > 0.5 { panic("wide \{wide}: the notice's at \{xs[0]}, its own row's at \{xs[1]}") }
+      stuck_words_x(t, says)
+    }
+    let (notice, own) = (at("chat-turn-failed", "和模型服务的连接断了"), at("chat-switch-station", "额度用完了"))
+    if (notice - own).abs() > 0.5 { panic("wide \{wide}: a notice's at \{notice}, its own row's at \{own}") }
   }
 }
 

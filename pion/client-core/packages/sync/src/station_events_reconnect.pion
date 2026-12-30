@@ -361,6 +361,9 @@ fn StationEvents::replay_reset_from_sqlite(self : StationEvents) -> Unit {
   self.clear_handover()
   self.heard_readings.clear()
   self.clear_shared_reconciliation()
+  self.handoff.detail_left.clear()
+  self.handoff.sessions_left.clear()
+  self.handoff.shared_pending_left.clear()
   self.clear_staged_delta()
   self.rows_told_clear()
   self.last_stream_resumed = false

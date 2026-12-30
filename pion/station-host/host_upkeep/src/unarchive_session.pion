@@ -207,13 +207,25 @@ fn jsonl_files_under_dir(dir : String, trusted_root : String, out : Array[String
   }
 }
 
+/// Per-transcript target resolved for archiving:
+/// - `physical`: canonical parent + basename under `data` (used for security checks and packing).
+/// - `logical`: original path from `locate::Finder` (matches `history_sidecar` `files.path` under symlinked profile homes).
+/// - `runtime`: the source's true runtime (`claude`, `codex`, etc.).
+/// - `searchable`: `true` for main transcripts indexed by `history_sidecar`, `false` for Claude subagent files.
+pub struct PackHistoryTarget {
+  pub physical : String
+  pub logical : String
+  pub runtime : String
+  pub searchable : Bool
+}
+
 // Resolve a session's transcripts through a single locator call (`cold.ts` `historyFilesSoon`):
 // - `for_pack`: skips the whole session if any source is still in use by another shown/running session.
 // - `current_only`: restricts to `sessions.runtime_session_id` (used when restoring a thawed session).
 // - Confines results under `data`'s canonical root, refuses symlinked subagent roots/children, skips vanished
 //   directories, and walks Claude subagents discovering both plain `.jsonl` and packed `.jsonl.zst` files.
 // - Once `t` is cancelled it answers an error, never the part it found.
-fn session_history_files_via(
+fn session_history_targets_via(
   db : sql_db::Db,
   data : String,
   key : String,
@@ -221,7 +233,8 @@ fn session_history_files_via(
   current_only : Bool,
   locate_fn : (Array[locate::Source], Array[String]) -> Result[Array[(String, String)], String],
   t : host_runtime::CancelToken = host_runtime::CancelToken::new(),
-) -> Result[Array[String], String] {
+  only_source_id~ : String = "",
+) -> Result[Array[PackHistoryTarget], String] {
   let stopped = fn() -> Bool { host_runtime::cancelled(t) }
   let row = match db.first("SELECT runtime_session_id, workspace, cwd FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
@@ -235,7 +248,11 @@ fn session_history_files_via(
     Ok(all) => {
       for s in all {
         match s {
-          Some(src) => if !current_only || src.id == current { sources.push(src) }
+          Some(src) => {
+            let ok_cur = !current_only || src.id == current
+            let ok_only = only_source_id == "" || src.id == only_source_id
+            if ok_cur && ok_only { sources.push(src) }
+          }
           None => ()
         }
       }
@@ -257,7 +274,8 @@ fn session_history_files_via(
   let places = if cwd != "" && cwd != workspace { [cwd, workspace] } else { [workspace] }
   let paths = locate_fn(sources, places)?
   let root = real(data).unwrap_or(data)
-  let files : Array[String] = []
+  let targets : Array[PackHistoryTarget] = []
+  let seen_phys : Map[String, Bool] = Map::new()
   for found in paths {
     if stopped() { return Err("upkeep cancelled") }
     let (path, runtime) = found
@@ -273,16 +291,70 @@ fn session_history_files_via(
         _ => ()
       }
     }
-    if !files.contains(at) { files.push(at) }
-    if runtime == "claude" && at.ends_with(".jsonl") { jsonl_files_under_dir(at.slice(0, at.length() - 6), root, files, stopped=stopped) }
+    if !seen_phys.contains(at) {
+      seen_phys.set(at, true)
+      targets.push(PackHistoryTarget::{ physical: at, logical: path, runtime: runtime, searchable: true })
+    }
+    if runtime == "claude" && at.ends_with(".jsonl") {
+      let subs : Array[String] = []
+      jsonl_files_under_dir(at.slice(0, at.length() - 6), root, subs, stopped=stopped)
+      for sub in subs {
+        if !seen_phys.contains(sub) {
+          seen_phys.set(sub, true)
+          targets.push(PackHistoryTarget::{ physical: sub, logical: sub, runtime: runtime, searchable: false })
+        }
+      }
+    }
   }
   if stopped() { return Err("upkeep cancelled") }
   if current_only {
-    let ours : Array[String] = []
-    for p in files { if p.contains(current) { ours.push(p) } }
+    let ours : Array[PackHistoryTarget] = []
+    for target in targets {
+      if target.physical.contains(current) { ours.push(target) }
+    }
     return Ok(ours)
   }
+  Ok(targets)
+}
+
+fn session_history_files_via(
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  for_pack : Bool,
+  current_only : Bool,
+  locate_fn : (Array[locate::Source], Array[String]) -> Result[Array[(String, String)], String],
+  t : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+) -> Result[Array[String], String] {
+  let targets = session_history_targets_via(db, data, key, for_pack, current_only, locate_fn, t=t)?
+  let files : Array[String] = []
+  for target in targets { files.push(target.physical) }
   Ok(files)
+}
+
+pub fn session_history_targets(
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  for_pack : Bool,
+  t : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+) -> Result[Array[PackHistoryTarget], String] {
+  session_history_targets_via(db, data, key, for_pack, false, fn(sources : Array[locate::Source], places : Array[String]) -> Result[Array[(String, String)], String] {
+    locate_sources_with_hints(data, profile_homes_from_disk(data), sources, places, t=t)
+  }, t=t)
+}
+
+fn session_history_targets_for_source(
+  db : sql_db::Db,
+  data : String,
+  key : String,
+  source_id : String,
+  t : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+) -> Result[Array[PackHistoryTarget], String] {
+  if source_id == "" { return Ok([]) }
+  session_history_targets_via(db, data, key, false, false, fn(sources : Array[locate::Source], places : Array[String]) -> Result[Array[(String, String)], String] {
+    locate_sources_with_hints(data, profile_homes_from_disk(data), sources, places, t=t)
+  }, t=t, only_source_id=source_id)
 }
 
 pub fn session_history_files(

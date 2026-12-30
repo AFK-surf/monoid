@@ -44,7 +44,7 @@ fn mbn_station(tag : String) -> String {
   hs_config(dir, false, false)
   let db = hs_store(dir).db
   debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_grants (ws TEXT NOT NULL, id TEXT NOT NULL, session TEXT NOT NULL, body TEXT NOT NULL, PRIMARY KEY (ws,id));").is_ok(), "vault_grants")
-  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT, owner TEXT); CREATE TABLE IF NOT EXISTS vaults (ws TEXT, body TEXT); INSERT INTO vault_plain(ws,owner) VALUES('ws1','alice@example.com');").is_ok(), "the vault")
+  debug_assert(db.exec("CREATE TABLE IF NOT EXISTS vault_plain (ws TEXT, id TEXT, owner TEXT, version INTEGER, body TEXT); CREATE TABLE IF NOT EXISTS vaults (ws TEXT, id TEXT, seq INTEGER, body TEXT); INSERT INTO vault_plain(ws,id,owner,version,body) VALUES('ws1','p1','alice@example.com',1,'{}');").is_ok(), "the vault")
   debug_assert(host_upkeep::move_vault_moved_set(dir, MBN_VAULT, true).is_ok(), "vault moved")
   for id in ["c1", "c2"] {
     debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES(?1,'chat',?1,'claude','a','/w',?1,1,1,'ws1')", [base_codec::json_str(id)]).is_ok(), "chat " + id)

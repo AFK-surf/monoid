@@ -1145,13 +1145,7 @@ fn open_android_tv_pair_panel(core : Core, here : Here, station : String, pair_i
       |> ignore
     }, loc="src/sfapp/settings/devices.pion@stillfail")
     sf::foot_place_node(f, fn() { true }, fn(p) {
-      sf::button_node(p, fn() {
-        if proto_sig.get() == "adb" && adb_mode_sig.get() != "tls_wireless" {
-          sf::t("web-pages.devices.androidTv.adbLegacyConfirm")
-        } else {
-          sf::t("web-pages.devices.continue")
-        }
-      }, fn() {
+      sf::button_node(p, fn() { sf::t("web-pages.devices.continue") }, fn() {
         p.focus_let_go()
         if !busy.untracked() { skipping.set(false) }
         finish_step(false, close)

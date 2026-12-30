@@ -619,7 +619,7 @@ let words_keys : String =
 "common.login.confirmClaudeWarning\u{1e}" +
 "common.more\u{1e}" +
 "common.noMatch\u{1e}" +
-"common.notices.earlier\u{1e}" +
+"common.notices.more\u{1e}" +
 "common.notices.newer\u{1e}" +
 "common.notices.older\u{1e}" +
 "common.notices.opened_for_you\u{1e}" +
@@ -2985,6 +2985,13 @@ let words_keys : String =
 "web-pages.cloud.joinFailed\u{1e}" +
 "web-pages.cloud.slackInstalled.done\u{1e}" +
 "web-pages.cloud.slackInstalled.workspace\u{1e}" +
+"web-pages.cloud.ssoComplete.forbidden\u{1e}" +
+"web-pages.cloud.ssoComplete.org_not_found\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_denied\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_expired\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_identity_mismatch\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_identity_taken\u{1e}" +
+"web-pages.cloud.ssoComplete.sso_unavailable\u{1e}" +
 "web-pages.connect.addConnect\u{1e}" +
 "web-pages.connect.addTeamToken\u{1e}" +
 "web-pages.connect.added\u{1e}" +
@@ -3346,6 +3353,15 @@ let words_keys : String =
 "web-pages.deviceAccess.rejected\u{1e}" +
 "web-pages.deviceAccess.revokedLead\u{1e}" +
 "web-pages.deviceAccess.revokedTitle\u{1e}" +
+"web-pages.deviceAccess.ssoAction\u{1e}" +
+"web-pages.deviceAccess.ssoActionNamed\u{1e}" +
+"web-pages.deviceAccess.ssoCancel\u{1e}" +
+"web-pages.deviceAccess.ssoDone\u{1e}" +
+"web-pages.deviceAccess.ssoFailed\u{1e}" +
+"web-pages.deviceAccess.ssoLead\u{1e}" +
+"web-pages.deviceAccess.ssoTitle\u{1e}" +
+"web-pages.deviceAccess.ssoTitleNamed\u{1e}" +
+"web-pages.deviceAccess.ssoWaiting\u{1e}" +
 "web-pages.deviceAccess.submit\u{1e}" +
 "web-pages.deviceAccess.submitted\u{1e}" +
 "web-pages.deviceAccess.unread\u{1e}" +
@@ -6487,7 +6503,7 @@ let zh_packed : String =
 "注意：环境不合适或不确定时，请取消，切换到合适的环境后再登录。\u{1e}" +
 "更多\u{1e}" +
 "没有匹配的结果\u{1e}" +
-"更早的 {n} 条\u{1e}" +
+"还有 {n} 条\u{1e}" +
 "显示较新的 {n} 条\u{1e}" +
 "显示更早的 {n} 条\u{1e}" +
 "已为你创建\u{1e}" +
@@ -8853,6 +8869,13 @@ let zh_packed : String =
 "无法加入：{error}\u{1e}" +
 "已安装到「{team}」\u{1e}" +
 "工作区\u{1e}" +
+"这次验证不是由当前浏览器已登录的账号发起的，未做任何更改。请回到工作区用原账号重新验证。\u{1e}" +
+"找不到该组织，或你已不是该组织成员。\u{1e}" +
+"你已取消公司账号验证。准备好后可回到工作区重试。\u{1e}" +
+"这次验证已过期或已使用，请回到工作区重新发起。\u{1e}" +
+"此账号已绑定其他公司身份，请联系组织管理员处理。\u{1e}" +
+"该公司身份已绑定其他账号，请联系组织管理员处理。\u{1e}" +
+"暂时无法完成公司账号验证，请稍后回到工作区重试。\u{1e}" +
 "添加并连接\u{1e}" +
 "添加工作区的配置 token\u{1e}" +
 "已添加连接，正在连接 Slack\u{1e}" +
@@ -9214,6 +9237,15 @@ let zh_packed : String =
 "上一次申请未获批准，可修改后重新提交。\u{1e}" +
 "管理员已撤销此设备对 {name} 的访问权限。如需访问，请重新申请。\u{1e}" +
 "此设备的访问权限已撤销\u{1e}" +
+"用公司账号验证\u{1e}" +
+"用 {label} 验证\u{1e}" +
+"取消\u{1e}" +
+"验证成功，正在恢复访问。\u{1e}" +
+"验证未完成，请重试。\u{1e}" +
+"完成验证后即可继续访问 {name}。\u{1e}" +
+"需要用公司账号验证\u{1e}" +
+"需要用 {label} 验证\u{1e}" +
+"已在浏览器打开验证页面，完成后将自动返回。\u{1e}" +
 "提交申请\u{1e}" +
 "已提交申请\u{1e}" +
 "无法读取申请记录，请检查网络后重试。\u{1e}" +
@@ -12355,7 +12387,7 @@ let zh_tw_packed : String =
 "注意：環境不合適或不確定時，請取消，切換到合適的環境後再登入。\u{1e}" +
 "更多\u{1e}" +
 "沒有符合的結果\u{1e}" +
-"更早的 {n} 則\u{1e}" +
+"還有 {n} 則\u{1e}" +
 "顯示較新的 {n} 則\u{1e}" +
 "顯示更早的 {n} 則\u{1e}" +
 "已為你建立\u{1e}" +
@@ -14721,6 +14753,13 @@ let zh_tw_packed : String =
 "無法加入：{error}\u{1e}" +
 "已安裝至「{team}」\u{1e}" +
 "工作區\u{1e}" +
+"這次驗證不是由目前瀏覽器已登入的帳號發起的，未做任何變更。請回到工作區用原帳號重新驗證。\u{1e}" +
+"找不到該組織，或你已不是該組織成員。\u{1e}" +
+"你已取消公司帳號驗證。準備好後可回到工作區重試。\u{1e}" +
+"這次驗證已過期或已使用，請回到工作區重新發起。\u{1e}" +
+"此帳號已綁定其他公司身分，請聯絡組織管理員處理。\u{1e}" +
+"該公司身分已綁定其他帳號，請聯絡組織管理員處理。\u{1e}" +
+"暫時無法完成公司帳號驗證，請稍後回到工作區重試。\u{1e}" +
 "新增並連線\u{1e}" +
 "新增工作區的設定 token\u{1e}" +
 "已新增連線，正在連線至 Slack\u{1e}" +
@@ -15082,6 +15121,15 @@ let zh_tw_packed : String =
 "上一次申請未獲核准，可修改後重新提交。\u{1e}" +
 "管理員已撤銷此裝置對 {name} 的存取權限。如需存取，請重新申請。\u{1e}" +
 "此裝置的存取權限已撤銷\u{1e}" +
+"用公司帳號驗證\u{1e}" +
+"用 {label} 驗證\u{1e}" +
+"取消\u{1e}" +
+"驗證成功，正在恢復存取。\u{1e}" +
+"驗證未完成，請重試。\u{1e}" +
+"完成驗證後即可繼續存取 {name}。\u{1e}" +
+"需要用公司帳號驗證\u{1e}" +
+"需要用 {label} 驗證\u{1e}" +
+"已在瀏覽器開啟驗證頁面，完成後將自動返回。\u{1e}" +
 "提交申請\u{1e}" +
 "已提交申請\u{1e}" +
 "無法讀取申請紀錄，請檢查網路後重試。\u{1e}" +
@@ -18223,7 +18271,7 @@ let en_packed : String =
 "Important: If the environment is unsuitable or you are unsure, cancel and switch to an appropriate environment before signing in.\u{1e}" +
 "More\u{1e}" +
 "No matches\u{1e}" +
-"{n} earlier\u{1e}" +
+"{n} more\u{1e}" +
 "Show {n} newer\u{1e}" +
 "Show {n} older\u{1e}" +
 "Opened for you\u{1e}" +
@@ -20589,6 +20637,13 @@ let en_packed : String =
 "Couldn't join: {error}\u{1e}" +
 "Installed in “{team}”\u{1e}" +
 "workspace\u{1e}" +
+"This verification was not started by an account signed in on this browser, so nothing changed. Try again from the workspace with the same account.\u{1e}" +
+"This organization could not be found, or you are no longer a member.\u{1e}" +
+"Company account verification was canceled. Return to the workspace to try again when ready.\u{1e}" +
+"This verification expired or was already used. Start again from the workspace.\u{1e}" +
+"This account is already linked to a different company identity. Contact your organization administrator.\u{1e}" +
+"This company identity is already linked to another account. Contact your organization administrator.\u{1e}" +
+"Could not complete company account verification. Return to the workspace and try again shortly.\u{1e}" +
 "Add and connect\u{1e}" +
 "Add Slack workspace\u{1e}" +
 "Connect added, connecting\u{1e}" +
@@ -20950,6 +21005,15 @@ let en_packed : String =
 "Your last request wasn't approved. You can change it and submit again.\u{1e}" +
 "An administrator revoked this device's access to {name}. Submit a new request if you still need it.\u{1e}" +
 "This device's access was revoked\u{1e}" +
+"Verify with company account\u{1e}" +
+"Verify with {label}\u{1e}" +
+"Cancel\u{1e}" +
+"Verified. Restoring access.\u{1e}" +
+"Verification didn't finish. Try again.\u{1e}" +
+"Complete verification to keep using {name}.\u{1e}" +
+"Verify with your company account\u{1e}" +
+"Verify with {label}\u{1e}" +
+"Opened in your browser. Return here after finishing.\u{1e}" +
 "Submit request\u{1e}" +
 "Request submitted\u{1e}" +
 "Couldn't load your requests. Check your connection and try again.\u{1e}" +
@@ -21092,7 +21156,7 @@ let en_packed : String =
 "Previous chats\u{1e}" +
 "View previous chats\u{1e}" +
 "Add to favorites\u{1e}" +
-"Already in favorites\u{1e}" +
+"Already added\u{1e}" +
 "Do this for the other {n}\u{1f}Do this for the other {n}\u{1e}" +
 "Cancel transfer\u{1e}" +
 "“{folder}” already has “{name}”\u{1e}" +
@@ -24091,7 +24155,7 @@ let ja_packed : String =
 "注意：環境が適していない場合や不明な場合はキャンセルし、適切な環境に切り替えてからサインインしてください。\u{1e}" +
 "その他\u{1e}" +
 "一致する結果がありません\u{1e}" +
-"以前の {n} 件\u{1e}" +
+"ほか {n} 件\u{1e}" +
 "新しい {n} 件を表示\u{1e}" +
 "さらに {n} 件を表示\u{1e}" +
 "あなた向けに作成\u{1e}" +
@@ -26457,6 +26521,13 @@ let ja_packed : String =
 "参加できませんでした：{error}\u{1e}" +
 "「{team}」にインストールしました\u{1e}" +
 "ワークスペース\u{1e}" +
+"この認証はこのブラウザにサインイン中のアカウントから開始されたものではないため、何も変更されませんでした。ワークスペースから同じアカウントでやり直してください。\u{1e}" +
+"この組織が見つからないか、メンバーではなくなっています。\u{1e}" +
+"会社アカウントの認証はキャンセルされました。準備ができたらワークスペースからもう一度お試しください。\u{1e}" +
+"この認証は期限切れか使用済みです。ワークスペースからもう一度開始してください。\u{1e}" +
+"このアカウントは別の会社の ID に紐付けられています。組織の管理者に連絡してください。\u{1e}" +
+"この会社の ID はすでに別のアカウントに紐付けられています。組織の管理者に連絡してください。\u{1e}" +
+"会社アカウントの認証を完了できませんでした。しばらくしてからワークスペースでやり直してください。\u{1e}" +
 "追加して接続\u{1e}" +
 "ワークスペースの設定トークンを追加\u{1e}" +
 "接続を追加しました。Slack に接続中\u{1e}" +
@@ -26818,6 +26889,15 @@ let ja_packed : String =
 "前回の申請は承認されませんでした。内容を変更してもう一度申請できます。\u{1e}" +
 "管理者がこのデバイスの {name} へのアクセス権を取り消しました。必要な場合はもう一度申請してください。\u{1e}" +
 "このデバイスのアクセス権は取り消されました\u{1e}" +
+"会社のアカウントで認証\u{1e}" +
+"{label} で認証\u{1e}" +
+"キャンセル\u{1e}" +
+"認証しました。アクセスを復元しています。\u{1e}" +
+"認証を完了できませんでした。もう一度お試しください。\u{1e}" +
+"続けるには {name} の認証を完了してください。\u{1e}" +
+"会社のアカウントで認証してください\u{1e}" +
+"{label} で認証してください\u{1e}" +
+"ブラウザで開きました。完了したらここに戻ってください。\u{1e}" +
 "申請を送信\u{1e}" +
 "申請を送信しました\u{1e}" +
 "申請の記録を読み込めませんでした。ネットワークを確認して、もう一度お試しください。\u{1e}" +
@@ -26960,7 +27040,7 @@ let ja_packed : String =
 "以前のチャット\u{1e}" +
 "以前のチャットを見る\u{1e}" +
 "お気に入りに追加\u{1e}" +
-"お気に入りに追加済み\u{1e}" +
+"追加済み\u{1e}" +
 "残り {n} 項目にも同じ操作を適用\u{1f}残り {n} 項目にも同じ操作を適用\u{1e}" +
 "転送をキャンセル\u{1e}" +
 "「{folder}」にはすでに「{name}」があります\u{1e}" +
@@ -29959,7 +30039,7 @@ let ko_packed : String =
 "주의: 환경이 적합하지 않거나 확실하지 않다면 취소한 뒤 적합한 환경으로 전환하여 로그인하세요.\u{1e}" +
 "더보기\u{1e}" +
 "일치하는 결과 없음\u{1e}" +
-"이전 알림 {n}건\u{1e}" +
+"외 {n}건\u{1e}" +
 "최신 알림 {n}건 보기\u{1e}" +
 "이전 알림 {n}건 보기\u{1e}" +
 "나를 위해 열림\u{1e}" +
@@ -32325,6 +32405,13 @@ let ko_packed : String =
 "참여할 수 없음: {error}\u{1e}" +
 "‘{team}’에 설치됨\u{1e}" +
 "워크스페이스\u{1e}" +
+"이 인증은 이 브라우저에 로그인된 계정으로 시작하지 않아 변경된 내용이 없습니다. 워크스페이스에서 원래 계정으로 다시 시도하세요.\u{1e}" +
+"이 조직을 찾을 수 없거나 더 이상 멤버가 아닙니다.\u{1e}" +
+"회사 계정 인증을 취소했습니다. 준비되면 워크스페이스에서 다시 시도하세요.\u{1e}" +
+"이 인증이 만료되었거나 이미 사용되었습니다. 워크스페이스에서 다시 시작하세요.\u{1e}" +
+"이 계정은 이미 다른 회사 신원과 연결되어 있습니다. 조직 관리자에게 문의하세요.\u{1e}" +
+"이 회사 신원은 이미 다른 계정과 연결되어 있습니다. 조직 관리자에게 문의하세요.\u{1e}" +
+"회사 계정 인증을 완료할 수 없습니다. 잠시 후 워크스페이스에서 다시 시도하세요.\u{1e}" +
 "추가 및 연결\u{1e}" +
 "워크스페이스 구성 토큰 추가\u{1e}" +
 "연결 추가됨, Slack에 연결하는 중\u{1e}" +
@@ -32686,6 +32773,15 @@ let ko_packed : String =
 "지난 신청은 승인되지 않았습니다. 내용을 고쳐 다시 신청할 수 있습니다.\u{1e}" +
 "관리자가 이 기기의 {name} 접근 권한을 취소했습니다. 필요하면 다시 신청하세요.\u{1e}" +
 "이 기기의 접근 권한이 취소되었습니다\u{1e}" +
+"회사 계정으로 인증\u{1e}" +
+"{label}(으)로 인증\u{1e}" +
+"취소\u{1e}" +
+"인증되었습니다. 접근을 복구하는 중입니다.\u{1e}" +
+"인증을 완료하지 못했습니다. 다시 시도하세요.\u{1e}" +
+"{name}을(를) 계속 사용하려면 인증을 완료하세요.\u{1e}" +
+"회사 계정으로 인증해 주세요\u{1e}" +
+"{label}(으)로 인증해 주세요\u{1e}" +
+"브라우저에서 열었습니다. 완료 후 여기로 돌아오세요.\u{1e}" +
 "신청 제출\u{1e}" +
 "신청을 보냈습니다\u{1e}" +
 "신청 기록을 불러오지 못했습니다. 네트워크를 확인한 뒤 다시 시도해 주세요.\u{1e}" +
@@ -32828,7 +32924,7 @@ let ko_packed : String =
 "이전 채팅\u{1e}" +
 "이전 채팅 보기\u{1e}" +
 "즐겨찾기에 추가\u{1e}" +
-"이미 즐겨찾기에 있음\u{1e}" +
+"이미 추가됨\u{1e}" +
 "나머지 {n}개 항목에도 동일하게 적용\u{1f}나머지 {n}개 항목에도 동일하게 적용\u{1e}" +
 "전송 취소\u{1e}" +
 "“{folder}”에 이미 “{name}” 항목이 있습니다\u{1e}" +

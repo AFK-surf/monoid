@@ -1,7 +1,9 @@
+import "codec"
 import "collections"
 import "sf"
 import "signals"
 import "ui"
+import "view"
 
 ///|
 test "Comma vault duration stays beside pending actions on phones and aligns with the body when wrapped" {
@@ -55,6 +57,62 @@ test "Comma vault duration stays beside pending actions on phones and aligns wit
     sf::set_comma_look(false)
     sf::set_language(Option::None)
   }
+}
+
+///|
+test "while an answer is on its way, nothing that goes with it takes a press, in either look: how long an approval lasts, a key typed in, 1Password's items and the way back from them; free again, where they were, once it is refused" {
+  let loc = "src/sfapp/settings/vault_ask_node_wbtest_test.pion@stillfail"
+  let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+  let core = Core::{ ..pw_ask_test_core(signals::signal(obj([])), []), call: fn(_, _, done) { answers.push(done) } }
+  let key = Typed::{ kind: "ssh_key", username: "", oauth: "" }
+  let phone = PhoneCard::{ request: "lock-phone", reason: "", lasts: "", mine: true, who: Option::None, ended: Option::None }
+  let rig = RigCard::{ request: "lock-rig", name: "box", reason: "", timeout: ("idle", 3600), ask: obj([]), mine: true, who: Option::None, device: "", ended: Option::None }
+  let logins = "[{\"id\":\"a\",\"title\":\"GitHub\",\"additional_information\":\"lin\"},{\"id\":\"b\",\"title\":\"GitHub 2\",\"additional_information\":\"lin-work\"}]"
+  for comma in [false, true] {
+    sf::set_comma_look(comma)
+    sf::set_language(Some("zh"))
+    let vault = fn(root : view::View, on_card : Bool, typed : Option[Typed]) {
+      vault_foot_node(root, core, fn() { "ws" }, fn() { "lock-vault" }, fn() { Some(.Approve("chat")) }, fn() { typed is Some(_) }, fn() { typed }, fn() { ("", 0) }, foot=on_card, comma=comma)
+    }
+    let password = fn(root : view::View) {
+      let none = fn() { "" }
+      password_card_node(root, core, fn() { "ws" }, fn() { "lock-password" }, fn() { "GitHub" }, none, fn() { "login" }, fn() { "env" }, none, none, none, fn() { ("idle", 3600) }, fn() { "disabled" }, none, none, none, fn() { [] }, fn() { [] }, fn() { Option::None }, fn() { ("", "", 0) })
+    }
+    let as_made = fn(_ : ui::Tester) { }
+    // (what is on it, what is done on it first, what is locked and its words, the answer's)
+    let cards : Array[((view::View) -> Unit, (ui::Tester) -> Unit, view::Role, Array[String], String)] = [
+      (fn(root) { vault(root, true, Option::None) }, as_made, .Button, ["本对话内"], "允许"),
+      (fn(root) { vault(root, false, Option::None) }, as_made, .Button, ["本对话内"], "允许"),
+      (fn(root) { vault(root, true, Some(key)) }, fn(t) {
+        pw_ask_tap_field(t, "粘贴私钥")
+        t.type_text("key")
+      }, .TextField, ["粘贴私钥"], "存入"),
+      (fn(root) { phone_foot_node(root, core, "ws/st", fn() { phone }, fn() { }, comma=comma) }, as_made, .Button, ["闲置 1 小时后失效"], "允许"),
+      (fn(root) { rig_foot_node(root, core, "ws/st", fn() { rig }, fn() { }, comma=comma) }, as_made, .Button, ["闲置 1 小时"], "允许"),
+      (password, fn(t) { t.click(.Button, label="用 1Password 取用") }, .Button, ["GitHub · lin", "GitHub 2 · lin-work", "返回"], "拒绝"),
+    ]
+    for card in cards {
+      let (made, first, role, locked, answer) = card
+      let t = ui::Tester::new(fn(_) { }, w=390.0, h=640.0, platform=2, loc=loc)
+      ui::fake_op.v = Some(fn(_) { (0, logins, "") })
+      ui::set_view_app(fn(root) {
+        ui::set_tree_theme(sf::ui_theme_now)
+        made(root)
+      })
+      t.draw()
+      first(t)
+      t.run_for(ui::move_most_ms)
+      let before = collections::arr_map(locked, fn(words) { t.get(role, label=words, disabled=false).rect })
+      t.click(.Button, label=answer)
+      t.draw()
+      if collections::arr_map(locked, fn(words) { t.get(role, label=words, disabled=true).rect }) != before { panic("\{locked[0]}, comma \{comma}: moved") }
+      (answers[answers.length() - 1])(Err(obj([("message", str("no"))])))
+      t.draw()
+      for words in locked { t.get(role, label=words, disabled=false) |> ignore }
+    }
+  }
+  sf::set_comma_look(false)
+  sf::set_language(Option::None)
 }
 
 ///|

@@ -3,7 +3,7 @@
 // so a stop, a kill or a power loss between them loses none. Never by the rows of `opened_chats`: those say where a chat
 // and its leader are, several of one chat, and are renamed, put aside and put back as either moves.
 //
-// One text for both writers of a turn's end: sessions_actors `endTurn`/`startTurnFor` and host_sessions'.
+// One text for every writer of a turn's end (host_sessions `turn_store.pion`, `adopt_turn.pion`, `opener_notice.pion`).
 //
 // `stage`, the one thing that says whose it is:
 // - `owed`: this station tells the leader, or has another take it over;

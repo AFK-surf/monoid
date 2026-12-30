@@ -287,7 +287,7 @@ fn db_transcript_in_use(db : sql_db::Db, runtime : String, id : String, exclude_
 
 fn db_transcript_referenced(db : sql_db::Db, runtime : String, id : String, exclude_key : String) -> Bool {
   match db.first(
-    "SELECT 1 FROM sessions WHERE key != ? AND runtime = ? AND runtime_session_id = ? LIMIT 1",
+    "SELECT 1 FROM sessions WHERE key != ?1 AND runtime_session_id = ?3 AND (COALESCE(NULLIF(runtime, ''), NULLIF(original_runtime, '')) = ?2 OR COALESCE(NULLIF(runtime, ''), NULLIF(original_runtime, '')) IS NULL) LIMIT 1",
     [base_codec::json_str(exclude_key), base_codec::json_str(runtime), base_codec::json_str(id)],
   ) {
     Ok(Some(_)) => return true
@@ -295,7 +295,7 @@ fn db_transcript_referenced(db : sql_db::Db, runtime : String, id : String, excl
     Err(_) => return true
   }
   match db.first(
-    "SELECT 1 FROM runtime_sessions WHERE session_key != ? AND runtime = ? AND id = ? LIMIT 1",
+    "SELECT 1 FROM runtime_sessions rs LEFT JOIN sessions s ON s.key = rs.session_key WHERE rs.session_key != ?1 AND rs.id = ?3 AND (COALESCE(NULLIF(rs.runtime, ''), NULLIF(s.original_runtime, ''), s.runtime) = ?2 OR COALESCE(NULLIF(rs.runtime, ''), NULLIF(s.original_runtime, ''), s.runtime) IS NULL OR COALESCE(NULLIF(rs.runtime, ''), NULLIF(s.original_runtime, ''), s.runtime) = '') LIMIT 1",
     [base_codec::json_str(exclude_key), base_codec::json_str(runtime), base_codec::json_str(id)],
   ) {
     Ok(Some(_)) => true
@@ -392,6 +392,8 @@ fn pack_left_session(
   now : Int64,
   not_carried : station_common::BoundedFifoMap[Bool],
   left_path : String,
+  physical_path~ : String = "",
+  source_runtime~ : String = "",
 ) -> Result[Int64, String] {
   let row = match db.first(
     "SELECT archived_at, runtime_session_id FROM sessions WHERE key = ? LIMIT 1",
@@ -400,13 +402,14 @@ fn pack_left_session(
     Ok(Some(r)) => r
     _ => return Ok(0L)
   }
-  let src_rt = match db.first(
-    "SELECT runtime FROM runtime_sessions WHERE session_key = ? AND id = ? LIMIT 1",
+  let db_rt = match db.first(
+    "SELECT COALESCE(rs.runtime, s.original_runtime, s.runtime) AS runtime FROM runtime_sessions rs JOIN sessions s ON s.key = rs.session_key WHERE rs.session_key = ?1 AND rs.id = ?2 LIMIT 1",
     [base_codec::json_str(key), base_codec::json_str(id)],
   ) {
-    Ok(Some(r)) => match r.get("runtime") { Some(Str(s)) => s; _ => return Ok(0L) }
+    Ok(Some(r)) => match r.get("runtime") { Some(Str(s)) if s != "" => s; _ => return Ok(0L) }
     _ => return Ok(0L)
   }
+  let src_rt = if source_runtime != "" { source_runtime } else { db_rt }
   if src_rt != "claude" && src_rt != "codex" { return Ok(0L) }
   let left = fn() -> Bool {
     match db.first("SELECT archived_at, runtime_session_id FROM sessions WHERE key = ? LIMIT 1", [base_codec::json_str(key)]) {
@@ -420,11 +423,12 @@ fn pack_left_session(
   }
   if !left() { return Ok(0L) }
   let trusted = real(data).unwrap_or(data)
-  let parent = match real(parent_of(left_path)) {
+  let disk_path = if physical_path != "" { physical_path } else { left_path }
+  let parent = match real(parent_of(disk_path)) {
     Some(p) if within(p, trusted) => p
     _ => return Ok(0L)
   }
-  let main_file = parent + "/" + al_basename(left_path)
+  let main_file = parent + "/" + al_basename(disk_path)
   let found : Array[String] = [main_file]
   if src_rt == "claude" {
     let stem = if main_file.ends_with(".jsonl") { main_file.slice(0, main_file.length() - 6) } else { main_file }
@@ -482,7 +486,10 @@ fn pack_left_session(
       freed += dropped
       continue
     }
-    let _ = pack_transcript_file(t, data, file, left)?
+    let packed_now = pack_transcript_file(t, data, file, left)?
+    if packed_now && file == main_file {
+      notify_history_sidecar_archived(db, left_path, src_rt)
+    }
     if stat(file).kind == 0 {
       let zst_sz = match lstat_fields(file + ".zst") {
         Some(f) if f.length() > 1 => base_codec::parse_int64_str(f[1]).unwrap_or(sizes[i])

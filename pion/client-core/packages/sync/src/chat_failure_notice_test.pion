@@ -84,16 +84,25 @@ test "quota notice: the open chat follows the device across time zones" {
   io_put_entry(core, 8, 1, b6a_json(entry))
   let page = cfn_open(core, 1)
   let first = cfn_notice(page)
-  let note = "后台任务仍在本站运行，未自动换站。预计 01-04 20:00 恢复，将于 01-03 23:00 自动重试" // non-ui: expected notice in Chinese
-  imt_must(cj_string(first, "words") == Some("额度用完了") && cj_string(first, "note") == Some(note), b6a_json(first)) // non-ui: expected notice in Chinese
+  let words = "额度用完了" // non-ui: the short fact in Chinese
+  let note = "后台任务仍在本站运行，未自动换站" // non-ui: the reason alone
+  let when = "预计 01-04 20:00 恢复，将于 01-03 23:00 自动重试" // non-ui: expected notice in Chinese
+  imt_must(cj_string(first, "words") == Some(words), b6a_json(first))
+  imt_must(cj_string(first, "note") == Some(note), b6a_json(first))
+  let before = present::cj_at(first, "standing")
+  imt_must(cj_string(before, "state") == Some("refill") && cj_string(before, "then") == Some(when), b6a_json(first))
   imt_must(cj_string(first, "detail") == Some("429 at 12:00 UTC"), "the provider detail stays intact")
   let _ = ops_frames(core)
   let _ = core.take_device_touched()
   core.set_utc_offset(-480)
   imt_must(core.take_device_touched().contains("chat"), "the runtime must also refresh the open chat")
   let next = cfn_notice(b6a_follow(page, ops_frames(core), 1))
-  imt_must(cj_string(next, "note") == Some(note.replace("20:00", "04:00").replace("23:00", "07:00")), b6a_json(next))
-  imt_must(base_codec::json_eq(present::cj_at(first, "standing"), present::cj_at(next, "standing")), "the same turn still waits")
+  imt_must(cj_string(next, "words") == Some(words), b6a_json(next))
+  imt_must(cj_string(next, "detail") == Some("429 at 12:00 UTC"), "raw clocks stay in UTC")
+  imt_must(cj_string(next, "note") == Some(note), b6a_json(next))
+  let after = present::cj_at(next, "standing")
+  imt_must(cj_string(after, "then") == Some(when.replace("20:00", "04:00").replace("23:00", "07:00")), b6a_json(next))
+  imt_must(base_codec::json_eq(present::cj_without(before, "then"), present::cj_without(after, "then")), "the same turn still waits")
 }
 
 test "quota notice: each clock uses the device offset at its own instant" {
@@ -107,8 +116,17 @@ test "quota notice: each clock uses the device offset at its own instant" {
     "'text':'⚠️ Out of quota','noticeCode':{'key':'station.notice.rateLimitWhen','failed':true," +
     "'args':{'when':{'key':'station.rateLimit.when.resetAndRetry','args':{'reset':'07:30 UTC','retry':'06:30 UTC'}}}}}")
   io_put_entry(core, 8, 1, b6a_json(entry))
-  let note = present::cj_text(cfn_notice(cfn_open(core, 1)), "note").unwrap_or("")
-  imt_must(note.contains("03-08 03:30") && note.contains("03-08 01:30") && !note.contains("UTC"), note)
+  let page = cfn_open(core, 1)
+  let first = cfn_notice(page)
+  imt_must(cj_string(first, "words") == Some("Ran out of quota"), b6a_json(first))
+  let when = "Expected to reset around 03-08 03:30; will retry automatically at 03-08 01:30"
+  imt_must(cj_string(first, "note").is_none() && cj_string(present::cj_at(first, "standing"), "then") == Some(when), b6a_json(first))
+  let _ = ops_frames(core)
+  core.utc_offset_at = None
+  core.set_utc_offset(0)
+  let next = cfn_notice(b6a_follow(page, ops_frames(core), 1))
+  imt_must(cj_string(next, "words") == Some("Ran out of quota"), b6a_json(next))
+  imt_must(cj_string(next, "note").is_none() && cj_string(present::cj_at(next, "standing"), "then") == Some(when.replace("03:30", "07:30").replace("01:30", "06:30")), b6a_json(next))
 }
 
 fn cfn_write(core : ClientCore, id : Int, inbox : Bool, key : String) -> Unit {

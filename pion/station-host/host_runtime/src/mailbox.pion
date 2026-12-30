@@ -181,6 +181,8 @@ pub struct BoundedChan[T] {
   unopened : AtomicInt
   // The messages queued without a slot, not yet taken out: as many are received without giving a slot back.
   extra : AtomicInt
+  // Total messages currently queued (both slotted and extra).
+  in_queue : AtomicInt
 }
 
 pub fn[T : Send] BoundedChan::new(capacity : Int) -> BoundedChan[T] {
@@ -189,14 +191,14 @@ pub fn[T : Send] BoundedChan::new(capacity : Int) -> BoundedChan[T] {
   for _ in 0..<cap {
     let _ = slots.send(0)
   }
-  BoundedChan::{ queue: Channel::new(cap), slots: slots, unopened: AtomicInt::new(0), extra: AtomicInt::new(0) }
+  BoundedChan::{ queue: Channel::new(cap), slots: slots, unopened: AtomicInt::new(0), extra: AtomicInt::new(0), in_queue: AtomicInt::new(0) }
 }
 
 /// One whose receiver starts later than its senders: until the receiver says `open`, `send` queues past `capacity`
 /// rather than wait. Why: a sender that the receiver's start waits for would wait for ever. `try_send` keeps the bound.
 pub fn[T : Send] BoundedChan::new_unopened(capacity : Int) -> BoundedChan[T] {
   let bounded : BoundedChan[T] = BoundedChan::new(capacity)
-  BoundedChan::{ queue: Channel::new(0), slots: bounded.slots, unopened: AtomicInt::new(1), extra: AtomicInt::new(0) }
+  BoundedChan::{ queue: Channel::new(0), slots: bounded.slots, unopened: AtomicInt::new(1), extra: AtomicInt::new(0), in_queue: AtomicInt::new(0) }
 }
 
 /// The receiver runs: `send` waits for room from now on. What was queued before stays queued.
@@ -208,7 +210,15 @@ pub fn[T] BoundedChan::is_open(self : BoundedChan[T]) -> Bool { self.unopened.lo
 /// The messages queued without room for them, not yet received.
 pub fn[T] BoundedChan::queued_extra(self : BoundedChan[T]) -> Int { self.extra.load() }
 
+/// Whether any message is currently queued and not yet received.
+pub fn[T] BoundedChan::has_pending(self : BoundedChan[T]) -> Bool {
+  self.in_queue.load() > 0 || self.extra.load() > 0
+}
+
 fn[T] BoundedChan::taken(self : BoundedChan[T]) -> Unit {
+  if self.in_queue.load() > 0 {
+    let _ = self.in_queue.fetch_add(-1)
+  }
   if self.extra.load() > 0 {
     if self.extra.fetch_add(-1) > 0 { return }
     let _ = self.extra.fetch_add(1)
@@ -219,10 +229,19 @@ fn[T] BoundedChan::taken(self : BoundedChan[T]) -> Unit {
 pub fn[T : Send] BoundedChan::send(self : BoundedChan[T], msg : T) -> Bool {
   if self.unopened.load() != 0 {
     let _ = self.extra.fetch_add(1)
-    return self.queue.send(move msg)
+    let _ = self.in_queue.fetch_add(1)
+    let ok = self.queue.send(move msg)
+    if !ok {
+      let _ = self.extra.fetch_add(-1)
+      let _ = self.in_queue.fetch_add(-1)
+    }
+    return ok
   }
   if self.slots.recv().is_none() { return false }
-  self.queue.send(move msg)
+  let _ = self.in_queue.fetch_add(1)
+  let ok = self.queue.send(move msg)
+  if !ok { let _ = self.in_queue.fetch_add(-1) }
+  ok
 }
 
 pub fn[T : Send] BoundedChan::try_send(self : BoundedChan[T], msg : T) -> Bool {
@@ -230,7 +249,10 @@ pub fn[T : Send] BoundedChan::try_send(self : BoundedChan[T], msg : T) -> Bool {
     Ok(Some(_)) => ()
     _ => return false
   }
-  self.queue.send(move msg)
+  let _ = self.in_queue.fetch_add(1)
+  let ok = self.queue.send(move msg)
+  if !ok { let _ = self.in_queue.fetch_add(-1) }
+  ok
 }
 
 pub fn[T : Send] BoundedChan::recv(self : BoundedChan[T]) -> Option[T] {

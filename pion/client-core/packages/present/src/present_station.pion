@@ -784,14 +784,55 @@ fn present_overview_for_fit(value : base_codec::Json, c : PresentClock) -> base_
   base_codec::json_obj(out)
 }
 
-/// Fast, zero-conformed-clone shape-fit check equivalent to `cj_is_obj(overview_shown(value, c, station))`:
-/// skips model-catalog decoration (`makers`/`names`/`series`), skips profile sorting, says no stamp's words
-/// (`present_times_fit`), and validates `SH_Overview` directly via `conforms_shape`.
-pub fn overview_fits(value : base_codec::Json, c : PresentClock, _station : String) -> Bool {
-  if !cj_is_obj(value) {
-    return false
+/// Shape-fit check for every non-`profiles` field of an overview object without touching or
+/// cloning the `profiles` array (only the first `"profiles"` key is replaced with `[]`).
+pub fn overview_shell_fits(value : base_codec::Json, c : PresentClock) -> Bool {
+  let fs = match value {
+    base_codec::Json::Obj(xs) => xs
+    _ => return false
   }
-  conforms_shape("Overview", present_times_fit(present_overview_for_fit(value, c), c))
+  let mut replaced = false
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length())
+  for pair in fs {
+    if !replaced && pair.0 == "profiles" {
+      replaced = true
+      out.push(("profiles", base_codec::json_arr([])))
+    } else {
+      out.push(pair)
+    }
+  }
+  conforms_shape("Overview", present_times_fit(present_overview_for_fit(base_codec::json_obj(out), c), c))
+}
+
+/// Fast, zero-conformed-clone shape-fit check equivalent to `cj_is_obj(overview_shown(value, c, station))`:
+/// validates the non-`profiles` shell via `overview_shell_fits` and streams each element of the
+/// first `"profiles"` array through `overview_profile_fits`.
+pub fn overview_fits(value : base_codec::Json, c : PresentClock, _station : String) -> Bool {
+  let fs = match value {
+    base_codec::Json::Obj(xs) => xs
+    _ => return false
+  }
+  let mut profiles_v : Option[base_codec::Json] = None
+  for pair in fs {
+    if pair.0 == "profiles" {
+      profiles_v = Some(pair.1)
+      break
+    }
+  }
+  match profiles_v {
+    Some(base_codec::Json::Arr(ps)) => {
+      if !overview_shell_fits(value, c) {
+        return false
+      }
+      for p in ps {
+        if !overview_profile_fits(p, c) {
+          return false
+        }
+      }
+      true
+    }
+    _ => conforms_shape("Overview", present_times_fit(present_overview_for_fit(value, c), c))
+  }
 }
 
 // ── a station's page ──

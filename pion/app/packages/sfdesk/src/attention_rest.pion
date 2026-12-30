@@ -18,7 +18,7 @@ let att_rest_words : ui::TextStyle = ui::text_style(size=.Meta, weight=.Medium, 
 ///|
 /// Until when this device rests, as the core says (0: it does not).
 fn attention_rest_until(src : sfbase::Source) -> Double {
-  sfbase::rest_until_of(src.topic("notify", collections::ordered_map_new()).get().value, sfbase::src_clock())
+  sfbase::rest_until_of(sfbase::notify_view(src.topic("notify", collections::ordered_map_new()).get().value), sfbase::src_clock())
 }
 
 ///|

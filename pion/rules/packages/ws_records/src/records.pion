@@ -12,8 +12,11 @@ pub let WS_RECORDS_ORGANIZE_MOST : Int = 100
 pub let WS_RECORDS_BODY_BYTES : Int = 4096
 pub let WS_RECORDS_READ_MOST : Int = 5000
 
+/// The default kinds returned when `kinds` is omitted on a read (kept at the original four for backward compatibility).
+pub fn records_kinds_default() -> Array[String] { ["remote_folder", "remote_item", "station_folder", "station_item"] }
+
 /// The kinds a member may write.
-pub fn records_kinds_known() -> Array[String] { ["remote_folder", "remote_item", "station_folder", "station_item"] }
+pub fn records_kinds_known() -> Array[String] { ["remote_folder", "remote_item", "station_folder", "station_item", "chat_view"] }
 
 /// A row as one station gives it another, its body as the JSON text kept.
 pub struct WireRow {
@@ -170,6 +173,13 @@ pub fn record_wins(a_at : Int64, a_by : String, b : Option[(Int64, String)]) -> 
 /// Whether a person sees a row.
 pub fn record_seen(realm : String, owner : String, viewer : String) -> Bool { realm == "team" || (realm == "personal" && owner == viewer) }
 
+/// Shared inbound & outbound scope rule (for both live rows and tombstones):
+/// `chat_view` may only ever be stored or exported as a team row with an empty `owner`.
+pub fn record_allowed(kind : String, realm : String, owner : String) -> Bool {
+  if kind == "chat_view" { return realm == "team" && owner == "" }
+  true
+}
+
 fn text_of(j : base_codec::Json, key : String) -> Option[String] {
   match base_codec::json_get(j, key) { Some(Str(s)) => Some(s); _ => None }
 }
@@ -195,6 +205,12 @@ fn is_obj(j : base_codec::Json) -> Bool { match j { Obj(_) => true; _ => false }
 
 /// A body as it is kept: only its kind's fields, in their order, each checked (shared/ws-records.ts `recordBody`).
 pub fn record_body(kind : String, raw : base_codec::Json) -> Result[base_codec::Json, Refusal] {
+  record_body_for(kind, "team", raw)
+}
+
+/// `record_body` scoped by `realm` (`"team"` or `"personal"`): `chat_view` enforces team privacy rules.
+pub fn record_body_for(kind : String, realm : String, raw : base_codec::Json) -> Result[base_codec::Json, Refusal] {
+  if kind == "chat_view" { return chat_view_body(realm, raw) }
   if !is_obj(raw) { return Err(refusal("body: an object", "badBody")) }
   let target_raw = base_codec::json_get(raw, "target").unwrap_or(base_codec::json_null())
   if until_gone(raw) || (is_obj(target_raw) && until_gone(target_raw)) {
@@ -295,13 +311,21 @@ pub fn record_ops(raw : base_codec::Json, owner : String) -> Result[Array[Record
   let out : Array[RecordOp] = []
   for op in ops {
     let what = match text_of(op, "op") { Some("upsert") if is_obj(op) => "upsert"; Some("delete") if is_obj(op) => "delete"; _ => return Err(refusal("op: upsert or delete", "badOps")) }
-    match base_codec::json_get(op, "owner") {
-      None | Some(Null) | Some(Str("")) => ()
-      Some(Str(o)) if o == owner => ()
-      _ => return Err(refusal("a row of another person is not written", "notYours"))
-    }
-    let kind = match text_of(op, "kind") { Some(k) if records_kinds_known().contains(k) => k; _ => return Err(refusal("kind: remote_folder, remote_item, station_folder or station_item", "badKind")) }
+    let kind = match text_of(op, "kind") { Some(k) if records_kinds_known().contains(k) => k; _ => return Err(refusal("kind: remote_folder, remote_item, station_folder, station_item or chat_view", "badKind")) }
     let realm = match text_of(op, "scope") { Some("team") => "team"; Some("personal") => "personal"; _ => return Err(refusal("scope: team or personal", "badScope")) }
+    if kind == "chat_view" {
+      if realm != "team" { return Err(refusal("chat_view in wsRecords must be team scope", "badScope")) }
+      match base_codec::json_get(op, "owner") {
+        None | Some(Null) | Some(Str("")) => ()
+        _ => return Err(refusal("chat_view owner must be empty", "badScope"))
+      }
+    } else {
+      match base_codec::json_get(op, "owner") {
+        None | Some(Null) | Some(Str("")) => ()
+        Some(Str(o)) if o == owner => ()
+        _ => return Err(refusal("a row of another person is not written", "notYours"))
+      }
+    }
     let id = match text_of(op, "id") { Some(i) if is_id(i) => i; _ => return Err(refusal("id: 1 to 128 of A-Z a-z 0-9 _ . : -", "badId")) }
     if realm == "personal" && owner == "" { return Err(refusal("a personal row needs a person", "badScope")) }
     let o = if realm == "team" { "" } else { owner }
@@ -309,7 +333,7 @@ pub fn record_ops(raw : base_codec::Json, owner : String) -> Result[Array[Record
       out.push(RecordOp::{ kind, realm, owner: o, id, rank: "", body_json: None })
       continue
     }
-    let body = match record_body(kind, base_codec::json_get(op, "body").unwrap_or(base_codec::json_null())) { Ok(b) => b; Err(e) => return Err(e) }
+    let body = match record_body_for(kind, realm, base_codec::json_get(op, "body").unwrap_or(base_codec::json_null())) { Ok(b) => b; Err(e) => return Err(e) }
     let body_json = base_codec::json_stringify(body)
     if body_json.length() > WS_RECORDS_BODY_BYTES { return Err(refusal("body: at most " + WS_RECORDS_BODY_BYTES.to_string() + " bytes", "bodyTooLarge")) }
     let rank = match record_rank(base_codec::json_get(op, "rank")) { Ok(r) => r; Err(e) => return Err(e) }
@@ -335,6 +359,7 @@ pub fn record_from_wire(raw : base_codec::Json) -> Option[WireRow] {
   let owner = match text_of(raw, "owner") { Some(o) => o; None => return None }
   if realm == "team" && owner != "" { return None }
   if realm == "personal" && (owner == "" || units(owner) > 320) { return None }
+  if kind == "chat_view" && (realm != "team" || owner != "") { return None }
   let id = match text_of(raw, "id") { Some(i) if is_id(i) => i; _ => return None }
   let rank = match text_of(raw, "rank") { Some(r) if is_rank(r) => r; _ => return None }
   let body_json = match text_of(raw, "bodyJson") { Some(b) if b.length() <= WS_RECORDS_BODY_BYTES => b; _ => return None }
@@ -345,9 +370,10 @@ pub fn record_from_wire(raw : base_codec::Json) -> Option[WireRow] {
     other => match safe_int(other) { Some(n) if n > 0L => Some(n); _ => return None }
   }
   if deleted_at.is_none() {
-    let body = match base_codec::json_parse(body_json) { Ok(b) if is_obj(b) => b; _ => return None }
+    let parsed = if kind == "chat_view" { base_codec::json_parse_strict(body_json) } else { base_codec::json_parse(body_json) }
+    let body = match parsed { Ok(b) if is_obj(b) => b; _ => return None }
     if records_kinds_known().contains(kind) {
-      match record_body(kind, body) {
+      match record_body_for(kind, realm, body) {
         Ok(norm) if base_codec::json_stringify(norm) == body_json => ()
         _ => return None
       }
@@ -378,9 +404,9 @@ pub fn row_json(r : WireRow) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-/// The kinds a read asks for (`kinds=a,b`); every known one when none is said.
+/// The kinds a read asks for (`kinds=a,b`); the default four kinds when none is said (caller must pass `chat_view` explicitly).
 pub fn record_kinds(raw : String) -> Array[String] {
-  if raw == "" { return records_kinds_known() }
+  if raw == "" { return records_kinds_default() }
   let out : Array[String] = []
   for k in raw.split(",") {
     if is_kind(k) && !out.contains(k) { out.push(k) }

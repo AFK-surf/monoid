@@ -473,6 +473,8 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         if !wrap {
           // (one line: centred by its glyphs' own ink, paint only)
           w.words_optical_ink(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
+        } else if icon == "" && in_turn_at.unwrap_or(.Middle) == .Middle {
+          w.words_centered(.Is(true), loc="src/controls/button_node.pion@ui") |> ignore
         }
       }, loc="src/controls/button_node.pion@ui")
       if in_words {

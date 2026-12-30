@@ -595,7 +595,15 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     None => if claude_tui_runner(runners, id) { claude_left_lease(w, owner, runners, id, profile, text_column(row, "ws"), said) } else { None }
   }
   let expires = match (kind, lease) { (station_drivers::RuntimeKind::Claude, Some(l)) => l.expires_at_ms; _ => None }
-  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: lease }
+  let is_takeover = match who_bool(runners, id, "takeover") {
+    Some(b) => b
+    None => text_column(row, "cwd") != "" && !terminal_context_cleared(db, row)
+  }
+  let adopted_claude_artifacts = match planned {
+    Some(sp) => sp.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") != Some("1")
+    None => if kind is Claude { left_claude_artifacts_enabled(runners, id) } else { true }
+  }
+  let slot = WarmRunner::{ id: id, stamp: turn, signature: "", box: slot_box, stop: host_runtime::CancelToken::child(owner.runners_stop), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: -1L, holding_background: false, no_local_tools: false, lease: lease, claude_artifacts: adopted_claude_artifacts, recycle_on_end: false, is_takeover: is_takeover }
   owner.failover.spans.opening(key, turn, text_column(on, "runtime"), text_column(on, "model"), "recover")
   let link = match runner_linked(w, socket, pid, slot.stop) {
     Ok(l) => l
@@ -732,16 +740,22 @@ fn followed_taken(owner : TurnOwner, req : Option[Request]) -> Option[Request] {
 fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
+      let recycle = r.recycle_on_end
+      let leaving = host_runtime::cancelled(r.leave)
       owner.warm_drop(key)
       sync_owner_read_procs(owner)
       let said = match r.told.try_recv() { Ok(Some(t)) => t; _ => "" }
-      owner.leave_runner(r.id, key, owner.mono_ms() + owner.warm_grace, agent=said)
+      if recycle && r.id != "" { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), r.id) }
+      owner.leave_runner(r.id, key, if recycle && !leaving { owner.mono_ms() } else { owner.mono_ms() + owner.warm_grace }, agent=said)
       match owner.failover.going_tasks.get(key) { Some(g) if g.stamp == stamp => background_left(owner, key, g.tasks); _ => () }
-      // (a CMFT session reopened while this followed turn ran: its process ended now its turn ended, never taken up by
-      // the next turn; one left as this process hands over is the next's, the reopen owed with it)
-      if !host_runtime::cancelled(r.leave) && owner.cmft.reopen_on_end.contains(key) {
+      // (a CMFT session reopened or org `no_claude_artifacts` flipped while this followed turn ran: its process ended
+      // now its turn ended, never taken up by the next turn; one left as this process hands over is the next's)
+      if !leaving && (recycle || owner.cmft.reopen_on_end.contains(key)) {
         let _ = owner.cmft.reopen_on_end.remove(key)
         end_left_of(owner, key)
+        if !runner_left(owner, key) {
+          let _ = background_ended(owner, key, None)
+        }
       }
     }
     _ => ()

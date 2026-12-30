@@ -42,7 +42,7 @@ fn rt_shown(core : ClientCore, at : Int) -> String {
     out = out + t + " " + base_codec::json_stringify(ch_topic(core, id, t)) + "\n"
     id += 1
   }
-  for n in core.notices_items(None) { out = out + "notice " + n.kind + " " + n.seq.unwrap_or(0).to_string() + " " + n.body + "\n" }
+  for n in core.notices_items(None) { out = out + "notice " + n.kind + " " + n.seq.unwrap_or(0L).to_string() + " " + n.body + "\n" }
   out + "shown " + nr_shown(core)
 }
 

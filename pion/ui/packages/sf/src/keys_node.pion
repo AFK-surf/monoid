@@ -113,9 +113,9 @@ pub fn keys_row_node(parent : view::View, name : () -> String, keys : () -> Stri
 ///|
 /// An action's keys on a button: 120 wide at least, 30 high, 12 in, the ladder's small
 /// block's corner, the hover's ground, its words in the middle (subtle where it has `none`); while it records
-/// (`recording`), the accent's ground and words, saying so (`recording_words`); under the hand the hover's laid over its
-/// ground (record's hovered, as Style::resolve lays it: the pointer over it, pressed, the keyboard's focus on it,
-/// lit_node). Pressed as an old view's box
+/// (`recording`), the accent's ground and words, saying so (`recording_words`), as wide as before it did; under the hand
+/// the hover's laid over its ground (record's hovered, as Style::resolve lays it: the pointer over it, pressed, the
+/// keyboard's focus on it, lit_node). Pressed as an old view's box
 /// with an id is (its ripple and sink in its corner), `record`; read out a button named `name`. `fixed`: only said,
 /// nothing under the hand and nothing pressed.
 
@@ -126,6 +126,10 @@ fn keys_record_node(parent : view::View, name : () -> String, keys : () -> Strin
     // (on a line of its own and wider than it, giving way down to its least, its keys cut short)
     .shrink(.Is(1.0), loc="src/controls/keys_node.pion@ui")
     .min_width(.Is(Some(keys_record_w)), loc="src/controls/keys_node.pion@ui")
+    .basis(.By(fn() {
+      let says = if fixed { [keys()] } else { [keys(), recording_words()] }
+      Some(dmax(keys_record_w, words_widest(b, fn() { says }, fn() { ui::style_words(keys_record_words) }) + 2.0 * keys_record_x))
+    }), loc="src/controls/keys_node.pion@ui")
     .min_height(.Is(Some(keys_record_h)), loc="src/controls/keys_node.pion@ui")
     .padding(.Is((keys_record_x, 2.0, keys_record_x, 2.0)), loc="src/controls/keys_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/keys_node.pion@ui")

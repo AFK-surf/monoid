@@ -1,6 +1,7 @@
 import "collections"
 import "settings"
 import "sf"
+import "sfbase"
 import "ui"
 
 // Persisted pending device approvals (`lockPrompts.pendingApprovals` in `settings/lock_prompts.pion`):
@@ -101,7 +102,12 @@ test "pending approval security page entry: can reopen sheet manually after dism
 test "pending approval partly approved: still offered on the security page for what failed, reopened and approved again from there" {
   new_run()
   let mode = "settings-security-pending-approval-partial"
-  let rows = fn() { settings::items(settings::fixture_topic(mode, "lockPrompts", collections::ordered_map_new()), "pendingApprovals") }
+  let rows = fn() {
+    match sfbase::lock_prompts_view(settings::fixture_topic(mode, "lockPrompts", collections::ordered_map_new())) {
+      Some(lp) => lp.pending_approvals.items.to_array()
+      None => []
+    }
+  }
   let t = settings_tester("security", mode=mode, shows=mode, platform=2)
   t.run_for(ui::move_most_ms)
   if !(sf::presenting()) { panic("pending approval sheet should present") }
@@ -125,8 +131,8 @@ test "pending approval partly approved: still offered on the security page for w
   if t.find("个人") is None { panic("the failed workspace must remain") }
   let left = rows()
   if left.length() != 1 { panic("one request left") }
-  let places = settings::items(Some(left[0]), "workspaces")
-  if places.length() != 1 || settings::text(Some(places[0]), "id") != "ws2" { panic("only ws2 must remain") }
+  let places = left[0].workspaces.items
+  if places.length() != 1 || places[0].id != "ws2" { panic("only ws2 must remain") }
   let faults = t.audit()
   if !(faults.is_empty()) { panic("partial pending approval audit faults: " + faults.join(" | ")) }
   let (x3, y3) = collections::opt_unwrap(t.find_last("批准"))

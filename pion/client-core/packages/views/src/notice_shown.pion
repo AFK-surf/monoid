@@ -361,34 +361,6 @@ pub fn notice_fields_of(
 
 // ── the page's notices together ──
 
-/// Whether the chat went on after notice `m`: something said after it (`said_since`), a turn begun since (`went_on_at`),
-/// or its own agent standing at it no more (`left`).
-fn went_on_after(m : core_bus::TypedChatMessage, said_since : Bool, went_on_at : Int64, left : Array[Int64]) -> Bool {
-  let seq = match m.notice { Some(n) => n.last_seq.unwrap_or(m.seq); None => m.seq }
-  said_since || (m.created_at > 0L && went_on_at > m.created_at) || left.contains(seq)
-}
-
-/// Which of the page's notices are of a wait that is over (`waits`: each by its seq), by what the chat's agents say
-/// themselves: its own stands at it no more (`left`), or one began or completed a turn since (`went_on_at`). None where
-/// no agent is known yet, nor for what is said after it, which waits as well; and while an agent waits that does not say
-/// at which notice, as its station from before `about` does not, only those another says it left: it may be any other.
-pub fn waits_over(
-  messages : Array[core_bus::TypedChatMessage],
-  waits : Map[Int64, Bool],
-  agents : Array[session_state::RawSession],
-  left : Array[Int64],
-) -> Map[Int64, Bool] {
-  let over : Map[Int64, Bool] = Map::new()
-  if waits.length() == 0 { return over }
-  let gone_on = if waits_unnamed(agents) { 0L } else { went_on_at(agents) }
-  for m in messages {
-    if m.system && waits.contains(m.seq) && !(m.notice is Some(n) && n.standing.is_some()) && went_on_after(m, false, gone_on, left) {
-      over.set(m.seq, true)
-    }
-  }
-  over
-}
-
 /// Whether an agent waits (for a slot, its account's calls or quota, another try) and its turn names no notice of it.
 fn waits_unnamed(agents : Array[session_state::RawSession]) -> Bool {
   for raw in agents {
@@ -400,13 +372,24 @@ fn waits_unnamed(agents : Array[session_state::RawSession]) -> Bool {
   false
 }
 
-/// The page without the notices of a place in a queue (`waits`: true) once it is had (`over`): what they said was so
-/// while they waited, and there is nothing in it to know or do after.
-pub fn without_passed(messages : Array[core_bus::TypedChatMessage], waits : Map[Int64, Bool], over : Map[Int64, Bool]) -> Array[core_bus::TypedChatMessage] {
-  if over.length() == 0 { return messages }
+/// The page without the notices of a place in a queue (`passing`, each by its seq) once it is had: what they said was so
+/// while they waited, and there is nothing in it to know or do after. That it is had, the chat's agents say themselves:
+/// its own stands at it no more (`left`), or one began or completed a turn since (`went_on_at`). None goes where no agent
+/// is known yet, nor for what is said after it, which waits as well; and while an agent waits that does not say at which
+/// notice, as its station from before `about` does not, only those another says it left: it may be any other.
+pub fn without_passed(
+  messages : Array[core_bus::TypedChatMessage],
+  passing : Array[Int64],
+  agents : Array[session_state::RawSession],
+  left : Array[Int64],
+) -> Array[core_bus::TypedChatMessage] {
+  if passing.length() == 0 { return messages }
+  let gone_on = if waits_unnamed(agents) { 0L } else { went_on_at(agents) }
   let out : Array[core_bus::TypedChatMessage] = []
   for m in messages {
-    if !(over.contains(m.seq) && waits.get(m.seq) == Some(true)) { out.push(m) }
+    let stands = m.notice is Some(n) && n.standing.is_some()
+    let over = left.contains(m.seq) || (m.created_at > 0L && gone_on > m.created_at)
+    if !m.system || stands || !over || !passing.contains(m.seq) { out.push(m) }
   }
   out
 }
@@ -430,8 +413,7 @@ pub fn notice_says(n : core_bus::TypedNoticeShown) -> String {
 /// send a message. Any other keeps what it offers (`profile_action`, installing, `software`) and, a failure, its `note`
 /// until the chat goes on: something said after it (up to `said_to`, by who is not among `messages`), a page that is not
 /// the last (`has_newer`), a turn begun since (`went_on_at`), its own agent standing at it no more (`left`), or a newer
-/// notice offering the same (of one profile, one runtime) or saying more itself. A quota's `note` is no advice but when
-/// its wait ends (`waits`: false): it is kept until that is over (`over`).
+/// notice offering the same (of one profile, one runtime) or saying more itself.
 pub fn settle_notices(
   messages : Array[core_bus::TypedChatMessage],
   lang : String,
@@ -440,8 +422,6 @@ pub fn settle_notices(
   said_to~ : Int64 = 0L,
   went_on_at~ : Int64 = 0L,
   left~ : Array[Int64] = [],
-  waits~ : Map[Int64, Bool] = Map::new(),
-  over~ : Map[Int64, Bool] = Map::new(),
 ) -> Unit {
   let mut said_since = has_newer
   let mut newer_row = false
@@ -456,12 +436,10 @@ pub fn settle_notices(
     }
     let was = match m.notice { Some(n) => n; None => continue }
     let stands = was.standing.is_some()
-    let gone_on = went_on_after(m, said_since || m.seq < said_to, went_on_at, left)
-    let of = was.last_seq.unwrap_or(m.seq)
-    let waiting = waits.get(of) == Some(false) && !over.contains(of)
+    let over = said_since || m.seq < said_to || (m.created_at > 0L && went_on_at > m.created_at) || left.contains(was.last_seq.unwrap_or(m.seq))
     // (each thing offered by what it is of: a newer notice offering the same is the one to press)
     let still = fn(key : String) -> Bool {
-      if !stands && (gone_on || offered.contains(key)) { return false }
+      if !stands && (over || offered.contains(key)) { return false }
       offered.set(key, true)
       true
     }
@@ -475,7 +453,7 @@ pub fn settle_notices(
       if (match notice.standing { Some(st) => st.state == "stopped"; None => false }) && !offers && notice.note.unwrap_or("") == "" {
         notice = core_bus::TypedNoticeShown::{ ..notice, note: Some(i18n::tr_branded(lang, "core-views.notice.goOnNote", origin)) }
       }
-    } else if !waiting && (gone_on || (newer_row && !offers) || !notice.failed) {
+    } else if over || (newer_row && !offers) || !notice.failed {
       notice = core_bus::TypedNoticeShown::{ ..notice, note: None }
     }
     newer_row = newer_row || stands || offers || notice.note.unwrap_or("") != ""
@@ -525,18 +503,22 @@ fn is_cap_choice(code : base_codec::Json) -> Bool {
   !j_bool(code, "failed") && base_codec::json_get(code, "restAt").is_none() && i18n::code_valid(code)
 }
 
-/// A notice of an account that is out of quota, whose `note` says when that comes back and when it is tried again.
-fn is_quota_code(code : base_codec::Json) -> Bool {
-  let key = j_str(code, "key")
-  (key == "station.notice.rateLimitWithWhy" || key == "station.notice.rateLimitWhen") && i18n::code_valid(code)
-}
-
 /// A borrow-retry notice whose valid code guarantees the emitting station supports switching accounts on
 /// `borrow_not_lent:` waits (legacy `station.notice.borrowNotLentRetrying` stays cancel-only for older stations).
 fn is_borrow_retry_code(code : base_codec::Json) -> Bool {
   let key = j_str(code, "key")
   (key == "station.notice.borrowHostOfflineRetrying" || key == "station.notice.borrowHostNotLentRetrying") &&
   j_bool(code, "failed") && i18n::code_valid(code)
+}
+
+/// Only these two quota messages give a reset estimate or ask the reader to retry without promising an automatic retry.
+fn quota_needs_manual_retry(code : base_codec::Json) -> Bool {
+  let args = base_codec::json_get(code, "args").unwrap_or(base_codec::Json::Null)
+  let when = base_codec::json_get(args, "when").unwrap_or(base_codec::Json::Null)
+  match j_str(when, "key") {
+    "station.rateLimit.when.resetOnly" | "station.rateLimit.when.unknown" => true
+    _ => false
+  }
 }
 
 /// How an agent stands where its last turn left it, by what that turn says: waiting to try again (`retry`), for the station
@@ -673,6 +655,7 @@ pub fn mark_turn_notices(
   cap_choices : Array[Int64] = [],
   borrow_choices : Array[Int64] = [],
   cut_short : Array[Int64] = [],
+  manual_quota : Array[Int64] = [],
   retries_waiting~ : Bool = false,
   compacted_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
@@ -701,6 +684,9 @@ pub fn mark_turn_notices(
     }
     // (a turn cut short is not taken up again as the calls drop: only what is said to it since is)
     let state = if state == "calls" && status == "failed" && cut_short.contains(about_seq) { "stopped" } else { state }
+    // A rate_limit prefix alone also covers a quota the station will not retry.
+    let manual = manual_quota.contains(about_seq) && nv_int(turn, "retryAt").is_none()
+    let state = if state == "refill" && manual { "stopped" } else { state }
     let mut at = -1
     for i in 0..<messages.length() {
       let m = messages[i]
@@ -773,7 +759,7 @@ pub fn mark_turn_notices(
           session: key,
           state,
           at: if state == "retry" { retry_at(turn) } else { None },
-          then: if state != "stopped" { notice.then } else { None },
+          then: if state != "stopped" || manual { notice.then } else { None },
           failure: failure_key,
           dismissed,
         }),

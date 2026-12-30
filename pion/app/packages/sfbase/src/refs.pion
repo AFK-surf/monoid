@@ -611,20 +611,6 @@ pub fn refs_note_chat_renamed(station : String, id : String, session : String, o
 fn ref_row_adopt(asked_station : String, asked_id : String, value : Option[codec::Json]) -> Option[(Array[(String, String)], String, Array[String])] {
   let k = ref_agents_key(asked_station, asked_id)
   match value {
-    Some(codec::Json::Object(m)) => {
-      let row = chat_item(codec::Json::Object(m))
-      let agents = collections::arr_map(row.agents, fn(a) { (a.maker, a.runtime) })
-      if ref_agents_known_set(k, agents) {
-        ref_agents_notify(k)
-      }
-      if ref_row_matches_target(asked_station, asked_id, row) {
-        let keys = ref_row_keys(asked_station, asked_id, row.station, row.id, row.session, row_client_key=row.client_key)
-        ref_row_adopt_title(keys, row.title)
-        Some((agents, row.title, keys))
-      } else {
-        Some((agents, "", []))
-      }
-    }
     Some(codec::Json::Null) => {
       if collections::ordered_map_contains_mapkey(ref_agents_known, k) {
         ref_agents_known.remove(k)
@@ -633,7 +619,23 @@ fn ref_row_adopt(asked_station : String, asked_id : String, value : Option[codec
       ref_titles_known.remove(k)
       Some(([], "", []))
     }
-    _ => Option::None
+    v =>
+    match chat_row_of(v) {
+      Some(row) => {
+        let agents = collections::arr_map(row.agents, fn(a) { (a.maker, a.runtime) })
+        if ref_agents_known_set(k, agents) {
+          ref_agents_notify(k)
+        }
+        if ref_row_matches_target(asked_station, asked_id, row) {
+          let keys = ref_row_keys(asked_station, asked_id, row.station, row.id, row.session, row_client_key=row.client_key)
+          ref_row_adopt_title(keys, row.title)
+          Some((agents, row.title, keys))
+        } else {
+          Some((agents, "", []))
+        }
+      }
+      Option::None => Option::None
+    }
   }
 }
 
@@ -1324,7 +1326,7 @@ fn refs_lookup_bare_links(src : Source, f : RefField, key : String, input : ui::
           stop()
         }
         v => {
-          let title = settings::text(v, "title")
+          let title = match chat_row_typed_of(v) { Some(r) => r.title; None => "" }
           ref_row_adopt(cid.station, cid.id, v) |> ignore
           stop()
           if title == "" {

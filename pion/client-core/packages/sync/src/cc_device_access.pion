@@ -56,23 +56,51 @@ pub struct DeviceAccess {
   /// Whether what is shown moved since the runtime last said `workspaces` again (with the renames': `cc_ws_renames.pion`).
   mut touched : Bool
   held : Map[String, DeviceAccessKept]
+  /// Workspaces blocked by org SSO step-up (from `/v1/me?sso=1` placeholder rows or `403 sso_required`).
+  /// Kept separate from `held` so `device_access_recheck` never re-dials `/credential` while SSO is owed.
+  sso : Map[String, CloudSsoRequired]
+  mut sso_hydrated : Bool
+  /// Monotonic cloud seq at which an org/workspace was last unlocked (by `org.sso.finish` or `/v1/me?sso=1`).
+  /// Any in-flight `403 sso_required` carrying an older `req_seq` is dropped.
+  sso_unlock_seq : Map[String, Int64]
+  sso_ws_unlock_seq : Map[String, Int64]
+  sso_opened : Array[String]
+  sso_blocked : Array[String]
   /// How often each workspace's device was asked about again, so a page reads its requests again after each.
   checks : Map[String, Int]
   mut ask : Option[(String, (Result[Unit, protocol::CoreError]) -> Unit) -> Unit]
 }
 
 pub fn DeviceAccess::new() -> DeviceAccess {
-  DeviceAccess::{ touched: false, held: Map::new(), checks: Map::new(), ask: None }
+  DeviceAccess::{
+    touched: false,
+    held: Map::new(),
+    sso: Map::new(),
+    sso_hydrated: false,
+    sso_unlock_seq: Map::new(),
+    sso_ws_unlock_seq: Map::new(),
+    sso_opened: [],
+    sso_blocked: [],
+    checks: Map::new(),
+    ask: None,
+  }
 }
 
 /// The account let go of: nothing of it held, the runtime's way to ask kept.
 fn DeviceAccess::clear(self : DeviceAccess) -> Unit {
   self.held.clear()
+  self.sso.clear()
+  self.sso_hydrated = false
+  self.sso_unlock_seq.clear()
+  self.sso_ws_unlock_seq.clear()
+  self.sso_opened.clear()
+  self.sso_blocked.clear()
   self.checks.clear()
 }
 
 fn DeviceAccess::drop_workspace(self : DeviceAccess, ws : String) -> Unit {
   self.held.remove(ws)
+  self.sso.remove(ws)
   self.checks.remove(ws)
 }
 
@@ -203,6 +231,220 @@ pub fn ClientCore::device_blocked_workspaces(self : ClientCore) -> Array[String]
   out
 }
 
+/// Hydrate in-memory `sso` map once per account from persisted `account_doc("me")`.
+fn ClientCore::sso_ensure_hydrated(self : ClientCore) -> Unit {
+  if self.device_access.sso_hydrated || self.db.is_closed() {
+    return
+  }
+  self.device_access.sso_hydrated = true
+  match account_doc_json(self.db, "me") {
+    Some(me) => match base_codec::json_get(me, "workspaces") {
+      Some(base_codec::Json::Arr(xs)) => {
+        for item in xs {
+          let wid = j_str(item, "id")
+          if wid.length() > 0 {
+            match cloud_sso_required_of(item) {
+              Some(sso) => self.device_access.sso.set(wid, sso)
+              None => ()
+            }
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+}
+
+/// Organization ID for workspace `ws` from its cached view, or `""`.
+pub fn ClientCore::workspace_org_id(self : ClientCore, ws : String) -> String {
+  match self.lock_workspace_view(ws) {
+    Some(v) => j_str(base_codec::json_get(v, "org").unwrap_or(base_codec::json_null()), "id")
+    None => ""
+  }
+}
+
+/// Whether organization SSO verification is required before reading or dialing workspace `ws`.
+pub fn ClientCore::sso_required_in(self : ClientCore, ws : String) -> Bool {
+  if ws.length() == 0 {
+    return false
+  }
+  self.sso_ensure_hydrated()
+  self.device_access.sso.contains(ws)
+}
+
+/// Current SSO verification requirement for workspace `ws`, if any.
+pub fn ClientCore::sso_required_of(self : ClientCore, ws : String) -> Option[CloudSsoRequired] {
+  if ws.length() == 0 {
+    return None
+  }
+  self.sso_ensure_hydrated()
+  self.device_access.sso.get(ws)
+}
+
+fn ClientCore::sso_can_block(self : ClientCore, ws : String, org : String, req_seq : Int64) -> Bool {
+  if req_seq <= 0L {
+    return true
+  }
+  if org.length() > 0 && req_seq < self.device_access.sso_unlock_seq.get(org).unwrap_or(0L) {
+    return false
+  }
+  if req_seq < self.device_access.sso_ws_unlock_seq.get(ws).unwrap_or(0L) {
+    return false
+  }
+  true
+}
+
+/// Record the start of an org SSO unlock refresh (`org.sso.finish` succeeded) so late `403 sso_required`
+/// replies from earlier requests cannot re-block the workspace while `/v1/me?sso=1` is in flight or after it lands.
+pub fn ClientCore::sso_mark_org_finishing(self : ClientCore, org : String) -> Int64 {
+  let seq = self.membership.next_cloud_seq()
+  if org.length() > 0 {
+    self.device_access.sso_unlock_seq.set(org, seq)
+    for wid in self.device_access.sso.keys() {
+      match self.device_access.sso.get(wid) {
+        Some(sso) if sso.org == org || self.workspace_org_id(wid) == org =>
+        self.device_access.sso_ws_unlock_seq.set(wid, seq)
+        _ => ()
+      }
+    }
+  }
+  seq
+}
+
+/// Drain `(opened, blocked)` workspace transitions recorded by committed `/v1/me?sso=1` documents.
+pub fn ClientCore::take_sso_transitions(self : ClientCore) -> (Array[String], Array[String]) {
+  let opened : Array[String] = []
+  let blocked : Array[String] = []
+  for w in self.device_access.sso_opened { opened.push(w) }
+  for w in self.device_access.sso_blocked { blocked.push(w) }
+  self.device_access.sso_opened.clear()
+  self.device_access.sso_blocked.clear()
+  (opened, blocked)
+}
+
+/// Record that workspace `ws` requires SSO verification (`403 sso_required` or `/v1/me?sso=1` placeholder).
+/// Does not touch `deviceAccess` pref or trigger `/v1/me` reconcile.
+pub fn ClientCore::sso_required_said(self : ClientCore, ws : String, sso : CloudSsoRequired, req_seq : Int64 = 0L) -> DeviceAccessMoved {
+  if ws.length() == 0 || self.db.is_closed() {
+    return DeviceAccessMoved::Same
+  }
+  self.sso_ensure_hydrated()
+  let prev = self.device_access.sso.get(ws)
+  let effective = if sso.org.length() > 0 {
+    sso
+  } else {
+    match prev {
+      Some(p) => p
+      None => {
+        let org_from_view = match self.lock_workspace_view(ws) {
+          Some(v) => j_str(base_codec::json_get(v, "org").unwrap_or(base_codec::json_null()), "id")
+          None => ""
+        }
+        CloudSsoRequired::{ org: org_from_view, label: sso.label }
+      }
+    }
+  }
+  if !self.sso_can_block(ws, effective.org, req_seq) {
+    return DeviceAccessMoved::Same
+  }
+  if prev == Some(effective) {
+    return DeviceAccessMoved::Same
+  }
+  self.device_access.sso.set(ws, effective)
+  self.device_access_told()
+  if prev.is_none() {
+    DeviceAccessMoved::Blocked
+  } else {
+    DeviceAccessMoved::Changed
+  }
+}
+
+/// Synchronize `sso` state from a committed full `/v1/me?sso=1` document.
+/// Workspaces carrying `sso_required` are marked blocked; workspaces without it are cleared.
+pub fn ClientCore::sso_sync_from_me(self : ClientCore, me_raw : base_codec::Json, req_seq : Int64 = 0L) -> Array[String] {
+  self.device_access.sso_hydrated = true
+  let next : Map[String, CloudSsoRequired] = Map::new()
+  match base_codec::json_get(me_raw, "workspaces") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for item in xs {
+        let wid = j_str(item, "id")
+        if wid.length() > 0 {
+          match cloud_sso_required_of(item) {
+            Some(sso) => next.set(wid, sso)
+            None => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  let mut changed = false
+  let opened : Array[String] = []
+  let old_keys = self.device_access.sso.keys()
+  for wid in old_keys {
+    if !next.contains(wid) {
+      self.device_access.sso.remove(wid)
+      if req_seq > 0L && req_seq > self.device_access.sso_ws_unlock_seq.get(wid).unwrap_or(0L) {
+        self.device_access.sso_ws_unlock_seq.set(wid, req_seq)
+      }
+      opened.push(wid)
+      if !self.device_access.sso_opened.contains(wid) {
+        self.device_access.sso_opened.push(wid)
+      }
+      changed = true
+    }
+  }
+  for wid in next.keys() {
+    match next.get(wid) {
+      Some(sso) => {
+        if !self.sso_can_block(wid, sso.org, req_seq) {
+          continue
+        }
+        let was = self.device_access.sso.get(wid)
+        if was != Some(sso) {
+          self.device_access.sso.set(wid, sso)
+          if was.is_none() && !self.device_access.sso_blocked.contains(wid) {
+            self.device_access.sso_blocked.push(wid)
+          }
+          changed = true
+        }
+      }
+      None => ()
+    }
+  }
+  if changed {
+    self.device_access_told()
+  }
+  opened
+}
+
+/// Clear SSO-blocked state strictly for workspaces belonging to `org`.
+/// Never clears entries with empty/unknown org.
+pub fn ClientCore::sso_cleared_for_org(self : ClientCore, org : String) -> Array[String] {
+  if org.length() == 0 {
+    return []
+  }
+  self.sso_ensure_hydrated()
+  let cleared : Array[String] = []
+  let keys = self.device_access.sso.keys()
+  for wid in keys {
+    match self.device_access.sso.get(wid) {
+      Some(sso) if sso.org == org => {
+        self.device_access.sso.remove(wid)
+        let seq = self.membership.next_cloud_seq()
+        self.device_access.sso_ws_unlock_seq.set(wid, seq)
+        cleared.push(wid)
+      }
+      _ => ()
+    }
+  }
+  if cleared.length() > 0 {
+    self.device_access_told()
+  }
+  cleared
+}
+
 /// The `workspaces` topic's value with what the cloud last said of this device in each workspace of an organization.
 fn ClientCore::ws_device_access_list(self : ClientCore, value : core_bus::TypedWorkspacesView) -> core_bus::TypedWorkspacesView {
   let sub = self.membership.effective_sub()
@@ -213,6 +455,23 @@ fn ClientCore::ws_device_access_list(self : ClientCore, value : core_bus::TypedW
     let wss : Array[core_bus::TypedWorkspaceSummary] = []
     let mut any = false
     for w in entry.workspaces.items {
+      match self.sso_required_of(w.id) {
+        Some(sso) => {
+          any = true
+          let now = self.device_access_now(w.id)
+          let device_blocked = Some(core_bus::TypedDeviceBlocked::{
+            code: "sso_required",
+            org: sso.org,
+            device_key: "",
+            key_kind: "",
+            checks: 0,
+            label: sso.label,
+          })
+          wss.push(core_bus::TypedWorkspaceSummary::{ ..w, device_blocked, no_download: if now.no_download { Some(true) } else { None } })
+          continue
+        }
+        None => ()
+      }
       if w.org.is_none() && !self.device_access.held.contains(w.id) { wss.push(w); continue }
       let now = self.device_access_now(w.id)
       if now == device_access_none() { wss.push(w); continue }
@@ -224,6 +483,7 @@ fn ClientCore::ws_device_access_list(self : ClientCore, value : core_bus::TypedW
           device_key: now.device_key,
           key_kind: now.key_kind,
           checks: self.device_access.checks.get(w.id).unwrap_or(0),
+          label: "",
         })
       }
       wss.push(core_bus::TypedWorkspaceSummary::{ ..w, device_blocked, no_download: if now.no_download { Some(true) } else { None } })
@@ -256,15 +516,26 @@ pub fn ClientCore::device_access_check(self : ClientCore, ws : String, k : (Resu
 }
 
 fn is_device_access_call(name : String) -> Bool {
-  name == "workspace.deviceCheck" || name == "org.device_request.create" || name == "org.device_request.mine"
+  name == "workspace.deviceCheck" ||
+  name == "org.device_request.create" ||
+  name == "org.device_request.mine" ||
+  name == "org.sso.start" ||
+  name == "org.sso.finish"
 }
 
-/// `workspace.deviceCheck {workspace}` (`{blocked}` once the cloud answered), and an organization's device requests of
-/// this account: `org.device_request.create {workspace, reason, duration_hours}` and `org.device_request.mine
-/// {workspace}`. The organization, this device's key as it was refused, its kind and its name are the core's to say
-/// where the caller names none.
+/// `workspace.deviceCheck {workspace}` (`{blocked}` once the cloud answered), an organization's device requests of
+/// this account (`org.device_request.create`, `org.device_request.mine`), and org OIDC SSO step-up (`org.sso.start`,
+/// `org.sso.finish`). The account, organization, device key, kind and name are filled by the core where omitted.
 fn ClientCore::call_device_access(self : ClientCore, id : Int64, name : String, params : base_codec::Json) -> Option[protocol::CoreEvent] {
   let ws = j_str(params, "workspace")
+  if name == "org.sso.start" || name == "org.sso.finish" {
+    let filled = filled_in(params, "account", self.membership.effective_sub())
+    return match ops_request(name, filled) {
+      OpResult::Ok(req) => self.call_cloud_op(id, name, req, j_str(filled, "account"))
+      OpResult::Invalid(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: e }))
+      OpResult::Unknown => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "unknown_call", message: name }))
+    }
+  }
   if name == "workspace.deviceCheck" {
     if ws.length() == 0 {
       return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "missing workspace" }))

@@ -24,11 +24,17 @@ import "sql_db"
 import "station_store"
 import "station_sys"
 
+fn rhs_assert(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
 fn rhs_tmp(tag : String) -> String {
   let root = station_sys::tmpdir()
   let dir = root + "/sf-rhs-" + tag + "-" + station_sys::proc_ppid().to_string() + "-" + (clock_monotonic_us() % 1000000L).to_string()
   let _ = host_upkeep::remove_tree_under_root(root, dir)
-  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  rhs_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
   dir
 }
 
@@ -51,7 +57,7 @@ fn rhs_seed_real_v1_db(v1_db : String, main_db : String, w : World) -> Unit {
 }
 
 fn rhs_write(path : String, body : String) -> Unit {
-  debug_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
+  rhs_assert(station_sys::write_file_atomic(path, body.to_bytes()), "write " + path)
 }
 
 fn rhs_append_inplace(client : builders_core::ShellClient, path : String, suffix : String) -> Unit {
@@ -145,12 +151,12 @@ let RHS_DB_TEMPLATE : Mutex[Array[String]] = Mutex::new([])
 
 fn rhs_build_template(first : String) -> Unit {
   let db0 = match sql_db::Db::create(first) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db0.set_journal_wal().is_ok(), "wal")
-  debug_assert(db0.set_synchronous_normal().is_ok(), "sync")
-  debug_assert(station_store::init_schema(db0, 1).is_ok(), "init_schema")
-  debug_assert(station_store::install_session_list_index(db0).is_ok(), "install_session_list_index")
+  rhs_assert(db0.set_journal_wal().is_ok(), "wal")
+  rhs_assert(db0.set_synchronous_normal().is_ok(), "sync")
+  rhs_assert(station_store::init_schema(db0, 1).is_ok(), "init_schema")
+  rhs_assert(station_store::install_session_list_index(db0).is_ok(), "install_session_list_index")
   db0.close()
-  debug_assert(station_sys::lstat_raw(first + "-wal").is_none(), "rhs template in one file")
+  rhs_assert(station_sys::lstat_raw(first + "-wal").is_none(), "rhs template in one file")
 }
 
 fn rhs_open_db(dir : String) -> (String, sql_db::Db) {
@@ -163,15 +169,15 @@ fn rhs_open_db(dir : String) -> (String, sql_db::Db) {
         rhs_build_template(first)
         slot.push(first)
       }
-      debug_assert(station_sys::clone_file(slot[0], db_path, true).is_ok(), "clone rhs template")
+      rhs_assert(station_sys::clone_file(slot[0], db_path, true).is_ok(), "clone rhs template")
     })
   }
   let db = match sql_db::Db::create(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
-  debug_assert(db.set_journal_wal().is_ok(), "wal")
-  debug_assert(db.set_synchronous_normal().is_ok(), "sync")
+  rhs_assert(db.set_journal_wal().is_ok(), "wal")
+  rhs_assert(db.set_synchronous_normal().is_ok(), "sync")
   if existed {
-    debug_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
-    debug_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
+    rhs_assert(station_store::init_schema(db, 1).is_ok(), "init_schema")
+    rhs_assert(station_store::install_session_list_index(db).is_ok(), "install_session_list_index")
   }
   (db_path, db)
 }

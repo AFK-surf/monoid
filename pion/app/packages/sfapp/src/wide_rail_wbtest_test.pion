@@ -1560,13 +1560,41 @@ test "wide: stale build card suppresses duplicate rail app-update button while o
 }
 
 ///|
+fn dt_rail_row(id : String, name : String, copied : Double, total : Double, created_at : Double) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("id", codec::Json::String(id)),
+    ("station", codec::Json::String("ws1/st2")),
+    ("stationName", codec::Json::String("Maple")),
+    ("fromStation", codec::Json::String("ws1/st1")),
+    ("fromStationName", codec::Json::String("Willow")),
+    ("fromRoot", codec::Json::String("")),
+    ("fromPath", codec::Json::String(name)),
+    ("names", codec::Json::Array([codec::Json::String(name)])),
+    ("toRoot", codec::Json::String("")),
+    ("toPath", codec::Json::String(name)),
+    ("toText", codec::Json::String("Maple › " + name)),
+    ("title", codec::Json::String(name)),
+    ("move", codec::Json::False),
+    ("state", codec::Json::String("copying")),
+    ("active", codec::Json::True),
+    ("progress", codec::Json::Number(copied / total, Option::None)),
+    ("total", codec::Json::Number(total, Option::None)),
+    ("copied", codec::Json::Number(copied, Option::None)),
+    ("count", codec::Json::Number(1.0, Option::None)),
+    ("files", codec::Json::Number(1.0, Option::None)),
+    ("statusText", codec::Json::String("\{copied.to_int()} B / \{total.to_int()} B")),
+    ("createdAt", codec::Json::Number(created_at, Option::None)),
+  ]))
+}
+
+///|
 test "wide: lazy rail transfers key unmounts when transfers finish, remounts cleanly on next transfer, and opens its panel beside the new key" {
   new_run()
   let base = sffixture::fixture("chat")
-  let transfers_sig : signals::Signal[Array[codec::Json]] = signals::signal([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("tr-1")), ("active", codec::Json::True), ("state", codec::Json::String("going")), ("copied", codec::Json::Number(Double::from_bits(0x4044000000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("name", codec::Json::String("first.zip")), ("from", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("path", codec::Json::String("first.zip"))]))), ("to", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("stationName", codec::Json::String("Maple")), ("path", codec::Json::String("first.zip"))])))]))])
+  let transfers_sig : signals::Signal[Array[codec::Json]] = signals::signal([dt_rail_row("tr-1", "first.zip", 40.0, 100.0, 1.0)])
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
     if name == "driveTransfers" {
-      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("transfers", codec::Json::Array(transfers_sig.get()))]))), error: Option::None, version: 1 }
+      sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("supported", codec::Json::True), ("loaded", codec::Json::True), ("transfers", codec::Json::Array(transfers_sig.get()))]))), error: Option::None, version: 1 }
     } else {
       (base.topic_read)(name, params)
     }
@@ -1579,7 +1607,7 @@ test "wide: lazy rail transfers key unmounts when transfers finish, remounts cle
   t.run_for(ui::move_most_ms)
   if !(t.query(.Button, has="个传输") is Option::None) { panic("assertion failed at wide_rail_wbtest.mbt:1390: transfer key unmounts when empty") }
   // New transfer arrives: key remounts and opens transfers popover cleanly on click
-  transfers_sig.set([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("tr-2")), ("active", codec::Json::True), ("state", codec::Json::String("going")), ("copied", codec::Json::Number(Double::from_bits(0x4052C00000000000UL.reinterpret_as_int64()), Option::None)), ("total", codec::Json::Number(Double::from_bits(0x4059000000000000UL.reinterpret_as_int64()), Option::None)), ("name", codec::Json::String("second.zip")), ("from", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("path", codec::Json::String("second.zip"))]))), ("to", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("ws1/st2")), ("stationName", codec::Json::String("Maple")), ("path", codec::Json::String("second.zip"))])))]))])
+  transfers_sig.set([dt_rail_row("tr-2", "second.zip", 75.0, 100.0, 2.0)])
   t.run_for(ui::move_most_ms)
   let second = t.query(.Button, label="1 个传输 · 75% · 100 B")
   if !(second is Some(_)) { panic("assertion failed at wide_rail_wbtest.mbt:1406: second transfer key remounts") }

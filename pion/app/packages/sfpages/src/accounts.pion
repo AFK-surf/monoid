@@ -1711,7 +1711,7 @@ fn profile_sign_in_node(b : view::View, core : settings::Core, address : String,
           // words set large, 登录 keeps the foot's line and its corner (the line wrapped up, View::wraps' `reverse`) and
           // the way on the machine goes on the line over it, alone at its start, its words on the card's)
           f.lies_along(.Is(.Between), loc="src/sfpages/accounts.pion@stillfail").wraps(.Is(Some(pf_foot_lines)), reverse=true, loc="src/sfpages/accounts.pion@stillfail") |> ignore
-          sf::button_node(f, fn() { if state() == "done" || !needed() { sf::t("web-pages.signIn.again") } else { sf::t("web-pages.profiles.signIn") } }, fn() { settings::act(core, sf::t("web-pages.profiles.signIn"), "profile.login", params()) }, tone=.Primary, icon="log-in", busy=fn() { settings::is_doing(core, ["profile.login"], on) }, loc="src/sfpages/accounts.pion@stillfail")
+          sf::button_node(f, fn() { sf::t("web-pages.profiles.signIn") }, fn() { settings::act(core, sf::t("web-pages.profiles.signIn"), "profile.login", params()) }, tone=.Primary, icon="log-in", busy=fn() { settings::is_doing(core, ["profile.login"], on) }, loc="src/sfpages/accounts.pion@stillfail")
           |> ignore
           f.show(at_once=true, fn() { command() != "" || token_signs_in(settings::field(s(), "overview"), p()) }, fn(x) {
             sf::button_node(x, // (the short words, the phone's: beside 登录 on a card's foot they fit a phone, the long ones ran past its

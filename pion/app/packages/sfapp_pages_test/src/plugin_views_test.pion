@@ -1673,8 +1673,19 @@ test "plugin views: chat.new prefill syncs IME buffer and applies station, folde
           reply(res)
           if name == "newChat.create" {
             let st = settings::text(Some(params), "station")
+            let created = match res { Ok(v) => Some(v); Err(_) => Option::None }
+            let key = match settings::text(created, "key") {
+              "" => match settings::text(created, "session") { "" => "new-1"; s => s }
+              k => k
+            }
             row_sig.set(Some(codec::Json::Object(collections::ordered_map_from_array([
+              ("id", codec::Json::String(key)),
+              ("session", codec::Json::String(key)),
+              ("title", codec::Json::String("新对话")),
+              ("agents", codec::Json::Array([])),
+              ("unread", codec::Json::False),
               ("station", codec::Json::String(st)),
+              ("stationName", codec::Json::String(if st == "ws1/st2" { "Maple" } else { "Willow" })),
               ("thread", codec::Json::Number(42.0, Option::None)),
             ]))))
           }

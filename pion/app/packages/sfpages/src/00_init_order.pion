@@ -5194,44 +5194,30 @@ fn place_corner_mark() -> ui::Style {
   })
 }
 
-/// Facts in a row's room, clear of the time under a message of one's own.
+/// Facts in a row's room, clear of the time under a message of one's own. (Each part of a run says how far it is from
+/// the next: a gap here would be left by the earlier ones folded.)
 fn notice_facts() -> ui::Style {
-  css_kept("w=Full gap=S1 align=AStart py=S1")
+  css_kept("w=Full py=S1")
 }
 
-/// The same of a run whose earlier facts fold: each part says how far it is from the next, or a folded one's gap would
-/// be there twice.
-fn notice_facts_folding() -> ui::Style {
-  css_kept("w=Full align=AStart py=S1")
-}
-
-/// A run's earlier facts, folded out between their count and the newest.
+/// A run's earlier facts, folded out over the newest.
 fn notice_facts_earlier() -> ui::Style {
-  css_kept("w=Full gap=S1 align=AStart pt=S1")
+  css_kept("w=Full gap=S1_5 pb=S1_5")
 }
 
-/// A run's newest fact, under what folds.
-fn notice_fact_newest() -> ui::Style {
-  css_kept("w=Full pt=S1")
-}
-
-/// A fact: when it was, then what it says.
-fn notice_fact() -> ui::Style {
-  css_kept("row w=Full gap=S3 align=AStart")
-}
-
-/// What a fact says, in the rest of its row: its line alone, or that and what folds out under it.
+/// A fact's line: its words, when it was, and at the end of a run's newest what folds the others.
 fn notice_fact_line() -> ui::Style {
-  css_kept("row w=Grow(1.0) min_w=S0 align=AStart")
+  css_kept("row w=Full gap=S2 align=AFirstLine justify=JCenter")
 }
 
-fn notice_fact_said() -> ui::Style {
-  css_kept("w=Grow(1.0) min_w=S0 align=AStart")
+/// What a folded run's line is, pressed as one: its newest's words, then how many more there are.
+fn notice_run_line() -> ui::Style {
+  css_kept("row gap=S2 align=AFirstLine")
 }
 
-/// A line that is pressed: its words, then its arrow.
+/// Words, then their arrow.
 fn notice_line() -> ui::Style {
-  css_kept("row align=AStart")
+  css_kept("row align=AStart justify=JCenter")
 }
 
 let notice_chevron : Double = 12.0
@@ -5241,7 +5227,7 @@ let notice_chevron_room : Double = 15.0
 
 // origin: message.mbt:352:1:32:32
 fn notice_sides() -> ui::Style {
-  css_kept("row align=AStart gap=S1")
+  css_kept("row align=AStart justify=JCenter gap=S1")
 }
 
 // origin: message.mbt:357:1:37:37
@@ -5256,15 +5242,13 @@ let notice_size : ui::TextSize = .Meta
 let notice_leading : ui::Leading = .L5
 
 // origin: message.mbt:372:1:36:36
-/// What a notice says, its lines about as long as each other where it takes several: no word stands alone on the last,
-/// away from the arrow after them.
 let notice_words : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, wrap=true, balance=true)
 
 /// A fact's words on one line, cut short.
 let notice_words_one : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, wrap=false)
 
-/// When a fact was, its figures as wide as each other.
-let notice_time : ui::TextStyle = notice_words_one.then(ui::text_style(color=.Subtle, tabular=true))
+/// What stands after a fact's words, a step smaller on their line: when it was, how many more there are, 收起.
+let notice_aside : ui::TextStyle = ui::text_style(size=.Caption, leading=notice_leading, color=.Subtle, wrap=false, tabular=true)
 
 /// 显示更早的 N 条 over a run's lines, 显示较新的 N 条 under them.
 let notice_more : ui::TextStyle = ui::text_style(size=notice_size, leading=notice_leading, weight=.Medium, color=.Muted, wrap=false)
@@ -5272,9 +5256,9 @@ let notice_more : ui::TextStyle = ui::text_style(size=notice_size, leading=notic
 // origin: message.mbt:381:1:37:37
 let notice_detail : ui::TextStyle = ui::text_style(size=.Caption, color=.Muted)
 
-/// What stands behind a notice, from its words' start: under a fact, nearer it than the next; under an agent's row.
+/// What stands behind a notice: under a fact, in the middle as it is; under an agent's row, from its words' start.
 fn notice_behind_fact() -> ui::Style {
-  css_kept("w=Full gap=S1 align=AStart py=S1")
+  css_kept("w=Full gap=S1 align=ACenter py=S1")
 }
 
 fn notice_behind() -> ui::Style {
@@ -5299,6 +5283,17 @@ fn standing_row() -> ui::Style {
 
 fn standing_row_narrow() -> ui::Style {
   css_kept("row w=Full gap=S2 align=ABaseline")
+}
+
+/// The same as a card, no wider than the chats opened from this one stand in.
+fn standing_card() -> ui::Style {
+  style_kept("standing_card", fn() { ui::css("row w=Full gap=S2 align=ABaseline p=S3").then(ui::style(max_w=.Fixed(opened_card_max_w))) })
+}
+
+/// The room a card of the chat's own is in the middle of. Along a row: in a column, w=Full stretches from the left even at
+/// the width limit.
+fn chat_card_place() -> ui::Style {
+  css_kept("row w=Full align=ACenter justify=JCenter")
 }
 
 fn standing_words() -> ui::Style {
@@ -5333,7 +5328,7 @@ fn standing_foot_quiet() -> ui::Style {
 
 /// What happened, in standing_row_node: an agent that goes on by itself; one that waits for a person, a step heavier;
 /// one that only once stood there, quieter.
-let standing_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, wrap=true, balance=true)
+let standing_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, wrap=true)
 
 let standing_title_stopped : ui::TextStyle = standing_title.then(ui::text_style(weight=.Medium))
 
@@ -5344,7 +5339,7 @@ let standing_mark : Double = 14.0
 
 let standing_after : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5)
 
-let standing_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true, balance=true)
+let standing_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true)
 
 let standing_act : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Fg, wrap=false)
 
@@ -17176,9 +17171,6 @@ let signin_bitwarden_as : sf::LiveMap[String, String] = sf::LiveMap::new()
 
 let signin_cards_here : sf::LiveMap[String, Int] = sf::LiveMap::new()
 
-// origin: signin_card.mbt:73:1:49:68
-let signin_bitwarden_turns : collections::OrderedMap[String, Int] = collections::ordered_map_new()
-
 // origin: signin_card.mbt:77:1:47:47
 let signin_keep : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
@@ -17205,11 +17197,6 @@ fn signin_confirm_foot() -> ui::Style {
 // origin: signin_card.mbt:956:1:32:32
 fn signin_typed() -> ui::Style {
   css_kept("w=Full gap=S2")
-}
-
-// origin: signin_card.mbt:962:1:38:38
-fn signin_choice_base() -> ui::Style {
-  css_kept("row w=Full radius=Full gap=S2 align=ACenter justify=JBetween")
 }
 
 // origin: slack.mbt:22:1:52:71

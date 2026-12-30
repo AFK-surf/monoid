@@ -777,7 +777,7 @@ fn memory_collapsible_diff_node(v : view::View, diff : () -> Array[MemoryDiffLin
     })
     r.show(at_once=true, clipped, fn(foot) {
       sf::style_node(foot, fn() { mc_more() }, loc="src/sfpages/memory.pion@stillfail")
-      sf::quiet_action_node(foot, fn() { if open.get() { sf::t("web-main.memory.diff.collapse") } else { sf::t("web-main.memory.diff.expand") } }, fn() { open.set(!open.untracked()) }, loc="src/sfpages/memory.pion@stillfail") |> ignore
+      sf::quiet_action_node(foot, fn() { if open.get() { sf::t("web-main.memory.diff.collapse") } else { sf::t("web-main.memory.diff.expand") } }, fn() { open.set(!open.untracked()) }, in_turn=fn() { [sf::t("web-main.memory.diff.expand"), sf::t("web-main.memory.diff.collapse")] }, loc="src/sfpages/memory.pion@stillfail") |> ignore
     }, loc="src/sfpages/memory.pion@stillfail")
   })
 }

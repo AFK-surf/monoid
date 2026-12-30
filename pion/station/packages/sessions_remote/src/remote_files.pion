@@ -18,7 +18,7 @@ pub fn RemoteCtx::fs_raw_k(
   } else {
     None
   }
-  self.gen.shell_k(self.host, op, base_codec::json_obj(args), bytes, abandoned_op, None, k)
+  self.gen.shell_k(self.host, op, base_codec::json_obj(args), bytes, abandoned_op, k)
 }
 
 pub fn RemoteCtx::fs_k(

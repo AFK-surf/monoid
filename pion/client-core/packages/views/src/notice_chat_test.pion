@@ -836,15 +836,15 @@ test "identical plain fact notices fold into one, while interactive, linked, str
   }
 }
 
-test "nc_chat projects three afreshCompactions notices as ×3 and keeps fenced, attachment, link, and underscore notices apart" {
-  // 1) Three consecutive real coded afreshCompactions notices fold into one ×3.
+test "nc_chat projects three afresh notices as ×3 and keeps fenced, attachment, link, and underscore notices apart" {
+  // 1) Three consecutive real coded afresh notices fold into one ×3.
   let afresh = fn(n : Int) -> (Int, String) {
-    nc_msg(n, "上下文已多次压缩，已自动换新上下文，先读回需要的内容再接着做", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.afreshCompactions", failed=false))
+    nc_msg(n, "已换新上下文，下一条消息将先读回需要的内容再接着做", n * 1000, extra=",\"noticeCode\":" + nc_code("station.notice.afresh", failed=false))
   }
   let compacted = nc_messages(nc_chat([afresh(1), afresh(2), afresh(3)], "[]", "{}"))
-  nc_must(compacted.length() == 1, "three afreshCompactions fold into one: " + compacted.length().to_string())
+  nc_must(compacted.length() == 1, "three afresh fold into one: " + compacted.length().to_string())
   let cn = nc_notice(compacted[0])
-  nc_must(j_opt_int(cn, "count") == Some(3) && j_opt_int(cn, "lastSeq") == Some(3) && !j_bool(cn, "failed"), "afreshCompactions count=3 lastSeq=3: " + base_codec::json_stringify(cn))
+  nc_must(j_opt_int(cn, "count") == Some(3) && j_opt_int(cn, "lastSeq") == Some(3) && !j_bool(cn, "failed"), "afresh count=3 lastSeq=3: " + base_codec::json_stringify(cn))
   // 2) Same headline with different fenced code blocks (detail) must not fold.
   let fenced = fn(n : Int, body : String) -> (Int, String) {
     nc_msg(n, "抄送结果\n\n```\n" + body + "\n```", n * 1000)

@@ -838,7 +838,7 @@ fn StationEvents::confirm_kept_listing_in_burst(
     if !chat_guard.is_current(b.db) { listing.unskip = true }
   }
   if late.length() == 0 { return sql::SqlResult::Ok(kept.length()) }
-  match self.apply_shared_delta_in_burst(b, late, [], viewer, affected, concurrent=Some(Map::new())) {
+  match self.apply_shared_delta_in_burst(b, late, [], viewer, affected, concurrent=Some(Map::new()), watermark=self.woke.shared_slice_wm) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(n) => sql::SqlResult::Ok(kept.length() - late.length() + n)
   }
@@ -889,7 +889,8 @@ pub fn StationEvents::apply_snapshot(
     immediate.push(row)
   }
   let reconcile = authoritative && !waiting
-  let rows = if reconcile { self.retold_shared_rows(immediate, watermark=shared_wm) } else { immediate }
+  let patched = self.shared_rows_as_told(immediate, shared_wm)
+  let rows = if reconcile { self.retold_shared_rows(patched, watermark=shared_wm) } else { patched }
   let heard = if reconcile { Some(self.uncovered_shared_events(shared_wm)) } else { None }
   // (the station's rows read for the first time: where its notices start from, `account.ts` `#markListed`)
   let first : Array[Bool] = [false]
@@ -1206,7 +1207,7 @@ fn StationEvents::apply_shared_delta_in_burst(
         continue
       }
       Some(Some(newer)) => (newer, ChatWriteSource::Live)
-      None => (row, ChatWriteSource::Listed)
+      None => (self.shared_row_as_told(row, watermark), ChatWriteSource::Listed)
     }
     if self.apply_shared_row_in_burst(b, cid, target, src, held_marks, viewer, known, seen, affected, moved) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     count += 1

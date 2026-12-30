@@ -127,6 +127,26 @@ test "runtime: prefs calls can reuse only full refreshes completed in the same d
     let _ = run_frame_refreshes(sess, whole=Some(whole))
     frt_must(whole == ["filesTabs", "chats"], "only the full refreshes of this turn: " + whole.join(","))
     whole.clear()
+    // Scoped cloud_workspaces and archive_moved refreshes must NOT be recorded in `whole`.
+    let only_a : Map[String, Bool] = Map::new()
+    only_a.set("ws-a", true)
+    sess.refreshes.waiting.push(FrameRefresh::{
+      lists: None, sliced: None, place_only: false, name: "chats", only: None,
+      changed_keys: None, header_only: false, touched_threads: None,
+      unresolved_chat_ids: None, focus_targets: None, deferred_only: false,
+      dirty_pages: false, only_sub_ids: None, cursor: None, skip_core_deltas: false,
+      why: None, gave: 0, gave_from: 0L, cloud_workspaces: Some(only_a), cloud_me_workspaces: None, archive_moved: false, cloud_batch: false, cloud_from_batch: false,
+    })
+    sess.refreshes.waiting.push(FrameRefresh::{
+      lists: None, sliced: None, place_only: false, name: "archive", only: None,
+      changed_keys: None, header_only: false, touched_threads: None,
+      unresolved_chat_ids: None, focus_targets: None, deferred_only: false,
+      dirty_pages: false, only_sub_ids: None, cursor: None, skip_core_deltas: false,
+      why: None, gave: 0, gave_from: 0L, cloud_workspaces: None, cloud_me_workspaces: None, archive_moved: true, cloud_batch: false, cloud_from_batch: false,
+    })
+    let _ = run_frame_refreshes(sess, whole=Some(whole))
+    frt_must(whole.length() == 0, "cloud_workspaces and archive_moved must not count as whole: " + whole.join(","))
+    whole.clear()
     refresh_later(sess, "prefs")
     sess.core.account_epoch += 1L
     let _ = run_frame_refreshes(sess, whole=Some(whole))

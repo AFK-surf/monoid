@@ -1,0 +1,590 @@
+// Shared low-level CRC32, LE binary, 64-bit mixing/hash, varint, strict trigram decoding,
+// and parameterized chunked posting codec primitives shared across `search_sidecar.pion`,
+// `jobs_sidecar.pion`, and `history_sidecar.pion`.
+
+import "sql_db"
+
+pub let SIDECAR_LIST_TAG : Int = 0x01
+pub let SIDECAR_BITMAP_TAG : Int = 0x02
+pub let SIDECAR_CRC_BYTES : Int = 4
+let SIDECAR_MAX_GRAM : Int64 = 0xFFFFFFL
+
+enum ChunkPosting {
+  List(Array[Int])
+  Bitmap(Bytes)
+}
+
+/// Immutable parameterization capturing exact layout and validation strictness differences
+/// between sidecar families without allocating on hot paths.
+struct SidecarPostingSpec {
+  chunk_shift : Int
+  max_local : Int
+  list_max : Int
+  bitmap_payload_bytes : Int
+  bitmap_bytes : Int
+  max_bid : Int64
+  canonical_varint : Bool
+  forbid_zero_bid : Bool
+  forbid_empty_bitmap : Bool
+  check_list_local_bounds : Bool
+}
+
+let SEARCH_POSTING_SPEC : SidecarPostingSpec = SidecarPostingSpec::{
+  chunk_shift: SIDECAR_CHUNK_SHIFT,
+  max_local: SIDECAR_CHUNK_MASK.to_int(),
+  list_max: SIDECAR_LIST_MAX,
+  bitmap_payload_bytes: SIDECAR_BITMAP_PAYLOAD_BYTES,
+  bitmap_bytes: SIDECAR_BITMAP_BYTES,
+  max_bid: SIDECAR_MAX_BID,
+  canonical_varint: false,
+  forbid_zero_bid: false,
+  forbid_empty_bitmap: false,
+  check_list_local_bounds: false,
+}
+
+let HISTORY_POSTING_SPEC : SidecarPostingSpec = SidecarPostingSpec::{
+  chunk_shift: HISTORY_CHUNK_SHIFT,
+  max_local: HISTORY_CHUNK_MASK.to_int(),
+  list_max: HISTORY_LIST_MAX,
+  bitmap_payload_bytes: HISTORY_BITMAP_PAYLOAD_BYTES,
+  bitmap_bytes: HISTORY_BITMAP_BYTES,
+  max_bid: HISTORY_SIDECAR_MAX_BID,
+  canonical_varint: true,
+  forbid_zero_bid: true,
+  forbid_empty_bitmap: true,
+  check_list_local_bounds: true,
+}
+
+// ── IEEE CRC32, LE encoding, 64-bit mixing/hash, varint & byte helpers ──
+
+let CRC32_NIBBLE : Array[Int64] = [
+  0x00000000L, 0x1DB71064L, 0x3B6E20C8L, 0x26D930ACL,
+  0x76DC4190L, 0x6B6B51F4L, 0x4DB26158L, 0x5005713CL,
+  0xEDB88320L, 0xF00F9344L, 0xD6D6A3E8L, 0xCB61B38CL,
+  0x9B64C2B0L, 0x86D3D2D4L, 0xA00AE278L, 0xBDBDF21CL,
+]
+
+fn crc32_update_byte(crc : Int64, byte_val : Int64) -> Int64 {
+  let c1 = crc ^ (byte_val & 0xFFL)
+  let c2 = ((c1 >> 4) & 0x0FFFFFFFL) ^ CRC32_NIBBLE[(c1 & 0x0FL).to_int()]
+  ((c2 >> 4) & 0x0FFFFFFFL) ^ CRC32_NIBBLE[(c2 & 0x0FL).to_int()]
+}
+
+fn crc32_update_u32_le(crc : Int64, v : Int64) -> Int64 {
+  let mut c = crc
+  c = crc32_update_byte(c, v & 0xFFL)
+  c = crc32_update_byte(c, (v >> 8) & 0xFFL)
+  c = crc32_update_byte(c, (v >> 16) & 0xFFL)
+  crc32_update_byte(c, (v >> 24) & 0xFFL)
+}
+
+fn crc32_update_i64_le(crc : Int64, v : Int64) -> Int64 {
+  let mut c = crc
+  for s in 0..<8 {
+    c = crc32_update_byte(c, (v >> (s * 8)) & 0xFFL)
+  }
+  c
+}
+
+fn crc32_update_len_str(crc : Int64, s : String) -> Int64 {
+  let bytes = s.to_bytes()
+  let mut c = crc32_update_u32_le(crc, bytes.length().to_int64())
+  for i in 0..<bytes.length() {
+    c = crc32_update_byte(c, (bytes[i].to_int() & 0xFF).to_int64())
+  }
+  c
+}
+
+fn crc32_update_bytes_range(start_crc : Int64, buf : Bytes, off : Int, len : Int) -> Int64 {
+  let t = CRC_WORDS
+  let mut c = start_crc.to_uint64()
+  let mut i = off
+  let end = off + len
+  while i + 8 <= end {
+    let x = buf.read_u64_le(i) ^ c
+    c = (t[1792 + (x & 255UL).to_int()] ^ t[1536 + ((x >> 8) & 255UL).to_int()] ^
+      t[1280 + ((x >> 16) & 255UL).to_int()] ^ t[1024 + ((x >> 24) & 255UL).to_int()] ^
+      t[768 + ((x >> 32) & 255UL).to_int()] ^ t[512 + ((x >> 40) & 255UL).to_int()] ^
+      t[256 + ((x >> 48) & 255UL).to_int()] ^ t[(x >> 56).to_int()]).to_uint64()
+    i = i + 8
+  }
+  let mut c64 = c.to_int64()
+  while i < end {
+    c64 = crc32_update_byte(c64, (buf[i].to_int() & 0xFF).to_int64())
+    i = i + 1
+  }
+  c64
+}
+
+fn crc32_bytes_range(buf : Bytes, off : Int, len : Int) -> Int64 {
+  (crc32_update_bytes_range(0xFFFFFFFFL, buf, off, len) ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+fn posting_salted_crc32(gram : Int, chunk : Int64, data : Bytes, payload_len : Int) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  c = crc32_update_u32_le(c, gram.to_int64())
+  c = crc32_update_i64_le(c, chunk)
+  for i in 0..<payload_len {
+    c = crc32_update_byte(c, (data[i].to_int() & 0xFF).to_int64())
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+fn write_u32_le(buf : Bytes, off : Int, v : Int64) -> Unit {
+  buf[off] = (v & 0xFFL).to_int() as Byte
+  buf[off + 1] = ((v >> 8) & 0xFFL).to_int() as Byte
+  buf[off + 2] = ((v >> 16) & 0xFFL).to_int() as Byte
+  buf[off + 3] = ((v >> 24) & 0xFFL).to_int() as Byte
+}
+
+fn read_u32_le(buf : Bytes, off : Int) -> Int64 {
+  let b0 = (buf[off].to_int() & 0xFF).to_int64()
+  let b1 = (buf[off + 1].to_int() & 0xFF).to_int64()
+  let b2 = (buf[off + 2].to_int() & 0xFF).to_int64()
+  let b3 = (buf[off + 3].to_int() & 0xFF).to_int64()
+  b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
+}
+
+fn u64_shr(x : Int64, n : Int) -> Int64 {
+  (x >> n) & ((1L << (64 - n)) - 1L)
+}
+
+fn mix64(v : Int64) -> Int64 {
+  let mut x = v
+  x = (x ^ u64_shr(x, 30)) * 0x5851F42D4C957F2DL
+  x = (x ^ u64_shr(x, 27)) * 0x2545F4914F6CDD1DL
+  x ^ u64_shr(x, 31)
+}
+
+fn str_hash64(seed : Int64, s : String) -> Int64 {
+  let b = s.to_bytes()
+  let mut h = mix64(seed ^ b.length().to_int64())
+  let mut i = 0
+  let n = b.length()
+  while i + 8 <= n {
+    h = mix64(h ^ b.read_u64_le(i).to_int64())
+    i = i + 8
+  }
+  let mut tail = 0L
+  let mut sh = 0
+  while i < n {
+    tail = tail | ((b[i].to_int() & 0xFF).to_int64() << sh)
+    sh = sh + 8
+    i = i + 1
+  }
+  mix64(h ^ tail ^ 0x9E3779B97F4A7C15L)
+}
+
+fn posting_row_hash64(gram : Int, chunk : Int64, crc32 : Int64) -> Int64 {
+  let h1 = mix64(gram.to_int64() + 0x123456789ABCDEF1L)
+  let h2 = mix64(chunk ^ 0x3C6EF372FE94F82BL)
+  let h3 = mix64(crc32 + 0x517CC1B727220A95L)
+  mix64(h1 ^ (h2 * 31L) ^ (h3 * 1315423911L))
+}
+
+fn push_varint(out : Array[Byte], value : Int) -> Unit {
+  let mut v = value
+  while v >= 0x80 {
+    out.push(((v & 0x7F) | 0x80) as Byte)
+    v = v >> 7
+  }
+  out.push(v as Byte)
+}
+
+fn clone_bytes(src : Bytes) -> Bytes {
+  let out = Bytes::new(src.length())
+  for i in 0..<src.length() {
+    out[i] = src[i]
+  }
+  out
+}
+
+fn read_strict_trigram_col(cur : sql_db::RowCursor, col : Int) -> Option[Int] {
+  match cur.strict_i64(col) {
+    Some(v) if v >= 0L && v <= SIDECAR_MAX_GRAM => Some(v.to_int())
+    _ => None
+  }
+}
+
+// ── Parameterized chunked posting codec ──
+
+fn bitmap_has(bmp : Bytes, loc : Int) -> Bool {
+  let idx = 1 + (loc >> 3)
+  let bit = 1 << (loc & 7)
+  ((bmp[idx].to_int() & 0xFF) & bit) != 0
+}
+
+fn posting_has_local(p : ChunkPosting, loc : Int) -> Bool {
+  match p {
+    ChunkPosting::Bitmap(bmp) => bitmap_has(bmp, loc)
+    ChunkPosting::List(xs) => {
+      let mut lo = 0
+      let mut hi = xs.length() - 1
+      while lo <= hi {
+        let mid = (lo + hi) / 2
+        if xs[mid] == loc { return true }
+        if xs[mid] < loc { lo = mid + 1 } else { hi = mid - 1 }
+      }
+      false
+    }
+  }
+}
+
+fn intersect_list_list(a : Array[Int], b : Array[Int]) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut i = 0
+  let mut j = 0
+  let alen = a.length()
+  let blen = b.length()
+  while i < alen && j < blen {
+    let va = a[i]
+    let vb = b[j]
+    if va == vb {
+      out.push(va)
+      i = i + 1
+      j = j + 1
+    } else if va < vb {
+      i = i + 1
+    } else {
+      j = j + 1
+    }
+  }
+  out
+}
+
+fn intersect_list_bitmap(list : Array[Int], bmp : Bytes) -> Array[Int] {
+  let out : Array[Int] = []
+  for i in 0..<list.length() {
+    let loc = list[i]
+    if bitmap_has(bmp, loc) { out.push(loc) }
+  }
+  out
+}
+
+fn spec_posting_encode(
+  spec : SidecarPostingSpec,
+  gram : Int,
+  chunk : Int64,
+  sorted_unique : Array[Int],
+) -> (Bytes, Int64) {
+  let n = sorted_unique.length()
+  if n > spec.list_max {
+    let buf = Bytes::new(spec.bitmap_bytes)
+    buf[0] = SIDECAR_BITMAP_TAG as Byte
+    let max_local = spec.max_local
+    for i in 0..<n {
+      let loc = sorted_unique[i]
+      if loc >= 0 && loc <= max_local {
+        let byte_idx = 1 + (loc >> 3)
+        let bit = 1 << (loc & 7)
+        buf[byte_idx] = ((buf[byte_idx].to_int() & 0xFF) | bit) as Byte
+      }
+    }
+    let crc = posting_salted_crc32(gram, chunk, buf, spec.bitmap_payload_bytes)
+    write_u32_le(buf, spec.bitmap_payload_bytes, crc)
+    return (buf, crc)
+  }
+  let raw : Array[Byte] = [SIDECAR_LIST_TAG as Byte]
+  let mut prev = 0
+  for i in 0..<n {
+    let v = sorted_unique[i]
+    push_varint(raw, if i == 0 { v } else { v - prev })
+    prev = v
+  }
+  let payload_len = raw.length()
+  let out = Bytes::new(payload_len + SIDECAR_CRC_BYTES)
+  for i in 0..<payload_len { out[i] = raw[i] }
+  let crc = posting_salted_crc32(gram, chunk, out, payload_len)
+  write_u32_le(out, payload_len, crc)
+  (out, crc)
+}
+
+fn spec_posting_verify_crc(
+  spec : SidecarPostingSpec,
+  gram : Int,
+  chunk : Int64,
+  data : Bytes,
+) -> Result[(Int, Int64), String] {
+  let len = data.length()
+  if len < 1 + 1 + SIDECAR_CRC_BYTES { return Err("corrupt_posting") }
+  let tag = data[0].to_int() & 0xFF
+  if tag == SIDECAR_BITMAP_TAG {
+    if len != spec.bitmap_bytes { return Err("corrupt_posting") }
+  } else if tag != SIDECAR_LIST_TAG {
+    return Err("corrupt_posting")
+  }
+  let payload_len = len - SIDECAR_CRC_BYTES
+  let stored = read_u32_le(data, payload_len)
+  let calc = posting_salted_crc32(gram, chunk, data, payload_len)
+  if stored != calc { return Err("corrupt_posting") }
+  Ok((payload_len, stored))
+}
+
+fn decode_list_noncanonical(
+  data : Bytes,
+  payload_len : Int,
+  max_local : Int,
+  list_max : Int,
+  forbid_zero : Bool,
+) -> Result[Array[Int], String] {
+  let out : Array[Int] = []
+  let mut pos = 1
+  let mut prev = 0
+  let mut first = true
+  while pos < payload_len {
+    let mut v = 0
+    let mut shift = 0
+    let mut done = false
+    while pos < payload_len {
+      let b = data[pos].to_int() & 0xFF
+      pos = pos + 1
+      if shift > 14 { return Err("corrupt_posting") }
+      v = v | ((b & 0x7F) << shift)
+      if (b & 0x80) == 0 {
+        done = true
+        break
+      }
+      shift = shift + 7
+    }
+    if !done || (!first && v <= 0) { return Err("corrupt_posting") }
+    let cur = if first { v } else { prev + v }
+    if cur < 0 || cur > max_local || (forbid_zero && first && cur == 0) {
+      return Err("corrupt_posting")
+    }
+    out.push(cur)
+    if out.length() > list_max { return Err("corrupt_posting") }
+    prev = cur
+    first = false
+  }
+  if out.length() == 0 { return Err("corrupt_posting") }
+  Ok(out)
+}
+
+fn spec_posting_decode_list_payload(
+  spec : SidecarPostingSpec,
+  chunk : Int64,
+  data : Bytes,
+  payload_len : Int,
+) -> Result[Array[Int], String] {
+  if payload_len < 2 || (data[0].to_int() & 0xFF) != SIDECAR_LIST_TAG {
+    return Err("corrupt_posting")
+  }
+  let max_local = spec.max_local
+  let list_max = spec.list_max
+  let forbid_zero = spec.forbid_zero_bid && chunk == 0L
+  if !spec.canonical_varint {
+    return decode_list_noncanonical(data, payload_len, max_local, list_max, forbid_zero)
+  }
+  let out : Array[Int] = []
+  let mut pos = 1
+  let mut prev = 0
+  let mut first = true
+  while pos < payload_len {
+    let mut v = 0
+    let mut shift = 0
+    let mut vlen = 0
+    let mut done = false
+    while pos < payload_len {
+      let b = data[pos].to_int() & 0xFF
+      pos = pos + 1
+      vlen = vlen + 1
+      if vlen > 2 || (vlen == 2 && b == 0) { return Err("corrupt_posting") }
+      v = v | ((b & 0x7F) << shift)
+      if (b & 0x80) == 0 {
+        done = true
+        break
+      }
+      shift = shift + 7
+    }
+    if !done || (!first && v <= 0) { return Err("corrupt_posting") }
+    let cur = if first { v } else { prev + v }
+    if cur < 0 || cur > max_local || (forbid_zero && first && cur == 0) {
+      return Err("corrupt_posting")
+    }
+    out.push(cur)
+    if out.length() > list_max { return Err("corrupt_posting") }
+    prev = cur
+    first = false
+  }
+  if out.length() == 0 { return Err("corrupt_posting") }
+  Ok(out)
+}
+
+fn spec_posting_verify_list_payload(
+  spec : SidecarPostingSpec,
+  chunk : Int64,
+  data : Bytes,
+  payload_len : Int,
+) -> Result[Unit, String] {
+  if payload_len < 2 || (data[0].to_int() & 0xFF) != SIDECAR_LIST_TAG {
+    return Err("corrupt_posting")
+  }
+  let max_local = spec.max_local
+  let list_max = spec.list_max
+  let canonical = spec.canonical_varint
+  let forbid_zero = spec.forbid_zero_bid && chunk == 0L
+  let mut pos = 1
+  let mut prev = 0
+  let mut count = 0
+  let mut first = true
+  while pos < payload_len {
+    let mut v = 0
+    let mut shift = 0
+    let mut vlen = 0
+    let mut done = false
+    while pos < payload_len {
+      let b = data[pos].to_int() & 0xFF
+      pos = pos + 1
+      if canonical {
+        vlen = vlen + 1
+        if vlen > 2 || (vlen == 2 && b == 0) { return Err("corrupt_posting") }
+      } else if shift > 14 {
+        return Err("corrupt_posting")
+      }
+      v = v | ((b & 0x7F) << shift)
+      if (b & 0x80) == 0 {
+        done = true
+        break
+      }
+      shift = shift + 7
+    }
+    if !done || (!first && v <= 0) { return Err("corrupt_posting") }
+    let cur = if first { v } else { prev + v }
+    if cur < 0 || cur > max_local || (forbid_zero && first && cur == 0) {
+      return Err("corrupt_posting")
+    }
+    count = count + 1
+    if count > list_max { return Err("corrupt_posting") }
+    prev = cur
+    first = false
+  }
+  if count == 0 { return Err("corrupt_posting") }
+  Ok(())
+}
+
+fn spec_validate_bitmap_payload(spec : SidecarPostingSpec, chunk : Int64, data : Bytes) -> Result[Unit, String] {
+  if spec.forbid_zero_bid && chunk == 0L && ((data[1].to_int() & 0xFF) & 1) != 0 {
+    return Err("corrupt_posting")
+  }
+  if spec.forbid_empty_bitmap {
+    let mut any = 0
+    for i in 1..<spec.bitmap_payload_bytes {
+      any = any | (data[i].to_int() & 0xFF)
+    }
+    if any == 0 { return Err("corrupt_posting") }
+  }
+  Ok(())
+}
+
+fn spec_posting_parse(
+  spec : SidecarPostingSpec,
+  gram : Int,
+  chunk : Int64,
+  data : Bytes,
+  collect : Bool,
+) -> Result[(Int64, Option[Array[Int]]), String] {
+  let (payload_len, crc) = spec_posting_verify_crc(spec, gram, chunk, data)?
+  let tag = data[0].to_int() & 0xFF
+  if tag == SIDECAR_LIST_TAG {
+    if collect {
+      let xs = spec_posting_decode_list_payload(spec, chunk, data, payload_len)?
+      return Ok((crc, Some(xs)))
+    }
+    spec_posting_verify_list_payload(spec, chunk, data, payload_len)?
+    return Ok((crc, None))
+  }
+  spec_validate_bitmap_payload(spec, chunk, data)?
+  Ok((crc, None))
+}
+
+fn spec_posting_decode(
+  spec : SidecarPostingSpec,
+  gram : Int,
+  chunk : Int64,
+  data : Bytes,
+) -> Result[ChunkPosting, String] {
+  let (payload_len, _) = spec_posting_verify_crc(spec, gram, chunk, data)?
+  let tag = data[0].to_int() & 0xFF
+  if tag == SIDECAR_LIST_TAG {
+    match spec_posting_decode_list_payload(spec, chunk, data, payload_len) {
+      Ok(xs) => Ok(ChunkPosting::List(xs))
+      Err(e) => Err(e)
+    }
+  } else {
+    spec_validate_bitmap_payload(spec, chunk, data)?
+    Ok(ChunkPosting::Bitmap(data))
+  }
+}
+
+fn spec_intersect_bitmap_bitmap(spec : SidecarPostingSpec, a : Bytes, b : Bytes) -> Option[Bytes] {
+  let plen = spec.bitmap_payload_bytes
+  let out = Bytes::new(plen)
+  out[0] = SIDECAR_BITMAP_TAG as Byte
+  let mut any = 0
+  for i in 1..<plen {
+    let v = (a[i].to_int() & 0xFF) & (b[i].to_int() & 0xFF)
+    out[i] = v as Byte
+    any = any | v
+  }
+  if any == 0 { None } else { Some(out) }
+}
+
+fn spec_posting_intersect(spec : SidecarPostingSpec, a : ChunkPosting, b : ChunkPosting) -> Option[ChunkPosting] {
+  match (a, b) {
+    (ChunkPosting::List(la), ChunkPosting::List(lb)) => {
+      let xs = intersect_list_list(la, lb)
+      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
+    }
+    (ChunkPosting::List(la), ChunkPosting::Bitmap(bb)) => {
+      let xs = intersect_list_bitmap(la, bb)
+      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
+    }
+    (ChunkPosting::Bitmap(ba), ChunkPosting::List(lb)) => {
+      let xs = intersect_list_bitmap(lb, ba)
+      if xs.length() == 0 { None } else { Some(ChunkPosting::List(xs)) }
+    }
+    (ChunkPosting::Bitmap(ba), ChunkPosting::Bitmap(bb)) => {
+      match spec_intersect_bitmap_bitmap(spec, ba, bb) {
+        Some(bm) => Some(ChunkPosting::Bitmap(bm))
+        None => None
+      }
+    }
+  }
+}
+
+fn spec_posting_append_bids(spec : SidecarPostingSpec, chunk : Int64, p : ChunkPosting, out : Array[Int64]) -> Bool {
+  let base = chunk << spec.chunk_shift
+  let max_local = spec.max_local
+  let max_bid = spec.max_bid
+  match p {
+    ChunkPosting::List(xs) => {
+      for i in 0..<xs.length() {
+        let loc = xs[i]
+        if spec.check_list_local_bounds && (loc < 0 || loc > max_local) { return false }
+        let bid = base | loc.to_int64()
+        if bid < 1L || bid > max_bid { return false }
+        out.push(bid)
+      }
+    }
+    ChunkPosting::Bitmap(bmp) => {
+      let plen = spec.bitmap_payload_bytes
+      // Intentional OOB safety guard hardening (prevents out-of-bounds read on truncated bitmaps).
+      if bmp.length() < plen { return false }
+      for byte_off in 0..<(plen - 1) {
+        let mut word = bmp[1 + byte_off].to_int() & 0xFF
+        if word != 0 {
+          let bit_base = base | (byte_off << 3).to_int64()
+          for bit in 0..<8 {
+            if (word & 1) != 0 {
+              let bid = bit_base | bit.to_int64()
+              if bid < 1L || bid > max_bid { return false }
+              out.push(bid)
+            }
+            word = word >> 1
+          }
+        }
+      }
+    }
+  }
+  true
+}

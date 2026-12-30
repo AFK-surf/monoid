@@ -26,6 +26,7 @@ pub enum TypedView {
   Usage(TypedUsageView)
   WsRecords(TypedWsRecordsView)
   StationRecords(TypedStationRecordsView)
+  ChatViews(TypedChatViewsView)
   Notices(TypedNoticesView)
   StationMove(TypedStationMoveView)
   ChatThings(TypedChatThingsView)
@@ -53,6 +54,7 @@ pub enum TypedView {
   Hub(TypedHubView)
   Doing(TypedDoingView)
   Downloads(TypedDownloadsView)
+  DriveTransfers(TypedDriveTransfersView)
   ConnectFlow(TypedConnectFlow)
   ProfileFlow(TypedProfileFlow)
   SlackTokens(TypedTokenForm)
@@ -74,6 +76,34 @@ pub enum TypedView {
   SttSession(TypedSttSessionView)
   ChatSubchats(TypedChatSubchatsView)
   TerminalCard(TypedTerminalCardView)
+  AdbCard(TypedAdbCardView)
+  Status(TypedStatusView)
+  ImageNear(TypedImageNearView)
+  ScreenCard(TypedScreenCardView)
+  Connection(TypedConnectionView)
+  BoardDrafts(TypedBoardDraftsView)
+  MessagePeek(TypedMessagePeekView)
+  FilePeek(TypedFilePeekView)
+  WorkspaceWays(TypedWorkspaceWaysView)
+  Folders(TypedPersonalFoldersView)
+  Folder(TypedPersonalFolderView)
+  ChatRow(TypedChatItem)
+  ChatPeek(TypedChatItem)
+  Terminals(TypedTerminalsView)
+  Projects(TypedProjectsView)
+  Project(TypedProjectDetailView)
+  Live(TypedLiveView)
+  FilesTabs(TypedFilesTabsView)
+  DrivePlace(TypedDrivePlace)
+  Fonts(TypedFontsView)
+  Settings(TypedSettingsView)
+  DriveBrowse(TypedDriveBrowseView)
+  LockDraft(TypedLockDraftView)
+  LockLive(Bool)
+  ShareIn(TypedShareInView)
+  Notify(TypedNotifyView)
+  LockPrompts(TypedLockPromptsView)
+  StationRates(TypedStationRatesView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -548,6 +578,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Usage(x), TypedView::Usage(y)) => x == y
     (TypedView::WsRecords(x), TypedView::WsRecords(y)) => x == y
     (TypedView::StationRecords(x), TypedView::StationRecords(y)) => x == y
+    (TypedView::ChatViews(x), TypedView::ChatViews(y)) => x == y
     (TypedView::Notices(x), TypedView::Notices(y)) => x == y
     (TypedView::StationMove(x), TypedView::StationMove(y)) => x == y
     (TypedView::ChatThings(x), TypedView::ChatThings(y)) => x == y
@@ -575,6 +606,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Hub(x), TypedView::Hub(y)) => x == y
     (TypedView::Doing(x), TypedView::Doing(y)) => x == y
     (TypedView::Downloads(x), TypedView::Downloads(y)) => x == y
+    (TypedView::DriveTransfers(x), TypedView::DriveTransfers(y)) => x == y
     (TypedView::ConnectFlow(x), TypedView::ConnectFlow(y)) => x == y
     (TypedView::ProfileFlow(x), TypedView::ProfileFlow(y)) => x == y
     (TypedView::SlackTokens(x), TypedView::SlackTokens(y)) => x == y
@@ -596,6 +628,34 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::SttSession(x), TypedView::SttSession(y)) => x == y
     (TypedView::ChatSubchats(x), TypedView::ChatSubchats(y)) => x == y
     (TypedView::TerminalCard(x), TypedView::TerminalCard(y)) => x == y
+    (TypedView::AdbCard(x), TypedView::AdbCard(y)) => x == y
+    (TypedView::Status(x), TypedView::Status(y)) => x == y
+    (TypedView::ImageNear(x), TypedView::ImageNear(y)) => x == y
+    (TypedView::ScreenCard(x), TypedView::ScreenCard(y)) => x == y
+    (TypedView::Connection(x), TypedView::Connection(y)) => x == y
+    (TypedView::BoardDrafts(x), TypedView::BoardDrafts(y)) => x == y
+    (TypedView::MessagePeek(x), TypedView::MessagePeek(y)) => x == y
+    (TypedView::FilePeek(x), TypedView::FilePeek(y)) => x == y
+    (TypedView::WorkspaceWays(x), TypedView::WorkspaceWays(y)) => x == y
+    (TypedView::Folders(x), TypedView::Folders(y)) => x == y
+    (TypedView::Folder(x), TypedView::Folder(y)) => x == y
+    (TypedView::ChatRow(x), TypedView::ChatRow(y)) => physical_equal(x, y) || x == y
+    (TypedView::ChatPeek(x), TypedView::ChatPeek(y)) => physical_equal(x, y) || x == y
+    (TypedView::Terminals(x), TypedView::Terminals(y)) => x == y
+    (TypedView::Projects(x), TypedView::Projects(y)) => x == y
+    (TypedView::Project(x), TypedView::Project(y)) => x == y
+    (TypedView::Live(x), TypedView::Live(y)) => x == y
+    (TypedView::FilesTabs(x), TypedView::FilesTabs(y)) => x == y
+    (TypedView::DrivePlace(x), TypedView::DrivePlace(y)) => x == y
+    (TypedView::Fonts(x), TypedView::Fonts(y)) => x == y
+    (TypedView::Settings(x), TypedView::Settings(y)) => x == y
+    (TypedView::DriveBrowse(x), TypedView::DriveBrowse(y)) => x == y
+    (TypedView::LockDraft(x), TypedView::LockDraft(y)) => x == y
+    (TypedView::LockLive(x), TypedView::LockLive(y)) => x == y
+    (TypedView::ShareIn(x), TypedView::ShareIn(y)) => x == y
+    (TypedView::Notify(x), TypedView::Notify(y)) => x == y
+    (TypedView::LockPrompts(x), TypedView::LockPrompts(y)) => x == y
+    (TypedView::StationRates(x), TypedView::StationRates(y)) => x == y
     _ => false
   }
 }

@@ -16,18 +16,6 @@ pub fn Live::new() -> Live {
   Live::{ open: [], calls: [], phase: None }
 }
 
-/// What `state` said: live.ts `DshLiveState`.
-pub fn Live::of_state(state : js_json::JValue) -> Live {
-  let live = Live::new()
-  live_wire::load_entries_u16(state, "open", live.open)
-  live_wire::load_entries_u16(state, "calls", live.calls)
-  match state.get("phase") {
-    Some(js_json::JValue::Str(p)) => live.phase = Some(p)
-    _ => ()
-  }
-  live
-}
-
 pub fn Live::state(self : Live) -> js_json::JValue {
   live_wire::obj([
     ("open", live_wire::entries_json_u16(self.open)),
@@ -274,22 +262,6 @@ pub fn Turn::json(self : Turn) -> js_json::JValue {
   ])
 }
 
-pub fn Turn::of_json(v : js_json::JValue) -> Turn {
-  let busy = match v.get("busy") {
-    Some(js_json::JValue::Bool(true)) => true
-    _ => false
-  }
-  let prompted = match v.get("prompted") {
-    Some(js_json::JValue::Bool(true)) => true
-    _ => false
-  }
-  let aborting = match v.get("aborting") {
-    Some(js_json::JValue::Bool(true)) => true
-    _ => false
-  }
-  Turn::{ busy: busy, prompted: prompted, aborting: aborting }
-}
-
 /// A session as the program reads its process.
 pub struct Session {
   pub turn : Turn
@@ -495,44 +467,4 @@ pub fn Session::cut_short(self : Session) -> Array[js_json::JValue] {
   } else {
     []
   }
-}
-
-/// What a station that crashed had read of its output, read again (dsh.ts `crashed`).
-pub struct Replay {
-  pub mut session : Option[Array[Int]]
-  pub turn : Turn
-  pub live : Live
-}
-
-pub fn Replay::new() -> Replay {
-  Replay::{
-    session: None,
-    turn: Turn::{ busy: false, prompted: false, aborting: false },
-    live: Live::new(),
-  }
-}
-
-pub fn Replay::line_with(
-  self : Replay,
-  message : js_json::JValue,
-  fmt_num : (Double) -> String,
-) -> Unit {
-  let m = Some(message)
-  if live_wire::is_str(live_wire::field(m, "id"), "open") {
-    match live_wire::str_u16(live_wire::field(m, "session")) {
-      Some(s) => self.session = Some(s)
-      None => ()
-    }
-  }
-  if live_wire::is_str(live_wire::field(m, "ev"), "event") && live_wire::is_str(live_wire::field(m, "type"), "turn/start") {
-    self.turn.busy = true
-  }
-  if live_wire::is_str(live_wire::field(m, "ev"), "event") && live_wire::is_str(live_wire::field(m, "type"), "turn/end") {
-    self.turn.busy = false
-  }
-  let _ = self.live.feed_with(message, fmt_num)
-}
-
-pub fn Replay::line(self : Replay, message : js_json::JValue) -> Unit {
-  self.line_with(message, js_json::num_text)
 }

@@ -200,7 +200,7 @@ test "turn order: a post counts from the call that asked for it, however it went
     } else {
       // (its words went, and its file did not)
       let job = ConnectPostJob::{ ..fpr_post_job(dir, "s-1", "feishu-1", "ws1", 1L, "oc_1", Some("om_1"), "oc_1/om_1", "said", turn_id="t-1"), asked }
-      debug_assert(persist_weixin_partial_outbound(w, job, host_connects::WeixinSendOutcome::{ ..wx_session_failed_outcome("too large"), last_id: "a-1", delivered_text: true, delivered_text_body: "said" }) > 0L, "kept")
+      debug_assert(persist_weixin_partial_outbound(w, job, host_connects::WeixinSendOutcome::{ ..wx_session_failed_outcome("too large"), last_id: "a-1", delivered_text: true, all_text_delivered: true, delivered_text_body: "said" }) > 0L, "kept")
     }
     ho_happens(db, owner, ")silent")
     let got = ho_owed(db)

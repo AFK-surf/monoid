@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -153,9 +154,9 @@ pub fn folders_organize_undo(src : Source, ws : String, undo : Array[codec::Json
   })
 }
 
-pub fn folder_record(src : Source, ws : String, id : String) -> Option[codec::Json] {
+pub fn folder_record(src : Source, ws : String, id : String) -> Option[core_bus::TypedPersonalFolderView] {
   if id == "" || ws == "" { return None }
-  src.topic("folder", collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("id", codec::Json::String(id))])).get().value
+  folder_view_of(src.topic("folder", collections::ordered_map_from_array([("scope", codec::Json::String(ws)), ("id", codec::Json::String(id))])).get().value)
 }
 
 pub fn folder_write(src : Source, ws : String, id : Option[String], name? : String, prompt? : String, icon? : String, remove~ : Bool = false, on_done~ : (Result[String, String]) -> Unit) -> Unit {
@@ -299,14 +300,19 @@ pub fn watch_new_chat_tags(src : Source, station : String, session : String, tag
     }
     match state.value {
       Option::None | Some(codec::Json::Null) => ()
-      Some(row) => {
-        let th = settings::number(Some(row), "thread")
-        if th > 0.0 {
-          let row_st = settings::text(Some(row), "station")
-          let final_st = if row_st != "" { row_st } else { station }
-          stop()
-          chat_classify(src, final_st, th, tags)
+      v =>
+      match chat_row_typed_of(v) {
+        Some(row) =>
+        match row.thread {
+          Some(th) =>
+          if th > 0L {
+            let final_st = if row.station != "" { row.station } else { station }
+            stop()
+            chat_classify(src, final_st, th.to_double(), tags)
+          }
+          _ => ()
         }
+        None => ()
       }
     }
   })

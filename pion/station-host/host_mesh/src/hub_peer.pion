@@ -855,6 +855,8 @@ fn Plane::hub_peer_in(self : Plane, frame : base_codec::Json, inbox : Bool, now 
       ("connect", base_codec::json_get(packet, "connect").unwrap_or(base_codec::json_null())),
       ("described", base_codec::json_get(packet, "described").unwrap_or(base_codec::json_null())),
       ("event", base_codec::json_get(packet, "event").unwrap_or(base_codec::json_null())),
+      // (when the Hub kept it for this station, which may have been away since)
+      ("mailedAt", base_codec::json_int64(hub_number(frame, "at"))),
     ])
   } else { packet }
   let work = HubPeerWork::{ id, hub_id: self.hub.hub_effective_id(), station_id: self.client.key.id, ws, from, seq, msg_id, conn_gen: self.hub.machine.conn_gen,

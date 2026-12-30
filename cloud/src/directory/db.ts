@@ -1,4 +1,4 @@
-import { CAP_ORG_AGENT_LIMITS, CAP_ORG_DEVICE_POLICY, CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
+import { CAP_ORG_AGENT_LIMITS, CAP_ORG_DEVICE_POLICY, CAP_ORG_NO_CLAUDE_ARTIFACTS, CAP_ORG_NO_CLAUDE_ARTIFACTS_V2, CAP_ORG_ONEWAY, CAP_ORG_ONEWAY_CTRL, hasCap } from "../station-caps";
 import { NO_ENTERPRISE, type DirectoryEnterprise } from "../enterprise";
 import type { DirectoryCompute } from "./l4es";
 import type { StationGarden } from "./garden";
@@ -7,7 +7,7 @@ import type { Env } from "../env";
 import { meshAddress, type MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
-import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type PaidPlan, type Row } from "./types";
+import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type PaidPlan, type Row, type WorkspaceCaps } from "./types";
 
 // Only the admin list spans workspaces. Keep the equality visible to SQLite so it can seek by (workspace, station).
 /** Of every workspace (null), of one, or of those listed (the console's page of them: one bound for any number). */
@@ -248,6 +248,8 @@ export class DirectoryDb {
       hasCap(prevCaps, CAP_ORG_ONEWAY_CTRL) !== hasCap(caps, CAP_ORG_ONEWAY_CTRL);
     const notifyEnterprise = onewayChanged ||
       hasCap(prevCaps, CAP_ORG_AGENT_LIMITS) !== hasCap(caps, CAP_ORG_AGENT_LIMITS) ||
+      hasCap(prevCaps, CAP_ORG_NO_CLAUDE_ARTIFACTS) !== hasCap(caps, CAP_ORG_NO_CLAUDE_ARTIFACTS) ||
+      hasCap(prevCaps, CAP_ORG_NO_CLAUDE_ARTIFACTS_V2) !== hasCap(caps, CAP_ORG_NO_CLAUDE_ARTIFACTS_V2) ||
       hasCap(prevCaps, CAP_ORG_DEVICE_POLICY) !== hasCap(caps, CAP_ORG_DEVICE_POLICY);
     this.run("INSERT OR REPLACE INTO station_caps (station, caps, updated_at) VALUES (?, ?, ?)", station, caps, nowSeconds());
     if (notifyEnterprise) host.enterprise.onStationCapsChanged(station);
@@ -364,13 +366,14 @@ export interface DirectoryHost {
   memberCap(workspace: string): number;
   stationCap(workspace: string): number;
   rigCap(workspace: string): number;
+  workspaceCaps(workspace: string): WorkspaceCaps;
   seats(workspace: string, invited?: boolean): number;
   addEmails(by: string, workspace: string, role: Role, wanted: string[]): { joined: string[]; added: string[]; already: string[]; view: ChangedView | null };
   addEmailsTx(by: string, workspace: string, role: Role, wanted: string[]): { joined: string[]; joinedSubs: string[]; added: string[]; already: string[] };
   notifyEmailsAdded(workspace: string, role: Role, joined: string[], joinedSubs: string[]): ChangedView | null;
   toMail(by: string, workspace: string, joined: string[], added: string[], already: string[], reportsSent: boolean): AddedMail;
   forgetMailRetry(workspace: string, email: string): void;
-  enrollment(sub: string, workspace: string, name: unknown, rig?: boolean): Promise<{ token: string; expires_at: number }>;
+  enrollment(sub: string, workspace: string, name: unknown, rig?: boolean, alone?: boolean, skipStationCap?: boolean): Promise<{ token: string; expires_at: number }>;
   left(station: string, home: string): void;
   rigsGone(workspace: string, sub: string): boolean;
   isStation(station: string): boolean;
@@ -421,5 +424,7 @@ export interface DirectoryHost {
   stationGardenFor(workspace: string): StationGarden | null;
   /** Clears a workspace's in-memory Garden mirror when the workspace is removed (directory/garden.ts). */
   gardenRemoved(workspace: string): void;
+  /** Enqueues durable R2 prefix cleanup and deletes replica rows for a removed workspace inside its delete tx. */
+  replicaRemoveWorkspaceTx(workspace: string): void;
   scheduleExpiry(at: number): Promise<void>;
 }

@@ -231,8 +231,8 @@ fn pr8a_single_line_multi_entry_overflow(marker : String) -> String {
 
 fn pr8a_seed_sessions(dir : String, db : sql_db::Db, count : Int) -> Array[String] {
   let prof = dir + "/prof"
-  debug_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
-  debug_assert(
+  rhs_assert(station_sys::mkdir_p(prof + "/projects/-w-s"), "mkdir projects")
+  rhs_assert(
     station_sys::write_file_atomic(
       dir + "/config.json",
       ("{\"profiles\":[{\"id\":\"cc\",\"home\":\"" + prof + "\"}]}").to_bytes(),
@@ -248,7 +248,7 @@ fn pr8a_seed_sessions(dir : String, db : sql_db::Db, count : Int) -> Array[Strin
     rhs_make_line("2026-10-18T08:00:03Z", "PR8A_TOK_" + i.to_string() + "_C")
     rhs_write(fpath, body)
     paths.push(fpath)
-    debug_assert(
+    rhs_assert(
       db.exec(
         "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,runtime_session_id,ws) " +
         "VALUES('" + sid + "','ember','t','claude','cc','/w/s','tok" + i.to_string() + "',1," + (1000 - i).to_string() + ",'" + sid + "','W');",

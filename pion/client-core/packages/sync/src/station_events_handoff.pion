@@ -66,6 +66,12 @@ struct StreamHandoff {
   mut sessions_active : Option[(Int64, Int64, Int, (Int64, Int64), Array[(Bool) -> Unit])]
   // what each session has left to take, as events told it since that list was asked for (`note_left_told`)
   sessions_left : Map[String, LeftTold]
+  // latest SSE `session-pending` updates while a shared list read, marks hold, slice, or staged snapshot/delta is active;
+  // cleared with `clear_shared_events()`
+  shared_pending_left : Map[String, LeftTold]
+  // active `GET /sessions/<key>` detail reads mapped to `(tok, latest SSE LeftTold)` so reconnects never lose updates
+  detail_left : Map[String, Array[(Int64, Option[LeftTold])]]
+  mut detail_left_seq : Int64
   // per-list retry generation counters so link-recovery retries supersede older backoff timers
   mut threads_retry_gen : Int64
   mut sessions_retry_gen : Int64
@@ -114,6 +120,9 @@ fn StreamHandoff::new() -> StreamHandoff {
     sessions_req_id: 0L,
     sessions_active: None,
     sessions_left: Map::new(),
+    shared_pending_left: Map::new(),
+    detail_left: Map::new(),
+    detail_left_seq: 0L,
     threads_retry_gen: 0L,
     sessions_retry_gen: 0L,
     shared_retry_gen: 0L,
@@ -140,11 +149,66 @@ fn StationEvents::restore_connected(self : StationEvents) -> Unit {
 }
 
 /// Advance the logical connection epoch and clear opening-handshake state when a stream ends or resets.
+/// `detail_left` is scoped per in-flight HTTP request token, not per stream lifetime, so plain reconnects keep it.
 fn StationEvents::end_live_stream(self : StationEvents) -> Unit {
   self.handoff.live_epoch += 1L
   self.handoff.opening_missed_pending = false
   self.handoff.confirm_refresh_rerun = None
   self.handoff.sessions_active = None
+}
+
+fn StationEvents::detail_left_begin(self : StationEvents, key : String) -> Int64 {
+  self.handoff.detail_left_seq += 1L
+  let tok = self.handoff.detail_left_seq
+  let list = self.handoff.detail_left.get(key).unwrap_or([])
+  list.push((tok, None))
+  self.handoff.detail_left.set(key, list)
+  tok
+}
+
+fn StationEvents::detail_left_note(self : StationEvents, key : String, left : LeftTold) -> Unit {
+  let list = match self.handoff.detail_left.get(key) {
+    Some(xs) => xs
+    None => return
+  }
+  for i in 0..<list.length() {
+    list[i] = (list[i].0, Some(left))
+  }
+}
+
+enum DetailLeft {
+  Stale
+  Unchanged
+  Told(LeftTold)
+}
+
+fn StationEvents::detail_left_end(self : StationEvents, key : String, tok : Int64) -> DetailLeft {
+  if tok <= 0L { return DetailLeft::Unchanged }
+  let list = match self.handoff.detail_left.get(key) {
+    Some(xs) => xs
+    None => return DetailLeft::Stale
+  }
+  let mut matched = false
+  let mut found : Option[LeftTold] = None
+  let kept : Array[(Int64, Option[LeftTold])] = []
+  for item in list {
+    if item.0 == tok {
+      matched = true
+      found = item.1
+    } else {
+      kept.push(item)
+    }
+  }
+  if kept.length() == 0 {
+    self.handoff.detail_left.remove(key)
+  } else {
+    self.handoff.detail_left.set(key, kept)
+  }
+  if !matched { return DetailLeft::Stale }
+  match found {
+    Some(l) => DetailLeft::Told(l)
+    None => DetailLeft::Unchanged
+  }
 }
 
 fn is_opening_handshake_event(name : String) -> Bool {

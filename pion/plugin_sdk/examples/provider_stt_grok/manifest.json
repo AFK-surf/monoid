@@ -6,7 +6,7 @@
   "summary": "Turns speech into text as it is spoken with xAI's real-time Grok speech-to-text.",
   "abi": "monoid-plugin-v1",
   "apiVersions": { "provider.stt": "v1alpha1" },
-  "wasm": { "file": "plugin.wasm", "sha256": "f3f46ea608f877d480ec0f288a9f5691476706863a183bd58e2c6489764c9772", "profile": "core1+bulk+signext" },
+  "wasm": { "file": "plugin.wasm", "sha256": "cd5840e4bfde9055e28ccac2a6ddb61dd1bbd157a2c0f01dddee6a92ba97b9ad", "profile": "core1+bulk+signext" },
   "contributes": { "provider": { "kind": "stt", "mode": "stream", "formats": ["pcm_s16le"], "maxDurationSec": 300 } },
   "capabilities": {
     "ws": { "outbound": ["wss://api.x.ai/v1/stt"], "allowPrivateIp": false },

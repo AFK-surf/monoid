@@ -474,6 +474,7 @@ fn Plane::end_served(self : Plane, s : Served) -> Unit {
 // concurrent device/port streams share one control connection (`station/src/mesh/peer-http.ts:475`).
 fn Plane::serve_forwarded(self : Plane, conn : Int64, peer : String, _now : Int64) -> Unit {
   self.forwards.conns.set(conn,peer)
+  self.inbox.busy.note_activity()
   self.fwd_issue(AcceptingPeer(conn),mesh_door::direct_conn_accept_bi(conn))
 }
 

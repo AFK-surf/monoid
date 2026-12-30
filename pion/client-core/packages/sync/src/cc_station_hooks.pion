@@ -99,6 +99,13 @@ fn ClientCore::wire_station_hooks(
   })
   events.woke.on_sql_replay = Some(fn() -> Unit {
     self.marks_let_go(station)
+    let drop_reading : Array[String] = []
+    for k in self.transcripts.detail_reading.keys() {
+      if tk_station_of(k) == station {
+        drop_reading.push(k)
+      }
+    }
+    for k in drop_reading { self.transcripts.detail_reading.remove(k) }
     sync.bump_epoch()
   })
   match (self.events.woke.recorder_on, self.events.woke.recorder_line) {
@@ -197,7 +204,10 @@ fn ClientCore::wire_station_hooks(
   ) -> Unit {
     if is_removal {
       // A pending detail can answer after the deletion commits but before the frame drains.
-      for key in sessions { self.transcripts.detail_reading.remove(tk(station, key)) }
+      for key in sessions {
+        self.transcripts.detail_reading.remove(tk(station, key))
+        events.handoff.detail_left.remove(key)
+      }
       for th in events.handoff.threads_gone { self.read_recovery.summary_due.remove(rr_thread_key(station, th)) }
       for th in threads {
         self.history_caught_up(station, th, true)
@@ -326,6 +336,12 @@ fn ClientCore::wire_station_hooks(
       self.page_thread_changed(station, j_int(data, "id"))
     } else { self.station_memory_told(station, name, data) }
   })
+  events.set_on_ws_records_persist(
+    fn(b : sql::Burst, data : base_codec::Json) -> sql::SqlResult[Unit] {
+      self.ws_records_persist_event_in_burst(b, station, data)
+    },
+    pending=fn() -> Bool { self.ws_records_tx.pending_targets.contains(station) },
+  )
   let staged_row_threads : Map[Int, Bool] = Map::new()
   let staged_row_sessions : Map[String, Bool] = Map::new()
   // (what rows told say of the chats a commit wrote: ids, their sessions before and after, and whether any write was

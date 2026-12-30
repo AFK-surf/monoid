@@ -932,10 +932,13 @@ fn chat_menu_whole(src : sfbase::Source, r : sfbase::ChatRef, extra : Array[Opti
   let along = match along { Some(x) => x, None => .Start }
 
   let held = sfbase::chat_whole_held(src, r)
-  let found : Option[sfbase::ChatItem] = match (held.value, held.error) {
-    (Some(v), _) if (match v { .Object(_) => true, _ => false }) => Some(sfbase::chat_item(v))
-    (Some(_), _) | (_, Some(_)) => Option::None
-    _ => return Option::None
+  let found : Option[sfbase::ChatItem] = match sfbase::chat_row_of(held.value) {
+    Some(item) => Some(item)
+    Option::None =>
+    match (held.value, held.error) {
+      (Some(_), _) | (_, Some(_)) => Option::None
+      _ => return Option::None
+    }
   }
   let goes_on = chat_handoff_item(src, r, from=share_from)
   let items : Array[Option[sf::MenuItem]] = match found {

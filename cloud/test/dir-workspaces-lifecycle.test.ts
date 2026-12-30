@@ -64,6 +64,7 @@ function makeUnitHarness() {
     lockMembers: () => null,
     lockRequestCount: () => 0,
     gardenRemoved: () => {},
+    replicaRemoveWorkspaceTx: () => {},
     resetDevicesSeen: () => {},
     delivered: async () => {},
     revoke: () => {},

@@ -101,8 +101,8 @@ test "chat page head: empty outbox after a card reply, outputs match a full chat
       let drawn = c.things_drawn(kept, CO_ST, 7, summary, agents, images)
       if images {
         let outgoing : Map[Int, String] = Map::new()
-        let near = drawn.order.near("/w/k1/shot.png", None, outgoing, present::cj_arr(full, "outbox"), fn(p) { c.upload_of(CO_ST, p) })
-        head_same(actual, present::as_shaped("ImageNear", near), name)
+        let near = match drawn.order.near("/w/k1/shot.png", None, outgoing, present::cj_arr(full, "outbox"), fn(p) { c.upload_of(CO_ST, p) }) { Some(v) => v; None => panic(name) }
+        head_same(actual, cst_parse(core_bus::view_text(core_bus::TypedView::ImageNear(near)).1), name)
       } else {
         let things = match drawn.things { Some(t) => t; None => panic(name) }
         let value = core_bus::TypedView::ChatThings(present::chat_things_view(whole, things, things.pulls(), "", c.station_clock()))

@@ -5,9 +5,8 @@
 // overrides one. What woke it (`trigger_text`) is kept for a job's own read alone (`GET /jobs/:id`), never in a chat's
 // view. Its newest JOB_RUNS_KEEP a job are kept, and they go with their job.
 //
-// One text for both stations' stores: the Pion station's (station_store, host_sessions) and the turns' own statements
-// both engines run (sessions_actors `actor_store.pion`: `startTurnFor`, `endTurn`, `endCutOff`, `bindJobRuns`);
-// the Node station's in-memory store says the same (station/src/store/job-runs.ts).
+// One text for the station's store (station_store) and the turns' own statements (host_sessions `turn_store.pion`), as
+// the Node station's in-memory store said it (station/src/store/job-runs.ts).
 //
 // A run is bound to the one turn its notice was handed to (`turn_id`, as that turn took it: `bound_at`, the later of
 // when it began and when the turn did) and settled only as that turn ends, by what its agent said from then on. A turn
@@ -168,6 +167,9 @@ pub fn install_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   add_column_if_missing(db, "jobs", "move_lease", "TEXT")?
   db.exec("CREATE TABLE IF NOT EXISTS job_checks (job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE, failures INTEGER NOT NULL DEFAULT 0, reported_at INTEGER, deadline INTEGER)")?
   db.exec("CREATE INDEX IF NOT EXISTS job_checks_due ON job_checks(deadline) WHERE deadline IS NOT NULL")?
+  // (what a schedule's command said of its failure, till its agent is told: schedule_store.pion `job_failed_said`)
+  add_column_if_missing(db, "job_checks", "failed_said", "TEXT")?
+  db.exec("CREATE INDEX IF NOT EXISTS job_checks_failed ON job_checks(job_id) WHERE failed_said <> ''")?
   if !job_checks_stop_current(db)? {
     db.savepoint_err("job_checks_stop", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       t.exec("DROP TRIGGER IF EXISTS job_checks_stop")?
@@ -198,32 +200,17 @@ fn add_column_if_missing(db : sql_db::Db, table : String, column : String, col_t
   db.exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + col_type)
 }
 
-/// The statements the turns' runs are settled by: a store's own connection (`RunsDb::of`), or the one a turn's
-/// statements run on (sessions_actors `StoreDb`, in its transaction).
+/// The statements the turns' runs are settled by, on the store's connection (`RunsDb::of`), in the caller's transaction
+/// where it has one.
 pub struct RunsDb {
-  has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]]
-  all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
-  run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
-}
-
-pub fn RunsDb::new(
-  all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError],
-  run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError],
-) -> RunsDb {
-  RunsDb::{ all, run, has_schemas: None }
-}
-
-pub fn RunsDb::with_schemas(
-  all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError],
-  run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError],
-  has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]],
-) -> RunsDb {
-  RunsDb::{ all, run, has_schemas }
+  pub has_schemas : (Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]
+  pub all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
+  pub run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
 }
 
 pub fn RunsDb::of(db : sql_db::Db) -> RunsDb {
   RunsDb::{
-    has_schemas: Some(fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) }),
+    has_schemas: fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) },
     all: fn(s : String, p : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { db.all(s, p) },
     run: fn(s : String, p : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { db.run(s, p) },
   }
@@ -298,25 +285,6 @@ pub fn job_runs_unbind(db : RunsDb, runs : Array[String], turn : String) -> Resu
   Ok(jobs)
 }
 
-/// Runs `runs`, still under way and handed to no turn, whose notices a stop took before any turn began (its runtime
-/// still opening): failed, `why`.
-/// The jobs whose runs were, each once.
-pub fn job_runs_stopped(db : RunsDb, runs : Array[String], why : String, now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
-  let jobs : Array[String] = []
-  for id in runs {
-    for r in absent((db.all)(
-      "UPDATE job_runs SET outcome = 'failed', summary = ?2, ended_at = ?3 WHERE id = ?1 AND turn_id IS NULL AND outcome = 'running' RETURNING job_id",
-      [base_codec::json_str(id), base_codec::json_str(why), sql_db::int64_to_json(now_ms)],
-    ), [])? {
-      let job = row_str(r, "job_id")
-      if !jobs.contains(job) {
-        jobs.push(job)
-      }
-    }
-  }
-  Ok(jobs)
-}
-
 /// Turn `turn` of session `key`, of `kind`, begins: the runs a turn of it before took and ended without settling (it
 /// said no state, so this one goes on with it) are its now, as of when they were first taken. A title's turn takes none.
 pub fn job_runs_inherit(db : RunsDb, key : String, turn : String, kind : String) -> Result[Int, sql_db::SqlError] {
@@ -338,8 +306,9 @@ pub fn job_runs_inherit(db : RunsDb, key : String, turn : String, kind : String)
 /// failed, was stopped or cut off, `failed` with why; one saying a state, `changed` with what its agent posted since
 /// each run was taken (its newest post's first sentence; its place where it is in the session's own chat) or its
 /// `all_done` (the turn's `need`), else `noop`. One ending with no state settles nothing: the turn after it takes them.
-/// Runs a report settled are left as it said. The jobs whose runs were settled, each once.
-pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail : Option[String], declared : Option[String], now_ms : Int64, schedule_result~ : Option[(String, String, Int64) -> Result[Unit, sql_db::SqlError]] = None) -> Result[Array[String], sql_db::SqlError] {
+/// Runs a report settled are left as it said. The jobs whose runs were settled, each once; a schedule's is waited for no
+/// more (`clear_job_check_deadline`).
+pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail : Option[String], declared : Option[String], now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
   let jobs : Array[String] = []
   let error = match outcome {
     "failed" => Some(match detail { Some(d) if d != "" => d; _ => "failed" })
@@ -390,10 +359,8 @@ pub fn job_runs_turn_ended(db : RunsDb, turn : String, outcome : String, detail 
     )?
     let job = row_str(r, "job_id")
     if changed > 0 {
-      if let Some(note) = schedule_result {
-        let trigger = row_str(r, "trigger_kind")
-        if trigger == "schedule" || trigger == "manual" { note(job, what.0, now_ms)? }
-      }
+      let trigger = row_str(r, "trigger_kind")
+      if trigger == "schedule" || trigger == "manual" { let _ = (db.run)(JOB_CHECK_OVER_SQL, [base_codec::json_str(job)])? }
       if !jobs.contains(job) { jobs.push(job) }
     }
   }
@@ -407,23 +374,6 @@ fn aborted_words(detail : Option[String]) -> String {
     Some(d) if d != "" && d != "user" => d
     _ => "stopped"
   }
-}
-
-/// The turns of session `key` a restart cut off as of `at` (their `ended_at`, as store.ts `endCutOff` wrote it): the
-/// runs they took, failed.
-pub fn job_runs_cut_off(db : RunsDb, key : String, at : base_codec::Json, now_ms : Int64) -> Result[Array[String], sql_db::SqlError] {
-  let jobs : Array[String] = []
-  for t in (db.all)(
-    "SELECT id FROM turns WHERE session_key = ?1 AND ended_at = ?2 AND outcome = 'aborted' AND detail = 'other: cut off by restart'",
-    [base_codec::json_str(key), at],
-  )? {
-    for j in job_runs_turn_ended(db, row_str(t, "id"), "aborted", Some("other: cut off by restart"), None, now_ms)? {
-      if !jobs.contains(j) {
-        jobs.push(j)
-      }
-    }
-  }
-  Ok(jobs)
 }
 
 /// What session `key`'s agent last posted with words at or after `since_ms`, in a thread it is in (its newest
@@ -482,11 +432,7 @@ let POST_LEGACY : String = "WITH probe(n) AS MATERIALIZED (SELECT n FROM (SELECT
 let POST_WINDOW : String = "SELECT w.n, e.at, e.text FROM (SELECT rowid AS rid, n, kind, author_kind, author FROM entries WHERE thread = ?1 ORDER BY n DESC LIMIT ?4) w CROSS JOIN entries e ON e.rowid = w.rid WHERE w.kind = 'message' AND w.author_kind = 'agent' AND w.author = ?2 AND e.at >= ?3 AND trim(COALESCE(e.text, '')) != '' LIMIT 1"
 
 fn post_query(db : RunsDb) -> Result[String, sql_db::SqlError] {
-  let has = match db.has_schemas {
-    Some(check) => check
-    None => return Ok(POST_WINDOW)
-  }
-  let found = has([("index", "entries_agent_at"), ("table", "legacy_agent_meta")])?
+  let found = (db.has_schemas)([("index", "entries_agent_at"), ("table", "legacy_agent_meta")])?
   if found[0] { return Ok(POST_INDEXED) }
   if found[1] && db.first("SELECT 1 FROM legacy_agent_meta WHERE id = 1 AND version = 1 AND scanned = 1 LIMIT 1", [])?.is_some() {
     return Ok(POST_LEGACY)
@@ -508,8 +454,8 @@ fn post_since(db : RunsDb, sql : String, thread : Int64, key : String, since_ms 
 /// `cli` false) settles a run its own turn took (the session's turn under way), else one another turn took; the job's
 /// own (`stillfail-job report`, `cli`) a run a turn took, else its one run under way where no turn took any. A run
 /// whose notice no turn was handed yet is never settled by it: it gets a run of its own instead. A run it settles keeps
-/// its turn (where it was said) but no `bound_at`: said outright, no turn's end nor hand back changes it. False where
-/// the job is not there.
+/// its turn (where it was said) but no `bound_at`: said outright, no turn's end nor hand back changes it, and its
+/// schedule waits for it no more (`clear_job_check_deadline`). False where the job is not there.
 pub fn job_run_report_in_tx(t : sql_db::Db, job_id : String, outcome : String, summary : String, now_ms : Int64, cli~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
   let job = match t.first("SELECT session_key FROM jobs WHERE id = ?1", [base_codec::json_str(job_id)])? {
     Some(r) => r
@@ -549,6 +495,7 @@ pub fn job_run_report_in_tx(t : sql_db::Db, job_id : String, outcome : String, s
         [run, base_codec::json_str(outcome), base_codec::json_str(said), sql_db::int64_to_json(now_ms)],
       )?
       if changed > 0 {
+        clear_job_check_deadline(t, job_id)?
         return Ok(true)
       }
     }
@@ -665,22 +612,4 @@ fn row_i64(row : Map[String, base_codec::Json], name : String, default_val : Int
     Some(base_codec::Json::Num(d, repr)) => if repr.length() > 0 { match sql_db::parse_int64_strict(repr) { Some(v) => v; None => d.to_int64() } } else { d.to_int64() }
     _ => default_val
   }
-}
-
-/// What a job's notice carries of the run it opened, as it waits to be handed to a turn (`#jobs` `notified` in the
-/// sessions program): at its end, past a record separator, never said to the agent (`notice_run_of` takes it off).
-let NOTICE_RUN_MARK : String = "\u{1e}job-run:"
-
-/// Notice `text` carrying run `run` ("" none: `text` as it is).
-pub fn notice_with_run(text : String, run : String) -> String {
-  if run == "" { text } else { text + NOTICE_RUN_MARK + run }
-}
-
-/// A waiting notice's words and the run it carries ("" none).
-pub fn notice_run_of(text : String) -> (String, String) {
-  let at = text.index_of(NOTICE_RUN_MARK)
-  if at < 0 {
-    return (text, "")
-  }
-  (text.slice(0, at), text.slice(at + NOTICE_RUN_MARK.length(), text.length()))
 }

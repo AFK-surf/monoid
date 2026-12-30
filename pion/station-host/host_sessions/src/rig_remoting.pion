@@ -674,7 +674,7 @@ pub fn run_rig_remoting(
         }
       }
     })
-    while !host_runtime::cancelled(stop) && !engine.app.host.exited && !engine.app.host.flags.failed {
+    while !host_runtime::cancelled(stop) && !engine.app.host.flags.failed {
       engine.tr.drain()
       let now = remote_now()
       remoting.fire(now)

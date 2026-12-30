@@ -10,7 +10,7 @@ test "the notices read back as they were sent, and compare by every field" {
   guard tnv_read(tnv_text()) is Some(a) else { panic("not notices") }
   if tnv_read(view_text(TypedView::Notices(a)).1) != Some(a) { panic("round trip") }
   let n = a.items.items[0]
-  if n.station_id != "S" || n.station_name != Some("N") || n.thread != Some(86) || n.seq != Some(7) || n.at != 1791277080000L { panic("notice") }
+  if n.station_id != "S" || n.station_name != Some("N") || n.thread != Some(86L) || n.seq != Some(7L) || n.at != 1791277080000L { panic("notice") }
   if n.target != Some(TypedInboxTarget::{ route: "profile", station: Some("W/S"), id: Some("p") }) { panic("target") }
   for w in [
     ("\"I\"", "\"J\""), ("\"K\"", "\"L\""), ("\"N\"", "null"), ("86", "87"), (":7,", ":null,"), ("\"T\"", "\"t\""), ("\"B\"", "\"b\""), ("\"G\"", "\"g\""),

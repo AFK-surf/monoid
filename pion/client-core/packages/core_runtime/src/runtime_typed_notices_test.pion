@@ -3,7 +3,7 @@ import "protocol"
 
 fn rtn_notices(title : String) -> core_bus::TypedView {
   core_bus::TypedView::Notices(core_bus::TypedNoticesView::{ items: core_bus::Rows::of([core_bus::TypedNotice::{
-    id: "n", kind: "done", station: IT_WS1 + "/s", workspace: IT_WS1, station_id: "s", station_name: None, session: "c", thread: Some(1), seq: Some(1),
+    id: "n", kind: "done", station: IT_WS1 + "/s", workspace: IT_WS1, station_id: "s", station_name: None, session: "c", thread: Some(1L), seq: Some(1L),
     title, body: "b", tag: "t", url: "/c", target: None, at: 1L,
   }]) })
 }

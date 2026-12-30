@@ -20,6 +20,12 @@ struct LaProcess {
   /// The disk calls made, and how many are let through: the others fail.
   calls : Array[Int]
   most : Array[Int]
+  /// The calls made of any kind, and the one after whose answer the task is over and the other station says so.
+  steps : Array[Int]
+  over_at : Array[Int]
+  /// The times the clock was asked for, and the one that fails.
+  clock : Array[Int]
+  no_clock : Array[Int]
 }
 
 fn la_json(text : String) -> base_codec::Json {
@@ -46,12 +52,20 @@ fn LaProcess::new(fs : MemFs) -> LaProcess {
   state.root = "/data/remote"
   gen.resources.add_retire_hook(fn() -> Unit { state.retire() })
   let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
-  LaProcess::{ fs, ctx, host, gen, mem, cur: PumpCursor::new(), asked: [], told: [], start: [la_taken()], task: [la_running()], calls: [0], most: [1000000] }
+  LaProcess::{ fs, ctx, host, gen, mem, cur: PumpCursor::new(), asked: [], told: [], start: [la_taken()], task: [la_running()], calls: [0], most: [1000000], steps: [0], over_at: [0], clock: [0], no_clock: [0] }
+}
+
+fn LaProcess::step(self : LaProcess) -> Unit {
+  self.steps[0] = self.steps[0] + 1
+  if self.steps[0] == self.over_at[0] { self.task[0] = la_over(); self.say_changed() }
 }
 
 fn LaProcess::pump(self : LaProcess) -> Unit {
-  let rpc = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, base_codec::Json] {
-    if f == "store.now" { return Ok(sessions_core::jnum(2000.0)) }
+  let answer = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, base_codec::Json] {
+    if f == "store.now" {
+      self.clock[0] = self.clock[0] + 1
+      return if self.clock[0] == self.no_clock[0] { la_failed("Failed", "no clock") } else { Ok(sessions_core::jnum(2000.0)) }
+    }
     if f == "node.notify" { self.told.push(sessions_core::str_of(Some(args[1])).unwrap_or("")); return Ok(base_codec::json_null()) }
     if f != "node.ask" { return Ok(base_codec::json_null()) }
     let method = sessions_core::text_of(args[1], "method")
@@ -60,10 +74,17 @@ fn LaProcess::pump(self : LaProcess) -> Unit {
     if method == "task.get" { return self.task[0] }
     la_failed("Refused", "unsupported peer method")
   }
+  let rpc = fn(f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, base_codec::Json] {
+    let got = answer(f, args)
+    self.step()
+    got
+  }
   let shell = fn(call : sessions_core::MemShellCall) -> (String, String) {
     self.calls[0] = self.calls[0] + 1
     if self.calls[0] > self.most[0] { return ("", "EIO: gone") }
-    self.fs.handle_shell(call)
+    let got = self.fs.handle_shell(call)
+    self.step()
+    got
   }
   pump_all_res(self.host, self.gen, self.mem, self.fs, self.cur, rpc, shell_handler=Some(shell))
 }
@@ -87,12 +108,13 @@ fn LaProcess::ask_start(self : LaProcess) -> Unit {
 
 fn LaProcess::start_task(self : LaProcess) -> Unit { self.ask_start(); self.pump() }
 
-/// The other station says the task changed.
-fn LaProcess::changed(self : LaProcess) -> Unit {
+/// The other station says the task changed, not yet looked at.
+fn LaProcess::say_changed(self : LaProcess) -> Unit {
   let ref_ = self.path().slice(LA_AT.length(), self.path().length() - 5)
-  self.run(fn(k) { self.ctx.changed_there_k("w", la_json("{\"ref\":\"" + ref_ + "\"}"), fn(_ex) { k(effect::Exit::Succeeded(())) }) })
-  self.settle()
+  fork_test(self.host, fn(k) { self.ctx.changed_there_k("w", la_json("{\"ref\":\"" + ref_ + "\"}"), fn(_ex) { k(effect::Exit::Succeeded(())) }) })
 }
+
+fn LaProcess::changed(self : LaProcess) -> Unit { self.say_changed(); self.pump(); self.settle() }
 
 /// Goes through what is asked again after a while.
 fn LaProcess::settle(self : LaProcess) -> Unit {
@@ -231,4 +253,43 @@ test "a lost task taken by a station that tells of no ends is said to be not fol
   p.start[0] = Ok(la_json("{}"))
   p.start_task()
   assert(p.told.length() == 1 && p.told[0].contains("not followed") && p.next_told() == 0)
+}
+
+test "a task followed from before the station's start is told once, whenever its station says it is over" {
+  for before in [true, false] {
+    let mut at = 0
+    let mut said = true
+    while said {
+      let p = la_station("")
+      p.fs.add_file(p.path(), p.kept().replace("\"delivered\":true", "\"delivered\":false"))
+      if before { p.task[0] = la_over() }
+      p.over_at[0] = at
+      p.resume()
+      p.settle()
+      said = at <= p.steps[0]
+      let over = before || (at > 0 && said)
+      assert(p.told.length() == (if over { 1 } else { 0 }) && p.kept().contains("\"delivered\":" + over.to_string()))
+      at += 1
+      assert(at < 100)
+    }
+    assert(at > 8)
+  }
+}
+
+test "a task followed from before the station's start is told once where a look at it broke off" {
+  let mut at = 1
+  let mut broke = true
+  while broke {
+    let p = la_station("")
+    p.fs.add_file(p.path(), p.kept().replace("\"delivered\":true", "\"delivered\":false"))
+    p.task[0] = la_over()
+    p.no_clock[0] = at
+    p.resume()
+    p.settle()
+    broke = at <= p.clock[0]
+    assert(p.told.length() == 1 && p.kept().contains("\"delivered\":true"))
+    at += 1
+    assert(at < 20)
+  }
+  assert(at > 2)
 }

@@ -603,7 +603,7 @@ export class Account extends DurableObject<Env> {
 
   /** `shared`: an account several people sign in to (App Store review's, password.ts): a new session ends its oldest
    * when there are as many as it may have, rather than being refused. */
-  async create(identity: Identity, id: string, name: string, shared = false, proof?: EmailProof, handover?: Handover): Promise<Response> {
+  async create(identity: Identity, id: string, name: string, shared = false, proof?: EmailProof, handover?: Handover, onlyOrg?: string): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(async () => {
       const now = nowSeconds();
       const existing = this.data();
@@ -658,7 +658,7 @@ export class Account extends DurableObject<Env> {
       }
       let upsert: { created: boolean; instanceId: string };
       try {
-        upsert = await this.env.DIRECTORY.getByName("primary").upsertUser(identity, proof, handoverExpectedInstanceId);
+        upsert = await this.env.DIRECTORY.getByName("primary").upsertUser(identity, proof, handoverExpectedInstanceId, onlyOrg);
       } catch (error) {
         if (handover && error instanceof Error && error.message === "unauthorized") return denied();
         throw error;

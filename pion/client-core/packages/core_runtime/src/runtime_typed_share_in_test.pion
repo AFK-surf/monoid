@@ -1,0 +1,141 @@
+// Native typed-bus regression test for `shareIn` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+import "store"
+
+fn rtsi_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtsi_take_share_in(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedShareInView], String) {
+  let out : Array[core_bus::TypedShareInView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ShareIn(v)) => out.push(v)
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+test "runtime: shareIn goes whole and typed on the bus, stays quiet when unchanged, and updates on new chat and query change" {
+  let errs : Array[String] = []
+  let h = Harness::new()
+  let station = IT_WS1 + "/" + IT_ST1
+  let phase : Array[Int] = [0]
+  let row_of = fn(id : String, title : String, at : Int, agents_json : String) -> base_codec::Json {
+    base_codec::json_arr([
+      base_codec::json_str(station),
+      base_codec::json_int(0),
+      base_codec::json_str(id),
+      base_codec::json_int(at),
+      base_codec::json_int(at),
+      base_codec::json_str("{\"id\":\"" + id + "\",\"session\":\"s-" + id + "\",\"title\":\"" + title + "\",\"unread\":false,\"agents\":" + agents_json + "}"),
+    ])
+  }
+  h.extra_sql.push(fn(stmt : String, _p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+    if stmt == store::sql_search_share_recent() || stmt == store::sql_search_listed_chats() {
+      let rows : Array[base_codec::Json] = [
+        row_of("c1", "Release Checklist", 200, "[{\"runtime\":\"codex\",\"model\":\"o3\"},{\"runtime\":\"unknown-future-rt\"}]"),
+      ]
+      if phase[0] >= 1 {
+        rows.push(row_of("c2", "Video Collector", 300, "[{\"runtime\":\"claude\",\"model\":\"sonnet\"}]"))
+      }
+      return Some(rows)
+    }
+    None
+  })
+  let acc_dir = ".".to_bytes()
+  let prev_accounts_st = unsafe { pion_core_accounts_read(bytes_data_ptr(acc_dir), acc_dir.length().to_int64()) }
+  let prev_accounts_data : Option[String] = if prev_accounts_st == 1 {
+    Some(unsafe { ptr_to_string(pion_core_accounts_data(), pion_core_accounts_len()) })
+  } else {
+    None
+  }
+  let _ = acc_dir.length()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.station_online.set(station, true)
+  let _ = core_bus::enable(typed=true)
+
+  // 1) Initial subscribe delivers 1 native TypedView::ShareIn frame (zero raw JSON, no Ok/Value/Delta/Same/Err).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":102,\"subscribe\":{\"topic\":\"shareIn\",\"scope\":\"" + IT_WS1 + "\",\"source\":\"https://youtu.be/x\"}}")
+  let _ = drain_and_emit(sess)
+  let (s0s, s0o) = rtsi_take_share_in(rtc_frames(), 102L)
+  rtsi_check(errs, emitted("{\"id\":102,") == 0, "initial shareIn must not emit raw JSON for id 102")
+  rtsi_check(errs, s0s.length() == 1 && s0o == "", "initial shareIn must be one Typed frame: len=" + s0s.length().to_string() + " other=" + s0o)
+  if s0s.length() == 1 {
+    let v0 = s0s[0]
+    rtsi_check(errs, v0.site == Some("youtube.com") && !v0.loading && v0.items.length() == 1, "initial shareIn fields mismatch")
+    if v0.items.length() == 1 {
+      let item0 = v0.items.items[0]
+      rtsi_check(errs, item0.id == "c1" && item0.title == "Release Checklist" && item0.agents.length() == 1 && item0.agents.items[0].runtime == "codex", "initial shareIn item/agent mismatch")
+    }
+  }
+
+  // 2) Unchanged refresh emits 0 frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "shareIn")
+  let _ = drain_and_emit(sess)
+  let (ssame, ssame_o) = rtsi_take_share_in(rtc_frames(), 102L)
+  rtsi_check(errs, emitted("{\"id\":102,") == 0, "unchanged shareIn must not emit raw JSON for id 102")
+  rtsi_check(errs, ssame.length() == 0 && ssame_o == "", "unchanged shareIn must stay quiet: len=" + ssame.length().to_string() + " other=" + ssame_o)
+
+  // 3) New chat added + refresh pushes updated TypedView::ShareIn with 2 items.
+  phase[0] = 1
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "shareIn")
+  let _ = drain_and_emit(sess)
+  let (s1s, s1o) = rtsi_take_share_in(rtc_frames(), 102L)
+  rtsi_check(errs, emitted("{\"id\":102,") == 0, "updated shareIn must not emit raw JSON for id 102")
+  rtsi_check(errs, s1s.length() == 1 && s1o == "", "updated shareIn must emit one Typed frame: len=" + s1s.length().to_string() + " other=" + s1o)
+  if s1s.length() == 1 {
+    rtsi_check(errs, s1s[0].items.length() == 2 && !s1s[0].loading, "updated shareIn must list 2 items")
+  }
+
+  // 4) Subscribing with a query filter emits native TypedView::ShareIn filtered to matching chat.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":103,\"subscribe\":{\"topic\":\"shareIn\",\"scope\":\"" + IT_WS1 + "\",\"source\":\"https://youtu.be/x\",\"query\":\"Video\"}}")
+  let _ = drain_and_emit(sess)
+  let (s2s, s2o) = rtsi_take_share_in(rtc_frames(), 103L)
+  rtsi_check(errs, emitted("{\"id\":103,") == 0, "queried shareIn must not emit raw JSON for id 103")
+  rtsi_check(errs, s2s.length() == 1 && s2o == "", "queried shareIn must emit one Typed frame: len=" + s2s.length().to_string() + " other=" + s2o)
+  if s2s.length() == 1 {
+    let v2 = s2s[0]
+    rtsi_check(errs, !v2.loading && v2.items.length() == 1 && v2.items.items[0].id == "c2", "queried shareIn must filter to c2")
+  }
+
+  // Unconditional global cleanup before any panic.
+  stop_runtime_session(sess)
+  core_bus::disable()
+  set_current_session(None)
+  match prev_accounts_data {
+    Some(raw) => {
+      let b = raw.to_bytes()
+      unsafe { pion_rt_test_accounts_set(bytes_data_ptr(b), b.length().to_int64()) }
+      let _ = b.length()
+    }
+    None => {
+      let d = ".".to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(d), d.length().to_int64()) }
+      let _ = d.length()
+    }
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}

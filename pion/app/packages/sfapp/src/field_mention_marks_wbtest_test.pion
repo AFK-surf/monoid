@@ -30,9 +30,9 @@ fn fmm_drawn(runs : Array[text::Run]) -> Int {
 /// A chat's row (`chatRow`) whose agents are `agents` (runtime, maker).
 fn fmm_row(agents : Array[(String, String)]) -> codec::Json {
   let agent = fn(a : (String, String)) {
-    mention_obj([("key", codec::Json::String(a.0)), ("runtime", codec::Json::String(a.0)), ("maker", mention_obj([("id", codec::Json::String(a.1))]))])
+    mention_obj([("runtime", codec::Json::String(a.0)), ("agentText", codec::Json::String(a.0)), ("maker", mention_obj([("id", codec::Json::String(a.1))]))])
   }
-  mention_obj([("id", codec::Json::String("s-c2")), ("session", codec::Json::String("s-c2")), ("title", codec::Json::String("发布清单")), ("station", codec::Json::String("ws1/st1")), ("agents", codec::Json::Array(collections::arr_map(agents, agent)))])
+  mention_obj([("id", codec::Json::String("s-c2")), ("session", codec::Json::String("s-c2")), ("title", codec::Json::String("发布清单")), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("unread", codec::Json::False), ("agents", codec::Json::Array(collections::arr_map(agents, agent)))])
 }
 
 ///|
@@ -298,13 +298,15 @@ test "a bare link pasted to a chat whose row says it is gone (null): what was kn
 /// A `chatRow` JSON object for chat `id` (`session`) with live `title` and `agents`.
 fn fmm_titled_row(id : String, session : String, title : String, agents : Array[(String, String)]) -> codec::Json {
   let agent = fn(a : (String, String)) {
-    mention_obj([("key", codec::Json::String(a.0)), ("runtime", codec::Json::String(a.0)), ("maker", mention_obj([("id", codec::Json::String(a.1))]))])
+    mention_obj([("runtime", codec::Json::String(a.0)), ("agentText", codec::Json::String(a.0)), ("maker", mention_obj([("id", codec::Json::String(a.1))]))])
   }
   mention_obj([
     ("id", codec::Json::String(id)),
     ("session", codec::Json::String(session)),
     ("title", codec::Json::String(title)),
     ("station", codec::Json::String("ws1/st1")),
+    ("stationName", codec::Json::String("Willow")),
+    ("unread", codec::Json::False),
     ("agents", codec::Json::Array(collections::arr_map(agents, agent))),
   ])
 }

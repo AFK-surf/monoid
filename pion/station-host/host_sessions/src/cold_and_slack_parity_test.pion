@@ -34,6 +34,15 @@ fn cst_measure_in_use_vm(db : sql_db::Db, runtime : String, id : String, exclude
   vm
 }
 
+fn pack_session_history_paths(db : sql_db::Db, data : String, key : String) -> Result[Array[String], String] {
+  let targets = pack_session_history_targets(db, data, key)?
+  let out : Array[String] = []
+  for t in targets {
+    out.push(t.physical)
+  }
+  Ok(out)
+}
+
 test "parity(cold-shared-transcripts): indexed TRANSCRIPT_IN_USE plan, O(1) vm_steps, runtime switch, current-only, and real pack_session_history_paths" (w : World) {
   host_shim::set_world(w)
   let dir = lrm_tmp_dir("cold-shared")

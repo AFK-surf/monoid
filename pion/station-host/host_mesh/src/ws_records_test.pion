@@ -512,3 +512,97 @@ test "records: a Get merge marks other in-flight peers again without re-syncing 
   wsr_must(asks.length() == 5 && asks[4].0 == peer2 && asks[4].2 == "wsRecords.digest", "only peer 2 resyncs")
   st.store.close()
 }
+
+test "R4 P0-1: legacy personal chat_view live and tombstone are quarantined from digest, get_row, rows, read, and hub outbox" (w : World) {
+  station_sys::set_world(w)
+  let a = wsr_plane(111, 112, "p0-1-legacy")
+  let ana = wsr_viewer("member", "ana@x")
+  // Seed valid team chat_view and legal personal remote_folder via route.
+  let batch = "{\"ops\":[" +
+  "{\"op\":\"upsert\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"valid\",\"rank\":\"V\",\"body\":{\"name\":\"Team\",\"display\":{\"layout\":\"list\"}}}," +
+  wsr_folder("pf1", "MyFolder", "personal") +
+  "]}"
+  let (st0, _) = a.ws_records_route(ana, "POST", "/ws-records/batch", batch)
+  wsr_must(st0 == 200, "seed valid team chat_view and personal remote_folder")
+  // Inject legacy R1 personal chat_view live row (with private folder) and personal tombstone directly into DB.
+  let db = match a.hub.records.store.open() { Ok(d) => d; Err(e) => panic(e) }
+  let insert_sql = "INSERT INTO ws_records (ws, kind, scope, owner, id, rank, body_json, updated_at, updated_by, rev, deleted_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+  wsr_must(db.run(insert_sql, [
+    base_codec::json_str(WSR_WS), base_codec::json_str("chat_view"), base_codec::json_str("personal"),
+    base_codec::json_str("ana@x"), base_codec::json_str("myview"), base_codec::json_str("V"),
+    base_codec::json_str("{\"name\":\"Mine\",\"where\":{\"field\":\"folder\",\"op\":\"in\",\"values\":[\"priv\"]},\"display\":{\"layout\":\"list\"}}"),
+    base_codec::json_int64(100L), base_codec::json_str("sa"), base_codec::json_int64(50L), base_codec::json_null(),
+  ]) is Ok(_), "insert legacy personal live")
+  wsr_must(db.run(insert_sql, [
+    base_codec::json_str(WSR_WS), base_codec::json_str("chat_view"), base_codec::json_str("personal"),
+    base_codec::json_str("ana@x"), base_codec::json_str("gone"), base_codec::json_str(""),
+    base_codec::json_str("{}"),
+    base_codec::json_int64(101L), base_codec::json_str("sa"), base_codec::json_int64(51L), base_codec::json_int64(101L),
+  ]) is Ok(_), "insert legacy personal tombstone")
+  // 1. digest omits both personal chat_view rows while keeping valid team chat_view and personal remote_folder.
+  let dig = match a.hub.records.store.digest(WSR_WS) { Ok(d) => d; Err(e) => panic(e) }
+  let mut has_valid = false
+  let mut has_pf1 = false
+  for d in dig {
+    wsr_must(!(d.kind == "chat_view" && d.realm != "team"), "digest leaked personal chat_view: " + d.id)
+    if d.kind == "chat_view" && d.id == "valid" { has_valid = true }
+    if d.kind == "remote_folder" && d.realm == "personal" && d.id == "pf1" { has_pf1 = true }
+  }
+  wsr_must(has_valid && has_pf1, "digest kept valid team chat_view and personal remote_folder")
+  // 2. get_row & rows omit both personal chat_view rows.
+  wsr_must(a.hub.records.store.get_row(WSR_WS, "chat_view", "personal", "ana@x", "myview") is Ok(None), "get_row blocked live")
+  wsr_must(a.hub.records.store.get_row(WSR_WS, "chat_view", "personal", "ana@x", "gone") is Ok(None), "get_row blocked tombstone")
+  let keys = [
+    base_codec::json_arr([base_codec::json_str("chat_view"), base_codec::json_str("personal"), base_codec::json_str("ana@x"), base_codec::json_str("myview")]),
+    base_codec::json_arr([base_codec::json_str("chat_view"), base_codec::json_str("personal"), base_codec::json_str("ana@x"), base_codec::json_str("gone")]),
+    base_codec::json_arr([base_codec::json_str("chat_view"), base_codec::json_str("team"), base_codec::json_str(""), base_codec::json_str("valid")]),
+    base_codec::json_arr([base_codec::json_str("remote_folder"), base_codec::json_str("personal"), base_codec::json_str("ana@x"), base_codec::json_str("pf1")]),
+  ]
+  let got_rows = match a.hub.records.store.rows(WSR_WS, keys) { Ok(rs) => rs; Err(e) => panic(e) }
+  wsr_must(got_rows.length() == 2, "rows returned only valid team chat_view and personal remote_folder: " + got_rows.length().to_string())
+  // 3. HTTP GET /ws-records?kinds=chat_view,remote_folder omits personal chat_view rows.
+  let (_, rb) = a.ws_records_route(ana, "GET", "/ws-records?kinds=chat_view,remote_folder&sinceRev=0", "")
+  wsr_must(!rb.contains("myview") && !rb.contains("gone") && rb.contains("valid") && rb.contains("pf1"), "HTTP read quarantined personal chat_view")
+  // 4. Hub outbox publish omits personal chat_view live & tombstone while keeping valid team chat_view & personal remote_folder.
+  a.hub.machine.records = true
+  a.hub.machine.welcomed = true
+  a.hub.announced.push(WSR_WS)
+  a.hub.records.hub.clear()
+  let _ = hp_drain_outbox(a)
+  a.records_publish(WSR_WS)
+  let outbox = hp_drain_outbox(a)
+  let mut pub_valid = false
+  let mut pub_pf1 = false
+  for f in outbox {
+    if hub_text(f, "type") == "state.put" && hub_text(f, "kind") == "records" {
+      let k = hub_text(f, "key")
+      wsr_must(!k.contains("myview") && !k.contains("gone"), "hub outbox leaked personal chat_view: " + k)
+      if k.contains("valid") { pub_valid = true }
+      if k.contains("pf1") { pub_pf1 = true }
+    }
+  }
+  wsr_must(pub_valid && pub_pf1, "hub outbox published valid team chat_view and personal remote_folder")
+  a.hub.records.store.close()
+}
+
+test "R4 P1-7: station enforces 200 team chat_view limit by net delta while allowing updates and deletes at cap" (w : World) {
+  station_sys::set_world(w)
+  let a = wsr_plane(113, 114, "p1-7-cap")
+  let ana = wsr_viewer("member", "ana@x")
+  let ops : Array[String] = []
+  for i in 0..<200 {
+    ops.push("{\"op\":\"upsert\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"v" + i.to_string() + "\",\"rank\":\"V\",\"body\":{\"name\":\"V" + i.to_string() + "\",\"display\":{\"layout\":\"list\"}}}")
+  }
+  let (s200, _) = a.ws_records_route(ana, "POST", "/ws-records/batch", "{\"ops\":[" + ops.join(",") + "]}")
+  wsr_must(s200 == 200, "200 team chat_views accepted")
+  // 201st net add MUST be refused with teamChatViewLimit (distinct from batch-size tooMany).
+  let (s201, b201) = a.ws_records_route(ana, "POST", "/ws-records/batch", "{\"ops\":[{\"op\":\"upsert\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"v200\",\"rank\":\"V\",\"body\":{\"name\":\"TooMany\",\"display\":{\"layout\":\"list\"}}}]}")
+  wsr_must(s201 == 400 && b201.contains("station.refused.records.teamChatViewLimit"), "201st refused: " + s201.to_string() + " " + b201)
+  // Update existing at cap 200 MUST succeed!
+  let (supd, _) = a.ws_records_route(ana, "POST", "/ws-records/batch", "{\"ops\":[{\"op\":\"upsert\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"v0\",\"rank\":\"V\",\"body\":{\"name\":\"Upd\",\"display\":{\"layout\":\"list\"}}}]}")
+  wsr_must(supd == 200, "update at cap allowed")
+  // Delete one + add one in same batch (net delta 0) MUST succeed!
+  let (sswap, _) = a.ws_records_route(ana, "POST", "/ws-records/batch", "{\"ops\":[{\"op\":\"delete\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"v1\"},{\"op\":\"upsert\",\"kind\":\"chat_view\",\"scope\":\"team\",\"id\":\"v200\",\"rank\":\"V\",\"body\":{\"name\":\"Swap\",\"display\":{\"layout\":\"list\"}}}]}")
+  wsr_must(sswap == 200, "delete+add net 0 at cap allowed")
+  a.hub.records.store.close()
+}

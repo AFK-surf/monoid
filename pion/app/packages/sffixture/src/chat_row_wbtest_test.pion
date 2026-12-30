@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 
 ///|
@@ -92,6 +93,15 @@ fn chat_rows_same(mode : String, every? : Int, set? : (Fixture) -> Unit) -> Unit
     if now != before {
       said.push("\{mode} \{station} \{session}: \{now.stringify()} where the lists made \{before.stringify()}")
     }
+    if !(now is codec::Json::Null) {
+      let text = now.stringify()
+      if core_bus::view_read("chatRow", text) is None {
+        said.push("\{mode} \{station} \{session}: chatRow failed core_bus::view_read: " + text)
+      }
+      if core_bus::view_read("chatPeek", text) is None {
+        said.push("\{mode} \{station} \{session}: chatPeek failed core_bus::view_read: " + text)
+      }
+    }
   }
   if !said.is_empty() {
     panic("abort: fail at chat_row_wbtest.mbt:89: " + collections::array_slice_clamp(said, 0, 3).join(" ;; "))
@@ -142,4 +152,17 @@ test "a chat's whole row is the row the lists make, in a long account given a pa
     f.archived.set("c12", true)
     f.archived.set("c1210", true)
   })
+}
+
+///|
+test "a new:* fixture row decodes cleanly as both chatRow and chatPeek" {
+  let f = chat_row_fixture("newchat", fn(_) { () })
+  let params = collections::ordered_map_from_array([
+    ("station", codec::Json::String("ws1/st1")),
+    ("session", codec::Json::String("new:ws1")),
+  ])
+  guard fixture_chat_row(f, params) is Some(row) else { panic("missing new:* row") }
+  let text = row.stringify()
+  if core_bus::view_read("chatRow", text) is None { panic("new:* chatRow failed view_read: " + text) }
+  if core_bus::view_read("chatPeek", text) is None { panic("new:* chatPeek failed view_read: " + text) }
 }

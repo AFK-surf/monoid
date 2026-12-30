@@ -1,24 +1,21 @@
-// Process-scope host event loop (`SessionHost`, `HostFlags`, `ShellSender`, `ShellSlot`,
-// `HostTransport`, `MemHostTransport`, `run_host_loop`), 1:1 aligned with
-// `station/mb/src/host/host.mbt:173-269` and `wave8-plan.md` v5 §2.1 & §2.2.
+// Process-scope host (`SessionHost`, `HostFlags`, `ShellSender`, `ShellSlot`, `HostTransport`, `MemHostTransport`), 1:1
+// aligned with `station/mb/src/host/host.mbt:173-200` and `wave8-plan.md` v5 §2.1 & §2.2. It has no loop of its own: who
+// owns it hands in what came (`dispatch_event`) and runs its timers (`tick`).
 //
 // Strict open-lifetime RC acyclicity invariants (zero strong reference cycles):
 // - `rt.on_defect` captures ONLY `HostFlags` (never `SessionHost` or `Runtime`).
 // - `SessionHost::shell_k` and `HubGen::shell_k` continuations capture ONLY leaf structs
 //   (`ShellSender`, `ShellSlot`, `HubCounters`, `AbandonedOp`, `k`) — NEVER `SessionHost`,
 //   `shell_waiters`, `HubGen`, or `EffectScope`.
-// - `hub_asked` and `hub_timers` live on `SessionHost` tagged by `epoch` (NEVER inside
-//   `HubGenResources`), so `EffectScope -> finalizer -> HubGenResources` has zero path back
-//   to any `Deferred`, `Task`, `HubGen`, `EffectScope`, or `SessionHost`.
+// - `hub_asked` lives on `SessionHost` tagged by `epoch` (NEVER inside `HubGenResources`), so
+//   `EffectScope -> finalizer -> HubGenResources` has zero path back to any `Deferred`, `Task`, `HubGen`,
+//   `EffectScope`, or `SessionHost`.
 
 import "base_codec"
 import "builders_core"
 import "effect"
 import "host_shim"
 import "sql_db"
-
-/// Maximum host events drained per outer pump iteration (`host.mbt:254`: 1 + up to 63).
-pub let MAX_HOST_EVENTS_PER_ROUND : Int = 64
 
 /// Standalone defect/error flags captured by `rt.on_defect` with ZERO back-reference
 /// to `SessionHost` or `effect::Runtime`.
@@ -47,11 +44,13 @@ pub fn ShellSender::alloc_shell_id(self : ShellSender) -> Int64 {
   self.next_shell_id
 }
 
-pub fn ShellSender::close_abandoned_handle_json(
+/// Close the handle that `j` names (its id alone, or `{"id": ...}`), made by a call nobody waits for any more.
+pub fn ShellSender::close_abandoned_op_json(
   self : ShellSender,
-  close_op : String,
+  aop : AbandonedOp,
   j : base_codec::Json,
 ) -> Unit {
+  let close_op = match aop { AbandonedOp::ClosePackHandle => "pack.close" }
   let handle_opt : Option[base_codec::Json] = match j {
     base_codec::Json::Num(_, _) => Some(j)
     base_codec::Json::Obj(_) => jget(j, "id")
@@ -72,17 +71,6 @@ pub fn ShellSender::close_abandoned_handle_json(
   }
 }
 
-pub fn ShellSender::close_abandoned_op_json(
-  self : ShellSender,
-  aop : AbandonedOp,
-  j : base_codec::Json,
-) -> Unit {
-  match aop {
-    AbandonedOp::CloseTcpHandle => self.close_abandoned_handle_json("tcp.close", j)
-    AbandonedOp::ClosePackHandle => self.close_abandoned_handle_json("pack.close", j)
-  }
-}
-
 pub fn ShellSender::close_abandoned_op(
   self : ShellSender,
   aop : AbandonedOp,
@@ -97,51 +85,28 @@ pub fn ShellSender::close_abandoned_op(
   }
 }
 
-pub fn ShellSender::close_abandoned_tcp_handle_json(
-  self : ShellSender,
-  j : base_codec::Json,
-) -> Unit {
-  self.close_abandoned_handle_json("tcp.close", j)
-}
-
 /// Abstract host I/O & clock transport so production uses `host_shim` + `sql_db` while
 /// deterministic unit tests inject `MemHostTransport` without touching OS FDs or wall clocks.
 pub struct HostTransport {
   pub now_ms : () -> Int64
   pub wall_ms : () -> Int64
-  pub wait : (Int64) -> Option[host_shim::HostEvent]
   pub shell_call : (Int64, String, String, Option[Bytes]) -> Unit
-  pub shell_sync : (String, String) -> String
-  pub write_stdout_line : (String) -> Bool
-  pub write_stdout_bytes : (Bytes) -> Bool
   pub write_stderr_line : (String) -> Bool
-  pub exit_process : (Int) -> Unit
   pub attach_db : (String, Int) -> Result[sql_db::Db, sql_db::SqlError]
   pub close_db : (sql_db::Db) -> Unit
-  /// `false` in production (`HostTransport::live()`) so spurious/EINTR/24h-cap empty
-  /// wakeups NEVER exit the loop; `true` in `MemHostTransport` so exhausted tests terminate.
-  pub stop_on_empty_wait : Bool
-  /// Optional in-process direct frame sink bypassing stdout JSON-line & binary-length framing.
-  pub on_direct_frame : Option[(base_codec::Json, Option[Bytes]) -> Unit]
+  /// Takes what the programs say, a message each. `live()`'s takes none: who runs them gives its own.
+  pub on_frame : (base_codec::Json) -> Unit
 }
 
 pub fn HostTransport::live() -> HostTransport {
   HostTransport::{
     now_ms: host_shim::now_ms,
     wall_ms: host_shim::wall_ms,
-    wait: host_shim::wait,
     shell_call: host_shim::shell_call,
-    shell_sync: host_shim::shell_sync,
-    write_stdout_line: fn(line : String) -> Bool {
-      host_shim::write_stdout_line(host_shim::escape_line_separators(line))
-    },
-    write_stdout_bytes: host_shim::write_stdout,
     write_stderr_line: host_shim::write_stderr_line,
-    exit_process: host_shim::exit_process,
     attach_db: sql_db::Db::attach,
     close_db: fn(db : sql_db::Db) -> Unit { db.close() },
-    stop_on_empty_wait: false,
-    on_direct_frame: None,
+    on_frame: fn(_said : base_codec::Json) -> Unit { () },
   }
 }
 
@@ -155,67 +120,28 @@ pub struct MemShellCall {
 }
 
 pub struct MemHostTransport {
+  /// What the programs said, each message as a line of JSON.
   pub stdout_lines : Array[String]
-  pub stdout_raw : Array[Bytes]
   pub stderr_lines : Array[String]
   pub shell_calls : Array[MemShellCall]
-  pub shell_sync_calls : Array[(String, String)]
-  pub exit_codes : Array[Int]
-  pub wait_log : Array[Int64]
-  pub events : Array[host_shim::HostEvent]
-  pub mut event_head : Int
-  /// Event indices where `wait(0)` returns `None` to force an outer round boundary (`rt.tick()`).
-  pub barriers : Array[Int]
-  pub mut barrier_head : Int
   pub mut now : Int64
   pub mut wall : Int64
-  pub mut shell_sync_handler : Option[(String, String) -> String]
   pub mut attach_db_handler : Option[(String, Int) -> Result[sql_db::Db, sql_db::SqlError]]
   pub mut db_attach_calls : Array[(String, Int)]
   pub mut db_close_count : Int
-  pub mut auto_advance_wait : Bool
-  pub mut stop_on_empty_wait : Bool
-  /// Optional scripted spurious empty wakeups (`wait(ms)` returns `None` without advancing `now`).
-  pub mut spurious_nones : Int
 }
 
 pub fn MemHostTransport::new() -> MemHostTransport {
   MemHostTransport::{
     stdout_lines: [],
-    stdout_raw: [],
     stderr_lines: [],
     shell_calls: [],
-    shell_sync_calls: [],
-    exit_codes: [],
-    wait_log: [],
-    events: [],
-    event_head: 0,
-    barriers: [],
-    barrier_head: 0,
     now: 0.to_int64(),
     wall: 0.to_int64(),
-    shell_sync_handler: None,
     attach_db_handler: None,
     db_attach_calls: [],
     db_close_count: 0,
-    auto_advance_wait: true,
-    stop_on_empty_wait: true,
-    spurious_nones: 0,
   }
-}
-
-pub fn MemHostTransport::push_stdin(self : MemHostTransport, text : String) -> Unit {
-  self.events.push(host_shim::HostEvent::StdinData(text.to_bytes()))
-}
-
-pub fn MemHostTransport::push_eof(self : MemHostTransport) -> Unit {
-  self.events.push(host_shim::HostEvent::StdinEof)
-}
-
-/// Insert an outer-round barrier at the current event queue tail: inner `wait(0)` returns
-/// `None` once at this index so `run_host_loop` runs `rt.tick()` before pulling the next event.
-pub fn MemHostTransport::push_round_barrier(self : MemHostTransport) -> Unit {
-  self.barriers.push(self.events.length())
 }
 
 pub fn MemHostTransport::advance_now(self : MemHostTransport, delta_ms : Int64) -> Unit {
@@ -227,53 +153,12 @@ pub fn MemHostTransport::transport(self : MemHostTransport) -> HostTransport {
   HostTransport::{
     now_ms: fn() -> Int64 { self.now },
     wall_ms: fn() -> Int64 { self.wall },
-    wait: fn(ms : Int64) -> Option[host_shim::HostEvent] {
-      self.wait_log.push(ms)
-      if self.spurious_nones > 0 {
-        self.spurious_nones = self.spurious_nones - 1
-        return None
-      }
-      if ms == 0.to_int64() && self.barrier_head < self.barriers.length() {
-        if self.barriers[self.barrier_head] == self.event_head {
-          self.barrier_head = self.barrier_head + 1
-          return None
-        }
-      }
-      if self.event_head < self.events.length() {
-        let ev = self.events[self.event_head]
-        self.event_head = self.event_head + 1
-        return Some(ev)
-      }
-      if ms > 0.to_int64() && self.auto_advance_wait {
-        self.now = self.now + ms
-        self.wall = self.wall + ms
-      }
-      None
-    },
     shell_call: fn(id : Int64, op : String, json : String, bytes : Option[Bytes]) -> Unit {
       self.shell_calls.push(MemShellCall::{ id: id, op: op, json: json, bytes: bytes })
-    },
-    shell_sync: fn(op : String, json : String) -> String {
-      self.shell_sync_calls.push((op, json))
-      match self.shell_sync_handler {
-        Some(f) => f(op, json)
-        None => "{\"value\":null}"
-      }
-    },
-    write_stdout_line: fn(line : String) -> Bool {
-      self.stdout_lines.push(host_shim::escape_line_separators(line))
-      true
-    },
-    write_stdout_bytes: fn(bytes : Bytes) -> Bool {
-      self.stdout_raw.push(bytes)
-      true
     },
     write_stderr_line: fn(line : String) -> Bool {
       self.stderr_lines.push(line)
       true
-    },
-    exit_process: fn(code : Int) -> Unit {
-      self.exit_codes.push(code)
     },
     attach_db: fn(path : String, wait_ms : Int) -> Result[sql_db::Db, sql_db::SqlError] {
       self.db_attach_calls.push((path, wait_ms))
@@ -285,8 +170,7 @@ pub fn MemHostTransport::transport(self : MemHostTransport) -> HostTransport {
     close_db: fn(_db : sql_db::Db) -> Unit {
       self.db_close_count = self.db_close_count + 1
     },
-    stop_on_empty_wait: self.stop_on_empty_wait,
-    on_direct_frame: None,
+    on_frame: fn(said : base_codec::Json) -> Unit { self.stdout_lines.push(base_codec::json_stringify(said)) },
   }
 }
 
@@ -298,7 +182,6 @@ pub enum ShellOwner {
 }
 
 pub enum AbandonedOp {
-  CloseTcpHandle
   ClosePackHandle
 }
 
@@ -329,12 +212,6 @@ pub struct HubAskedEntry {
   pub deferred : effect::Deferred[base_codec::Json]
 }
 
-/// Epoch-tagged Node timer callback stored on `SessionHost` (never inside `HubGenResources`).
-pub struct HubTimerEntry {
-  pub epoch : Int
-  pub then : () -> Unit
-}
-
 // ── Process-scope SessionHost ──
 
 pub struct SessionHost {
@@ -344,20 +221,15 @@ pub struct SessionHost {
   pub transport : HostTransport
   pub flags : HostFlags
   pub sender : ShellSender
-  pub lines : effect::Queue[String]
-  input : builders_core::RawLines
   pub shell_waiters : Map[Int64, ShellWaiter]
   pub cancelled_ids : CancelledShellIds
   pub abandoned_ops : Map[Int64, AbandonedOp]
   pub hub_asked : Map[Int, HubAskedEntry]
-  pub hub_timers : Map[Int, HubTimerEntry]
   /// Process-scope manifest publish barriers keyed by manifest path (zero back-reference to `HubGen`).
   pub manifest_barriers : Map[String, effect::Deferred[Unit]]
   manifest_barrier_seq : Map[String, Int]
   /// Monotonic process-scope RPC/timer ID counter (NEVER reset across `{"db": ...}`).
   pub mut next : Int
-  pub mut exited : Bool
-  pub mut exit_code : Int
 }
 
 pub fn SessionHost::new(rt : effect::Runtime, transport : HostTransport) -> SessionHost {
@@ -373,18 +245,13 @@ pub fn SessionHost::new(rt : effect::Runtime, transport : HostTransport) -> Sess
     transport: transport,
     flags: flags,
     sender: sender,
-    lines: effect::Queue::unbounded(),
-    input: builders_core::RawLines::new(),
     shell_waiters: Map::new(),
     cancelled_ids: CancelledShellIds::{ items: [] },
     abandoned_ops: Map::new(),
     hub_asked: Map::new(),
-    hub_timers: Map::new(),
     manifest_barriers: Map::new(),
     manifest_barrier_seq: Map::new(),
     next: 0,
-    exited: false,
-    exit_code: 0,
   }
   // Captures ONLY `flags` (never `host` or `rt`): zero `SessionHost <-> Runtime` RC cycle.
   rt.on_defect(fn(e : effect::EffectError) -> Unit {
@@ -392,12 +259,6 @@ pub fn SessionHost::new(rt : effect::Runtime, transport : HostTransport) -> Sess
     flags.failed = true
   })
   host
-}
-
-pub fn SessionHost::live() -> SessionHost {
-  let tr = HostTransport::live()
-  let rt = effect::Runtime::live(tr.now_ms)
-  SessionHost::new(rt, tr)
 }
 
 /// Deterministic test host using `effect::Runtime::new_at(None, 0L)` (NEVER seeded!)
@@ -413,65 +274,8 @@ pub fn SessionHost::alloc_id(self : SessionHost) -> Int {
   self.next
 }
 
-pub fn SessionHost::say(self : SessionHost, text : String) -> Unit {
-  match self.transport.on_direct_frame {
-    Some(cb) => match base_codec::json_parse(text) {
-      base_codec::JsonParseResult::Ok(j) => cb(j, None)
-      base_codec::JsonParseResult::Err(err) => self.note("sessions: direct say parse error: " + err)
-    }
-    None => {
-      let _ = (self.transport.write_stdout_line)(text)
-    }
-  }
-}
-
-pub fn SessionHost::say_direct(self : SessionHost, head : base_codec::Json, body : Option[Bytes]) -> Unit {
-  let norm = normalize_direct_json(head)
-  match self.transport.on_direct_frame {
-    Some(cb) => cb(norm, body)
-    None => {
-      let _ = (self.transport.write_stdout_line)(base_codec::json_stringify(norm))
-      match body {
-        Some(b) if b.length() > 0 => self.out(b)
-        _ => ()
-      }
-    }
-  }
-}
-
-pub fn SessionHost::say_agent_frame(self : SessionHost, head_line : String, body : Option[Bytes]) -> Unit {
-  match self.transport.on_direct_frame {
-    Some(cb) => match base_codec::json_parse(head_line) {
-      base_codec::JsonParseResult::Ok(j) => cb(j, body)
-      base_codec::JsonParseResult::Err(err) => self.note("sessions: direct say_agent_frame parse error: " + err)
-    }
-    None => {
-      self.say_bytes(head_line.to_bytes())
-      match body {
-        Some(b) if b.length() > 0 => self.out(b)
-        _ => ()
-      }
-    }
-  }
-}
-
-pub fn SessionHost::say_bytes(self : SessionHost, bytes : Bytes) -> Unit {
-  let _ = (self.transport.write_stdout_bytes)(bytes)
-  let _ = (self.transport.write_stdout_bytes)("\n".to_bytes())
-}
-
-pub fn SessionHost::out(self : SessionHost, bytes : Bytes) -> Unit {
-  let _ = (self.transport.write_stdout_bytes)(bytes)
-}
-
 pub fn SessionHost::note(self : SessionHost, text : String) -> Unit {
   let _ = (self.transport.write_stderr_line)(text)
-}
-
-pub fn SessionHost::exit(self : SessionHost, code : Int) -> Unit {
-  self.exit_code = code
-  self.exited = true
-  (self.transport.exit_process)(code)
 }
 
 /// Process-scope silent `pack.close` via `self.sender` (bypasses `HubGen::shell_k`,
@@ -505,7 +309,7 @@ pub fn SessionHost::proc_shell_k(
   data : Option[Bytes],
   k : (effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit,
 ) -> Unit {
-  self.shell_k(ShellOwner::Process, method, args, data, None, None, k)
+  self.shell_k(ShellOwner::Process, method, args, data, None, k)
 }
 
 /// Spawn a process-scope daemon inside `self.proc_scope` (survives `rotate_hub_gen`,
@@ -572,7 +376,6 @@ pub fn SessionHost::publish_manifest_lazy_k(
           ]),
           Some(json.to_bytes()),
           None,
-          None,
           fn(pex : effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit {
             match pex {
               effect::Exit::Failed(e) => release_barrier(effect::Exit::Failed(e), dk)
@@ -582,7 +385,6 @@ pub fn SessionHost::publish_manifest_lazy_k(
                   ShellOwner::Process,
                   "fs.rename",
                   base_codec::json_obj([("from", jstr(temp)), ("to", jstr(path))]),
-                  None,
                   None,
                   None,
                   fn(rex : effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit {
@@ -639,35 +441,8 @@ pub fn SessionHost::publish_manifest_lazy_k(
   result
 }
 
-/// Read the next complete `\n`-terminated stdin line.
-/// Explicitly maps `Exit::Failed(EffectError::QueueShutdown)` -> `Exit::Succeeded(None)` (EOF);
-/// all other failures and `Exit::Interrupted` are propagated verbatim.
-pub fn SessionHost::line_k(
-  self : SessionHost,
-  k : (effect::Exit[Option[String]]) -> Unit,
-) -> Unit {
-  self.lines.take_k(fn(ex : effect::Exit[String]) -> Unit {
-    match ex {
-      effect::Exit::Succeeded(line) => k(effect::Exit::Succeeded(Some(line)))
-      effect::Exit::Failed(effect::EffectError::QueueShutdown) => k(effect::Exit::Succeeded(None))
-      effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
-      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-    }
-  })
-}
-
-/// Synchronous shell call (`host.mbt:73`).
-pub fn SessionHost::shell_sync(
-  self : SessionHost,
-  op : String,
-  args : base_codec::Json,
-) -> Result[base_codec::Json, builders_core::ShellError] {
-  let raw = (self.transport.shell_sync)(op, base_codec::json_stringify(builders_core::normalize_json(args)))
-  builders_core::parse_shell_sync_answer(raw)
-}
-
 /// Synchronously remove any shell waiters whose fibers were interrupted, transferring only
-/// handle-producing ops (`Some(CloseTcpHandle)`) to `abandoned_ops` (zero residual for `None` ops).
+/// handle-producing ops (`Some(ClosePackHandle)`) to `abandoned_ops` (zero residual for `None` ops).
 pub fn SessionHost::drain_cancelled_waiters(self : SessionHost) -> Unit {
   for i in 0..<self.cancelled_ids.items.length() {
     let (id, abandoned_op) = self.cancelled_ids.items[i]
@@ -703,17 +478,12 @@ pub fn SessionHost::shell_k(
   args : base_codec::Json,
   bytes : Option[Bytes],
   abandoned_op : Option[AbandonedOp],
-  on_called : Option[(Int64) -> Unit],
   k : (effect::Exit[(base_codec::Json, Option[Bytes])]) -> Unit,
 ) -> Unit {
   self.drain_cancelled_waiters()
   let sender = self.sender
   let cancelled_ids = self.cancelled_ids
   let id = sender.alloc_shell_id()
-  match on_called {
-    Some(f) => f(id)
-    None => ()
-  }
   let done : effect::Deferred[(base_codec::Json, Option[Bytes])] = effect::Deferred::new()
   let slot = ShellSlot::{ cancelled: false, settled: None, closed: false }
   self.shell_waiters.set(
@@ -794,37 +564,10 @@ pub fn SessionHost::abandon_hub_asked(self : SessionHost, epoch : Int) -> Unit {
   }
 }
 
-/// Drop all Node timer callbacks belonging to `epoch` during `{"db": ...}` rotation.
-pub fn SessionHost::abandon_hub_timers(self : SessionHost, epoch : Int) -> Unit {
-  let keys = self.hub_timers.keys()
-  for i in 0..<keys.length() {
-    let id = keys[i]
-    match self.hub_timers.get(id) {
-      Some(entry) => {
-        if entry.epoch == epoch {
-          let _ = self.hub_timers.remove(id)
-        }
-      }
-      None => ()
-    }
-  }
-}
-
-/// Dispatch one host event (`host.mbt:173-200`).
+/// Take one host event (`host.mbt:173-200`): the answer of a shell call. No other is this host's.
 pub fn SessionHost::dispatch_event(self : SessionHost, ev : host_shim::HostEvent) -> Unit {
   self.drain_cancelled_waiters()
   match ev {
-    host_shim::HostEvent::StdinData(chunk) => {
-      // Enqueue ALL complete `\n`-terminated lines in this chunk (never truncated at 64 lines).
-      let items = self.input.push(chunk)
-      for i in 0..<items.length() {
-        let _ = self.lines.try_offer(items[i])
-      }
-    }
-    host_shim::HostEvent::StdinEof => {
-      // Shutdown queue without synthesizing an unterminated trailing partial line.
-      self.lines.shutdown()
-    }
     host_shim::HostEvent::ShellDone(done) => {
       match self.shell_waiters.get(done.id) {
         Some(waiter) => {
@@ -863,89 +606,6 @@ pub fn SessionHost::dispatch_event(self : SessionHost, ev : host_shim::HostEvent
         }
       }
     }
-    host_shim::HostEvent::Sys(_, _) => ()
-  }
-}
-
-/// Run the 1:1 `host.mbt:228-272` outer pump loop over `SessionHost`.
-pub fn run_host_loop(
-  host : SessionHost,
-  main_fn : (SessionHost, (effect::Exit[Unit]) -> Unit) -> Unit,
-) -> Int {
-  let main_fiber = host.rt.fork_named("main", fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
-    main_fn(host, k)
-  })
-  while true {
-    // Unconditionally tick once per round so expired timers fire even when `rt.idle()` is true.
-    host.tick()
-    if main_fiber.is_done() || host.exited {
-      break
-    }
-    let wait_ms : Int64 = if !host.rt.idle() {
-      0.to_int64()
-    } else {
-      match host.rt.next_timer() {
-        Some(at) => {
-          let left = at - (host.transport.now_ms)()
-          if left < 0.to_int64() { 0.to_int64() } else { left }
-        }
-        None => (-1).to_int64()
-      }
-    }
-    match (host.transport.wait)(wait_ms) {
-      Some(first) => {
-        host.dispatch_event(first)
-        let mut drained = 1
-        while drained < MAX_HOST_EVENTS_PER_ROUND {
-          match (host.transport.wait)(0.to_int64()) {
-            Some(more) => {
-              host.dispatch_event(more)
-              drained = drained + 1
-            }
-            None => break
-          }
-        }
-      }
-      None => {
-        // Production (`stop_on_empty_wait == false`): NEVER break on empty `wait()` —
-        // POSIX EINTR, C shim 24h cap (86400000ms), or Windows SRW tick granularity can
-        // return `None` before deadline (1:1 `host.mbt:229-263`).
-        if host.transport.stop_on_empty_wait {
-          if wait_ms < 0.to_int64() {
-            break
-          }
-          if wait_ms > 0.to_int64() {
-            let after = (host.transport.now_ms)()
-            match host.rt.next_timer() {
-              Some(at) => {
-                if after < at {
-                  break
-                }
-              }
-              None => break
-            }
-          }
-        }
-      }
-    }
-  }
-  let main_outcome = main_fiber.poll()
-  if !main_fiber.is_done() {
-    main_fiber.interrupt()
-    host.tick()
-  }
-  host.proc_closed = true
-  host.proc_scope.close_now()
-  host.tick()
-  if host.exited {
-    return host.exit_code
-  }
-  match main_outcome {
-    Some(effect::Exit::Failed(e)) => {
-      host.note("failed: " + effect::effect_error_to_string(e))
-      1
-    }
-    Some(_) => if host.flags.failed { 1 } else { 0 }
-    None => 1
+    _ => ()
   }
 }

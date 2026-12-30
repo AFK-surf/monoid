@@ -5,64 +5,112 @@ import "shell"
 
 /// Run inside the caller's current transaction, or start a batch with one scheduled commit.
 pub fn Sql::run_soon(
-  self : Sql, stmt : String, params : Array[base_codec::Json], schedule : (() -> Unit) -> (() -> Unit),
+  self : Sql,
+  stmt : String,
+  params : Array[base_codec::Json],
+  schedule : (() -> Unit) -> (() -> Unit),
   deadline_ms : Option[Int64] = None,
 ) -> SqlResult[Int] {
-  if self.read_only || self.closed {
-    return SqlResult::Ok(0)
+  if self.settling { return SqlResult::Err(shell::ShellError::{ message: "sql transaction settling" }) }
+  if self.undo_depth > 0 { return SqlResult::Err(shell::ShellError::{ message: "sql write refused during savepoint undo" }) }
+  if owner_is_fresh(self.tx_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "cannot start deferred transaction inside in_fresh_tx" })
   }
+  if self.closed { return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" }) }
+  if owner_is_active(self.tx_owner) && self.tx_fatal_gen == owner_gen(self.tx_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "sql transaction hit fatal error" })
+  }
+  if self.read_only { return SqlResult::Ok(0) }
   self.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
     b.run(stmt, params=params)
   }, deadline_ms=deadline_ms)
 }
 
-/// Borrow the caller's transaction or share a deferred commit on this connection.
-/// The earliest absolute deadline wins. The callback writes only through the borrowed burst.
+/// Borrow the caller's non-fresh transaction or share a deferred commit on this connection.
 pub fn Sql::in_soon_tx[T](
   self : Sql,
   schedule : (() -> Unit) -> (() -> Unit),
   f : (Burst) -> SqlResult[T],
   deadline_ms : Option[Int64] = None,
 ) -> SqlResult[T] {
-  if self.read_only || self.closed {
-    return f(Burst::in_step(self))
+  if self.settling { return SqlResult::Err(shell::ShellError::{ message: "sql transaction settling" }) }
+  if self.undo_depth > 0 { return SqlResult::Err(shell::ShellError::{ message: "sql write refused during savepoint undo" }) }
+  if owner_is_fresh(self.tx_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "cannot start deferred transaction inside in_fresh_tx" })
   }
+  if self.closed { return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" }) }
+  if owner_is_active(self.tx_owner) && self.tx_fatal_gen == owner_gen(self.tx_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "sql transaction hit fatal error" })
+  }
+  if self.read_only { return f(Burst::in_step(self)) }
   let mut opened = false
-  if !self.soon_open {
+  if !owner_is_soon(self.tx_owner) {
+    if self.tx_owner is TxOwner::Plain(_, false) || self.tx_owner is TxOwner::Within(_) || self.tx_owner is TxOwner::Bare(_) {
+      let borrowed = Burst::in_step(self)
+      let res = f(borrowed)
+      borrowed.retired = true
+      return res
+    }
     match self.in_transaction() {
       SqlResult::Err(e) => return SqlResult::Err(e)
-      SqlResult::Ok(true) => return f(Burst::in_step(self))
-      SqlResult::Ok(false) =>
-      match self.exec_now("BEGIN IMMEDIATE") {
-        SqlResult::Err(e) => return SqlResult::Err(e)
-        SqlResult::Ok(_) => {
-          self.soon_open = true
-          self.soon_batches += 1L
-          opened = true
+      SqlResult::Ok(true) => {
+        let borrowed = Burst::in_step(self)
+        let res = f(borrowed)
+        borrowed.retired = true
+        return res
+      }
+      SqlResult::Ok(false) => {
+        let ro_before = self.ro_epoch
+        match self.exec_now("BEGIN IMMEDIATE", expected=ExpectedOwner::IdleOnly, allow_settle=true) {
+          SqlResult::Err(e) => return SqlResult::Err(e)
+          SqlResult::Ok(_) => {
+            if self.closed || self.read_only || self.ro_epoch != ro_before || !(self.tx_owner is TxOwner::Idle) {
+              self.abort_unclaimed_begin()
+              return SqlResult::Err(shell::ShellError::{ message: if self.closed { "sql handle closed" } else { "sql handle read-only" } })
+            }
+            self.soon_batches += 1L
+            let _ = self.enter_tx(fn(g : Int64) -> TxOwner { TxOwner::Soon(g, self.soon_batches) })
+            self.tx_ro_epoch = ro_before
+            self.soon_write_count = 0L
+            opened = true
+          }
         }
       }
     }
   }
-  let batch_before = self.soon_batches
+  let entry_owner = self.tx_owner
   self.in_soon_depth += 1
   let losses_before = self.soon_losses
-  let res = f(Burst::in_step(self))
+  let borrowed = Burst::in_step(self)
+  let res = f(borrowed)
+  borrowed.retired = true
   self.in_soon_depth -= 1
-  match res {
-    SqlResult::Ok(n) => {
-      if self.soon_losses != losses_before {
-        if self.soon_open { self.rollback_soon() }
+  let out = match res {
+    SqlResult::Ok(n) =>
+    if self.closed {
+      if self.tx_owner is TxOwner::Soon(_, _) { self.do_rollback_soon(force_loss=true) }
+      SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+    } else if self.soon_losses != losses_before || !owner_same(self.tx_owner, entry_owner) || self.tx_fatal_gen == owner_gen(entry_owner) {
+      if self.tx_owner is TxOwner::Soon(_, _) { self.do_rollback_soon(force_loss=true) }
+      SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+    } else {
+      self.arm_soon_timer(schedule, deadline_ms, opened, entry_owner)
+      if self.closed {
+        if self.tx_owner is TxOwner::Soon(_, _) { self.do_rollback_soon(force_loss=true) }
+        SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+      } else if !owner_same(self.tx_owner, entry_owner) {
         SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
       } else {
-        if self.soon_open { self.arm_soon_timer(schedule, deadline_ms, opened) }
         SqlResult::Ok(n)
       }
     }
     SqlResult::Err(e) => {
-      if self.soon_open && self.soon_batches == batch_before { self.rollback_soon() }
+      if owner_same(self.tx_owner, entry_owner) { self.do_rollback_soon(force_loss=true) }
       SqlResult::Err(e)
     }
   }
+  self.maybe_finish_close()
+  out
 }
 
 fn Sql::arm_soon_timer(
@@ -70,7 +118,9 @@ fn Sql::arm_soon_timer(
   schedule : (() -> Unit) -> (() -> Unit),
   deadline_ms : Option[Int64],
   opened : Bool,
+  expected : TxOwner,
 ) -> Unit {
+  if self.closed || self.read_only || !owner_same(self.tx_owner, expected) { return }
   let earlier = match (deadline_ms, self.soon_deadline_ms) {
     (Some(d), Some(old)) => d < old
     (Some(_), None) => true
@@ -78,10 +128,18 @@ fn Sql::arm_soon_timer(
   }
   if opened || earlier {
     if !opened { self.stop_soon_timer() }
+    if self.closed || self.read_only || !owner_same(self.tx_owner, expected) { return }
     self.soon_deadline_ms = deadline_ms
     let ready = [false]
     self.soon_ready = Some(ready)
-    self.cancel_soon = Some(schedule(fn() -> Unit { ready[0] = true }))
+    let cancel = schedule(fn() -> Unit { ready[0] = true })
+    if self.closed || self.read_only || !owner_same(self.tx_owner, expected) {
+      self.soon_deadline_ms = None
+      self.soon_ready = None
+      cancel()
+      return
+    }
+    self.cancel_soon = Some(cancel)
   }
 }
 
@@ -95,43 +153,58 @@ fn Sql::stop_soon_timer(self : Sql) -> Unit {
 
 /// Roll back and clear the pending deferred batch, cancelling its timer and callbacks.
 pub fn Sql::rollback_soon(self : Sql) -> Unit {
-  if !self.soon_open { return }
-  self.do_rollback_soon()
+  if self.settling || self.undo_depth > 0 { return }
+  if !(self.tx_owner is TxOwner::Soon(_, _)) { return }
+  self.do_rollback_soon(force_loss=true)
 }
 
-fn Sql::do_rollback_soon(self : Sql) -> Unit {
-  self.soon_open = false
+fn Sql::do_rollback_soon(self : Sql, force_loss : Bool = true) -> Unit {
+  let owner = match self.tx_owner {
+    TxOwner::Soon(gen, batch) => TxOwner::Soon(gen, batch)
+    _ => return
+  }
+  let had_writes = self.soon_write_count > 0L || self.tx_fatal_gen == owner_gen(owner)
+  self.settling = true
   self.soon_before_commit.clear()
   self.soon_flush_checks.clear()
-  self.savepoint_owners.clear()
-  self.savepoint_depth = 0
   self.stop_soon_timer()
-  self.soon_losses += 1L
-  let _ = self.exec_now("ROLLBACK")
+  let mut loss_counted = false
+  if (force_loss || had_writes) && owner_same(self.tx_owner, owner) {
+    self.soon_losses += 1L
+    loss_counted = true
+  }
+  let mut rb_failed_in_tx = false
+  if !self.driver_closed && owner_same(self.tx_owner, owner) {
+    match self.on_write { Some(f) => f("ROLLBACK"); None => () }
+    if !self.driver_closed && owner_same(self.tx_owner, owner) {
+      let asked = self.driver_exec("ROLLBACK")
+      if asked is shell::AskResult::Err(e) {
+        let _ : SqlResult[Unit] = self.failed(e, check_tx=false)
+        rb_failed_in_tx = self.keep_fatal_if_still_in_tx(owner)
+      }
+    }
+  }
+  if rb_failed_in_tx || owner_same(self.tx_owner, owner) {
+    if !rb_failed_in_tx { self.tx_owner = TxOwner::Idle }
+    self.savepoint_owners.clear()
+    self.host_sp_stack.clear()
+    self.soon_write_count = 0L
+    self.generation += 1L
+    self.any_table_gen += 1L
+    self.occupied = None
+    if !loss_counted && (force_loss || had_writes) { self.soon_losses += 1L }
+  }
+  self.settling = false
   self.run_savepoint_undo(1)
+  self.maybe_finish_close()
 }
 
-/// Whether a deferred batch is open on this connection (its writes not committed yet).
-pub fn Sql::has_soon_open(self : Sql) -> Bool {
-  self.soon_open
-}
+pub fn Sql::has_soon_open(self : Sql) -> Bool { owner_is_soon(self.tx_owner) }
+pub fn Sql::soon_batch(self : Sql) -> Int64 { self.soon_batches }
+pub fn Sql::in_savepoint(self : Sql) -> Bool { self.sp_depth() > 0 }
 
-/// Which deferred batch is open (or was last): a number that moves as each opens, so what a caller held for one is
-/// never taken for the next.
-pub fn Sql::soon_batch(self : Sql) -> Int64 {
-  self.soon_batches
-}
-
-/// Whether a burst's savepoint is open on this connection: what is written now goes back with it if it rolls back.
-pub fn Sql::in_savepoint(self : Sql) -> Bool {
-  self.savepoint_depth > 0
-}
-
-/// Have the pending deferred batch run `cb` just before it commits, in the same transaction: writes a caller held in
-/// memory meanwhile (only the last of each matters) go once. Registering `key` again replaces its callback and keeps
-/// its place. A callback that fails rolls the whole batch back; one rolled back otherwise, or the handle closed, drops
-/// them all unrun.
 pub fn Sql::on_soon_before_commit(self : Sql, key : String, cb : (Burst) -> SqlResult[Unit]) -> Unit {
+  if self.closed || self.read_only || self.settling || self.undo_depth > 0 { return }
   for i in 0..<self.soon_before_commit.length() {
     if self.soon_before_commit[i].0 == key {
       self.soon_before_commit[i] = (key, cb)
@@ -141,7 +214,6 @@ pub fn Sql::on_soon_before_commit(self : Sql, key : String, cb : (Burst) -> SqlR
   self.soon_before_commit.push((key, cb))
 }
 
-/// Drop the callback `on_soon_before_commit` registered under `key`, if any.
 pub fn Sql::clear_soon_before_commit(self : Sql, key : String) -> Unit {
   for i in 0..<self.soon_before_commit.length() {
     if self.soon_before_commit[i].0 == key {
@@ -151,8 +223,6 @@ pub fn Sql::clear_soon_before_commit(self : Sql, key : String) -> Unit {
   }
 }
 
-// The callback at `at` taken out, the rest kept in order (rebuilt: the station's older toolchain has no
-// `Array::remove`).
 fn Sql::soon_before_commit_drop(self : Sql, at : Int) -> Unit {
   let rest : Array[(String, (Burst) -> SqlResult[Unit])] = []
   for i in 0..<self.soon_before_commit.length() {
@@ -162,11 +232,8 @@ fn Sql::soon_before_commit_drop(self : Sql, at : Int) -> Unit {
   for item in rest { self.soon_before_commit.push(item) }
 }
 
-/// Request an early commit on the next `flush_due_soon` check when `check(self)` returns `true`.
-/// Registering `key` again replaces its callback and keeps its place.
-/// Callbacks must be top-level functions (taking `self` as an argument) and never capture the `Sql` handle.
 pub fn Sql::on_soon_flush_due(self : Sql, key : String, check : (Sql) -> Bool) -> Unit {
-  if !self.soon_open || self.closed || self.read_only { return }
+  if !owner_is_soon(self.tx_owner) || self.closed || self.read_only || self.settling || self.undo_depth > 0 { return }
   for i in 0..<self.soon_flush_checks.length() {
     if self.soon_flush_checks[i].0 == key {
       self.soon_flush_checks[i] = (key, check)
@@ -176,7 +243,6 @@ pub fn Sql::on_soon_flush_due(self : Sql, key : String, check : (Sql) -> Bool) -
   self.soon_flush_checks.push((key, check))
 }
 
-/// Drop the callback `on_soon_flush_due` registered under `key`, if any.
 pub fn Sql::clear_soon_flush_due(self : Sql, key : String) -> Unit {
   for i in 0..<self.soon_flush_checks.length() {
     if self.soon_flush_checks[i].0 == key {
@@ -196,17 +262,17 @@ fn Sql::soon_flush_due_drop(self : Sql, at : Int) -> Unit {
 }
 
 fn Sql::soon_flush_checks_due(self : Sql) -> Bool {
-  if self.checking_soon_flush_due || !self.soon_open || self.closed || self.in_soon_depth > 0 || self.in_savepoint() {
+  if self.checking_soon_flush_due || self.settling || self.undo_depth > 0 || !owner_is_soon(self.tx_owner) || self.closed || self.in_soon_depth > 0 || self.in_savepoint() || self.host_sp_stack.length() > 0 {
     return false
   }
   if self.soon_flush_checks.length() == 0 { return false }
-  let batch0 = self.soon_batches
+  let owner0 = self.tx_owner
   let snap : Array[(String, (Sql) -> Bool)] = []
   for item in self.soon_flush_checks { snap.push(item) }
   self.checking_soon_flush_due = true
   let mut due = false
   for item in snap {
-    if !self.soon_open || self.closed || self.soon_batches != batch0 || self.in_soon_depth > 0 || self.in_savepoint() {
+    if !owner_same(self.tx_owner, owner0) || self.closed || self.settling || self.undo_depth > 0 || self.in_soon_depth > 0 || self.in_savepoint() || self.host_sp_stack.length() > 0 {
       break
     }
     let mut live = false
@@ -216,91 +282,128 @@ fn Sql::soon_flush_checks_due(self : Sql) -> Bool {
     if !live { continue }
     let check = item.1
     if check(self) {
-      if self.soon_open && !self.closed && self.soon_batches == batch0 && self.in_soon_depth == 0 && !self.in_savepoint() {
+      if owner_same(self.tx_owner, owner0) && !self.closed && !self.settling && self.undo_depth == 0 && self.in_soon_depth == 0 && !self.in_savepoint() && self.host_sp_stack.length() == 0 {
         due = true
       }
       break
     }
   }
   self.checking_soon_flush_due = false
+  self.maybe_finish_close()
   due
 }
 
-// Each runs once, in the order registered, as a nested step of the batch (so its writes never settle the batch
-// themselves); one a callback registers runs after it.
-fn Sql::run_soon_before_commit(self : Sql) -> SqlResult[Unit] {
+fn Sql::run_soon_before_commit(self : Sql, owner : TxOwner) -> SqlResult[Unit] {
   let losses_before = self.soon_losses
-  while self.soon_before_commit.length() > 0 && self.soon_open && self.soon_losses == losses_before {
+  while self.soon_before_commit.length() > 0 && owner_same(self.tx_owner, owner) && self.soon_losses == losses_before && !self.closed && !self.read_only {
     let cb = self.soon_before_commit[0].1
     self.soon_before_commit_drop(0)
     self.in_soon_depth += 1
-    let res = cb(Burst::in_step(self))
+    let borrowed = Burst::in_step(self)
+    let res = cb(borrowed)
+    borrowed.retired = true
     self.in_soon_depth -= 1
     match res {
       SqlResult::Err(e) => return SqlResult::Err(e)
       SqlResult::Ok(_) => ()
     }
   }
-  if self.soon_open && self.soon_losses == losses_before {
+  if owner_same(self.tx_owner, owner) && self.soon_losses == losses_before && !self.closed && !self.read_only {
     SqlResult::Ok(())
   } else {
-    SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back before it committed" })
+    SqlResult::Err(shell::ShellError::{ message: if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else { "deferred batch rolled back before it committed" } })
   }
 }
 
-/// Commit a pending batch synchronously. A timer for this batch cannot commit a later one.
+/// Commit a pending batch synchronously, keeping `tx_owner` non-`Idle` and `settling = true` until the driver returns.
 pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
-  if !self.soon_open {
-    return SqlResult::Ok(())
+  if self.settling { return SqlResult::Err(shell::ShellError::{ message: "sql transaction settling" }) }
+  if self.undo_depth > 0 { return SqlResult::Err(shell::ShellError::{ message: "sql write refused during savepoint undo" }) }
+  let owner = match self.tx_owner {
+    TxOwner::Soon(gen, batch) => TxOwner::Soon(gen, batch)
+    _ => return SqlResult::Ok(())
   }
-  match self.run_soon_before_commit() {
+  if self.in_soon_depth > 0 || self.sp_depth() > 0 || self.host_sp_stack.length() > 0 {
+    return SqlResult::Err(shell::ShellError::{ message: "cannot flush deferred batch inside nested scope" })
+  }
+  if self.closed || self.read_only || self.is_tx_tainted() || self.tx_fatal_gen == owner_gen(owner) {
+    let msg = if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else if self.is_tx_tainted() { "sql transaction tainted read-only" } else { "sql transaction hit fatal error" }
+    self.do_rollback_soon(force_loss=true)
+    return SqlResult::Err(shell::ShellError::{ message: msg })
+  }
+  match self.run_soon_before_commit(owner) {
     SqlResult::Err(e) => {
-      if self.soon_open { self.rollback_soon() }
+      if self.tx_owner is TxOwner::Soon(_, _) { self.do_rollback_soon(force_loss=true) }
       return SqlResult::Err(e)
     }
     SqlResult::Ok(_) => ()
   }
-  self.soon_open = false
+  if !owner_same(self.tx_owner, owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
+  }
+  if self.in_soon_depth > 0 || self.sp_depth() > 0 || self.host_sp_stack.length() > 0 {
+    return SqlResult::Err(shell::ShellError::{ message: "cannot flush deferred batch inside nested scope" })
+  }
+  if self.closed || self.read_only || self.is_tx_tainted() || self.tx_fatal_gen == owner_gen(owner) {
+    let msg = if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else if self.is_tx_tainted() { "sql transaction tainted read-only" } else { "sql transaction hit fatal error" }
+    self.do_rollback_soon(force_loss=true)
+    return SqlResult::Err(shell::ShellError::{ message: msg })
+  }
+  self.settling = true
   self.soon_flush_checks.clear()
   self.stop_soon_timer()
-  // (each write of the batch advanced the generation as it was written; its commit shows nothing new on this handle,
-  // so what was read and shared since, a page's first value among it, stands)
-  match self.exec_now("COMMIT", seen=false) {
-    SqlResult::Ok(_) => {
+  if self.closed || self.read_only || self.is_tx_tainted() || self.tx_fatal_gen == owner_gen(owner) || !owner_same(self.tx_owner, owner) || self.sp_depth() > 0 || self.host_sp_stack.length() > 0 {
+    let msg = if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else if self.is_tx_tainted() { "sql transaction tainted read-only" } else if self.tx_fatal_gen == owner_gen(owner) { "sql transaction hit fatal error" } else { "deferred batch rolled back" }
+    self.settling = false
+    if owner_same(self.tx_owner, owner) { self.do_rollback_soon(force_loss=true) }
+    return SqlResult::Err(shell::ShellError::{ message: msg })
+  }
+  match self.on_write { Some(f) => f("COMMIT"); None => () }
+  if self.closed || self.read_only || self.is_tx_tainted() || self.tx_fatal_gen == owner_gen(owner) || !owner_same(self.tx_owner, owner) {
+    let msg = if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else if self.is_tx_tainted() { "sql transaction tainted read-only" } else if self.tx_fatal_gen == owner_gen(owner) { "sql transaction hit fatal error" } else { "deferred batch rolled back" }
+    self.settling = false
+    if owner_same(self.tx_owner, owner) { self.do_rollback_soon(force_loss=true) }
+    return SqlResult::Err(shell::ShellError::{ message: msg })
+  }
+  self.occupied = None
+  match self.driver_exec("COMMIT") {
+    shell::AskResult::Ok(_) => {
+      self.settling = false
+      self.tx_owner = TxOwner::Idle
       self.savepoint_owners.clear()
-      self.savepoint_depth = 0
+      self.host_sp_stack.clear()
       self.savepoint_undo.clear()
+      self.soon_write_count = 0L
+      if self.full_error.is_some() { self.full_error = None; self.full_changed = true }
       self.soon_commits += 1L
+      if self.closed {
+        self.maybe_finish_close()
+        return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
+      }
       SqlResult::Ok(())
     }
-    SqlResult::Err(e) => {
-      self.do_rollback_soon()
+    shell::AskResult::Err(e) => {
+      let _ : SqlResult[Unit] = self.failed(e, check_tx=false)
+      self.settling = false
+      if owner_same(self.tx_owner, owner) { self.do_rollback_soon(force_loss=true) }
       SqlResult::Err(e)
     }
   }
 }
 
-/// Number of deferred batches that have committed on this connection.
-pub fn Sql::soon_commit_count(self : Sql) -> Int64 {
-  self.soon_commits
-}
+pub fn Sql::soon_commit_count(self : Sql) -> Int64 { self.soon_commits }
+pub fn Sql::soon_rollback_count(self : Sql) -> Int64 { self.soon_losses }
 
-/// A caller that cached a write can recheck it after a rollback.
-pub fn Sql::soon_rollback_count(self : Sql) -> Int64 {
-  self.soon_losses
-}
-
-/// Commit when this batch's deadline has been reached or a registered early-flush check asks for it, never inside a step.
 pub fn Sql::flush_due_soon(self : Sql) -> SqlResult[Unit] {
-  if self.checking_soon_flush_due || self.in_soon_depth > 0 || self.in_savepoint() { return SqlResult::Ok(()) }
-  if self.soon_open {
+  if self.checking_soon_flush_due || self.settling || self.undo_depth > 0 || self.in_soon_depth > 0 || self.in_savepoint() || self.host_sp_stack.length() > 0 {
+    return SqlResult::Ok(())
+  }
+  if owner_is_soon(self.tx_owner) {
     let due = self.soon_flush_checks_due()
-    if !self.soon_open || self.closed || self.in_soon_depth > 0 || self.in_savepoint() {
+    if !owner_is_soon(self.tx_owner) || self.closed || self.settling || self.undo_depth > 0 || self.in_soon_depth > 0 || self.in_savepoint() || self.host_sp_stack.length() > 0 {
       return SqlResult::Ok(())
     }
-    if due {
-      return self.flush_soon()
-    }
+    if due { return self.flush_soon() }
   }
   match self.soon_ready {
     Some(ready) if ready[0] => {

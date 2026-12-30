@@ -4,7 +4,7 @@ import "station_sys"
 fn pw_warm(id : String) -> WarmRunner {
   let made : Result[host_runtime::Mailbox[WarmTurn], String] = host_runtime::Mailbox::new(1)
   let box = match made { Ok(m) => m; Err(e) => panic(e) }
-  WarmRunner::{ id, stamp: "st", signature: "sig", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None }
+  WarmRunner::{ id, stamp: "st", signature: "sig", box, stop: host_runtime::CancelToken::new(), leave: host_runtime::CancelToken::new(), joined: Channel::new(1), told: Channel::new(1), idle_at: 0L, holding_background: false, no_local_tools: false, lease: None, claude_artifacts: true, recycle_on_end: false, is_takeover: false }
 }
 
 fn pw_has(snap : Array[(String, String)], key : String, state : String) -> Bool {

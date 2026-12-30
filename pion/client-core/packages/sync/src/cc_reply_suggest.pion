@@ -18,6 +18,7 @@
 // Read as the choice is, and as a stream goes on while it is not known to be on.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "present"
 import "protocol"
@@ -207,11 +208,11 @@ struct GardenSaid {
 }
 
 /// What workspace `ws`'s Garden offers, as a station last said (`gardenSuggests`): which Garden workspace said it (one
-/// connected in its place has not), and whether suggestions are on there; null where none said.
-fn ClientCore::garden_suggests_shown(self : ClientCore, ws : String) -> base_codec::Json {
+/// connected in its place has not), and whether suggestions are on there; none where none said.
+fn ClientCore::garden_suggests_shown(self : ClientCore, ws : String) -> Option[core_bus::TypedGardenSuggests] {
   match self.garden_suggests.get(ws) {
-    Some(g) => base_codec::json_obj([("origin", base_codec::json_str(g.origin)), ("tenant", base_codec::json_str(g.tenant)), ("on", base_codec::json_bool(g.on))])
-    None => base_codec::json_null()
+    Some(g) => Some(core_bus::TypedGardenSuggests::{ origin: g.origin, tenant: g.tenant, on: g.on })
+    None => None
   }
 }
 
@@ -234,7 +235,7 @@ fn ClientCore::garden_suggests_take(self : ClientCore, ws : String, by : String,
     Some(n) => self.garden_suggests.set(ws, n)
     None => { let _ = self.garden_suggests.remove(ws) }
   }
-  if !base_codec::json_stringify_equal(self.garden_suggests_shown(ws), before) { self.device_touch("settings") }
+  if self.garden_suggests_shown(ws) != before { self.device_touch("settings") }
 }
 
 /// Whether `ws` has a Garden of which it is not known here that it offers suggestions: its owner may have turned them on

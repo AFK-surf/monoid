@@ -25,14 +25,110 @@ fn runtime_device_access(sess : RuntimeSession, cs : sync::CloudSync, ws : Strin
   let _ = drain_and_emit(sess)
 }
 
+/// Mark workspaces as requiring organization SSO verification without triggering `/v1/me` reconcile.
+/// Invalidates cached credentials, cancels pending admissions, drops active/pending direct links,
+/// updates Hub routes, and emits `workspaces`.
+fn runtime_sso_required_many(
+  sess : RuntimeSession,
+  cs : sync::CloudSync,
+  wss : Array[String],
+  sso : sync::CloudSsoRequired,
+  req_seq : Int64 = 0L,
+) -> Bool {
+  if sess.stopped || sess.core.membership.is_session_invalidated() || cs.bound_sub() != sess.core.membership.effective_sub() {
+    return false
+  }
+  let gen = sess.session_gen
+  let mut any_changed = false
+  for ws in wss {
+    let moved = sess.core.sso_required_said(ws, sso, req_seq=req_seq)
+    if moved == sync::DeviceAccessMoved::Same {
+      continue
+    }
+    any_changed = true
+    cs.invalidate_workspace_credential(ws)
+    if moved == sync::DeviceAccessMoved::Blocked {
+      device_access_links(sess, gen, ws, true)
+    }
+  }
+  if any_changed {
+    reconcile_hub_routes(sess)
+    let _ = drain_and_emit(sess)
+  }
+  any_changed
+}
+
+/// Mark workspace `ws` as requiring organization SSO verification without triggering `/v1/me` reconcile.
+/// Drops active/pending station links for `ws` and immediately removes `ws` from Hub routes.
+fn runtime_sso_required(sess : RuntimeSession, cs : sync::CloudSync, ws : String, sso : sync::CloudSsoRequired, req_seq : Int64 = 0L) -> Unit {
+  let _ = runtime_sso_required_many(sess, cs, [ws], sso, req_seq=req_seq)
+}
+
+fn runtime_sso_required_http(sess : RuntimeSession, cs : sync::CloudSync, ws : String, herr : sync::CloudHttpError, req_seq : Int64 = 0L) -> Unit {
+  let sso = match herr.sso {
+    Some(s) => s
+    None => sync::CloudSsoRequired::{ org: "", label: "" }
+  }
+  runtime_sso_required(sess, cs, ws, sso, req_seq=req_seq)
+}
+
+/// Apply `(opened, blocked)` SSO transitions recorded when a full `/v1/me?sso=1` document committed.
+/// Runs AFTER the new `/v1/me` (with true `transport_mode` / `hub_url`) is in place, so `hub_only`
+/// workspaces are never dialed directly during unlock.
+fn runtime_apply_sso_transitions(sess : RuntimeSession) -> Unit {
+  if sess.stopped || sess.core.membership.is_session_invalidated() {
+    return
+  }
+  let (opened, blocked) = sess.core.take_sso_transitions()
+  if opened.length() == 0 && blocked.length() == 0 {
+    return
+  }
+  let gen = sess.session_gen
+  for ws in blocked {
+    match sess.cloud {
+      Some(cs) => cs.invalidate_workspace_credential(ws)
+      None => ()
+    }
+    device_access_links(sess, gen, ws, true)
+  }
+  for ws in opened {
+    device_access_links(sess, gen, ws, false)
+  }
+  reconcile_hub_routes(sess)
+  if opened.length() > 0 {
+    let _ = reconcile_station_autodial(sess)
+  }
+  let _ = drain_and_emit(sess)
+}
+
+/// Clear SSO-blocked state strictly for workspaces belonging to `org`, then reconnect Hub routes and station links.
+fn runtime_sso_cleared_org(sess : RuntimeSession, org : String) -> Unit {
+  if sess.stopped || sess.core.membership.is_session_invalidated() {
+    return
+  }
+  let cleared = sess.core.sso_cleared_for_org(org)
+  if cleared.length() == 0 {
+    return
+  }
+  let gen = sess.session_gen
+  for ws in cleared {
+    device_access_links(sess, gen, ws, false)
+  }
+  reconcile_hub_routes(sess)
+  let _ = reconcile_station_autodial(sess)
+  let _ = drain_and_emit(sess)
+}
+
 fn device_access_links(sess : RuntimeSession, gen : Int64, ws : String, blocked : Bool) -> Unit {
   let _ = sess.core.rt.fork_quiet_named("device-access:" + ws, fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
-    if !sess.stopped && sess.session_gen == gen && sess.core.device_blocked_in(ws) == blocked {
+    let is_blocked = sess.core.device_blocked_in(ws) || sess.core.sso_required_in(ws)
+    if !sess.stopped && sess.session_gen == gen && is_blocked == blocked {
       for st in sess.mesh_transports.keys() {
         if sess.core.membership.station_workspace(st, fallback_ws=sess.core.workspace) != ws { continue }
         match sess.mesh_transports.get(st) {
           Some(ctrl) => if blocked {
-            if ctrl.link().is_some() { ctrl.drop_link(reason="device_blocked") }
+            ctrl.cancel_admission_drive()
+            ctrl.drop_link(reason=if sess.core.sso_required_in(ws) { "sso_required" } else { "device_blocked" })
           } else {
             ctrl.end_admission_wait()
             readmit_unless_hub_carried(sess, ws, st, ctrl, gen)
@@ -83,7 +179,8 @@ fn device_access_ask_k(sess : RuntimeSession, ws : String, k : (Result[Unit, pro
           }
           effect::Exit::Failed(e) => {
             let message = sync::effect_error_text(e)
-            answer(if sync::device_refusal_code(message).is_some() { Ok(()) } else { Err(sync::credential_failure(sess_lang(sess), sess.core.cloud_origin, message)) })
+            let handled = sync::device_refusal_code(message).is_some() || message == "sso_required (403)"
+            answer(if handled { Ok(()) } else { Err(sync::credential_failure(sess_lang(sess), sess.core.cloud_origin, message)) })
           }
           effect::Exit::Interrupted => answer(Err(sync::host_failure(sess_lang(sess), "interrupted", what="cloud")))
         }

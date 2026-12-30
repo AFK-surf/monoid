@@ -10,6 +10,7 @@
 // What is said of the waits is made again as they change and as the first not shown yet has taken STATUS_SLOW_MS,
 // then each second while any is shown (`status_look_again`, armed only as the topic is worked out: while shown).
 
+import "core_bus"
 import "effect"
 import "i18n"
 import "views"
@@ -347,6 +348,7 @@ pub fn ClientCore::status_socket_down(
   self.status_look_again(now)
   if !was {
     self.recause_station_links()
+    self.cloud_down_flipped_station_diag()
   }
 }
 
@@ -356,16 +358,21 @@ pub fn ClientCore::status_socket_up(self : ClientCore, sub : String = "") -> Uni
     if self.status_downs.length() == 0 && self.status.downs_by_sub.length() == 0 {
       return
     }
+    let was = self.cloud_down()
     self.status.downs_by_sub.clear()
     self.status.down_subs_order.clear()
     self.status_downs.clear()
     self.status_changed()
     self.recause_station_links()
+    if was {
+      self.cloud_down_flipped_station_diag()
+    }
     return
   }
   if self.status.downs_by_sub.get(sub).is_none() {
     return
   }
+  let was = self.cloud_down()
   self.status.downs_by_sub.remove(sub)
   let kept : Array[String] = []
   for s in self.status.down_subs_order {
@@ -380,6 +387,9 @@ pub fn ClientCore::status_socket_up(self : ClientCore, sub : String = "") -> Uni
   self.status_sync_downs()
   self.status_changed()
   self.recause_station_links()
+  if was && !self.cloud_down() {
+    self.cloud_down_flipped_station_diag()
+  }
 }
 
 /// Bind a `CloudSync` instance's `/v1/events` WebSocket status hooks directly to this `ClientCore`.
@@ -438,7 +448,7 @@ fn ClientCore::status_downs_for_workspace(self : ClientCore, ws : String) -> Arr
 }
 
 /// Project `status` scoped to `ws` (or all waits when `ws` is empty), arming `status_look_again` when needed.
-pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, now : Int64) -> base_codec::Json {
+pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, now : Int64) -> core_bus::TypedStatusView {
   let workspace = if ws.length() == 0 { None } else { Some(ws) }
   let (recent, window) = self.status_recent(now, workspace)
   let notes = self.status_db_notes.copy()
@@ -447,7 +457,7 @@ pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, no
     None => ()
   }
   let downs = self.status_downs_for_workspace(ws)
-  let j = views::project_status(
+  let v = views::project_status(
     self.status_waits_of(workspace),
     downs,
     notes,
@@ -458,7 +468,7 @@ pub fn ClientCore::status_value_for_workspace(self : ClientCore, ws : String, no
     cloud_origin=self.cloud_origin,
   )
   self.status_look_again(now)
-  j
+  v
 }
 
 /// A request to station `st` starts (`begin`, never `connecting`): counted until it ends; said as `what` says, else

@@ -675,6 +675,13 @@ pub fn upsert_overview_with_parts(
   } else { 0 }
   let n = primary + companion + fields
   if n == 0 { return sql::SqlResult::Ok(0) }
+  let need_model_head = primary > 0 || (fields > 0 && (!skip_primary || (match edited { Some(ed) => ed.contains("updates"); None => true })))
+  if need_model_head {
+    match write_station_model_head(b, station, value, split, primary == 0) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      _ => ()
+    }
+  }
   // A companion-only change bypasses station_fit_set. The caller maintains this build's shape.
   if primary == 0 && !fit_shapes_clean && b.db.verified_tables.contains("station_fit") {
     let fit_gen = b.db.table_generation("station_fit")

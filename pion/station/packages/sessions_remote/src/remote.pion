@@ -272,7 +272,7 @@ pub fn RemoteCtx::remote_host(self : RemoteCtx) -> RemoteHost {
       self.ask_k(station, req, k)
     },
     rnode_fn: fn(f : String, args : Array[base_codec::Json], k : (effect::Exit[base_codec::Json]) -> Unit) -> Unit {
-      self.gen.rpc_k(self.host, remote_key, "node." + f, args, self.dispatch.mirror_actor, k)
+      self.gen.rpc_k(self.host, remote_key, "node." + f, args, k)
     },
     write_whole_k: fn(path : String, json : String, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.serialize_path_k(
@@ -387,7 +387,7 @@ pub fn RemoteCtx::rnode_k(
   args : Array[base_codec::Json],
   k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  self.gen.rpc_k(self.host, remote_key, "node." + f, args, self.dispatch.mirror_actor, k)
+  self.gen.rpc_k(self.host, remote_key, "node." + f, args, k)
 }
 
 /// Static contract: first argument MUST be a string literal at every call site.
@@ -397,7 +397,7 @@ pub fn RemoteCtx::rstore_k(
   args : Array[base_codec::Json],
   k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
-  self.gen.rpc_k(self.host, remote_key, "store." + f, args, self.dispatch.mirror_actor, k)
+  self.gen.rpc_k(self.host, remote_key, "store." + f, args, k)
 }
 
 /// Static contract: pass `remote_key` as `key` and a string literal as `f`.
@@ -504,13 +504,8 @@ pub fn RemoteCtx::rafter_action(
   }
 }
 
-/// External `{"due": id}` dispatcher for `#remote` timers (1:1 with `HubGen::handle_due`
-/// `active += 1 -> body -> active -= 1; quiet()`).
-///
-/// Wiring contract for W8-F (`packages/reader_sessions`):
-/// `heard({"due": id})` MUST route to `RemoteCtx::handle_due(id)` alongside
-/// `HubGen::handle_due(host, id)`. Both tables allocate from `SessionHost::alloc_id`, so
-/// their ID spaces are strictly disjoint; stop as soon as one returns `true`.
+/// Run the timer `id` if it is one of `#remote`'s (`{"due": id}`): `active += 1 -> body -> active -= 1; quiet()`.
+/// `#jobs`, `#live` and `#remote` all take their timers' ids from `SessionHost::alloc_id`, so no id is two of theirs.
 pub fn RemoteCtx::handle_due(self : RemoteCtx, id : Int) -> Bool {
   let counters = self.gen.counters
   if counters.sealed {

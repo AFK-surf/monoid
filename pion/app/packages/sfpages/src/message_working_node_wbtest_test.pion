@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -56,6 +57,24 @@ fn work_src(live : signals::Signal[Option[codec::Json]], calls : Array[(String, 
       (base.topic_read)(name, params)
     }
   }, now: fn() { work_now } }
+}
+
+fn work_live_typed(words : String, key? : String, mono? : Bool) -> core_bus::TypedLiveView {
+  let key = match key { Some(v) => v, None => "read" }
+  let mono = match mono { Some(v) => v, None => false }
+  core_bus::TypedLiveView::{
+    activity: Some(core_bus::TypedActivity::{
+      now: core_bus::TypedActivityNow::{
+        key,
+        text: words,
+        mono: Some(mono),
+        important: None,
+        since: None,
+        last_progress_at: None,
+        last_progress_clock: None,
+      },
+    }),
+  }
 }
 
 ///|
@@ -407,12 +426,12 @@ test "an agent put off for its account is said to queue, at its sessions as at i
 ///|
 test "working status words use monospace for model, tool and fallback states" {
   let agent = work_view([work_agent_json()]).agents[0]
-  let requesting = Some(work_live("Requesting", key="requesting"))
+  let requesting = Some(work_live_typed("Requesting", key="requesting"))
   let queued = sfbase::Agent::{ ..agent, cap_queued: true }
   let waiting = sfbase::Agent::{ ..agent, wait: Some((work_now, Some(60.0), "Waiting")) }
   for entry in [
     (working_said(agent, requesting), "requesting"),
-    (working_said(agent, Some(work_live("Running", key="running", mono=true))), "running"),
+    (working_said(agent, Some(work_live_typed("Running", key="running", mono=true))), "running"),
     (working_said(agent, Option::None), "busy"),
     (working_said(waiting, requesting), "wait"),
     (working_said(queued, requesting), "queued"),

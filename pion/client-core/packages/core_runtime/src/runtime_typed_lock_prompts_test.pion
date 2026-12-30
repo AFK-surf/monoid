@@ -1,0 +1,183 @@
+// Native typed-bus regression test for `lockPrompts` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+import "store"
+import "views"
+
+fn rtlp_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtlp_take(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedLockPromptsView], String) {
+  let out : Array[core_bus::TypedLockPromptsView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LockPrompts(v)) => out.push(v)
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+fn rtlp_snapshot_accounts(dir : String) -> Option[Bytes] {
+  let dbs = dir.to_bytes()
+  let st = unsafe { pion_core_accounts_read(bytes_data_ptr(dbs), dbs.length().to_int64()) }
+  let _ = dbs.length()
+  if st == 1 {
+    let n = unsafe { pion_core_accounts_len() }
+    let raw = if n > 0L { unsafe { bytes_from_ptr(pion_core_accounts_data(), n.to_int()) } } else { Bytes::new(0) }
+    Some(raw)
+  } else {
+    None
+  }
+}
+
+fn rtlp_restore_accounts(dir : String, prev : Option[Bytes]) -> Unit {
+  match prev {
+    Some(raw) => {
+      unsafe { pion_rt_test_accounts_set(bytes_data_ptr(raw), raw.length().to_int64()) }
+      let _ = raw.length()
+    }
+    None => {
+      let dbs = dir.to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(dbs), dbs.length().to_int64()) }
+      let _ = dbs.length()
+    }
+  }
+}
+
+test "runtime: lockPrompts goes whole and typed on the bus, stays quiet when unchanged, and updates on pairing/pending changes" {
+  let errs : Array[String] = []
+  let prev_accounts = rtlp_snapshot_accounts("/it")
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let _ = core_bus::enable(typed=true)
+
+  // 1) Initial subscribe delivers 1 native TypedView::LockPrompts frame (empty, zero raw JSON, no Ok/Value/Delta/Same).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":120,\"subscribe\":{\"topic\":\"lockPrompts\"}}")
+  let _ = drain_and_emit(sess)
+  let f0 = rtc_frames()
+  let (l0s, l0o) = rtlp_take(f0, 120L)
+  rtlp_check(errs, emitted("{\"id\":120,") == 0, "initial lockPrompts must not emit raw JSON for id 120")
+  rtlp_check(errs, l0s.length() == 1 && l0o == "", "initial lockPrompts must be one Typed frame: len=" + l0s.length().to_string() + " other=" + l0o)
+  if l0s.length() == 1 {
+    let v0 = l0s[0]
+    rtlp_check(errs, v0.pairing.length() == 0 && v0.asks.length() == 0 && v0.pending_approvals.length() == 0, "initial lockPrompts must be empty")
+    rtlp_check(errs, core_bus::view_is_sensitive(core_bus::TypedView::LockPrompts(v0)), "lockPrompts must be sensitive")
+  }
+
+  // 2) Unchanged refresh emits 0 frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "lockPrompts")
+  let _ = drain_and_emit(sess)
+  let f_same = rtc_frames()
+  let (lsame, lsame_o) = rtlp_take(f_same, 120L)
+  rtlp_check(errs, emitted("{\"id\":120,") == 0, "unchanged lockPrompts must not emit raw JSON for id 120")
+  rtlp_check(errs, lsame.length() == 0 && lsame_o == "", "unchanged lockPrompts must stay quiet: len=" + lsame.length().to_string() + " other=" + lsame_o)
+
+  // 3) Live pairing prompt + persisted pending approval push typed update with exact fields.
+  let now_ms = h.rt.now()
+  sess.core.lock_pairing_prompts.push(views::LockPairingPromptInput::{
+    device: "dev-pair-1",
+    name: "Lin",
+    email: "lin@example.com",
+    kind: "app",
+    label: "Pixel 9",
+    code: "482915",
+    device_text: "Pixel 9",
+    device_code: Some("K7M-4PX"),
+    build: Some("0.1.12345"),
+    will_sign: Some(true),
+    own_request: Some(true),
+    handover_vaults: [core_bus::TypedLockPromptVault::{ id: "v1", name: "Keys", vault_scope: "personal", items: 2L, workspace: "ws1", workspace_name: "Studio" }],
+    role_text: None,
+    workspaces: [core_bus::TypedLockPromptWorkspace::{ id: "ws1", name: "Studio", emoji: Some("🌲"), icon: None }],
+    created_at: now_ms / 1000L,
+    until: now_ms + 300000L,
+    until_text: "14:05 前有效",
+  })
+  let sub = sess.core.membership.effective_sub()
+  let pending_doc = base_codec::json_stringify(base_codec::json_obj([
+    ("v", base_codec::json_int(1)),
+    ("items", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("pend-1")),
+        ("account", base_codec::json_str(sub)),
+        ("device", base_codec::json_str("dev-pend-1")),
+        ("name", base_codec::json_str("Kai")),
+        ("email", base_codec::json_str("kai@example.com")),
+        ("kind", base_codec::json_str("app")),
+        ("label", base_codec::json_str("iPad")),
+        ("build", base_codec::json_str("0.1.12345")),
+        ("signKey", base_codec::json_null()),
+        ("created_at", base_codec::json_int64(now_ms / 1000L)),
+        ("expiresAt", base_codec::json_int64(now_ms + 86400000L)),
+        ("places", base_codec::json_arr([])),
+        ("personal", base_codec::json_obj([
+          ("subs", base_codec::json_arr([base_codec::json_str(sub)])),
+          ("key", base_codec::json_str("k-pend-1")),
+        ])),
+      ]),
+    ])),
+  ]))
+  let _ = store::put_account_doc(sess.core.db, "pair-pending-joins", pending_doc)
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "lockPrompts")
+  let _ = drain_and_emit(sess)
+  let f1 = rtc_frames()
+  let (l1s, l1o) = rtlp_take(f1, 120L)
+  rtlp_check(errs, emitted("{\"id\":120,") == 0, "updated lockPrompts must not emit raw JSON for id 120")
+  rtlp_check(errs, l1s.length() == 1 && l1o == "", "updated lockPrompts must emit one Typed frame: len=" + l1s.length().to_string() + " other=" + l1o)
+  if l1s.length() == 1 {
+    let v1 = l1s[0]
+    rtlp_check(errs, v1.pairing.length() == 1, "pairing prompt count mismatch: " + v1.pairing.length().to_string())
+    rtlp_check(errs, v1.pending_approvals.length() == 1, "pendingApproval count mismatch: " + v1.pending_approvals.length().to_string())
+    if v1.pairing.length() == 1 && v1.pending_approvals.length() == 1 {
+      rtlp_check(errs, v1.pairing.items[0].code == "482915", "pairing prompt wrong code")
+      rtlp_check(errs, v1.pairing.items[0].handover_vaults is Some(vs) && vs.length() == 1 && vs.items[0].items == 2L, "pairing handoverVaults mismatch")
+      rtlp_check(errs, v1.pending_approvals.items[0].id == "pend-1", "pendingApproval wrong id")
+    }
+  }
+
+  // 4) Unchanged second refresh after populated state emits 0 frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "lockPrompts")
+  let _ = drain_and_emit(sess)
+  let f_same2 = rtc_frames()
+  let (lsame2, lsame2_o) = rtlp_take(f_same2, 120L)
+  rtlp_check(errs, emitted("{\"id\":120,") == 0, "unchanged populated lockPrompts must not emit raw JSON for id 120")
+  rtlp_check(errs, lsame2.length() == 0 && lsame2_o == "", "unchanged populated lockPrompts must stay quiet: len=" + lsame2.length().to_string() + " other=" + lsame2_o)
+
+  // 5) Clearing pairing prompt emits updated TypedView::LockPrompts with pairing empty and pending kept.
+  sess.core.lock_pairing_prompts.clear()
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "lockPrompts")
+  let _ = drain_and_emit(sess)
+  let f2 = rtc_frames()
+  let (l2s, l2o) = rtlp_take(f2, 120L)
+  rtlp_check(errs, emitted("{\"id\":120,") == 0, "cleared pairing lockPrompts must not emit raw JSON for id 120")
+  rtlp_check(errs, l2s.length() == 1 && l2o == "", "cleared pairing lockPrompts must emit one Typed frame: len=" + l2s.length().to_string() + " other=" + l2o)
+  if l2s.length() == 1 {
+    rtlp_check(errs, l2s[0].pairing.length() == 0 && l2s[0].pending_approvals.length() == 1, "cleared pairing must keep pendingApproval")
+  }
+
+  // Unconditionally stop session, disable typed bus, restore simulated accounts state, and clear emitted before failing.
+  stop_runtime_session(sess)
+  core_bus::disable()
+  rtlp_restore_accounts("/it", prev_accounts)
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}

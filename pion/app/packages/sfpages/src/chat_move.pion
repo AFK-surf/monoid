@@ -152,10 +152,9 @@ pub fn chat_station_move_of(src : sfbase::Source, r : sfbase::ChatRef) -> Option
     _ => ()
   }
   let row = src.topic("chatRow", sfbase::whole_params(r.station, r.session)).get()
-  guard !row.kept() && row.error is Option::None && row.value is Some(x) && x is codec::Json::Object(_) else {
+  guard !row.kept() && row.error is Option::None && sfbase::chat_row_of(row.value) is Some(item) else {
     return Option::None
   }
-  let item = sfbase::chat_item(x)
   guard item.may_move && item.station == r.station && item.session == r.session && item.offline is Option::None && item.moving is Option::None else {
     return Option::None
   }

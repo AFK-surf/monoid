@@ -28,7 +28,7 @@ for (let i = 0; i < n; i++) {
   const at = now - (n - i) * 60_000;
   store.insertSession({ key, connect: "ember", runtime: "claude", profile: "cc", workspace, token: randomBytes(16).toString("hex"), createdAt: at, lastActiveAt: at, ws, title: `seeded ${tag} ${i}` });
   const ts = `${Math.floor(at / 1000)}.${String(i % 1000000).padStart(6, "0")}`;
-  const thread = store.openThread("ember", "CHAT", ts, `seeded ${tag} ${i}`, "alice@example.test").id;
+  const thread = store.openThread("ember", "CHAT", ts, `seeded ${tag} ${i}`, "alice@example.test", key).id;
   store.joinThread(thread, key, "ember");
   for (let m = 0; m < 3; m++) store.insertMessage({ thread, ts: `${ts}${m}`, authorKind: "person", author: "alice@example.test", text: `seeded ${tag} ${i} message ${m}` });
   mkdirSync(room, { recursive: true });

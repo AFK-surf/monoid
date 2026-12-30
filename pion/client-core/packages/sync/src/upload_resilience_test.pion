@@ -134,8 +134,8 @@ fn UrSlow::new(rt : effect::Runtime, last_ms : Int, reply_ms : Int) -> UrSlow {
   UrSlow::{ rt, last_ms, reply_ms, began: [], sizes: [], paths: [], cut: 0, answered: 0 }
 }
 
-fn UrSlow::writer(self : UrSlow) -> (String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit {
-  fn(_m : String, path : String, _h : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+fn UrSlow::writer(self : UrSlow) -> (String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit {
+  fn(_m : String, path : String, _h : Array[(String, String)], body : Bytes, wrote : (Int) -> Unit, _may : () -> Bool, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
     self.began.push(self.rt.now())
     self.sizes.push(body.length())
     self.paths.push(path)
@@ -373,13 +373,13 @@ test "upload resilience: slow 43s 4 MiB part succeeds on try 1 with zero cuts an
     stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
   }
   let calls = [0]
-  let part_writer = fn(m : String, p : String, h : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+  let part_writer = fn(m : String, p : String, h : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, may : () -> Bool, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
     calls[0] += 1
     if calls[0] == 1 {
       // Fast 512 KiB part 0 ramps next part up to 4 MiB.
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(p, b.length()).to_bytes() }))
     } else {
-      net.writer()(m, p, h, b, wrote, k)
+      net.writer()(m, p, h, b, wrote, may, k)
     }
   }
   let total = UPLOAD_PART_INITIAL + UPLOAD_PART_MAX
@@ -429,7 +429,7 @@ test "upload resilience: adaptive part sizing ramps fast, stabilizes on slow 0.8
     request_k: fn(_m : String, _p : String, _h : Array[(String, String)], _b : Bytes, _k : (effect::Exit[HttpReply]) -> Unit) -> Unit {},
     stream_k: fn(_p : String, _h : Array[(String, String)], _c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit { k(effect::Exit::Succeeded(())) },
   }
-  let writer = fn(_m : String, path : String, headers : Array[(String, String)], body : Bytes, _w : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+  let writer = fn(_m : String, path : String, headers : Array[(String, String)], body : Bytes, _w : (Int) -> Unit, _may : () -> Bool, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
     let off = ur_int(ur_query_val(path, "offset"))
     asked.push((off, body.length(), headers))
     step[0] += 1
@@ -512,7 +512,7 @@ test "upload resilience: head-of-line relief for 40 KB photo, 3rd big file, uplo
   let slow1 = net1.writer()
   let small_at : Array[Int64] = []
   let third_at : Array[Int64] = []
-  c1.station_upload_writers.set(st1, fn(m : String, p : String, h : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+  c1.station_upload_writers.set(st1, fn(m : String, p : String, h : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, may : () -> Bool, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
     let nm = ur_query_val(p, "name")
     if ur_int(ur_query_val(p, "size")) < 262144 {
       small_at.push(rt1.now())
@@ -521,7 +521,7 @@ test "upload resilience: head-of-line relief for 40 KB photo, 3rd big file, uplo
       third_at.push(rt1.now())
       k(effect::Exit::Succeeded(HttpReply::{ status: 200, headers: [], body: ur_saved(p, b.length()).to_bytes() }))
     } else {
-      slow1(m, p, h, b, wrote, k)
+      slow1(m, p, h, b, wrote, may, k)
     }
   })
   let part_buf = Bytes::new(UPLOAD_PART_MAX)
@@ -599,8 +599,8 @@ test "upload resilience: Hub <256 KiB 30s fallback and inline outbox max_retries
   let rt = r.h.rt
   let own = BuildSaid::new(key=Some(fn() -> String { "k-up" }))
   let out : Array[UploadOut] = []
-  station_upload_k(rt, r.station.transport(), "hubsmall", "id-1", "small.bin", upload_source_of(Bytes::new(1000)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { out.push(o) }, request_wrote_k=Some(fn(m : String, p : String, h : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-    r.station.request_wrote_k(m, p, with_write_key(h, m, own), b, wrote, k)
+  station_upload_k(rt, r.station.transport(), "hubsmall", "id-1", "small.bin", upload_source_of(Bytes::new(1000)), fn(_ : Int) -> Unit {}, fn(o : UploadOut) -> Unit { out.push(o) }, request_wrote_k=Some(fn(m : String, p : String, h : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, may : () -> Bool, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+    r.station.request_wrote_k(m, p, with_write_key(h, m, own), b, wrote, k, may=may)
   }))
   r.h.drain()
   let mut answered = false
@@ -1164,8 +1164,8 @@ fn ur_wake() -> UrWake {
     streams=Some(station.streams()),
     hub_alive=Some(fn() -> Bool { station.hub_alive() }),
     hub_established=Some(fn() -> Unit { station.note_events_established() }),
-    upload_wrote_k=Some(fn(m : String, p : String, hs : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
-      station.request_wrote_k(m, p, hs, b, wrote, k)
+    upload_wrote_k=Some(fn(m : String, p : String, hs : Array[(String, String)], b : Bytes, wrote : (Int) -> Unit, may : () -> Bool, k : (effect::Exit[HttpReply]) -> Unit) -> Unit {
+      station.request_wrote_k(m, p, hs, b, wrote, k, may=may)
     }),
   )
   core.start()

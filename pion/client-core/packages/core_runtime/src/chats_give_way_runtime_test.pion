@@ -143,7 +143,7 @@ test "chats give way: a chat being opened goes first, the list owed whole after,
   cgr_must(run_frame_refreshes(c.sess), "the list waits")
   cgr_must(cgr_said(202, "") == 0 && cgr_said(203, "") == 0, "nothing of it is said: " + emitted_text())
   let left = c.next()
-  cgr_must(left.gave == 1 && left.skip_core_deltas && (match left.only_sub_ids { Some(m) => m.length() == 2; None => false }), "both lists left, given up once")
+  cgr_must(left.gave == 1 && left.skip_core_deltas && (match left.cursor { Some(cur) => cur.readers.length() - cur.next_idx == 2; None => false }), "both lists left, given up once")
   // (typing and sending wait too, no chat opened: the list is made, the other after it for the next turn)
   cgr_wait(3L, 0L)
   cgr_must(run_frame_refreshes(c.sess), "the second list gives way between the two, as ever")
@@ -171,17 +171,18 @@ test "chats give way: given up part way through at each place, with what changed
     let (one, two) = ("One " + n.to_string(), "Two " + n.to_string())
     c.retitle(5, one)
     match c.stop_at(n, Some([(c.station, "c-5")])) {
-      RefreshLeft::GaveWay(ids, owed) => {
+      RefreshLeft::GaveWay(cur, owed) => {
         gave += 1
         cgr_must(!c.sess.core.rows_memo.stops(), "the pause ends with it")
         // (told again while it was given up)
         c.retitle(9, two)
         let keys = keys_owed(Some([(c.station, "c-5"), (c.station, "c-9")]), owed)
         cgr_must(match keys { Some(k) => k.contains((c.station, "c-5")) && k.contains((c.station, "c-9")); None => true }, "both owed")
-        let left = emit_topic_refresh_sliced(c.sess, "chats", changed_keys=keys, only_sub_ids=Some(ids), skip_core_deltas=true)
+        let cur_next = cur.next_idx
+        let left = emit_topic_refresh_sliced(c.sess, "chats", changed_keys=keys, cursor=Some(cur), skip_core_deltas=true)
         cgr_must(left is RefreshLeft::Done, "made")
         // (the list made before it gave way is told of the second by that one's own refresh)
-        if ids.length() < 2 { emit_topic_refresh(c.sess, "chats", changed_keys=Some([(c.station, "c-9")])) }
+        if cur_next > 0 { emit_topic_refresh(c.sess, "chats", changed_keys=Some([(c.station, "c-9")])) }
         c.whole("given up at look " + n.to_string())
       }
       _ => { c.whole("made whole"); break }

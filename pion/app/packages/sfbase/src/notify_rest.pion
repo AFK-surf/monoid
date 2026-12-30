@@ -1,7 +1,7 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
-import "settings"
 import "sf"
 import "ui"
 
@@ -31,10 +31,13 @@ pub fn rest_presets(now_ms : Double) -> Array[(Int, Double)] {
 
 ///|
 /// Until when the core says this device rests (`notify` `dndUntil`), 0 when it does not now.
-pub fn rest_until_of(notify : Option[codec::Json], now_ms : Double) -> Double {
-  match settings::field(notify, "dndUntil") {
-    Some(codec::Json::Number(n, _)) if n > now_ms => n
-    _ => 0.0
+pub fn rest_until_of(notify : Option[core_bus::TypedNotifyView], now_ms : Double) -> Double {
+  match notify {
+    Some(n) => {
+      let d = n.dnd_until.to_double()
+      if d > now_ms { d } else { 0.0 }
+    }
+    None => 0.0
   }
 }
 

@@ -1,0 +1,94 @@
+// PR-F regression tests in `sync`:
+// - P1-3: `MembershipAuthority::is_known_workspace` matches `known_workspaces().contains` across
+//   all 4 backing maps + empty string; unconfirmed/unreadable workspace stays rejected by `vault_ws_shown`.
+// - P1-3: Pending cross-workspace browse card (no local reply) across 64 readable & confirmed
+//   workspaces produces identical non-empty output on cold and hot paths.
+
+import "base_codec"
+import "effect"
+import "store"
+import "views"
+
+test "PR-F P1-3: is_known_workspace matches known_workspaces().contains across all 4 maps and empty string" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let who = PlHost::new(lw_seed(401))
+  let w = w2_core(rt, "prf-known-ws-4maps", kept=Some((SimAccountDb::new(rt), st, host, who)))
+  let core = w.core
+  let m = core.membership
+
+  m.ws_stations.set("01HY00000000000000000000A1", ["st-1"])
+  m.ws_roles.set("01HY00000000000000000000A2", "owner")
+  m.pending_purges.set("01HY00000000000000000000A3", PendingPurgeEntry::{ op_gen: 1L, stations: [] })
+  m.ws_bare_stations.set("01HY00000000000000000000A4", ["st-b"])
+
+  let probes = [
+    "",
+    "01HY00000000000000000000A1",
+    "01HY00000000000000000000A2",
+    "01HY00000000000000000000A3",
+    "01HY00000000000000000000A4",
+    "01HY00000000000000000000ZZ",
+  ]
+  let known = m.known_workspaces()
+  for ws in probes {
+    let want = ws.length() > 0 && known.contains(ws)
+    let got = m.is_known_workspace(ws)
+    if want != got {
+      panic("mismatch for '" + ws + "': known_workspaces().contains=" + want.to_string() + " is_known_workspace=" + got.to_string())
+    }
+  }
+  // Unconfirmed workspace must remain rejected by vault_ws_shown.
+  let unconf = "01HY00000000000000000000A2"
+  let ep = m.bump_cred_epoch(unconf)
+  let next_gen = (core.auth.workspace_auth_gen(unconf) + 1).to_int64()
+  let _ = m.install_pending_auth_confirm(unconf, next_gen, ep)
+  let _ = core.auth.bump_workspace(unconf)
+  if core.vault_ws_shown(unconf) {
+    panic("unconfirmed workspace must stay rejected by vault_ws_shown")
+  }
+}
+
+test "PR-F P1-3: pending cross-workspace browse card across 64 confirmed workspaces matches cold and hot" {
+  let rt = effect::Runtime::new()
+  let st = VtStation::new()
+  let host = VtHost::new()
+  let core = vt_core(rt, "prf-browse-card-64", st, host, box_ready=true)
+
+  // Add 63 extra readable & confirmed workspaces (64 total including LW_WS).
+  for i in 0..<63 {
+    let suffix = if i < 10 { "0" + i.to_string() } else { i.to_string() }
+    let wid = "01HY0000000000000000000B" + suffix
+    core.membership.ws_roles.set(wid, "owner")
+    core.membership.ws_stations.set(wid, [])
+  }
+  let _ = vt_topic(core, 1, "vaults", "")
+  let _ = rt.run_ready()
+
+  // Build one pending cross-workspace browse card (`browse: {}`) with no local reply.
+  let parse_card = fn(json : String) -> base_codec::Json {
+    match base_codec::json_parse(json) {
+      base_codec::JsonParseResult::Ok(v) => v
+      base_codec::JsonParseResult::Err(_) => panic("invalid card json")
+    }
+  }
+  let ask_raw = parse_card("{\"name\":\"GH\",\"mode\":\"browse\",\"reason\":\"browse\",\"browse\":{}}")
+  let ask = match views::vault_ask_of("zh", ask_raw) { Some(a) => st_json(a); None => base_codec::json_null() }
+  let view = st_view_of(base_codec::json_obj([
+    ("messages", base_codec::json_arr([
+      base_codec::json_obj([
+        ("card", base_codec::json_obj([("vault", base_codec::json_str("r_pending_cross_ws")), ("vaultAsk", ask)])),
+      ]),
+    ])),
+  ]))
+
+  let cold = base_codec::json_stringify(st_view_json(core.with_vault_cards(view, vt_addr())))
+  let hot = base_codec::json_stringify(st_view_json(core.with_vault_cards(view, vt_addr())))
+  if cold.length() == 0 || !cold.contains("r_pending_cross_ws") || !cold.contains("\"browseWorkspaces\"") {
+    panic("expected non-empty browse card with browseWorkspaces on cold path, got: " + cold)
+  }
+  if cold != hot {
+    panic("cold and hot browse card output diverged:\ncold=" + cold + "\nhot=" + hot)
+  }
+}

@@ -50,6 +50,12 @@ struct WarmRunner {
   no_local_tools : Bool
   // Process-bound credential lease (e.g. borrowed `agy`), checked for between-turn eviction (`outlived`).
   lease : Option[station_drivers::CredentialLease]
+  // Whether this Claude process was launched with Artifacts enabled (true when unknown/adopted without explicit disable).
+  claude_artifacts : Bool
+  // Set when org `no_claude_artifacts` flips while a turn is active/suspended: refuse self-started turns and cancel on end.
+  mut recycle_on_end : Bool
+  // Whether this runner serves a terminal-takeover session (`cwd != ""` and context not cleared).
+  is_takeover : Bool
 }
 
 let WARM_SLOT_MEM_BYTES : Int64 = 1610612736L // 1.5 GiB per slot; worst-case idle pool stays within ~20% of RAM
@@ -1188,7 +1194,8 @@ fn warm_start(w : World, s : Scope, owner : TurnOwner, row : Map[String,base_cod
     Some(l) => Some(l)
     None => warm_runner_lease_for(w, owner.data, spec, profile_id, first.input.profile_home, is_adopted, said)
   }
-  let slot = WarmRunner::{id:id,stamp:next_warm_runner_stamp(),signature:signed,box:box,stop:slot_stop,leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,holding_background:false,no_local_tools:spec.no_local_tools,lease:lease}
+  let is_takeover = spec.runtime is Claude && text_column(row, "cwd") != "" && spec.opening_meta_json is None
+  let slot = WarmRunner::{id:id,stamp:next_warm_runner_stamp(),signature:signed,box:box,stop:slot_stop,leave:host_runtime::CancelToken::new(),joined:Channel::new(1),told:Channel::new(1),idle_at:-1L,holding_background:false,no_local_tools:spec.no_local_tools,lease:lease,claude_artifacts:claude_artifacts,recycle_on_end:false,is_takeover:is_takeover}
   owner.warm_put(key,slot)
   if is_adopted { background_taken_up(owner,key,slot.stamp) }
   sync_owner_read_procs(owner)

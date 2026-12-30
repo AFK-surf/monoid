@@ -46,7 +46,7 @@ fn oc_open(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -
 /// Opened again by a new core of the account: what it read of `chat` for the list.
 fn oc_reads_again(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String) -> (Int, Int) {
   let (again, _, from) = om_reopen(rt, s, name, 7)
-  (co_ran(s, from, store::sql_chat_named_many()) + co_ran(s, from, store::sql_chat_opened_active_many()) + co_ran(s, from, store::sql_chat_opened_fallback_many()), again.opened_meta.misses)
+  (co_ran(s, from, store::sql_chat_named_many()) + co_ran(s, from, store::sql_chat_opened_active_many()) + co_ran(s, from, store::sql_chat_opened_active_columns_many()) + co_ran(s, from, store::sql_chat_opened_fallback_many()), again.opened_meta.misses)
 }
 
 test "chat_opened_carry: another station's write of chat between the view and the flush keeps every one held" {

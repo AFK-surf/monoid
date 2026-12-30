@@ -56,8 +56,8 @@ fn ActorsHost::notify_exit_listeners_once(self : ActorsHost, code : Int) -> Unit
 
 /// Wire this `ActorsHost` onto its `WorkerTransport`.
 pub fn ActorsHost::attach_transport(self : ActorsHost) -> Unit {
-  (self.transport.set_on_frame)(fn(frame : SaidFrame) -> Unit {
-    self.on_transport_frame(frame)
+  (self.transport.set_on_frame)(fn(said : base_codec::Json) -> Unit {
+    self.on_transport_frame(said)
   })
   (self.transport.set_on_exit)(fn(code : Int) -> Unit {
     self.on_worker_exited(code)
@@ -122,8 +122,7 @@ pub fn ActorsHost::call_raw(
 }
 
 /// Take a frame the worker said.
-pub fn ActorsHost::on_transport_frame(self : ActorsHost, frame : SaidFrame) -> Unit {
-  let said = frame.head
+pub fn ActorsHost::on_transport_frame(self : ActorsHost, said : base_codec::Json) -> Unit {
   match base_codec::json_get(said, "ready") {
     Some(base_codec::Json::Bool(true)) => {
       self.ready = true

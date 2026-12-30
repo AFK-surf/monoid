@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "settings"
 import "sf"
 import "signals"
@@ -163,27 +164,23 @@ pub fn terminal_card_of(src : Source, to : sf::LinkTo) -> Option[(String, String
 /// The card of the screen `href` names, once the core has said.
 pub fn screen_card_of(src : Source, to : sf::LinkTo) -> Option[ScreenCard] {
   guard to.card == "screen" && link_card_ask(to) is Some((name, params)) else { return Option::None }
-  let v = src.topic(name, params).get().value
-  guard v is Some(codec::Json::Object(_)) else { return Option::None }
+  guard screen_card_view_of(src.topic(name, params).get().value) is Some(card) else { return Option::None }
   Some(ScreenCard::{
-    kind: settings::text(v, "kind"),
-    title: settings::text(v, "title"),
-    line: settings::text(v, "line"),
-    gone: settings::flag(v, "gone"),
-    peek: settings::flag(v, "peek"),
-    width: settings::number(v, "width"),
-    height: settings::number(v, "height"),
+    kind: card.kind,
+    title: card.title,
+    line: card.line,
+    gone: card.gone,
+    peek: card.peek,
+    width: card.width.to_double(),
+    height: card.height.to_double(),
   })
 }
 
 ///|
 /// The card of the 共享调试 `href` names, once the core has said.
-pub fn adb_card_of(src : Source, to : sf::LinkTo) -> Option[codec::Json] {
+pub fn adb_card_of(src : Source, to : sf::LinkTo) -> Option[core_bus::TypedAdbCardView] {
   guard to.card == "adb" && link_card_ask(to) is Some((name, params)) else { return Option::None }
-  match src.topic(name, params).get().value {
-    v if (match v { Some(codec::Json::Object(_)) => true, _ => false }) => v
-    _ => Option::None
-  }
+  adb_card_view_of(src.topic(name, params).get().value)
 }
 
 ///|
@@ -271,16 +268,19 @@ pub fn card_title_unsaid(src : Source, to : sf::LinkTo) -> String {
 ///|
 /// What a card says under its title where no screen's card is: a station's 共享调试's line, as the core says it.
 pub fn card_line_unsaid(src : Source, to : sf::LinkTo) -> String {
-  settings::text(adb_card_of(src, to), "line")
+  match adb_card_of(src, to) {
+    Option::Some(card) => card.line
+    Option::None => ""
+  }
 }
 
 ///|
 /// A bare link to a station's 共享调试: what it reads as within a sentence.
 pub fn adb_title(src : Source, to : sf::LinkTo) -> String {
-  { let subject = (adb_card_of(src, to)); match subject {
-    Option::Some(_) => { let v = subject; settings::text(v, "title") }
+  match adb_card_of(src, to) {
+    Option::Some(card) => card.title
     Option::None => sf::t("android-misc.adb.title")
-  } }
+  }
 }
 
 // ── a screen live in its card ──

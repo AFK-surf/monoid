@@ -1566,7 +1566,7 @@ fn mention_board(calls : Array[Made], hold : String, row_held? : signals::Signal
         let value = if held {
           Option::None
         } else {
-          Some(mention_obj([("session", codec::Json::String("s-p1")), ("title", codec::Json::String("季度路线图"))]))
+          Some(mention_obj([("id", codec::Json::String("s-p1")), ("session", codec::Json::String("s-p1")), ("title", codec::Json::String("季度路线图")), ("station", codec::Json::String("ws2/st9")), ("stationName", codec::Json::String("Maple")), ("unread", codec::Json::False), ("agents", codec::Json::Array([]))]))
         }
         sfbase::Topic::{ value: value, error: Option::None, version: if value is Some(_) { 1 } else { 0 } }
       } else {
@@ -2121,9 +2121,9 @@ test "mention marks: a draft's references follow their chats' rows for their age
     if name == "chatRow" {
       reads.v += 1
       let n = rev.get()
-      let agent = fn(runtime : String, maker : String) { mention_obj([("key", codec::Json::String(runtime)), ("runtime", codec::Json::String(runtime)), ("maker", mention_obj([("id", codec::Json::String(maker))]))]) }
+      let agent = fn(runtime : String, maker : String) { mention_obj([("runtime", codec::Json::String(runtime)), ("agentText", codec::Json::String(runtime)), ("maker", mention_obj([("id", codec::Json::String(maker))]))]) }
       let agents = if n == 0 { [agent("codex", "openai")] } else { [agent("codex", "openai"), agent("claude", "anthropic")] }
-      return sfbase::Topic::{ value: Some(mention_obj([("id", codec::Json::String("s-c2")), ("session", codec::Json::String("s-c2")), ("title", codec::Json::String("发布清单")), ("station", codec::Json::String("ws1/st1")), ("agents", codec::Json::Array(agents))])), error: Option::None, version: n + 1 }
+      return sfbase::Topic::{ value: Some(mention_obj([("id", codec::Json::String("s-c2")), ("session", codec::Json::String("s-c2")), ("title", codec::Json::String("发布清单")), ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Willow")), ("unread", codec::Json::False), ("agents", codec::Json::Array(agents))])), error: Option::None, version: n + 1 }
     }
     topic
   })
@@ -2214,7 +2214,7 @@ fn bare_paste_rig() -> BarePasteRig {
         let value = if held {
           Option::None
         } else {
-          Some(mention_obj([("session", codec::Json::String("s-p1")), ("title", codec::Json::String("季度路线图"))]))
+          Some(mention_obj([("id", codec::Json::String("s-p1")), ("session", codec::Json::String("s-p1")), ("title", codec::Json::String("季度路线图")), ("station", codec::Json::String("ws2/st9")), ("stationName", codec::Json::String("Maple")), ("unread", codec::Json::False), ("agents", codec::Json::Array([]))]))
         }
         sfbase::Topic::{ value: value, error: Option::None, version: if value is Some(_) { 1 } else { 0 } }
       } else {
