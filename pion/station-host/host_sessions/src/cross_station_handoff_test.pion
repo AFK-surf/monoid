@@ -15,13 +15,39 @@ fn csh_test_dir(tag : String) -> String {
   dir
 }
 
-fn csh_test_db(dir : String) -> sql_db::Db {
-  let db = match sql_db::Db::create(dir + "/stillfail.db") {
-    Ok(d) => d
-    Err(e) => panic(e.message)
+let CSH_TEST_TPL : Mutex[Array[sql_db::BackupTemplate]] = Mutex::new([])
+
+fn csh_test_build_tpl() -> sql_db::BackupTemplate {
+  let src = match sql_db::Db::create_isolated(":memory:") { Ok(d) => d; Err(e) => panic(e.message) }
+  debug_assert(src.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
+  match src.into_backup_template() {
+    Some(tpl) => tpl
+    None => { src.close(); panic("csh_test_db backup template") }
   }
+}
+
+fn csh_test_db(dir : String) -> sql_db::Db {
+  let path = dir + "/stillfail.db"
+  let existed = station_sys::lstat_raw(path).is_some()
+  let db = match sql_db::Db::create(path) { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.exec("PRAGMA synchronous = OFF;")
-  debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
+  if existed {
+    debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "install schema")
+    return db
+  }
+  let need = CSH_TEST_TPL.with_lock(fn(slot : Array[sql_db::BackupTemplate]) -> Bool { slot.length() == 0 })
+  if need {
+    let built = csh_test_build_tpl()
+    CSH_TEST_TPL.with_lock(fn(slot : Array[sql_db::BackupTemplate]) -> Unit {
+      if slot.length() == 0 { slot.push(built) } else { built.close() }
+    })
+  }
+  let _ = db.exec("PRAGMA locking_mode = EXCLUSIVE;")
+  let ok = CSH_TEST_TPL.with_lock(fn(slot : Array[sql_db::BackupTemplate]) -> Bool {
+    db.backup_from_template(slot[0]).is_ok()
+  })
+  debug_assert(ok, "copy csh_test_db template")
+  let _ = db.exec("PRAGMA locking_mode = NORMAL; PRAGMA user_version;")
   db
 }
 
