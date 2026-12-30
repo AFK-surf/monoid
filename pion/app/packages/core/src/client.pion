@@ -552,10 +552,222 @@ fn Client::sub_set_later(self : Client, s : Sub, l : Option[Later]) -> Unit {
 }
 
 ///|
+/// Strict O(1) insertion-order FIFO set of `Int` keys with zero cyclic references.
+struct IntFifo {
+  mut head : Option[Int]
+  mut tail : Option[Int]
+  prev : Map[Int, Int]
+  next : Map[Int, Int]
+  present : Map[Int, Bool]
+  mut len : Int
+}
+
+///|
+fn IntFifo::new() -> IntFifo {
+  IntFifo::{ head: Option::None, tail: Option::None, prev: Map::new(), next: Map::new(), present: Map::new(), len: 0 }
+}
+
+///|
+fn IntFifo::is_empty(self : IntFifo) -> Bool {
+  self.len == 0
+}
+
+///|
+fn IntFifo::push_back(self : IntFifo, k : Int) -> Unit {
+  if self.present.get(k) is Some(_) {
+    return
+  }
+  self.present.set(k, true)
+  match self.tail {
+    Some(t) => {
+      self.next.set(t, k)
+      self.prev.set(k, t)
+      self.tail = Some(k)
+    }
+    Option::None => {
+      self.head = Some(k)
+      self.tail = Some(k)
+    }
+  }
+  self.len += 1
+}
+
+///|
+fn IntFifo::remove(self : IntFifo, k : Int) -> Unit {
+  if !(self.present.get(k) is Some(_)) {
+    return
+  }
+  let p = self.prev.get(k)
+  let n = self.next.get(k)
+  match p {
+    Some(pk) =>
+    match n {
+      Some(nk) => self.next.set(pk, nk)
+      Option::None => self.next.remove(pk)
+    }
+    Option::None => self.head = n
+  }
+  match n {
+    Some(nk) =>
+    match p {
+      Some(pk) => self.prev.set(nk, pk)
+      Option::None => self.prev.remove(nk)
+    }
+    Option::None => self.tail = p
+  }
+  self.prev.remove(k)
+  self.next.remove(k)
+  self.present.remove(k)
+  self.len -= 1
+}
+
+///|
+fn IntFifo::pop_front(self : IntFifo) -> Option[Int] {
+  match self.head {
+    Some(k) => {
+      self.remove(k)
+      Some(k)
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+fn IntFifo::clear(self : IntFifo) -> Unit {
+  self.head = Option::None
+  self.tail = Option::None
+  self.prev.clear()
+  self.next.clear()
+  self.present.clear()
+  self.len = 0
+}
+
+///|
+fn IntFifo::to_array(self : IntFifo) -> Array[Int] {
+  let out : Array[Int] = []
+  let mut cur = self.head
+  while cur is Some(k) {
+    out.push(k)
+    cur = self.next.get(k)
+  }
+  out
+}
+
+///|
+/// Strict O(1) insertion-order FIFO set of `String` keys with zero cyclic references.
+struct StrFifo {
+  mut head : Option[String]
+  mut tail : Option[String]
+  prev : Map[String, String]
+  next : Map[String, String]
+  present : Map[String, Bool]
+  mut len : Int
+}
+
+///|
+fn StrFifo::new() -> StrFifo {
+  StrFifo::{ head: Option::None, tail: Option::None, prev: Map::new(), next: Map::new(), present: Map::new(), len: 0 }
+}
+
+///|
+fn StrFifo::is_empty(self : StrFifo) -> Bool {
+  self.len == 0
+}
+
+///|
+fn StrFifo::peek_front(self : StrFifo) -> Option[String] {
+  self.head
+}
+
+///|
+fn StrFifo::push_back(self : StrFifo, k : String) -> Unit {
+  if self.present.get(k) is Some(_) {
+    return
+  }
+  self.present.set(k, true)
+  match self.tail {
+    Some(t) => {
+      self.next.set(t, k)
+      self.prev.set(k, t)
+      self.tail = Some(k)
+    }
+    Option::None => {
+      self.head = Some(k)
+      self.tail = Some(k)
+    }
+  }
+  self.len += 1
+}
+
+///|
+fn StrFifo::remove(self : StrFifo, k : String) -> Unit {
+  if !(self.present.get(k) is Some(_)) {
+    return
+  }
+  let p = self.prev.get(k)
+  let n = self.next.get(k)
+  match p {
+    Some(pk) =>
+    match n {
+      Some(nk) => self.next.set(pk, nk)
+      Option::None => self.next.remove(pk)
+    }
+    Option::None => self.head = n
+  }
+  match n {
+    Some(nk) =>
+    match p {
+      Some(pk) => self.prev.set(nk, pk)
+      Option::None => self.prev.remove(nk)
+    }
+    Option::None => self.tail = p
+  }
+  self.prev.remove(k)
+  self.next.remove(k)
+  self.present.remove(k)
+  self.len -= 1
+}
+
+///|
+fn StrFifo::pop_front(self : StrFifo) -> Option[String] {
+  match self.head {
+    Some(k) => {
+      self.remove(k)
+      Some(k)
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+fn StrFifo::clear(self : StrFifo) -> Unit {
+  self.head = Option::None
+  self.tail = Option::None
+  self.prev.clear()
+  self.next.clear()
+  self.present.clear()
+  self.len = 0
+}
+
+///|
+fn StrFifo::to_array(self : StrFifo) -> Array[String] {
+  let out : Array[String] = []
+  let mut cur = self.head
+  while cur is Some(k) {
+    out.push(k)
+    cur = self.next.get(k)
+  }
+  out
+}
+
+///|
 fn Client::sub_set_drag_later(self : Client, s : Sub, d : Option[Later]) -> Unit {
   let old_base = match s.drag_later { Some(x) => x.base; Option::None => Option::None }
   let new_base = match d { Some(x) => x.base; Option::None => Option::None }
   s.drag_later = d
+  if d is Option::None {
+    self.drag_deferred_ids.remove(s.id)
+  }
   self.held_replace(old_base, new_base)
 }
 
@@ -569,11 +781,11 @@ fn Client::resolve_later(self : Client, l : Later, topic : String = "") -> Optio
 
 ///|
 fn Client::kept_by_name_add(self : Client, name : String, look : String) -> Unit {
-  match collections::ordered_map_get_mapkey(self.kept_by_name, name) {
-    Some(bucket) => bucket.set(look, ())
+  match self.kept_by_name.get(name) {
+    Some(bucket) => bucket.push_back(look)
     Option::None => {
-      let bucket : collections::OrderedMap[String, Unit] = collections::ordered_map_new()
-      bucket.set(look, ())
+      let bucket = StrFifo::new()
+      bucket.push_back(look)
       self.kept_by_name.set(name, bucket)
     }
   }
@@ -581,7 +793,7 @@ fn Client::kept_by_name_add(self : Client, name : String, look : String) -> Unit
 
 ///|
 fn Client::kept_by_name_remove(self : Client, name : String, look : String) -> Unit {
-  match collections::ordered_map_get_mapkey(self.kept_by_name, name) {
+  match self.kept_by_name.get(name) {
     Some(bucket) => {
       bucket.remove(look)
       if bucket.is_empty() {
@@ -605,7 +817,10 @@ fn Client::kept_set_entry(self : Client, look : String, entry : (Later, String, 
       self.kept_by_name_add(entry.2, look)
     }
     Some(_) => ()
-    Option::None => self.kept_by_name_add(entry.2, look)
+    Option::None => {
+      self.kept_by_name_add(entry.2, look)
+      self.kept_order.push_back(look)
+    }
   }
   self.kept.set(look, entry)
   self.held_replace(old_base, entry.0.base)
@@ -616,6 +831,7 @@ fn Client::kept_remove_entry(self : Client, look : String) -> Unit {
   match collections::ordered_map_get_mapkey(self.kept, look) {
     Some(prev) => {
       self.kept.remove(look)
+      self.kept_order.remove(look)
       self.kept_by_name_remove(prev.2, look)
       match prev.0.base {
         Some(b) => self.held_release(b)
@@ -639,6 +855,7 @@ fn Client::kept_clear_all(self : Client) -> Unit {
     }
   }
   self.kept.clear()
+  self.kept_order.clear()
   self.kept_by_name.clear()
 }
 
@@ -805,7 +1022,8 @@ pub struct Client {
   priv perf_calls : collections::OrderedMap[Int, String]
   priv mut keeps : (String, codec::Json) -> Int
   priv kept : collections::OrderedMap[String, (Later, String, String, codec::Json)]
-  priv kept_by_name : collections::OrderedMap[String, collections::OrderedMap[String, Unit]]
+  priv kept_order : StrFifo
+  priv kept_by_name : Map[String, StrFifo]
   priv mut tells : (String, codec::Json) -> Array[(String, codec::Json)]
   priv mut kept_most : () -> Int
   priv mut shows_kept_params : (String, codec::Json) -> Bool
@@ -843,7 +1061,7 @@ pub struct Client {
   priv delivery_listeners : Array[(Int, (String, Option[codec::Json], Bool) -> Unit)]
   priv mut next_delivery_listener : Int
   // (the subscriptions whose messages wait while a finger drags (drag_defer.pion), in the order each first waited)
-  priv drag_deferred_ids : collections::OrderedMap[Int, Unit]
+  priv drag_deferred_ids : IntFifo
   priv held_by_str : Map[String, (codec::Json, Int)]
   priv held_collisions : Array[(codec::Json, Int)]
   priv mut non_str_release_gen : Int
@@ -896,7 +1114,8 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     perf_calls: collections::ordered_map_new(),
     keeps: fn(_, _) { 0 },
     kept: collections::ordered_map_new(),
-    kept_by_name: collections::ordered_map_new(),
+    kept_order: StrFifo::new(),
+    kept_by_name: Map::new(),
     tells: fn(_, _) { [] },
     kept_most: fn() { kept_most },
     shows_kept_params: fn(_, _) { false },
@@ -933,7 +1152,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     next_auth_listener: 1,
     delivery_listeners: [],
     next_delivery_listener: 1,
-    drag_deferred_ids: collections::ordered_map_new(),
+    drag_deferred_ids: IntFifo::new(),
     held_by_str: Map::new(),
     held_collisions: [],
     non_str_release_gen: 0,
@@ -1981,6 +2200,7 @@ fn Client::clear_subs(self : Client) -> Unit {
   self.limit_by_base.clear()
   self.from_counts.clear()
   self.after_keep_by_target.clear()
+  self.drag_deferred_ids.clear()
 }
 
 ///|
@@ -4720,10 +4940,10 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
   self.kept_remove_entry(s.look)
   self.kept_set_entry(s.look, (stored, v, name, s.topic))
   let most = (self.keeps)(name, s.topic)
-  match collections::ordered_map_get_mapkey(self.kept_by_name, name) {
+  match self.kept_by_name.get(name) {
     Some(bucket) => {
-      while bucket.length() > most {
-        match collections::ordered_map_keys_iter(bucket).head() {
+      while bucket.len > most {
+        match bucket.peek_front() {
           Some(oldest_look) => self.kept_remove_entry(oldest_look)
           None => break
         }
@@ -4732,7 +4952,7 @@ fn Client::keep_value(self : Client, s : Sub, value : Later, v : String) -> Unit
     Option::None => ()
   }
   if self.kept.length() > (self.kept_most)() {
-    match collections::ordered_map_keys_iter(self.kept).head() {
+    match self.kept_order.peek_front() {
       Some(first) => self.kept_remove_entry(first)
       None => ()
     }
