@@ -30,6 +30,9 @@ struct ChoosePlacement {
   /// The workspace's permissions it was placed under (`workspace_auth_gen`): taken under these alone.
   gen : Int
   carry : Option[base_codec::Json]
+  /// Frozen target and picked preset snapshot captured when scheduling was asked.
+  target : Option[present::StationTarget]
+  picked : Option[base_codec::Json]
 }
 
 /// What a station said of `/scheduling/place` on its stream now (`PlaceRoute`): its stream's count (`link`, one more
@@ -342,7 +345,7 @@ fn ClientCore::choose_bound_carry(
 /// merged options name no account, so `preview` has lost those it allows. `pm`, `preview` and `picked` are all of when
 /// the scheduler was asked: the preset picked meanwhile is never read.
 fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int, target_override? : Option[present::StationTarget] = None) -> Option[ChoosePlacement] {
-  guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true, target_override?=target_override) is Some(pool) else { return None }
+  guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true, target_override?=target_override, picked_override=Some(picked), has_picked_override=true) is Some(pool) else { return None }
   let pm_eff = if present::cj_text(pm, "runtime").is_none() && present::cj_text(preview, "runtime") == Some("mar") &&
   (present::chosen_speed(pm) == Some("fast") || present::chosen_speed(pm) == Some("standard") || present::context_of(present::cj_get(pm, "context")).is_some() || present::choice_accounts(pm).0.length() > 0) {
     present::cj_with(pm, "runtime", base_codec::json_str("mar"))
@@ -360,7 +363,8 @@ fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station 
   let there = row_text(target, "station")
   if there == station || !ready(there) { return None }
   guard self.choose_bound_carry(there, pm_eff, preview, picked) is Some(carry) else { return None }
-  Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry) })
+  let frozen_opt = match target_override { Some(Some(t)) => Some(t); _ => None }
+  Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry), target: frozen_opt, picked: Some(picked) })
 }
 
 fn push_place_prefs(fields : Array[(String, base_codec::Json)], sticky : Option[String], avoid : Option[String], station_order : Array[String]) -> Unit {
@@ -540,7 +544,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
     if of_name == "new" && present::cj_text(preview, "model").is_some() {
       if bound_model is Some(pm) {
         if self.choose_place_bound(scope_ws, station, pm, preview, picked, gen, target_override=Some(effective_target)) is Some(moved) { return Ok(moved) }
-      } else if self.choose_auto_pool_active(scope_ws, station, allow_any=true, target_override=Some(effective_target)) is Some(pool) {
+      } else if self.choose_auto_pool_active(scope_ws, station, allow_any=true, target_override=Some(effective_target), picked_override=Some(picked), has_picked_override=true) is Some(pool) {
         if !auto_pool_has(pool, station) || !self.choose_auto_station_ready(scope_ws, pool, station, preview) {
           let hits = self.choose_auto_matches(pool, preview)
           if hits.length() > 0 {
@@ -549,7 +553,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
               let there = row_text(target, "station")
               if there != station {
                 let carry = j_set_field(preview, "picked", picked)
-                return Ok(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry) })
+                return Ok(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry), target: Some(effective_target), picked: Some(picked) })
               }
             }
           }
@@ -573,7 +577,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
           None
         }
       }
-      Ok(ChoosePlacement::{ station: station, policy: false, gen: gen, carry })
+      Ok(ChoosePlacement::{ station: station, policy: false, gen: gen, carry, target: Some(effective_target), picked: Some(picked) })
     } else {
       let msg = match self.choose_online(scope_ws) {
         Ok((up, _)) => self.choose_mar_fast_preset_problem(self.choose_auto_pool(up, choose_allowlisted(up)), bound_model)
@@ -742,7 +746,7 @@ fn ClientCore::choose_placed(
     Some(t) => carry.push(("placedTier", base_codec::json_str(t)))
     None => ()
   }
-  Ok(ChoosePlacement::{ station: there, policy: true, gen: gen, carry: Some(base_codec::json_obj(carry)) })
+  Ok(ChoosePlacement::{ station: there, policy: true, gen: gen, carry: Some(base_codec::json_obj(carry)), target: Some(effective_target), picked: Some(picked) })
 }
 
 /// Effective station for a `new:` key: follows `moved` hops only when both origin and destination are readable.
@@ -1084,9 +1088,12 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
     }
     let ws_there = choose_scope_of(there)
     let online_there = match self.choose_online(ws_there) { Ok((up, _)) => up; Err(_) => [] }
-    let eff_target = match frozen_target {
+    let eff_target = match placement.target {
       Some(t) => t
-      None => self.choose_effective_target(ws_there, choose_picked_of(picked))
+      None => match frozen_target {
+        Some(t) => t
+        None => self.choose_effective_target(ws_there, choose_picked_of(picked))
+      }
     }
     let base_ask = match self.choose_finalize_ask(ws_there, picked_ask, project=project, folder=folder, cwd=cwd, auto_station=false) {
       Ok(a) => a

@@ -277,7 +277,7 @@ fn preset_labels_refusal(p : base_codec::Json, target : String, target_labels : 
   if preset_labels_match_json(wanted, target_labels) { return None }
   let parts : Array[String] = []
   for kv in wanted {
-    parts.push(if kv.1 == "true" || kv.1 == "" { kv.0 } else { kv.0 + "=" + kv.1 })
+    parts.push(if kv.1 == "true" { kv.0 } else if kv.1 == "" { kv.0 + "=\"\"" } else { kv.0 + "=" + kv.1 })
   }
   let where = if target != "" { " on station " + target } else { "" }
   Some("the preset " + field(p, "name") + " requires station labels " + parts.join(", ") + ", which are not met" + where)

@@ -525,3 +525,97 @@ test "session stations round3: empty string label value, legacy PUT preserve, an
   ])
   debug_assert(preset_record_of(over_64).is_err(), "65 stations rejected")
 }
+
+test "session stations round4: legacy PUT /presets/:id, second station targetLegacy carry, presetCopy+stationLabels, live describe check" (w : World) {
+  station_sys::set_world(w)
+  let base_dir = "/tmp/ss-r4-" + clock_now_ms(w).to_string()
+  let dir1 = base_dir + "-s1"
+  let dir2 = base_dir + "-s2"
+  let _ = station_sys::mkdir_p(dir1)
+  let _ = station_sys::mkdir_p(dir2)
+  let at1 = PresetsAt::{ home: dir1, me: "st1", address: "ws-1/st1" }
+  let at2 = PresetsAt::{ home: dir2, me: "st2", address: "ws-1/st2" }
+
+  // 1) Legacy PUT /presets/:id (no presetStationTargets) preserves stationLabels
+  let orig = base_codec::json_obj([
+    ("id", base_codec::json_str("p-lbl")),
+    ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int(1)),
+    ("updatedAt", base_codec::json_int(10)),
+    ("createdAt", base_codec::json_int(10)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+    ("home", base_codec::json_str("st1")),
+    ("name", base_codec::json_str("GPU")),
+    ("dirs", base_codec::json_arr([])),
+    ("instructions", base_codec::json_str("")),
+    ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("true"))])),
+  ])
+  debug_assert(presets_carry(at1, "u-1", "lin@example.com", [orig], peer_supports_targets=true).is_ok(), "seed st1")
+  let put_old = base_codec::json_obj([("name", base_codec::json_str("GPU-v2")), ("dirs", base_codec::json_arr([])), ("instructions", base_codec::json_str(""))])
+  match presets_put(at1, "p-lbl", put_old, "u-1", "lin@example.com", 20L, dir1) {
+    Ok(updated) => debug_assert(field(updated, "name") == "GPU-v2" && preset_labels_bound(updated).length() == 1, "legacy PUT /presets/:id keeps stationLabels")
+    Err((_, e)) => panic("presets_put failed: " + e)
+  }
+
+  // 2) Second new station receiving an old client's higher-rev record first marks targetLegacy: true;
+  //    carrying it back to station 1 (even with peer_supports_targets=true) preserves stationLabels and clears targetLegacy!
+  let old_v3 = base_codec::json_obj([
+    ("id", base_codec::json_str("p-lbl")),
+    ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int(3)),
+    ("updatedAt", base_codec::json_int(30)),
+    ("createdAt", base_codec::json_int(10)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+    ("home", base_codec::json_str("st1")),
+    ("name", base_codec::json_str("GPU-v3-old")),
+    ("dirs", base_codec::json_arr([])),
+    ("instructions", base_codec::json_str("")),
+  ])
+  let s2_recs = match presets_carry(at2, "u-1", "lin@example.com", [old_v3], peer_supports_targets=false) {
+    Ok((recs, _, _)) => recs
+    Err(e) => panic("st2 carry failed: " + e)
+  }
+  debug_assert(s2_recs.length() == 1 && preset_is_target_legacy(s2_recs[0]), "st2 marks targetLegacy on legacy first write")
+  match presets_carry(at1, "u-1", "lin@example.com", s2_recs, peer_supports_targets=true) {
+    Ok((back, _, _)) => {
+      debug_assert(back.length() == 1 && field(back[0], "name") == "GPU-v3-old", "st1 takes rename")
+      debug_assert(!preset_is_target_legacy(back[0]) && preset_labels_bound(back[0]).length() == 1, "st1 restores stationLabels and clears targetLegacy")
+    }
+    Err(e) => panic("st1 merge from st2 failed: " + e)
+  }
+
+  // 3) Unrestricted presetCopy + top-level stationLabels still rejected when host lacks label
+  let unrestricted_copy = base_codec::json_obj([("id", base_codec::json_str("p-any")), ("name", base_codec::json_str("Any"))])
+  let asked_with_copy = base_codec::json_obj([
+    ("presetCopy", unrestricted_copy),
+    ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str(""))])),
+  ])
+  let resolve_none = fn(_id : String) -> Option[base_codec::Json] { None }
+  let empty_lbl = base_codec::json_obj([("gpu", base_codec::json_str(""))])
+  let no_lbl = base_codec::json_obj([("zone", base_codec::json_str("a"))])
+  debug_assert(parse_open_local_options("claude", asked_with_copy, resolve_none, here_labels=empty_lbl).is_ok(), "presetCopy + matching top-level stationLabels allowed")
+  debug_assert(parse_open_local_options("claude", asked_with_copy, resolve_none, here_labels=no_lbl).is_err(), "presetCopy + missing top-level stationLabels rejected")
+
+  // 4) Live describe check for remote stationLabels presets (capability + live labels)
+  let desc_ok = base_codec::json_obj([
+    (HANDOFF_SESSION_LABELS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([("labels", base_codec::json_obj([("gpu", base_codec::json_str("true"))]))])),
+  ])
+  let desc_no_cap = base_codec::json_obj([
+    ("scheduling", base_codec::json_obj([("labels", base_codec::json_obj([("gpu", base_codec::json_str("true"))]))])),
+  ])
+  let desc_no_lbl = base_codec::json_obj([
+    (HANDOFF_SESSION_LABELS_FLAG, base_codec::json_bool(true)),
+    ("scheduling", base_codec::json_obj([("labels", no_lbl)])),
+  ])
+  debug_assert(peer_label_preset_check(orig, "st2", desc_ok).is_none(), "live describe ok passes")
+  debug_assert(peer_label_preset_check(orig, "st2", desc_no_cap).is_some(), "missing capability rejected")
+  debug_assert(peer_label_preset_check(orig, "st2", desc_no_lbl).is_some(), "missing live label rejected")
+  // Empty string error wording distinguishes "" from true
+  let emp_p = base_codec::json_obj([("name", base_codec::json_str("Emp")), ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str(""))]))])
+  let err_msg = preset_labels_refusal(emp_p, "st2", no_lbl).unwrap_or("")
+  debug_assert(err_msg.contains("gpu=\"\""), "empty label refusal distinguishes gpu=\"\": " + err_msg)
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir1)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
+}

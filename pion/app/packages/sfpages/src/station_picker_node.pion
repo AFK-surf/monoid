@@ -342,7 +342,10 @@ fn sp_preset_constraint_bar(
     sf::words_node(bar, fn() { sf::t("web-main.newChat.presetConstraintNote", args=[("name", settings::text(v, "presetName"))]) }, fn() { sp_auto_hint }, loc="src/sfpages/station_picker_node.pion@stillfail")
     .grow(.Is(1.0)).basis(.Is(Some(0.0))).shrink(.Is(1.0)).min_width(.Is(Some(0.0)))
     |> ignore
-    sf::button_node(bar, fn() { sf::t("web-main.preset.edit") }, fn() {
+    let is_own = preset_picked_own(v)
+    sf::button_node(bar, fn() {
+      if is_own { sf::t("web-main.preset.edit") } else { sf::t("web-main.preset.copyNamed", args=[("name", settings::text(v, "presetName"))]) }
+    }, fn() {
       let picked_id = settings::text(v, "preset")
       let at = settings::text(v, "presetStation")
       let stations = sp_picker_stations_of(src, w, v)
@@ -361,9 +364,13 @@ fn sp_preset_constraint_bar(
       }
       let up = collections::arr_iter(stations).any(fn(s) { settings::text(Some(s), "station") == at })
       let use_at = if up { at } else { fallback_at }
-      close()
-      if use_at != "" {
-        preset_dialog(src, w, use_at, picked_id, stations, browse_station=fallback_at)
+      if is_own {
+        close()
+        if use_at != "" {
+          preset_dialog(src, w, use_at, picked_id, stations, browse_station=fallback_at)
+        }
+      } else if use_at != "" {
+        preset_copy_run(src, w, use_at, picked_id, stations, close)
       }
     }, tone=.Plain, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
     sf::button_node(bar, fn() { sf::t("web-main.preset.none") }, fn() {

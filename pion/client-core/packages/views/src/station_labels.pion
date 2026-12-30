@@ -123,7 +123,7 @@ pub fn station_labels_equal(a : Array[(String, String)], b : Array[(String, Stri
   true
 }
 
-/// Format a single label as displayed in chips and capsules (omits `=true` and empty `=`, matching `share_label_text`).
+/// Format a single label as displayed in chips and capsules: `"true"` omits value (`gpu`), empty string shows `gpu=""`.
 pub fn station_label_display(k : String, v : String) -> String {
-  if v == "true" || v == "" { k } else { k + "=" + v }
+  if v == "true" { k } else if v == "" { k + "=\"\"" } else { k + "=" + v }
 }

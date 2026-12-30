@@ -172,9 +172,18 @@ fn ClientCore::choose_auto_pool_active(
   allow_any : Bool = false,
   allow_bound : Bool = false,
   target_override? : Option[present::StationTarget] = None,
+  picked_override? : Option[base_codec::Json] = None,
+  has_picked_override : Bool = false,
 ) -> Option[Array[base_codec::Json]] {
   if choose_hub_workspace(station) != "" { return None }
-  let picked = self.choose_picked_one(ws)
+  let picked = if has_picked_override {
+    match picked_override {
+      Some(Some(pj)) => choose_picked_of(pj)
+      _ => None
+    }
+  } else {
+    self.choose_picked_one(ws)
+  }
   if !allow_bound && picked is Some((p, _)) && present::preset_binds(p).0.is_some() { return None }
   let target = match target_override {
     Some(Some(t)) => t

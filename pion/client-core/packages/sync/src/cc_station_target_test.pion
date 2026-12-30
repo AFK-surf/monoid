@@ -32,7 +32,7 @@ test "station target: record_of validates stationLabels and normalizes mutual ex
     Err(e) => panic("empty string label value should be allowed: " + e)
   }
   ch_must(base_codec::json_stringify(present::cj_at(empty_ok, "stationLabels")) == "{\"gpu\":\"\"}", "empty value preserved")
-  ch_must(views::station_label_display("gpu", "") == "gpu", "empty value displayed as bare key")
+  ch_must(views::station_label_display("gpu", "") == "gpu=\"\"", "empty value displayed as gpu=\"\"")
   ch_must(views::record_of(base(",\"stationLabels\":{\"gpu\":true}")).is_err(), "bool label value refused")
 
   // > 64 entries rejected
@@ -195,4 +195,61 @@ test "station target regressions: model change keeps label pool, in-range preset
     let decoded = present::station_target_from_pref_json(sj.unwrap_or(base_codec::Json::Null))
     ch_must(decoded.is_some(), "snapshot json decoded")
   }
+}
+
+test "station target round4: legacy scope fallback, single->all edit, presetNarrow survives two sends, and targetLegacy carry" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov = "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true}}"
+  ch_overview(core, "st1", ov)
+  ch_overview(core, "st2", ov)
+
+  // 1) Legacy `scope:<ws>` set to "st1"; explicitly picking allStations stores {"mode":"all"} and does not fall back
+  core.choose_put("scope:" + CH_WS, Some(base_codec::json_str("st1")))
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true}")
+  match core.choose_effective_target(CH_WS, None) {
+    present::StationTarget::All => ()
+    _ => panic("explicit All must override legacy scope:<ws>")
+  }
+
+  // 2) Picking a Single preset A does NOT overwrite ws:<ws>:last; editing it in-place to All or AutoWhitelist takes effect immediately
+  let recs1 = "{\"records\":{\"ps1\":{\"id\":\"ps1\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Solo\",\"instructions\":\"\",\"dirs\":[],\"station\":\"st1\"}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", recs1)
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"ps1\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let recs2 = "{\"records\":{\"ps1\":{\"id\":\"ps1\",\"owner\":\"u-alice\",\"rev\":2,\"updatedAt\":10,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Solo\",\"instructions\":\"\",\"dirs\":[],\"allStations\":true}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", recs2)
+  match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
+    present::StationTarget::All => ()
+    _ => panic("Single preset edited in-place to All must immediately resolve to All")
+  }
+
+  // 3) Narrowing a 2-station preset to st1 and finishing two sends preserves presetNarrow (Single(st1)) both times
+  let recs_pair = "{\"records\":{\"pair\":{\"id\":\"pair\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Pair\",\"instructions\":\"\",\"dirs\":[],\"stations\":[\"st1\",\"st2\"]}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", recs_pair)
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pair\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  let _ = core.choose_create_finish(ch_st("st1"), "new", base_codec::json_obj([]), false)
+  let _ = core.choose_create_finish(ch_st("st1"), "new", base_codec::json_obj([]), false)
+  match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
+    present::StationTarget::Single(s) => ch_must(s == "st1", "presetNarrow must survive consecutive sends")
+    _ => panic("presetNarrow was overwritten on send")
+  }
+
+  // 4) targetLegacy marker preserves stationLabels when a second station received an old client's write first
+  let full = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":1,\"updatedAt\":10,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let from_s2_legacy = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU Renamed\",\"instructions\":\"\",\"dirs\":[],\"targetLegacy\":true}")
+  let rec_s2 = match views::record_of(from_s2_legacy) { Ok(r) => r; Err(e) => panic("record_of targetLegacy: " + e) }
+  ch_must(views::preset_is_target_legacy(rec_s2), "targetLegacy preserved by record_of")
+  let merged = views::preserve_stripped_station_targets(full, rec_s2)
+  ch_must(!views::preset_is_target_legacy(merged) && base_codec::json_stringify(present::cj_at(merged, "stationLabels")) == "{\"gpu\":\"true\"}", "targetLegacy restored stationLabels and cleared flag")
+
+  // 5) Over-64 stations rejected on normal write, kept readable when allow_over_cap=true
+  let s65 : Array[String] = []
+  for i in 0..<65 { s65.push("\"s" + i.to_string() + "\"") }
+  let over = search_decode("{\"id\":\"p65\",\"owner\":\"u-1\",\"rev\":1,\"updatedAt\":10,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Big\",\"instructions\":\"\",\"dirs\":[],\"stations\":[" + present::mn_join(s65, ",") + "]}")
+  ch_must(views::record_of(over).is_err(), "65 stations refused on write")
+  ch_must(views::record_of(over, allow_over_cap=true).is_ok(), "65 stations kept readable with allow_over_cap=true")
 }

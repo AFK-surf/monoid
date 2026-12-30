@@ -166,11 +166,11 @@ fn ClientCore::target_within_constraint(
 }
 
 /// Effective target for New Chat in `scope_ws`:
-/// - Restricted presets (`Single`, `Many`, `Labels`) govern directly, EXCEPT when the single `ws:<scope>:last` key
-///   holds an explicit `presetNarrow` object matching the active preset's `(id, rev)` and staying within its constraint.
-///   Legacy plain string `last` (e.g. `"st1"`) or old un-scoped targets never shrink a restricted preset.
-/// - Non-restricted presets (`All`, `AutoWhitelist`, `Unrestricted`) respect a later explicit target kept by the user
-///   (and ignore stale `presetNarrow` objects so editing a preset from `gpu` to `All` takes effect immediately).
+/// - Any non-`Unrestricted` preset (`Single`, `Many`, `Labels`, `All`, `AutoWhitelist`) governs directly, EXCEPT when
+///   the single `ws:<scope>:last` key holds an explicit `presetNarrow` object matching the active preset's `(id, rev)`
+///   and staying within its constraint. Plain workspace `last` (e.g. `"st1"`) never overrides a preset.
+/// - Only an `Unrestricted` preset (or no preset) inherits the workspace's default target from `ws:<scope>:last`.
+///   Stale `presetNarrow` objects are always ignored when `(presetId, presetRev)` no longer matches.
 fn ClientCore::choose_effective_target(
   self : ClientCore,
   scope_ws : String,
@@ -186,34 +186,29 @@ fn ClientCore::choose_effective_target(
   } else {
     self.choose_kept_raw(scope_ws)
   }
-  let kept = station_target_from_last_json(raw_opt)
   match picked {
     Some((p, _)) => {
       let pt = present::preset_station_target(p)
       match pt {
+        present::StationTarget::Unrestricted => ()
         present::StationTarget::Single(_) => return pt
+        present::StationTarget::All | present::StationTarget::AutoWhitelist => {
+          match preset_narrow_target_for(raw_opt, picked) {
+            Some(nt) => return nt
+            None => return pt
+          }
+        }
         present::StationTarget::Many(_) | present::StationTarget::Labels(_) => {
           match preset_narrow_target_for(raw_opt, picked) {
             Some(nt) if self.target_within_constraint(scope_ws, pt, nt) => return nt
             _ => return pt
           }
         }
-        _ => ()
       }
     }
     None => ()
   }
-  match kept {
-    present::StationTarget::Unrestricted => match picked {
-      Some((p, _)) => match present::preset_station_target(p) {
-        present::StationTarget::All => present::StationTarget::All
-        present::StationTarget::AutoWhitelist => present::StationTarget::AutoWhitelist
-        _ => kept
-      }
-      None => kept
-    }
-    _ => kept
-  }
+  station_target_from_last_json(raw_opt)
 }
 
 /// Online chat stations (non-task-only) matching `target`.

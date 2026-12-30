@@ -396,7 +396,11 @@ fn create_chat_in_db(
     name_opened_chat(t,key,thread,field(args,"title"))?
     set_created_chat_options(t,key,jtext(use_rt),args,model,cap,pinned,false)?
     keep_preset_accounts(t,key,preset_model)?
-    session_stations_write_in_tx(t,key,session_stations_asked(args,preset_opt))?
+    let explicit_single = {
+      let s = field(args, "station").trim()
+      s != "" && station_common::ascii_lower(s) != "auto"
+    }
+    session_stations_write_in_tx(t,key,if explicit_single { session_stations_none() } else { session_stations_asked(args,preset_opt) })?
     let sub = opened_for_sub(t,session,opener_str,chat_starter(t,session,sql_db::row_val(src,"created_by"))?,preset_opt.unwrap_or(base_codec::json_null()))?
     if sub != "" {
       let _ = t.run("INSERT INTO session_creators(session_key,email_lower,sub) VALUES(?1,?2,?3)",[base_codec::json_str(key),base_codec::json_str(station_common::ascii_lower(opener_str.trim())),base_codec::json_str(sub)])?

@@ -287,12 +287,12 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
   let bound = match present::cj_get(params, "preset") {
     Some(base_codec::Json::Str(_)) => None
     _ => match self.choose_picked_one(scope_ws) {
-      Some((p, _)) => Some((present::cj_text(p, "id").unwrap_or(""), preset_rev_of(p), present::cj_text(p, "name").unwrap_or(""), present::preset_binds(p).0, preset_binds_restricted_target(p)))
+      Some((p, _)) => Some((present::cj_text(p, "id").unwrap_or(""), preset_rev_of(p), present::cj_text(p, "name").unwrap_or(""), present::preset_binds(p).0, preset_binds_restricted_target(p), present::preset_station_target(p)))
       None => None
     }
   }
   match bound {
-    Some((_, _, name, model, restricted)) => {
+    Some((_, _, name, model, restricted, _)) => {
       if model.is_some() && any_field {
         return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.preset_model", args=[("name", name)])))
       }
@@ -316,7 +316,10 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
   }
   match req_target {
     Some(t) => match bound {
-      Some((pid, prev, _, _, Some(present::StationTarget::Many(_)))) | Some((pid, prev, _, _, Some(present::StationTarget::Labels(_)))) => {
+      Some((pid, prev, _, _, _, present::StationTarget::Many(_)))
+      | Some((pid, prev, _, _, _, present::StationTarget::Labels(_)))
+      | Some((pid, prev, _, _, _, present::StationTarget::All))
+      | Some((pid, prev, _, _, _, present::StationTarget::AutoWhitelist)) => {
         self.choose_keep_preset_narrow(scope_ws, pid, prev, t)
       }
       _ => self.choose_keep_target(scope_ws, t)
@@ -363,26 +366,14 @@ fn ClientCore::choose_pick_new(self : ClientCore, scope_ws : String, params : ba
               }
             }
             match present::preset_station_target(p) {
-              present::StationTarget::Single(one) => {
-                let mut hit : Option[base_codec::Json] = None
-                for i in 0..<online.length() {
-                  if cj_string(online[i], "id") == Some(one) || cj_string(online[i], "station") == Some(one) {
-                    hit = Some(online[i])
-                    break
-                  }
-                }
-                let target_id = match hit {
-                  Some(h) => match cj_string(h, "id") { Some(x) => x; None => present::choose_station_id(one) }
-                  None => present::choose_station_id(one)
-                }
-                if target_id.length() > 0 {
-                  self.choose_keep_target(scope_ws, present::StationTarget::Single(target_id))
-                }
-              }
-              present::StationTarget::Many(_) | present::StationTarget::Labels(_) | present::StationTarget::All | present::StationTarget::AutoWhitelist => {
-                // Do not copy a preset's pool into `ws:<scope>:last`: editing the preset (e.g. `gpu` -> `All`)
-                // takes effect immediately, and user narrowing inside a restricted preset uses `presetNarrow`.
-                self.choose_keep_target(scope_ws, present::StationTarget::Unrestricted)
+              present::StationTarget::Single(_)
+              | present::StationTarget::Many(_)
+              | present::StationTarget::Labels(_)
+              | present::StationTarget::All
+              | present::StationTarget::AutoWhitelist => {
+                // Non-Unrestricted presets govern directly via `choose_effective_target` (never copy into
+                // or delete `ws:<scope>:last`), so in-place edits and legacy `scope/last` fallbacks stay clean.
+                ()
               }
               present::StationTarget::Unrestricted => {
                 match pm {
@@ -631,14 +622,37 @@ fn ClientCore::choose_create_plan(self : ClientCore, station : String, of_name :
   })
 }
 
-fn ClientCore::choose_create_finish(self : ClientCore, station : String, of_name : String, ask : base_codec::Json, auto_mode : Bool) -> base_codec::Json {
+fn ClientCore::choose_create_finish(
+  self : ClientCore,
+  station : String,
+  of_name : String,
+  ask : base_codec::Json,
+  auto_mode : Bool,
+  target_override? : Option[present::StationTarget] = None,
+  picked_override? : Option[base_codec::Json] = None,
+  has_picked_override : Bool = false,
+) -> base_codec::Json {
   let scope_ws = choose_scope_of(station)
   let sid = present::choose_station_id(station)
-  let picked = self.choose_picked_one(scope_ws)
-  let target = self.choose_effective_target(scope_ws, picked)
+  let picked = if has_picked_override {
+    match picked_override {
+      Some(Some(pj)) => choose_picked_of(pj)
+      _ => None
+    }
+  } else {
+    self.choose_picked_one(scope_ws)
+  }
+  let target = match target_override {
+    Some(Some(t)) => t
+    _ => self.choose_effective_target(scope_ws, picked)
+  }
+  let has_non_unrestricted_preset = match picked {
+    Some((p, _)) => !(present::preset_station_target(p) is present::StationTarget::Unrestricted)
+    None => false
+  }
   if auto_mode {
     self.choose_note_recent(scope_ws, sid)
-  } else {
+  } else if !has_non_unrestricted_preset {
     self.choose_keep_target(scope_ws, present::StationTarget::Single(sid))
   }
   self.choose_changed()

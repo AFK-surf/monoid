@@ -527,7 +527,7 @@ fn presets_records_of(raw : base_codec::Json) -> Array[base_codec::Json] {
   match raw {
     base_codec::Json::Arr(xs) => {
       for i in 0..<xs.length() {
-        match views::record_of(xs[i]) {
+        match views::record_of(xs[i], allow_over_cap=true) {
           Ok(r) => out.push(r)
           Err(_) => ()
         }
@@ -639,7 +639,7 @@ fn ClientCore::presets_merged(self : ClientCore, held : base_codec::Json, given 
     match idx.get(id) {
       Some(pos) => {
         let was = existing[pos].1
-        let candidate = if legacy_peer { views::preserve_stripped_station_targets(was, adopted) } else { adopted }
+        let candidate = if legacy_peer || views::preset_is_target_legacy(adopted) { views::preserve_stripped_station_targets(was, adopted) } else { views::strip_target_legacy(adopted) }
         let cw = views::preset_records_canonical(was)
         let cr = views::preset_records_canonical(candidate)
         if cw == cr || views::preset_records_canonical(views::newer_record_json(was, candidate)) == cw {

@@ -192,7 +192,7 @@ fn ClientCore::link_place(
       }
       None => ()
     }
-    match self.choose_assert_create_station(at, "new", placed) {
+    match self.choose_assert_create_station(at, "new", placed, target_override=match placed { Some(p) => p.target; None => None }) {
       Ok(_) => ()
       Err(e) => {
         fail(e)
@@ -200,8 +200,19 @@ fn ClientCore::link_place(
       }
     }
     let carry = match placed { Some(p) => p.carry; None => None }
-    match self.choose_create(at, "new", carry) {
-      Ok(picked) => placed_at(at, picked)
+    match self.choose_create_plan(at, "new", carry) {
+      Ok((ask, auto_mode)) => {
+        let picked = self.choose_create_finish(
+          at,
+          "new",
+          ask,
+          auto_mode,
+          target_override=match placed { Some(p) => p.target; None => None },
+          picked_override=match placed { Some(p) => p.picked; None => None },
+          has_picked_override=match placed { Some(p) => p.picked.is_some(); None => false },
+        )
+        placed_at(at, picked)
+      }
       Err(e) if choose_is_no_model(e, self.lang) => {
         store.asks.remove(request)
         done(Ok(link_not_asked("link.no_model", "")))

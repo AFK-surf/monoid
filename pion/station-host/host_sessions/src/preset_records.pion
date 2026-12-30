@@ -84,17 +84,58 @@ fn preset_mentions_station_targets(r : base_codec::Json) -> Bool {
   base_codec::json_get(r, "allStations").is_some() || base_codec::json_get(r, "stationLabels").is_some()
 }
 
-fn preserve_stripped_station_targets(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
-  if !preset_has_station_targets(existing) || preset_mentions_station_targets(incoming) {
-    return incoming
+fn preset_is_target_legacy(r : base_codec::Json) -> Bool {
+  prop(r, "targetLegacy") is Bool(true)
+}
+
+fn preset_has_any_station_target(r : base_codec::Json) -> Bool {
+  if preset_has_station_targets(r) { return true }
+  if prop(r, "autoStation") is Bool(true) { return true }
+  if field(r, "station").trim() != "" { return true }
+  match base_codec::json_get(r, "stations") {
+    Some(Arr(xs)) => xs.length() > 0
+    _ => false
   }
-  match (base_codec::json_get(incoming, "station"), base_codec::json_get(incoming, "stations")) {
-    (Some(Str(s)), _) if s.trim() != "" => return incoming
-    (_, Some(Arr(xs))) if xs.length() > 0 => return incoming
+}
+
+fn strip_target_legacy(r : base_codec::Json) -> base_codec::Json {
+  if !preset_is_target_legacy(r) { return r }
+  match r {
+    Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = []
+      for kv in fs {
+        if kv.0 != "targetLegacy" { out.push(kv) }
+      }
+      base_codec::json_obj(out)
+    }
+    _ => r
+  }
+}
+
+fn preset_mark_target_legacy(r : base_codec::Json) -> base_codec::Json {
+  if preset_has_any_station_target(r) || preset_mentions_station_targets(r) { return r }
+  match r {
+    Obj(fs) => {
+      let out = fs.copy()
+      base_codec::json_obj_set(out, "targetLegacy", base_codec::json_bool(true))
+      base_codec::json_obj(out)
+    }
+    _ => r
+  }
+}
+
+fn preserve_stripped_station_targets(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
+  let clean = strip_target_legacy(incoming)
+  if !preset_has_station_targets(existing) || preset_mentions_station_targets(clean) {
+    return clean
+  }
+  match (base_codec::json_get(clean, "station"), base_codec::json_get(clean, "stations")) {
+    (Some(Str(s)), _) if s.trim() != "" => return clean
+    (_, Some(Arr(xs))) if xs.length() > 0 => return clean
     _ => ()
   }
-  if prop(incoming, "autoStation") is Bool(true) { return incoming }
-  match incoming {
+  if prop(clean, "autoStation") is Bool(true) { return clean }
+  match clean {
     Obj(fs) => {
       let out = fs.copy()
       if prop(existing, "allStations") is Bool(true) {
@@ -384,5 +425,6 @@ fn preset_record_of(raw : base_codec::Json) -> Result[base_codec::Json,String] {
   for f in preset_stations_of(raw) { out.push(f) }
   match preset_model_of(prop(raw,"model")) { Some(m) => out.push(("model",m)); None => () }
   for f in [("createdBy",base_codec::json_str(created_by)),("createdAt",base_codec::json_int64(created_at)),("updatedAt",base_codec::json_int64(updated)),("owner",base_codec::json_str(owner)),("rev",base_codec::json_int64(rev)),("home",base_codec::json_str(home))] { out.push(f) }
+  if preset_is_target_legacy(raw) { out.push(("targetLegacy", base_codec::json_bool(true))) }
   Ok(base_codec::json_obj(out))
 }

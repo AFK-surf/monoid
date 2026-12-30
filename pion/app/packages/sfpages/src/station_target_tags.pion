@@ -95,9 +95,9 @@ fn sp_labels_canonical(labels : Array[(String, String)]) -> String {
   sp_labels_json(labels).stringify()
 }
 
-/// Display text for a single station label (omits `=true` and empty `=`, matching `share_label_text` and `client-core`).
+/// Display text for a single station label: `"true"` omits value (`gpu`), empty string shows `gpu=""`.
 fn sp_label_text(kv : (String, String)) -> String {
-  if kv.1 == "true" || kv.1 == "" { kv.0 } else { kv.0 + "=" + kv.1 }
+  if kv.1 == "true" { kv.0 } else if kv.1 == "" { kv.0 + "=\"\"" } else { kv.0 + "=" + kv.1 }
 }
 
 /// Compact capsule summary for selected labels (`gpu`, `region=tokyo`, or `gpu +1`).
