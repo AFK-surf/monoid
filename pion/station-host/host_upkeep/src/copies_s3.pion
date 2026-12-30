@@ -309,7 +309,7 @@ fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, expor
               if other is Some(_) { s3_step("record", fn() { self.retry_gate.clear(ws + "\ns3:" + target.id, clock_now_ms(w)) }) }
               let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
               s3_retained_logs_hydrate(real, ws, target, head.origin, s)
-              s3_verified_packs_bind_slot(real, ws, target, head.origin, s, other, clock_now_ms(w), clock_monotonic_us() / 1000L, fn() { self.closed.load() == 2 })
+              s3_verified_packs_bind_slot(real, ws, target, head.origin, s, other, fn() { self.closed.load() == 2 })
               let _ = synced.remove(slot)
               targets.set(slot,s)
               self.record(slot,s,None,overview=overview)
@@ -446,7 +446,7 @@ fn S3Backup::stale_state(self : S3Backup, w : World, real : String, targets : Ma
     Some(s) if s.identity == identity => s
     prev => {
       let s = s3_keeping_new(self.retry_gate, ws, target, identity, clock_now_ms(w), clock_monotonic_us() / 1000L)
-      s3_verified_packs_bind_slot(real, ws, target, "", s, prev, clock_now_ms(w), clock_monotonic_us() / 1000L, fn() { self.closed.load() == 2 })
+      s3_verified_packs_bind_slot(real, ws, target, "", s, prev, fn() { self.closed.load() == 2 })
       targets.set(slot, s)
       s
     }

@@ -30,6 +30,7 @@ struct LiveVerifiedPacks {
   mut earliest_expires_at_wall_ms : Int64
   mut last_wall_ms : Int64
   mut last_mono_ms : Int64
+  mut last_saved_wall_ms : Int64
   mut disk_dirty : Bool
   mut disk_state : VerifiedPacksDiskState
   mut pending_clear : Bool
@@ -101,12 +102,10 @@ fn vp_wm_bump(
   })
 }
 
-fn vp_wm_reset(real : String, rel : String, wall_ms : Int64, mono_ms : Int64) -> Unit {
+fn vp_wm_reset(real : String, rel : String) -> Unit {
   if real == "" || rel == "" { return }
   let k = vp_wm_key(real, rel)
-  VP_WATERMARKS.with_lock(fn(m) {
-    m.set(k, VpWatermark::{ wall_ms: wall_ms, mono_ms: mono_ms, boot_id: "", proc_id: "" })
-  })
+  VP_WATERMARKS.with_lock(fn(m) { let _ = m.remove(k) })
 }
 
 fn vp_pending_set(real : String, rel : String) -> Unit {
@@ -239,6 +238,7 @@ fn LiveVerifiedPacks::new() -> LiveVerifiedPacks {
     earliest_expires_at_wall_ms: 0L,
     last_wall_ms: 0L,
     last_mono_ms: -1L,
+    last_saved_wall_ms: 0L,
     disk_dirty: false,
     disk_state: VerifiedPacksDiskState::Unknown,
     pending_clear: false,
@@ -313,6 +313,7 @@ fn LiveVerifiedPacks::clear_mem_only(self : LiveVerifiedPacks) -> Unit {
   self.total_entries = 0
   self.earliest_expires_at_mono_ms = 0L
   self.earliest_expires_at_wall_ms = 0L
+  self.last_saved_wall_ms = 0L
   self.hydrated = false
   self.step.clear()
 }

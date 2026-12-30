@@ -569,7 +569,8 @@ fn live_publish(
       if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() { init.cat.release_caches(); note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) }
     }
     if let Some(vp) = verified_packs {
-      if init.cat.replayed { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "replayed" } } else { vp.prepare(init.sweep_seq) }
+      if vp.pending_clear { vp.clear_disk_unlocked() }
+      if init.cat.replayed { vp.clear(); vp.clear_disk_unlocked(); if let Some(ss) = step_stats { ss.vp_clear_reason = "replayed" } } else { vp.prepare(init.sweep_seq) }
     }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
     let planned_res = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield,open_plan=open_plan,cached_heads=Some(cached_heads))
@@ -626,7 +627,7 @@ fn live_publish(
             match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager, verified_packs=verified_packs) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
-                note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "legacy_retry" } }
+                note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear(); vp.clear_disk_unlocked(); if let Some(ss) = step_stats { ss.vp_clear_reason = "legacy_retry" } }
                 if let Some(ss) = step_stats { ss.commit_retries += 1 }
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
                 retries += 1

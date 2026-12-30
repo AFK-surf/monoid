@@ -148,8 +148,9 @@ test "verified_packs R3 P0-3 & P0-4: unhydrated probe hard error, AAD option iso
   let _ = station_sys::rename(repl_dir, repl_bak)
   debug_assert(station_sys::symlink(repl_bak, repl_dir, is_dir=true), "symlink replica")
   let st_b = s3_keeping_new(s3.retry_gate, "w1", target, "b1", wall2, mono2)
-  s3_verified_packs_bind_slot(rig.root, "w1", target, "origin-b", st_b, Some(st_a), wall2, mono2, fn() { false })
+  s3_verified_packs_bind_slot(rig.root, "w1", target, "origin-b", st_b, Some(st_a), fn() { false })
   debug_assert(vp_pending_has(rig.root, s3_verified_packs_rel("w1", target.id, ORIGIN)), "failed clear recorded in VP_PENDING_CLEARS")
+  debug_assert(!st_b.verified_packs.pending_clear && !st_b.verified_packs.disk_dirty, "A->B failure must NOT pollute B")
   debug_assert(station_sys::unlink(repl_dir) && station_sys::rename(repl_bak, repl_dir), "restore replica")
   let st_a2 = s3_keeping_new(s3.retry_gate, "w1", target, "a2", wall2 + 100L, mono2 + 100L)
   s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall2 + 100L, mono2 + 100L, st_a2)
@@ -178,11 +179,15 @@ test "verified_packs R3 P1-1 & P1-2: lock-busy defers without unlink, handover b
   let st_lk = s3_keeping_new(gate, "w1", target, "lk", wall0 + 1000L, mono0 + 1000L)
   s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 1000L, mono0 + 1000L, st_lk, boot_id=Some("b1"))
   debug_assert(station_sys::entry_info(path).kind == 1, "lock-busy hydrate kept valid disk file")
-  debug_assert(!st_lk.verified_packs.hydrated && st_lk.verified_packs.packs.length() == 0 && st_lk.verified_packs.disk_dirty, "lock-busy hydrate fail-closed")
+  debug_assert(!st_lk.verified_packs.hydrated && st_lk.verified_packs.packs.length() == 0 && !st_lk.verified_packs.disk_dirty, "lock-busy hydrate fail-closed with disk_dirty=false")
+  // Cancel after lock-busy hydrate MUST NOT delete valid disk file!
+  s3_verified_packs_on_cancel(rig.root, "w1", target, ORIGIN, wall0 + 1000L, mono0 + 1000L, st_lk, false, Err(s3_failed("cancelled")))
+  debug_assert(station_sys::entry_info(path).kind == 1, "cancel after lock-busy hydrate preserved disk file")
   catalog_write_release(fkey)
-  // After unlock, hydrate succeeds normally.
+  // After unlock, re-hydrate clears pre-existing vp.step rather than relabeling sweep_seq.
+  st_lk.verified_packs.step.pin = "stale-pin"
   s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 1000L, mono0 + 1000L, st_lk, boot_id=Some("b1"))
-  debug_assert(st_lk.verified_packs.hydrated && st_lk.verified_packs.packs.length() == 1, "unlocked hydrate succeeded")
+  debug_assert(st_lk.verified_packs.hydrated && st_lk.verified_packs.packs.length() == 1 && st_lk.verified_packs.step.pin == "", "unlocked hydrate succeeded and cleared stale step")
 
   // (b) Rolling handover blocks hydrate rewrite, flush, clear_slot, and on_cancel disk writes/deletes.
   let before_raw = match read_own(path, S3_VERIFIED_PACKS_FILE_MAX) { Ok(Some(b)) => b; _ => panic("missing before_raw") }
@@ -276,5 +281,125 @@ test "verified_packs R3 P1-4 & P1-6: sweep/PlanRetry clears disk, RetryKeepPacks
   st_r.verified_packs.clear()
   st_r.verified_packs.clear_disk_unlocked()
   debug_assert(station_sys::entry_info(path).kind == 0, "clear_disk_unlocked deleted disk file")
+  rig.close()
+}
+
+test "verified_packs R4: clean watermark sync, zero leak, A->B 0-byte fallback, mid-loop crash == 2 GETs" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("vp-r4-core")
+  let target = rig.target
+  let rel = s3_verified_packs_rel("w1", target.id, ORIGIN)
+  let path = s3_verified_packs_path(rig.root, "w1", target.id, ORIGIN)
+  let gate = RetryGate::load(rig.root, 1700000000000L)
+  let wall0 = 1700000000000L
+  let mono0 = 10000L
+  let (h1, e1) = vph_make_entries("r4-e1")
+  let loc1 = vpt_make_locator(vpt_hex64("r4-p1"), vpt_hex64("r4-d1"), 0, 50)
+
+  // (a) Empty/absent clean save_if_dirty does NOT insert into VP_WATERMARKS (zero leak).
+  let st_empty = s3_keeping_new(gate, "w1", target, "r4-empty", wall0, mono0)
+  st_empty.verified_packs.bind_target("w1", target.id, ORIGIN)
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_empty.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "empty clean ok")
+  let has_wm_empty = VP_WATERMARKS.with_lock(fn(m) { m.contains(vp_wm_key(rig.root, rel)) })
+  debug_assert(!has_wm_empty, "empty clean save_if_dirty leaked VP_WATERMARKS")
+
+  // (b) Clean early-return syncs local last_wall_ms and prunes expired packs on wall jump +25h.
+  let st_c = s3_keeping_new(gate, "w1", target, "r4-c", wall0, mono0)
+  debug_assert(st_c.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "seed r4-c")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_c.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "saved r4-c")
+  debug_assert(st_c.verified_packs.hydrated, "Written marks hydrated=true")
+  debug_assert(!st_c.verified_packs.disk_dirty, "clean after write")
+  // Advance wall +1h on clean save_if_dirty -> local last_wall_ms updates so rollback to +30m fails covers().
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 3600000L, mono0 + 1000L, st_c.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "clean advance +1h")
+  debug_assert(st_c.verified_packs.last_wall_ms == wall0 + 3600000L, "clean save synced local last_wall_ms")
+  debug_assert(!st_c.verified_packs.covers(loc1, [h1], mono0 + 2000L, now_wall_ms=wall0 + 1800000L), "rollback to +30m rejected by synced local last_wall_ms")
+  // Re-seed and jump wall +25h on clean save_if_dirty -> expired pack pruned, file deleted, watermark removed.
+  vp_wm_reset(rig.root, rel)
+  let st_e = s3_keeping_new(gate, "w1", target, "r4-e", wall0, mono0)
+  debug_assert(st_e.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "seed r4-e")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_e.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "saved r4-e")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0 + 90000000L, mono0 + 1000L, st_e.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "clean jump +25h")
+  debug_assert(station_sys::entry_info(path).kind == 0 && !VP_WATERMARKS.with_lock(fn(m) { m.contains(vp_wm_key(rig.root, rel)) }), "25h jump deleted file and released watermark")
+
+  // (c) clear_slot 0-byte overwrite fallback rejects sfb1_open across restart when unlink fails.
+  let st_z = s3_keeping_new(gate, "w1", target, "r4-z", wall0, mono0)
+  debug_assert(st_z.verified_packs.record(loc1, e1, mono0, now_wall_ms=wall0), "seed r4-z")
+  debug_assert(s3_verified_packs_save_if_dirty(rig.root, "w1", target, ORIGIN, wall0, mono0, st_z.verified_packs, boot_id=None) is VerifiedPacksWriteStatus::Written, "saved r4-z")
+  debug_assert(vp_invalidate_disk(rig.root, rel), "invalidate ok")
+  debug_assert(station_sys::write_file_atomic(path, Bytes::new(0)), "simulate 0-byte overwrite fallback")
+  let st_zr = s3_keeping_new(gate, "w1", target, "r4-zr", wall0 + 100L, mono0 + 100L)
+  s3_verified_packs_hydrate(rig.root, "w1", target, ORIGIN, wall0 + 100L, mono0 + 100L, st_zr, boot_id=None)
+  debug_assert(st_zr.verified_packs.packs.length() == 0 && station_sys::entry_info(path).kind == 0, "0-byte fallback rejected and cleaned on restart")
+
+  // (d) Mid-loop crash right after pack 32 flush (skipping tail flush & after_sync) recovers with exact 2 pack GETs!
+  let rig34 = W8hRig::new("vp-r4-mid32")
+  let t34 = rig34.target
+  let b0 = rig34.write_batch(1L, 1L, "r4-b0", 256)
+  let files : Map[String, Int64] = Map::new()
+  let paths : Map[String, String] = Map::new()
+  let hashes : Array[String] = []
+  for p in 0..<34 {
+    let _ = lpv_add_file(rig34, "r4-p" + p.to_string() + "-a", 512, files, paths, hashes)
+    let _ = lpv_add_file(rig34, "r4-p" + p.to_string() + "-b", 512, files, paths, hashes)
+    let hd = test_head((p + 1).to_int64(), [b0], files.copy())
+    debug_assert(live_ok(live_publish(rig34.level, rig34.root, hd, fn() { Ok(rig34.open()) }, lpv_sources(paths), fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed34 " + p.to_string())
+  }
+  let vp34 = LiveVerifiedPacks::new()
+  let mut mid_flushes = 0
+  let mut cur_m = mono0
+  let cancel_tok = host_runtime::CancelToken::new()
+  vp34.bind_target("w1", t34.id, ORIGIN)
+  vp34.on_persist = Some(fn() {
+    let r = s3_verified_packs_save_if_dirty(rig34.root, "w1", t34, ORIGIN, wall0, cur_m, vp34)
+    if r is VerifiedPacksWriteStatus::Written {
+      mid_flushes += 1
+      // Abort right after the FIRST mid-loop flush (32 packs saved, 2 remaining, NO tail flush!).
+      host_runtime::cancel(cancel_tok)
+    }
+    r
+  })
+  let level_c = S3Level::{ ..rig34.level, stop: cancel_tok }
+  let open_c = fn() -> Result[Catalog, String] {
+    let access = catalog_access(rig34.db, t34, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(t34))?
+    Catalog::open(level_c.client, "w1", ORIGIN, Some(access))
+  }
+  let init_c = live_ok(live_open_init(level_c, "w1", ORIGIN, open_c, None))
+  vp34.prepare(init_c.sweep_seq)
+  let _ = live_build_plan(
+    level_c, test_head(40L, [b0], files.copy()), true, Map::new(), Map::new(), false, fn(_) {}, open_c,
+    None, "", Map::new(), 0, init_c, LiveCarry::new(), Some(vp34), 60000L, fn() { false },
+    fn() { cur_m += 1000L; cur_m }, allow_inv_yield=false,
+  )
+  vp34.detach_hooks()
+  debug_assert(mid_flushes == 1, "expected exactly 1 mid-loop flush before cancel, got " + mid_flushes.to_string())
+
+  let gate34 = RetryGate::load(rig34.root, wall0)
+  let st34 = s3_keeping_new(gate34, "w1", t34, "r4-rec34", wall0, cur_m + 1000L)
+  s3_verified_packs_hydrate(rig34.root, "w1", t34, ORIGIN, wall0, cur_m + 1000L, st34)
+  debug_assert(st34.verified_packs.packs.length() == 32, "recovered exact 32 packs after mid-loop crash, got " + st34.verified_packs.packs.length().to_string())
+  let mut warm_lists = 0
+  let mut warm_gets = 0
+  let raw_send = rig34.bucket.send(t34.bucket)
+  let level_w = S3Level::{
+    ..rig34.level,
+    client: station_replica::S3Client::new(t34, fn() { wall0 }, fn(m, u, hs, b) {
+      if vpt_is_bundle_list_any(m, u) { warm_lists += 1 }
+      if vpt_is_bundle_get(m, u) { warm_gets += 1 }
+      raw_send(m, u, hs, b)
+    }),
+  }
+  let open_w = fn() -> Result[Catalog, String] {
+    let access = catalog_access(rig34.db, t34, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(t34))?
+    Catalog::open(level_w.client, "w1", ORIGIN, Some(access))
+  }
+  let init_w = live_ok(live_open_init(level_w, "w1", ORIGIN, open_w, None))
+  st34.verified_packs.prepare(init_w.sweep_seq)
+  let _ = live_ok(live_build_plan(
+    level_w, test_head(41L, [b0], files.copy()), true, Map::new(), Map::new(), false, fn(_) {}, open_w,
+    None, "", Map::new(), 0, init_w, LiveCarry::new(), Some(st34.verified_packs), 60000L, fn() { false },
+    fn() { cur_m + 1000L }, allow_inv_yield=false,
+  ))
+  debug_assert(warm_lists >= 1 && warm_gets == 2, "mid-loop crash recovery issued live LIST and exact 2 pack GETs: lists=" + warm_lists.to_string() + " gets=" + warm_gets.to_string())
+  rig34.close()
   rig.close()
 }
