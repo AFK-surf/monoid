@@ -145,7 +145,7 @@ fn HfMove::says(self : HfMove, w : World, text : String, mention : Bool) -> Stri
       }
       match k.owner.box.try_recv() {
         Ok(Some(Request::ConnectRouteChosen(key, cid, ch, tts, at, attempt))) => connect_route_chosen_in_actor(w, k.store.db, pool, pool, key, cid, ch, tts, at, attempt, 0L)
-        Ok(Some(Request::ConnectRouteSettled(key, cid, ch, tts, at, drop, unsure))) => settle_connect_route_in_actor(w, s, k.store.db, k.dir, k.owner, k.remoting, None, Some(k.plane), pool, pool, stop, key, cid, ch, tts, at, drop, unsure~)
+        Ok(Some(Request::ConnectRouteSettled(key, cid, ch, tts, at, drop))) => settle_connect_route_in_actor(w, s, k.store.db, k.dir, k.owner, k.remoting, None, Some(k.plane), pool, pool, stop, key, cid, ch, tts, at, drop)
         _ => ()
       }
     }
@@ -156,11 +156,15 @@ fn HfMove::says(self : HfMove, w : World, text : String, mention : Bool) -> Stri
 
 fn hf_hooks() -> host_upkeep::HandoverHooks { host_upkeep::HandoverHooks::{ hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { () }, changed: fn(_) { () } } }
 
-/// The routes that go with the chats, and those that follow them, as st1 keeps them or asks for them.
-fn HfMove::routes(self : HfMove) -> host_upkeep::HandRoutes {
+/// The routes that go with the chats, and those that follow them, as st1 keeps them or asks for them. "st9 is asked" (`stops`): thread om_1 is
+/// back at st1 by the time that st9 says whose it is.
+fn HfMove::routes(self : HfMove, stops~ : String = "") -> host_upkeep::HandRoutes {
   let own = fn(o : host_upkeep::HandOut, t : sql_db::Db) -> Result[Unit, String] { handover_own_routes(o, t, "ws1") }
   let others = fn(o : host_upkeep::HandOut, db : sql_db::Db) -> Result[Unit, String] {
-    handover_routes_with(o, db, "ws1", fn(_, _) { panic("no hub") }, fn(_, _, _, _, _, _) { panic("no hub") }, fn(_ : String, station : String, req : base_codec::Json) -> Result[base_codec::Json, String] { self.asks("st1", station, req, []) })
+    handover_routes_with(o, db, "ws1", fn(_, _) { panic("no hub") }, fn(_, _, _, _, _, _) { panic("no hub") }, fn(_ : String, station : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if stops == "st9 is asked" && field(req, "threadTs") == "om_1" { self.comes_back() }
+      self.asks("st1", station, req, [])
+    })
   }
   host_upkeep::HandRoutes::{ own, others }
 }
@@ -191,14 +195,17 @@ fn HfMove::step(self : HfMove, w : World, stops : String, req : base_codec::Json
   said
 }
 
+fn HfMove::out(self : HfMove) -> host_upkeep::HandOut {
+  host_upkeep::HandOut::{ data: self.st1.dir, here: "st1", home: "ws1", id: "hf-1", to: "st2", to_name: "st2", ws: "ws1", keys: [self.key], lang: hhp_words(), stopped_for: "", no_history: false }
+}
+
 /// It goes to st2 with its files.
 fn HfMove::goes(self : HfMove, w : World, stops : String) -> Result[Unit, String] {
-  let out = host_upkeep::HandOut::{ data: self.st1.dir, here: "st1", home: "ws1", id: "hf-1", to: "st2", to_name: "st2", ws: "ws1", keys: [self.key], lang: hhp_words(), stopped_for: "", no_history: false }
   host_upkeep::hand_over(
-    w, out, hf_hooks(),
+    w, self.out(), hf_hooks(),
     fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json, String] { self.step(w, stops, req, bytes, None) },
     sent_plain(fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json, String] { self.step(w, stops, req, None, hhp_spooled(self.st2.dir, f)) }),
-    routes=Some(self.routes()),
+    routes=Some(self.routes(stops~)),
   )
 }
 
@@ -237,6 +244,8 @@ test "handoff_files_go: whoever is away as a chat goes with its files, what is s
     let (kept, stops, hears, whose) = row
     let what = stops + (if kept { ", kept by st9" } else { "" })
     let m = hf_move(w, "go", kept)
+    // (that chat began on a station whose clock is an hour ahead)
+    jno_must_run(m.st1.store.db, "UPDATE thread_sessions SET joined_at=?1", [sql_db::int64_to_json(host_shim::wall_ms() + 3600000L)])
     if stops == "st9" { m.away.set("st9", true) }
     if stops == "its store takes no route" { jno_must_run(m.st1.store.db, "CREATE TRIGGER no_way BEFORE INSERT ON connect_threads BEGIN SELECT RAISE(ABORT, 'no way'); END", []) }
     let went = m.goes(w, stops)
@@ -254,6 +263,93 @@ test "handoff_files_go: whoever is away as a chat goes with its files, what is s
     debug_assert(m.st2.has() == "1 " + texts.join(" "), what + ": st2 has: " + m.st2.has())
     debug_assert(station_sys::read_file_strict(m.st2.dir + m.key.replace("feishu-1", "/sessions/feishu-1").replace(":oc_1:", "/oc_1-") + "/workspace/notes.md") is Ok(_), what + ": with its files")
     for text in texts { debug_assert(told.split("\\n" + text + "\\n").length() == 2, what + ": st2 is told " + text + ": " + told) }
+    m.end()
+  }
+}
+
+/// A chat of `connect` begins at st1 in thread om_1, `at` that time.
+fn HfMove::begins_there(self : HfMove, connect : String, at : Int64) -> Unit {
+  let (db, now) = (self.st1.store.db, sql_db::int64_to_json(at))
+  jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,running,created_at,last_active_at,ws) SELECT 'handoff:back',?2,scope,runtime,profile,model,workspace,'back',0,?1,?1,'ws1' FROM sessions", [now, base_codec::json_str(connect)])
+  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT m.thread,'handoff:back',?2,?1 FROM thread_sessions m JOIN threads t ON t.id=m.thread WHERE t.thread_ts='om_1'", [now, base_codec::json_str(connect)])
+}
+
+/// The chat goes from st2 back to st1 without its files, as that leaves the two: another begins at st1, which its thread's route says.
+fn HfMove::comes_back(self : HfMove) -> Unit {
+  let (k, now) = (self.keeper(), host_shim::wall_ms() + 1L)
+  self.begins_there(self.connect, now)
+  jno_must_run(self.st2.store.db, "UPDATE sessions SET ws='handed:ws1'", [])
+  jno_must_run(self.st2.store.db, "UPDATE thread_sessions SET left_at=?1", [sql_db::int64_to_json(now)])
+  debug_assert(route_connect_thread_db(k.store.db, k.id, "feishu-1", "oc_1", "om_1", Some("st1")).is_ok(), "its route")
+}
+
+test "handoff_files_go: a thread that came back without the files, or went on, before st1 has the move settled stays where it is" (w : World) {
+  station_sys::set_world(w)
+  // (who keeps the routes, which answer of st2 did not come, what is by the time that st1 takes the move up again, and whose the thread is)
+  for row in [
+    (false, "show's answer", "came back", "st1"),
+    (false, "done's answer", "came back", "st1"),
+    (true, "show's answer", "came back", "st1"),
+    (true, "done's answer", "came back", "st1"),
+    (true, "st9 is asked", "came back", "st1"),
+    (false, "done's answer", "went on", "st9"),
+    (true, "done's answer", "went on", "st9"),
+    // (the chat of another bot in that thread is no word of where this one's is, nor is one of this bot from before)
+    (true, "done's answer", "another bot's began", "st2"),
+    (false, "done's answer", "one was there before", "st2"),
+  ] {
+    let (kept, stops, since, at) = row
+    let what = stops + (if kept { ", kept by st9, " } else { ", " }) + since
+    let m = hf_move(w, "back", kept)
+    debug_assert(m.goes(w, stops).is_ok() == (stops == "st9 is asked"), what + ": it goes")
+    m.away.clear()
+    let k = m.keeper()
+    match since {
+      "came back" => if stops != "st9 is asked" { m.comes_back() }
+      "went on" => debug_assert(route_connect_thread_db(k.store.db, k.id, "feishu-1", "oc_1", "om_1", Some(at)).is_ok(), what)
+      "one was there before" => m.begins_there(m.connect, 1L)
+      _ => m.begins_there("feishu-2@st9", host_shim::wall_ms() + 1L)
+    }
+    debug_assert(m.settles(w) == "done" && m.whose() == at, what + ": settled: " + m.whose())
+    if since == "came back" {
+      let said = m.says(w, "back", false)
+      debug_assert(said == "st1 taken: settled" && m.whose() == at, what + ": said: " + said + ", whose: " + m.whose())
+      let whom = chr_text(m.st1.store.db, "SELECT GROUP_CONCAT(d.session) AS v FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.text='back'", [])
+      debug_assert(whom == "handoff:back", what + ": for " + whom)
+    }
+    m.end()
+  }
+}
+
+test "handoff_files_go: the routes that st1 keeps go with a chat in more threads than a move asks other stations of" (w : World) {
+  station_sys::set_world(w)
+  let m = hf_move(w, "many", false)
+  let db = m.st1.store.db
+  jno_must_run(db, "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO threads(id,surface,channel,thread_ts,created_at) SELECT 1000+i,'slack:T_DEMO','C_DEMO','7.'||i,1 FROM n", [])
+  jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) SELECT id,?1,'of-one-session',1 FROM threads WHERE id>1000", [base_codec::json_str(m.key)])
+  debug_assert((m.routes().own)(m.out(), db).is_ok() && m.whose() == "st2", "its own: " + m.whose())
+  debug_assert((m.routes().others)(m.out(), db) is Err(e) && e.contains("too many"), "the others are too many to ask of")
+  m.end()
+}
+
+test "handoff_files_go: a thread whose route leads back to the station that keeps it, where its chat went on from too, is followed on" (w : World) {
+  station_sys::set_world(w)
+  for mention in [false, true] {
+    let what = if mention { "a mention" } else { "a word" }
+    let m = hf_move(w, "round", true)
+    debug_assert(m.goes(w, "").is_ok(), what + ": it goes")
+    // (st1 handed it to st9, and that to st2 before st1 could tell it whose the thread is)
+    let db = m.st9.store.db
+    jno_must_run(m.st1.store.db, "UPDATE handed_over SET station='st9'", [])
+    jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(90,'feishu:feishu-1','oc_1','om_1',1)", [])
+    jno_must_run(db, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,running,created_at,last_active_at,ws) VALUES('feishu-1:oc_1:om_1','feishu-1','thread','claude','claude','/tmp','nine',0,1,1,'handed:ws1')", [])
+    jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(90,'feishu-1:oc_1:om_1','feishu-1',1)", [])
+    jno_must_run(db, "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('feishu-1:oc_1:om_1','st2','ws1',90,1,1)", [])
+    debug_assert(route_connect_thread_db(db, "st9", "feishu-1", "oc_1", "om_1", Some("st1")).is_ok(), "its route")
+    let said = m.says(w, "two", mention)
+    debug_assert(said == "st1 went st9: comes again" && m.whose() == "st2", what + ": said: " + said + ", whose: " + m.whose())
+    let said = m.says(w, "two", mention)
+    debug_assert(said == "st2 taken: settled" && m.st2.has() == "1 two", what + ": said again: " + said + ", st2 has: " + m.st2.has())
     m.end()
   }
 }

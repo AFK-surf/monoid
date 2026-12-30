@@ -1822,14 +1822,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
                 }
               }
-              Some(ConnectRouteSettled(route_key, cid, ch, tts, pin_st, drop_old, unsure)) => {
+              Some(ConnectRouteSettled(route_key, cid, ch, tts, taken_by, drop_old)) => {
                 settle_connect_route_in_actor(
                   w, s, db, data, owner, remoting, connects, plane, connect_pool, waits, stop,
-                  route_key, cid, ch, tts, pin_st, drop_old,
+                  route_key, cid, ch, tts, taken_by, drop_old,
                   on_delivered=Some(fn(dw : World, s : Scope) -> Unit {
                     match deliver_pending(dw,s,engine,db,owner) { Err(e) => io_eprintln(dw,e); _ => () }
                   }),
-                  unsure=unsure,
                 )
               }
               Some(ConnectRouteChosen(route_key, cid, ch, tts, station, attempt)) => connect_route_chosen_in_actor(w, db, connect_pool, waits, route_key, cid, ch, tts, station, attempt, clock_now_ms(w))

@@ -549,8 +549,7 @@ test "a chat placed here that this station has no account for is placed again on
   settle_connect_route_core_bare(w, db, rkey, "", "", "", "", false,
     fn(e : String) -> Unit { panic("unexpected settle error: " + e) },
     fn(_item : PendingInboundItem) -> Bool { connect_placed_again(pool, pool, placed, why) },
-    fn(_item : PendingInboundItem) -> Unit { replayed = replayed + 1 },
-    fn(_item : PendingInboundItem) -> Unit { panic("nothing fails") })
+    fn(_item : PendingInboundItem) -> Unit { replayed = replayed + 1 })
   sched_must(thread_route_is_active(rkey) && replayed == 0, "placed again: the thread's turn is still held, nothing replayed")
   // The job run again carries why, and is not handed this station's chat a second time: asked once more, nothing is
   // placed again and the thread is told.
@@ -561,8 +560,7 @@ test "a chat placed here that this station has no account for is placed again on
   settle_connect_route_core_bare(w, db, rkey, "", "", "", "", false,
     fn(e : String) -> Unit { panic("unexpected settle error: " + e) },
     fn(_item : PendingInboundItem) -> Bool { panic("no item is settled here the second time") },
-    fn(_item : PendingInboundItem) -> Unit { replayed = replayed + 1 },
-    fn(_item : PendingInboundItem) -> Unit { panic("nothing fails") })
+    fn(_item : PendingInboundItem) -> Unit { replayed = replayed + 1 })
   sched_must(!thread_route_is_active(rkey) && replayed == 1, "settled: the turn ended, the waiting message replayed")
   db.close()
 }

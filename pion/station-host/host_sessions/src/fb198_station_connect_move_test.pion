@@ -27,7 +27,7 @@ fn fb198_seed_move_db(data : String) -> sql_db::Db {
     fb198_seed(db,
       "CREATE TABLE sessions (key TEXT PRIMARY KEY, ws TEXT, archived_at INTEGER, came_from TEXT); " +
       "CREATE TABLE threads (id INTEGER PRIMARY KEY, surface TEXT, channel TEXT, thread_ts TEXT); " +
-      "CREATE TABLE thread_sessions (thread INTEGER, session TEXT, connect TEXT, left_at INTEGER); " +
+      "CREATE TABLE thread_sessions (thread INTEGER, session TEXT, connect TEXT, left_at INTEGER, joined_at INTEGER); " +
       "CREATE TABLE handed_over (session TEXT PRIMARY KEY, station TEXT, ws TEXT, thread INTEGER, there INTEGER, at INTEGER); " +
       "CREATE TABLE connect_threads (connect TEXT, channel TEXT, thread_ts TEXT, station TEXT, PRIMARY KEY (connect, channel, thread_ts));",
     ).is_ok(),
@@ -87,7 +87,7 @@ test "FB-198: Station-hosted routed Feishu and Slack move H -> B -> C -> H with 
     fb198_seed(db_h,
       "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL),('s-fs',NULL,NULL,NULL); " +
       "INSERT INTO threads VALUES (1,'slack:T_TEAM','C1','100.1'),(2,'feishu:oc_org','oc_1','om_1'); " +
-      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1',NULL),(2,'s-fs','fs-1',NULL);",
+      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1',NULL,1),(2,'s-fs','fs-1',NULL,1);",
     ).is_ok(),
     "seed st-h chats",
   )
@@ -174,7 +174,7 @@ test "FB-198: Station-hosted routed Feishu and Slack move H -> B -> C -> H with 
     fb198_seed(db_b,
       "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
       "INSERT INTO threads VALUES (10,'slack:T_TEAM','C1','100.1'); " +
-      "INSERT INTO thread_sessions VALUES (10,'s-sl','sl-1@st-h',NULL);",
+      "INSERT INTO thread_sessions VALUES (10,'s-sl','sl-1@st-h',NULL,1);",
     ).is_ok(),
     "seed st-b chat",
   )
@@ -227,7 +227,7 @@ test "FB-198: Station-hosted routed Feishu and Slack move H -> B -> C -> H with 
     fb198_seed(db_c,
       "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
       "INSERT INTO threads VALUES (20,'slack:T_TEAM','C1','100.1'); " +
-      "INSERT INTO thread_sessions VALUES (20,'s-sl','sl-1@st-h',NULL);",
+      "INSERT INTO thread_sessions VALUES (20,'s-sl','sl-1@st-h',NULL,1);",
     ).is_ok(),
     "seed st-c chat",
   )
@@ -303,7 +303,7 @@ test "FB-198: routes callback idempotent replay and CAS conflict rejection" (w :
     fb198_seed(db_h,
       "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
       "INSERT INTO threads VALUES (1,'slack:T1','C1','1.1'); " +
-      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1',NULL); " +
+      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1',NULL,1); " +
       "INSERT INTO connect_threads VALUES ('sl-1','C1','1.1','st-b');",
     ).is_ok(),
     "seed already at st-b",
@@ -336,7 +336,7 @@ test "FB-198: routes callback idempotent replay and CAS conflict rejection" (w :
     fb198_seed(db_b,
       "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
       "INSERT INTO threads VALUES (1,'slack:T1','C1','1.1'); " +
-      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1@st-h',NULL);",
+      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1@st-h',NULL,1);",
     ).is_ok(),
     "seed st-b",
   )
@@ -384,7 +384,7 @@ test "FB-198: routes callback idempotent replay and CAS conflict rejection" (w :
     fb198_seed(db_h,
       "INSERT INTO sessions VALUES ('s-more','ws-1',NULL,NULL); " +
       "INSERT INTO threads VALUES (2,'slack:T1','C2','2.2'); " +
-      "INSERT INTO thread_sessions VALUES (2,'s-more','sl-2',NULL),(2,'s-more','sl-3',NULL),(2,'s-more','sl-4',NULL);",
+      "INSERT INTO thread_sessions VALUES (2,'s-more','sl-2',NULL,1),(2,'s-more','sl-3',NULL,1),(2,'s-more','sl-4',NULL,1);",
     ).is_ok(),
     "seed more threads",
   )
@@ -462,7 +462,7 @@ test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused wh
     fb198_seed(db,
       "INSERT INTO sessions VALUES ('s-remote','ws-1',NULL,NULL); " +
       "INSERT INTO threads VALUES (1,'slack:T1','C1','1.1'); " +
-      "INSERT INTO thread_sessions VALUES (1,'s-remote','sl-1@st-h',NULL);",
+      "INSERT INTO thread_sessions VALUES (1,'s-remote','sl-1@st-h',NULL,1);",
     ).is_ok(),
     "seed remote routed chat",
   )
@@ -475,7 +475,7 @@ test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused wh
     fb198_seed(db,
       "INSERT INTO sessions VALUES ('s-local-arch','ws-1',12345,NULL); " +
       "INSERT INTO threads VALUES (2,'slack:T1','C2','2.1'); " +
-      "INSERT INTO thread_sessions VALUES (2,'s-local-arch','sl-ok',NULL);",
+      "INSERT INTO thread_sessions VALUES (2,'s-local-arch','sl-ok',NULL,1);",
     ).is_ok(),
     "seed archived local routed chat",
   )
@@ -489,7 +489,7 @@ test "FB-198: non-routed single-session and Telegram/Group/Comma stay refused wh
       "DELETE FROM thread_sessions WHERE session='s-local-arch'; DELETE FROM sessions WHERE key='s-local-arch'; " +
       "INSERT INTO sessions VALUES ('s-tg','ws-1',NULL,NULL); " +
       "INSERT INTO threads VALUES (3,'telegram','chat1','m1'); " +
-      "INSERT INTO thread_sessions VALUES (3,'s-tg','tg-1',NULL);",
+      "INSERT INTO thread_sessions VALUES (3,'s-tg','tg-1',NULL,1);",
     ).is_ok(),
     "seed telegram chat",
   )
@@ -522,7 +522,7 @@ test "FB-198: hand_with carries Station connect described, keeps jobs when chat 
     fb198_seed(db,
       "INSERT INTO sessions VALUES ('s-sl','ws-1',NULL,NULL); " +
       "INSERT INTO threads VALUES (1,'slack:T9','C9','9.1'); " +
-      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1',NULL);",
+      "INSERT INTO thread_sessions VALUES (1,'s-sl','sl-1',NULL,1);",
     ).is_ok(),
     "seed hand_with db",
   )

@@ -396,11 +396,11 @@ test "plugin connect between stations: a claimed user's station gone, its own ro
   }
   pcx_ck(job.look_again(), "looked at again, never begun here as it is")
   match box.receive() {
-    Some(Request::ConnectRouteSettled(k, c, ch, tts, pin, drop_old, _)) => {
+    Some(Request::ConnectRouteSettled(k, c, ch, tts, pin, drop_old)) => {
       pcx_ck(k == rkey && tts == routed && pin == "" && drop_old, "that very route dropped: " + tts)
       let again : Array[String] = []
       let _ = route_intents_ensure(db)
-      settle_connect_route_core_bare(w, db, k, c, ch, tts, pin, drop_old, fn(e) { panic(e) }, fn(_i) { panic("nothing begun here") }, fn(i) { match i { PendingInboundItem::Direct(e, _, _) => again.push(e.message_ts); _ => () } }, fn(_i) { panic("nothing failed") })
+      settle_connect_route_core_bare(w, db, k, c, ch, tts, pin, drop_old, fn(e) { panic(e) }, fn(_i) { panic("nothing begun here") }, fn(i) { match i { PendingInboundItem::Direct(e, _, _) => again.push(e.message_ts); _ => () } })
       pcx_ck(again == ["p-1"] && !thread_route_is_active(rkey), "the message looked at again, once")
     }
     _ => panic("not settled")

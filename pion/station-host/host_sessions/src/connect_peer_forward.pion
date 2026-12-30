@@ -783,10 +783,10 @@ fn fail_pending_item_callback(w : World, pool : WaitPool, item : PendingInboundI
   }
 }
 
-/// Core settlement state machine shared by `settle_connect_route_in_actor` and unit tests: keeps the pin (one marked was
-/// written before the hand-off: it stands as a move may have left it since) or clears it, fails closed without replaying
-/// locally if that fails, else delivers the settled local item and replays queued same-thread events in FIFO order, unless
-/// the item is routed again (a chat the scheduling policy placed here that this station then has no account for).
+/// Core settlement state machine shared by `settle_connect_route_in_actor` and unit tests: lets go of the mark of the station that took the
+/// message (`taken_by`: it writes no pin, as that was written before the hand-off) or of the thread's pin (`drop_old`), then delivers the
+/// settled local item and replays queued same-thread events in FIFO order, unless the item is routed again (a chat the scheduling policy
+/// placed here that this station then has no account for).
 fn settle_connect_route_core(
   s : Scope,
   db : sql_db::Db,
@@ -794,36 +794,15 @@ fn settle_connect_route_core(
   cid : String,
   ch : String,
   tts : String,
-  pin_st : String,
+  taken_by : String,
   drop_old : Bool,
   on_err : (String) -> Unit,
   // (true: the item is being routed again, so the thread's turn is not over and what waits behind it keeps waiting)
   on_local : (Scope, PendingInboundItem) -> Bool,
   on_replay : (Scope, PendingInboundItem) -> Unit,
-  on_fail : (PendingInboundItem) -> Unit,
-  // (the pin left marked not yet taken by its station: connect_route_intents.pion)
-  unsure : Bool = false,
 ) -> Unit {
-  if pin_st != "" {
-    match db.run(
-      "INSERT OR REPLACE INTO connect_threads(connect, channel, thread_ts, station) SELECT ?1,?2,?3,?4 WHERE NOT EXISTS (SELECT 1 FROM connect_route_intents WHERE connect=?1 AND channel=?2 AND thread_ts=?3)",
-      [base_codec::json_str(cid), base_codec::json_str(ch), base_codec::json_str(tts), base_codec::json_str(pin_st)],
-    ) {
-      Ok(_) => ()
-      Err(e) => {
-        on_err("connect_threads pin write failed for " + cid + "/" + ch + "/" + tts + " -> " + pin_st + ": " + e.message)
-        match take_settled_local_item(route_key) {
-          Some(item) => on_fail(item)
-          None => ()
-        }
-        for item in thread_route_finish(route_key) {
-          on_fail(item)
-        }
-        return
-      }
-    }
-    // (taken by its station: the pin kept, its mark let go)
-    if !unsure { match route_intent_forget(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) } }
+  if taken_by != "" {
+    match route_intent_taken(db, cid, ch, tts, taken_by) { Ok(_) => (); Err(e) => on_err(e) }
   } else if drop_old && cid != "" {
     match route_pin_and_intent_drop(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) }
   }
@@ -854,10 +833,9 @@ fn settle_connect_route_in_actor(
   cid : String,
   ch : String,
   tts : String,
-  pin_st : String,
+  taken_by : String,
   drop_old : Bool,
   on_delivered : Option[(World, Scope) -> Unit] = None,
-  unsure : Bool = false,
 ) -> Unit {
   let notify_delivered = fn(s : Scope) -> Unit {
     match on_delivered { Some(f) => f(w, s); None => () }
@@ -871,7 +849,7 @@ fn settle_connect_route_in_actor(
     cid,
     ch,
     tts,
-    pin_st,
+    taken_by,
     drop_old,
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
     fn(s : Scope, item : PendingInboundItem) -> Bool {
@@ -955,8 +933,6 @@ fn settle_connect_route_in_actor(
         }
       }
     },
-    fn(item : PendingInboundItem) -> Unit { fail_pending_item_callback(w, connect_pool, item) },
-    unsure=unsure,
   )
 }
 

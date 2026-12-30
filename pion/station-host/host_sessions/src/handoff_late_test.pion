@@ -60,7 +60,7 @@ fn HlKeeper::hears(self : HlKeeper, w : World, pool : WaitPool, asked : Request)
       connect_route_chosen_in_actor(w, self.store.db, pool, pool, key, cid, ch, tts, at, attempt, 0L)
       !thread_route_is_active(key)
     }
-    Request::ConnectRouteSettled(_, "", _, _, "", false, false) => true
+    Request::ConnectRouteSettled(_, "", _, _, "", false) => true
     _ => panic("asks something else of it")
   }
 }
@@ -93,7 +93,7 @@ fn HlKeeper::turn(self : HlKeeper, w : World, job : PeerConnectRouteJob, answers
     pool.stop()
   })
   debug_assert(self.box.try_recv() is Err(_), "its turn is over once")
-  let _ = thread_route_finish(job.route_key)
+  if thread_route_finish(job.route_key).length() > 0 { to.push("here") }
   to
 }
 
@@ -160,7 +160,7 @@ test "handoff_late: a message on its way by the old route as its thread goes on 
       debug_assert(thread_route_finish(thread_route_key("feishu-1", "oc_1", "om_1")).length() == 0, "its turn")
       pool.stop()
     })
-    debug_assert(k.box.try_recv() is Ok(Some(Request::ConnectRouteSettled(_, "", _, _, "", false, false))) && k.box.try_recv() is Err(_), "its turn is over, once")
+    debug_assert(k.box.try_recv() is Ok(Some(Request::ConnectRouteSettled(_, "", _, _, "", false))) && k.box.try_recv() is Err(_), "its turn is over, once")
     debug_assert(hg_has(m.store.db) == "handed:ws1: nothing" && hg_has(m.st2.db) == "ws1: 1 late", "once, there: " + hg_has(m.st2.db))
     engine.close()
     k.store.close()
@@ -232,13 +232,13 @@ test "handoff_late: a message that its thread went on before goes after it, wher
   // whose its thread is then)
   for row in [
     ("st2", [went, "taken"], true, "st1 st2: taken", "st2"),
-    ("st9", [went], true, "st1: heard here", "st9"),
+    ("st9", [went], true, "st1 here: ", "st9"),
     ("st1", [went], true, "st1: comes again", "st1"),
     ("st1", [went], false, "st1: told to say it again", "st1"),
     // (its route does not say so yet, and does from then on)
     ("st1", [st2, "taken"], true, "st1 st2: taken", "st2"),
     ("st1", [st2, "taken"], false, "st1 st2: ", "st2"),
-    ("st1", [went + ": st9"], true, "st1: heard here", "st9"),
+    ("st1", [went + ": st9"], true, "st1 here: ", "st9"),
     ("st1", [st2, st3, "taken"], true, "st1 st2 st3: taken", "st3"),
     // (its route is another's by then: what st1 knows is older)
     ("st2", [st3, "taken"], true, "st1 st2: taken", "st2"),
@@ -255,10 +255,9 @@ test "handoff_late: a message that its thread went on before goes after it, wher
     let ack : Channel[Bool] = Channel::new(4)
     let job = k.says("late", false, if hears { Some(ack) } else { None })
     let to = k.turn(w, job, answers)
-    let here = take_settled_local_item(job.route_key).is_some()
     let told = !away_told_should_post(key, false)
     away_told_clear(key)
-    let came = match ack.try_recv() { Ok(Some(true)) => "taken"; Ok(Some(false)) => "comes again"; _ => if here { "heard here" } else { "" } }
+    let came = match ack.try_recv() { Ok(Some(true)) => "taken"; Ok(Some(false)) => "comes again"; _ => "" }
     let all = to.join(" ") + ": " + came + (if told { "told to say it again" } else { "" })
     let what = at + ", " + answers.join(", ")
     debug_assert(all == comes && ack.try_recv() is Err(_), what + ": " + all)

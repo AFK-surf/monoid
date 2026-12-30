@@ -40,30 +40,37 @@ test "a thread's first station is pinned and marked at once; taken it is kept, n
   sched_must(route_intent_write(db, "c1", "C1", "1.1", "st-c", 2, 1001L) is Ok(_), "replaced")
   sched_must(cri_pin(db, "1.1") == "st-c" && cri_marked(db, "1.1") == "st-c", "the next station's")
   let none = fn(_e : String) -> Unit { panic("no settle error: " + _e) }
-  // Not known what it did: pinned, still marked.
-  settle_connect_route_core_bare(w, db, "rk", "c1", "C1", "1.1", "st-c", false, none, fn(_i : PendingInboundItem) -> Bool { false }, fn(_i : PendingInboundItem) -> Unit { () }, fn(_i : PendingInboundItem) -> Unit { () }, unsure=true)
-  sched_must(cri_pin(db, "1.1") == "st-c" && cri_marked(db, "1.1") == "st-c", "unsure: still marked")
+  // Not known what it did, or taken by another: pinned, still marked.
+  for by in ["", "st-b"] {
+    settle_connect_route_core_bare(w, db, "rk", "c1", "C1", "1.1", by, false, none, fn(_i : PendingInboundItem) -> Bool { false }, fn(_i : PendingInboundItem) -> Unit { () })
+    sched_must(cri_pin(db, "1.1") == "st-c" && cri_marked(db, "1.1") == "st-c", "taken by '" + by + "': still marked")
+  }
   // Taken: kept, the mark let go.
-  settle_connect_route_core_bare(w, db, "rk", "c1", "C1", "1.1", "st-c", false, none, fn(_i : PendingInboundItem) -> Bool { false }, fn(_i : PendingInboundItem) -> Unit { () }, fn(_i : PendingInboundItem) -> Unit { () })
+  settle_connect_route_core_bare(w, db, "rk", "c1", "C1", "1.1", "st-c", false, none, fn(_i : PendingInboundItem) -> Bool { false }, fn(_i : PendingInboundItem) -> Unit { () })
   sched_must(cri_pin(db, "1.1") == "st-c" && cri_marked(db, "1.1") == "", "taken: kept")
   // Kept here after a station marked said no: the pin and its mark let go.
   sched_must(route_intent_write(db, "c1", "C1", "1.2", "st-b", 1, 1000L) is Ok(_), "written")
-  settle_connect_route_core_bare(w, db, "rk", "c1", "C1", "1.2", "", true, none, fn(_i : PendingInboundItem) -> Bool { false }, fn(_i : PendingInboundItem) -> Unit { () }, fn(_i : PendingInboundItem) -> Unit { () })
+  settle_connect_route_core_bare(w, db, "rk", "c1", "C1", "1.2", "", true, none, fn(_i : PendingInboundItem) -> Bool { false }, fn(_i : PendingInboundItem) -> Unit { () })
   sched_must(cri_pin(db, "1.2") == "" && cri_marked(db, "1.2") == "", "let go: both")
   sched_must(route_intent_without_pin(db).length() == 0, "every mark with its pin")
   db.close()
 }
 
 test "an answer that comes after its thread's chat went on leaves the route as that left it" (w : World) {
+  // (where that chat is by then; whether its station's answer says that it took the message; and whether the marks were tidied before)
   for to in ["st-c", "st-a"] {
-    for unsure in [false, true] {
-      let db = cri_db()
-      sched_must(route_intent_write(db, "c1", "C1", "1.1", "st-b", 1, 1000L) is Ok(_), "written")
-      sched_must(route_connect_thread_db(db, "st-a", "c1", "C1", "1.1", Some(to)) is Ok(_), "switched")
-      settle_connect_route_core_bare(w, db, "rk", "c1", "C1", "1.1", "st-b", false, fn(e : String) -> Unit { panic("no settle error: " + e) }, fn(_i : PendingInboundItem) -> Bool { false }, fn(_i : PendingInboundItem) -> Unit { () }, fn(_i : PendingInboundItem) -> Unit { () }, unsure=unsure)
-      // (st-a keeps the routes: a thread with none is its own)
-      sched_must(cri_pin(db, "1.1") == (if to == "st-a" { "" } else { to }), "to " + to + ", unsure " + unsure.to_string() + ": with " + cri_pin(db, "1.1"))
-      db.close()
+    for by in ["st-b", ""] {
+      for tidied in [false, true] {
+        let how = "to " + to + ", taken by '" + by + "'" + (if tidied { ", tidied" } else { "" })
+        let db = cri_db()
+        sched_must(route_intent_write(db, "c1", "C1", "1.1", "st-b", 1, 1000L) is Ok(_), "written")
+        sched_must(route_connect_thread_db(db, "st-a", "c1", "C1", "1.1", Some(to)) is Ok(_), "switched")
+        if tidied { sched_must(route_intents_tidy(db, 1001L, fn(_c : String) -> Option[Array[String]] { None }) is Ok(_) && cri_marked(db, "1.1") == "", how) }
+        settle_connect_route_core_bare(w, db, "rk", "c1", "C1", "1.1", by, false, fn(e : String) -> Unit { panic("no settle error: " + e) }, fn(_i : PendingInboundItem) -> Bool { false }, fn(_i : PendingInboundItem) -> Unit { () })
+        // (st-a keeps the routes: a thread with none is its own)
+        sched_must(cri_pin(db, "1.1") == (if to == "st-a" { "" } else { to }), how + ": with " + cri_pin(db, "1.1"))
+        db.close()
+      }
     }
   }
 }
@@ -125,7 +132,7 @@ test "a message waiting behind its thread's route is replayed with the quoted me
   sched_must(!thread_route_try_enter(rkey, PendingInboundItem::Direct(cri_event("3.2", "om_parent"), None, snap)), "waits behind it")
   let seen : Array[QuotedSnap] = []
   settle_connect_route_core_bare(w, db, rkey, "", "", "", "", false, fn(e : String) -> Unit { panic(e) }, fn(_i : PendingInboundItem) -> Bool { false },
-    fn(i : PendingInboundItem) -> Unit { match i { PendingInboundItem::Direct(_, _, q) => seen.push(q); _ => () } }, fn(_i : PendingInboundItem) -> Unit { panic("nothing fails") })
+    fn(i : PendingInboundItem) -> Unit { match i { PendingInboundItem::Direct(_, _, q) => seen.push(q); _ => () } })
   sched_must(seen.length() == 1 && seen[0].parent == "om_parent" && seen[0].text == "what was quoted" && seen[0].files_json.contains("a.png"), "replayed with its quote")
   db.close()
 }
@@ -205,7 +212,7 @@ test "a store that never marked a thread keeps no marks' table: nothing is found
   let db = sched_db()
   sched_must(!route_intents_kept(db), "none made as the store opens")
   sched_must(db.run("INSERT INTO connect_threads(connect, channel, thread_ts, station) VALUES('c1','C1','5.1','st-b')", []) is Ok(_), "a pin Node kept")
-  sched_must(route_intent_of(db, "c1", "C1", "5.1") is None && route_intent_forget(db, "c1", "C1", "5.1") is Ok(_), "no mark found or let go")
+  sched_must(route_intent_of(db, "c1", "C1", "5.1") is None && route_intent_taken(db, "c1", "C1", "5.1", "st-b") is Ok(_), "no mark found or let go")
   sched_must(match route_intents_tidy(db, 1000L, fn(_c : String) -> Option[Array[String]] { Some([]) }) { Ok(t) => t.forgot == 0; Err(_) => false }, "nothing tidied")
   sched_must(route_intent_without_pin(db).length() == 0, "nothing broken")
   sched_must(route_pin_and_intent_drop(db, "c1", "C1", "5.1") is Ok(_) && cri_pin(db, "5.1") == "", "its pin let go all the same")
