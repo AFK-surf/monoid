@@ -75,17 +75,43 @@ test "PR-H: refresh_row_readers reuses batch xshare snapshot across 20 chatRow h
 
   let evs = core.refresh_indexed_chat_rows(false, changed, None)
   crx_must(evs.length() == 20, "expected 20 chatRow refreshes, got " + evs.length().to_string())
+  let seen_ids : Map[Int64, Bool] = Map::new()
+  for pair in evs {
+    let eid = match pair.1 {
+      protocol::CoreEvent::Value(i, _, _) => i
+      protocol::CoreEvent::View(i, _) => i
+      protocol::CoreEvent::Delta(i, _, _, _) => i
+      _ => -1L
+    }
+    seen_ids.set(eid, true)
+  }
+  for i in 0..<20 {
+    let want = (100 + i).to_int64()
+    crx_must(seen_ids.contains(want), "missing refresh for original sub id " + want.to_string())
+  }
   crx_must(!core.batch_xshare_active, "batch_xshare_active must reset after refresh_indexed_chat_rows")
   crx_must(core.batch_xshare_places.is_none(), "batch_xshare_places must clear after refresh_indexed_chat_rows")
   crx_must(core.batch_xshare_roles.length() == 0, "batch_xshare_roles must clear after refresh_indexed_chat_rows")
 
-  // Cross-batch freshness: shrinking /v1/me to 1 workspace immediately flips mayShare to false on next batch.
+  // Cross-batch freshness: shrinking /v1/me to 1 workspace immediately flips mayShare to false on original sub id 100.
   let _ = core.commit_cloud_me(mt_make_me("u-batch", "lin@example.com", [(ws0, "R-00", "owner")]), req_seq=2L)
   let evs2 = core.refresh_indexed_chat_rows(false, [(st, "c-0")], None)
   crx_must(evs2.length() == 1, "expected 1 chatRow refresh after me shrink, got " + evs2.length().to_string())
-  let row_after = mt_expect_val_json(
-    mt_sub(core, 999L, "chatRow", [("station", base_codec::json_str(st)), ("session", base_codec::json_str("c-0"))]),
-    "chatRow after shrink",
-  )
-  crx_must(!j_bool(row_after, "mayShare"), "mayShare must flip false after /v1/me shrinks to 1 ws: " + base_codec::json_stringify(row_after))
+  match evs2[0].1 {
+    protocol::CoreEvent::Value(id, j, _) => {
+      crx_must(id == 100L, "expected original sub id 100, got " + id.to_string())
+      crx_must(!j_bool(j, "mayShare"), "mayShare must flip false on sub 100: " + base_codec::json_stringify(j))
+    }
+    protocol::CoreEvent::View(id, v) => {
+      crx_must(id == 100L, "expected original sub id 100, got " + id.to_string())
+      let txt = core_bus::view_text(v).1
+      crx_must(!txt.contains("\"mayShare\":true"), "mayShare must flip false on sub 100: " + txt)
+    }
+    protocol::CoreEvent::Delta(id, ops, _, _) => {
+      crx_must(id == 100L, "expected original sub id 100, got " + id.to_string())
+      let txt = base_codec::json_stringify(base_codec::json_arr(ops))
+      crx_must(!txt.contains("\"mayShare\":true"), "mayShare must not be true in delta for sub 100: " + txt)
+    }
+    _ => panic("unexpected event kind for chatRow sub 100 after shrink")
+  }
 }
