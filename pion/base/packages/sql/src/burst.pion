@@ -322,7 +322,7 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
     }
     _ => ()
   }
-  if owner_is_soon(self.db.tx_owner) || (self.db.tx_owner is TxOwner::Within(_)) || self.db.initializing {
+  if owner_is_active(self.db.tx_owner) || self.db.initializing {
     if self.db.savepoint_owners.length() == 0 { self.db.savepoint_undo.clear() }
     let entry_owner = self.db.tx_owner
     let depth = self.db.savepoint_owners.length() + 1
@@ -376,7 +376,12 @@ pub fn Burst::exec(self : Burst, sql : String) -> SqlResult[Unit] {
   if self.retired { return SqlResult::Err(self.retired_err()) }
   match self.begin() {
     SqlResult::Err(e) => SqlResult::Err(e)
-    SqlResult::Ok(_) => self.db.exec_statement(sql, false, expected=self.expected_owner())
+    SqlResult::Ok(_) =>
+    if owner_is_managed(self.db.tx_owner) {
+      self.db.exec_now(sql, expected=self.expected_owner())
+    } else {
+      self.db.exec_statement(sql, false, expected=self.expected_owner())
+    }
   }
 }
 
@@ -384,7 +389,12 @@ pub fn Burst::exec_table(self : Burst, table : String, sql : String) -> SqlResul
   if self.retired { return SqlResult::Err(self.retired_err()) }
   match self.begin() {
     SqlResult::Err(e) => SqlResult::Err(e)
-    SqlResult::Ok(_) => self.db.exec_statement(sql, false, new_table=table, expected=self.expected_owner())
+    SqlResult::Ok(_) =>
+    if owner_is_managed(self.db.tx_owner) {
+      self.db.exec_now(sql, new_table=table, expected=self.expected_owner())
+    } else {
+      self.db.exec_statement(sql, false, new_table=table, expected=self.expected_owner())
+    }
   }
 }
 
@@ -436,7 +446,7 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
           self.bound_owner = None
           self.bound_gen = None
           self.open = false
-          self.retired = true
+          self.retired = self.in_scope || self.borrowed || self.swept
           let released = idx + 1
           self.db.truncate_savepoint_owners(idx)
           self.db.promote_savepoint_undo(released)
@@ -537,11 +547,12 @@ pub fn Burst::rollback(self : Burst) -> Unit {
       let watermark = self.db.savepoint_owners[idx].1
       let rolled = idx + 1
       let undo = match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp, expected=ExpectedOwner::Match(exp), internal_sp=true) {
-        SqlResult::Ok(_) => self.db.exec_now("RELEASE SAVEPOINT " + sp, expected=ExpectedOwner::Match(exp), internal_sp=true)
+        SqlResult::Ok(_) => self.db.exec_now("RELEASE SAVEPOINT " + sp, expected=ExpectedOwner::Match(exp), allow_settle=true, internal_sp=true)
         err => err
       }
       if undo is SqlResult::Err(e) {
         if owner_same(self.db.tx_owner, exp) {
+          self.db.note_tx_fatal()
           if self.db.initializing {
             if self.db.init_error.is_none() { self.db.init_error = Some(e) }
             self.db.run_savepoint_undo(1)

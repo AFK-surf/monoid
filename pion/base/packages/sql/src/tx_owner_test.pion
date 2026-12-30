@@ -238,23 +238,85 @@ test "tx_owner P1: unauthorized tx control rejected before flush and managed sav
   let _ = txo_ok(db.run_soon("INSERT INTO t VALUES (1)", [], txo_sched()), "seed soon")
   let c0 = db.soon_commit_count()
   let l0 = db.soon_rollback_count()
-  for bad in ["BEGIN", "BEGIN IMMEDIATE", "COMMIT", "ROLLBACK", "ROLLBACK; -- done", "SELECT 1; COMMIT", "/*c*/ ROLLBACK"] {
+  for bad in ["COMMIT", "ROLLBACK", "ROLLBACK; -- done", "SELECT 1; COMMIT", "/*c*/ ROLLBACK"] {
     let _ = txo_err(db.exec(bad), "exec " + bad)
     let _ = txo_err(db.run(bad), "run " + bad)
     let _ = txo_err(db.all(bad), "all " + bad)
+  }
+  for bad_q in ["BEGIN", "BEGIN IMMEDIATE"] {
+    let _ = txo_err(db.run(bad_q), "run " + bad_q)
+    let _ = txo_err(db.all(bad_q), "all " + bad_q)
   }
   for bad_sp in ["RELEASE burst_1", "ROLLBACK TO burst_1", "RELEASE SAVEPOINT \"burst_1\"", "RELEASE host_step"] {
     let _ = txo_err(db.exec(bad_sp), "exec " + bad_sp)
   }
   txo_must(db.has_soon_open(), "soon batch still open after rejected tx controls")
   txo_must(db.soon_commit_count() == c0 && db.soon_rollback_count() == l0, "no flush or loss on rejected tx controls")
-  // User-named single-stmt savepoint remains allowed inside managed tx.
-  txo_ok(db.exec("SAVEPOINT user_sp"), "user savepoint")
-  txo_ok(db.exec("ROLLBACK TO SAVEPOINT user_sp"), "user rollback to")
-  txo_ok(db.exec("RELEASE SAVEPOINT user_sp"), "user release")
-  // Trigger body with RAISE(ROLLBACK, ...) and nested CASE / dotted NEW.end is NOT rejected as top-level ROLLBACK.
-  txo_ok(db.exec("CREATE TEMP TRIGGER tr_chk AFTER INSERT ON t BEGIN SELECT CASE WHEN NEW.end = 1 THEN RAISE(ROLLBACK, 'boom') ELSE 0 END; END"), "trigger inside managed tx")
-  txo_ok(db.flush_soon(), "flush after trigger")
+  // Inside a managed callback, BEGIN / SAVEPOINT / COMMIT / ROLLBACK are all rejected; user savepoint & trigger body work.
+  txo_ok(db.in_soon_tx(txo_sched(), fn(b : Burst) -> SqlResult[Unit] {
+    for bad in ["BEGIN", "BEGIN IMMEDIATE", "COMMIT", "ROLLBACK"] {
+      let _ = txo_err(b.db.exec(bad), "managed exec " + bad)
+    }
+    txo_ok(b.db.exec("SAVEPOINT user_sp"), "user savepoint")
+    txo_ok(b.db.exec("ROLLBACK TO SAVEPOINT user_sp"), "user rollback to")
+    txo_ok(b.db.exec("RELEASE SAVEPOINT user_sp"), "user release")
+    // Trigger body with RAISE(ROLLBACK, ...) and nested CASE / dotted NEW.end is NOT rejected as top-level ROLLBACK.
+    txo_ok(b.db.exec("CREATE TEMP TRIGGER tr_chk AFTER INSERT ON t BEGIN SELECT CASE WHEN NEW.end = 1 THEN RAISE(ROLLBACK, 'boom') ELSE 0 END; END"), "trigger inside managed tx")
+    SqlResult::Ok(())
+  }), "managed tx body")
+  // Top-level idle Soon flushes before user exec("BEGIN"), then opens Bare cleanly.
+  txo_ok(db.exec("BEGIN"), "top-level idle soon flushes before exec BEGIN")
+  txo_must(db.soon_commit_count() == c0 + 1L && !db.has_soon_open(), "soon flushed before bare BEGIN")
+  txo_ok(db.exec("ROLLBACK"), "rollback bare BEGIN")
+  // MultiStmt ROLLBACK TO + RELEASE closes Bare -> Idle cleanly.
+  txo_ok(db.exec("SAVEPOINT sp_send"), "open bare savepoint")
+  txo_ok(db.exec("ROLLBACK TO sp_send; RELEASE sp_send;"), "multi rollback-to + release")
+  txo_must(!txo_ok(db.in_transaction(), "idle after multi release"), "idle after multi release")
+  // Bare + RELEASE under read_only or ro_epoch taint must roll back, never release to disk.
+  txo_ok(db.exec("SAVEPOINT sp_ro"), "sp_ro")
+  db.set_read_only(true)
+  let _ = txo_err(db.exec("RELEASE sp_ro"), "read_only RELEASE")
+  txo_must(!txo_ok(db.in_transaction(), "idle after read_only RELEASE"), "idle after read_only RELEASE")
+  db.set_read_only(false)
+  txo_ok(db.exec("SAVEPOINT sp_taint"), "sp_taint")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  let _ = txo_err(db.exec("RELEASE sp_taint"), "tainted RELEASE")
+  txo_must(!txo_ok(db.in_transaction(), "idle after tainted RELEASE"), "idle after tainted RELEASE")
+  txo_ok(db.exec("SAVEPOINT sp_multi_taint"), "sp_multi_taint")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  let _ = txo_err(db.exec("RELEASE sp_multi_taint; SELECT 1"), "tainted MultiStmt RELEASE")
+  txo_must(!txo_ok(db.in_transaction(), "idle after tainted MultiStmt RELEASE"), "idle after tainted MultiStmt RELEASE")
+  let rel_hook = [false]
+  txo_ok(db.exec("SAVEPOINT sp_obs"), "sp_obs")
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "RELEASE sp_obs" && !rel_hook[0] {
+      rel_hook[0] = true
+      db.set_read_only(true)
+      db.set_read_only(false)
+    }
+  })
+  let _ = txo_err(db.exec("RELEASE sp_obs"), "observer tainted RELEASE")
+  db.observe_writes(fn(_ : String) -> Unit {})
+  txo_must(rel_hook[0] && !txo_ok(db.in_transaction(), "idle after observer tainted RELEASE"), "observer tainted RELEASE rolled back")
+  // Managed savepoint rollback still succeeds when read_only is set; commit refuses and rolls back.
+  let ro_sp = Burst::new(db)
+  txo_ok(ro_sp.begin(), "plain for ro_sp")
+  let inner_sp = Burst::new(db)
+  txo_ok(inner_sp.begin(), "inner_sp")
+  db.set_read_only(true)
+  let _ = txo_err(inner_sp.commit(), "inner_sp commit refused in read_only")
+  txo_must(!inner_sp.is_open(), "inner_sp rolled back cleanly in read_only")
+  ro_sp.rollback()
+  db.set_read_only(false)
+  // PRAGMA wal_checkpoint does not bump generation or get skipped like a write, yet is blocked in read_only.
+  let gen_ckpt = db.generation
+  txo_must(db.wal_checkpoint("PRAGMA wal_checkpoint(PASSIVE)") is WalCheckpoint::Invalid, "stand-in returns no rows")
+  txo_must(db.generation == gen_ckpt, "wal_checkpoint must not bump generation")
+  db.set_read_only(true)
+  txo_must(db.all("PRAGMA wal_checkpoint(PASSIVE)") is SqlResult::Err(_), "wal_checkpoint blocked in read_only")
+  db.set_read_only(false)
   db.close()
 }
 
@@ -396,15 +458,42 @@ test "tx_owner P1/P2: undo_depth, identity capture, host_tx, within_step, refuse
   txo_must(!(w_res is Within::Done(_)), "within_step must not return Done after lost tx")
   txo_must(!txo_ok(db.in_transaction(), "idle after lost within_step"), "idle after lost within_step")
 
-  // tx_fatal_gen binds SQLITE_FULL to the failing generation and decouples from UI full_error.
-  let _ = txo_ok(db.run_soon("INSERT INTO t VALUES (1)", [], txo_sched()), "open fatal soon")
+  // Recoverable SQLITE_FULL inside install_optional during initialize preserves UI full_error without poisoning outer tx.
+  let st_init = TxoStand::new()
+  let db_init = txo_ok(Sql::open(st_init.shell, "p1-init-full"), "open init full")
+  txo_ok(db_init.initialize(fn() -> SqlResult[Unit] {
+    let _ = db_init.install_optional(fn() -> SqlResult[Unit] {
+      st_init.fail_next_full = true
+      db_init.exec("CREATE TABLE opt_t (x INTEGER)")
+    })
+    txo_must(db_init.full_error.is_some(), "UI full_error preserved inside initialize after recoverable install_optional")
+    SqlResult::Ok(())
+  }), "initialize survives recoverable install_optional SQLITE_FULL")
+  txo_must(db_init.full_error.is_none(), "healthy initialize commit clears UI full_error")
+  db_init.close()
+  // Outside initialize, SQLITE_FULL inside a savepoint binds tx_fatal_gen and rolls back the outer Soon batch.
+  let _ = txo_ok(db.run_soon("INSERT INTO t VALUES (1)", [], txo_sched()), "open savepoint-fatal soon")
   let sp_f = Burst::new(db)
   txo_ok(sp_f.begin(), "fatal sp")
   st.fail_next_full = true
   let _ = txo_err(sp_f.run("INSERT INTO t VALUES (2)"), "SQLITE_FULL in sp")
   sp_f.rollback()
   txo_must(db.full_error.is_some(), "UI full_error preserved after sp rollback")
-  let _ = txo_err(db.flush_soon(), "fatal soon must not commit")
+  let _ = txo_err(db.flush_soon(), "savepoint-fatal soon must not commit")
+  txo_must(db.full_error.is_some(), "UI full_error preserved across savepoint-fatal rollback")
+  let _ = txo_ok(db.run_soon("INSERT INTO t VALUES (3)", [], txo_sched()), "healthy soon after sp fatal")
+  txo_ok(db.flush_soon(), "healthy soon after sp fatal commits")
+  txo_must(db.full_error.is_none(), "healthy commit clears UI full_error")
+  // Top-level SQLITE_FULL binds tx_fatal_gen to the failing generation (even if body swallows Err) and decouples from UI full_error.
+  let _ = txo_ok(db.run_soon("INSERT INTO t VALUES (1)", [], txo_sched()), "open fatal soon")
+  let l_fatal = db.soon_rollback_count()
+  let swallowed = db.in_soon_tx(txo_sched(), fn(b : Burst) -> SqlResult[Unit] {
+    st.fail_next_full = true
+    let _ = txo_err(b.run("INSERT INTO t VALUES (2)"), "top-level SQLITE_FULL")
+    SqlResult::Ok(())
+  })
+  let _ = txo_err(swallowed, "fatal soon must not stay open or commit")
+  txo_must(!db.has_soon_open() && db.soon_rollback_count() == l_fatal + 1L, "fatal soon rolled back with 1 loss")
   txo_must(db.full_error.is_some(), "UI full_error preserved across rollback")
   // Brand-new healthy batch commits cleanly even while UI full_error was set, and clears full_error on commit.
   let _ = txo_ok(db.run_soon("INSERT INTO t VALUES (3)", [], txo_sched()), "healthy soon")

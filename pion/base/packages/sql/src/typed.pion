@@ -280,10 +280,11 @@ fn Sql::query_each_checked(self : Sql, sql : String, params : Array[SqlParam], o
     GateAction::Proceed(k) => k
   }
   let is_pure_read = kind is StmtKind::ReadOnly
+  let is_ckpt = kind is StmtKind::WalCheckpoint
   let ro_before = self.ro_epoch
   let mut settle_bare = false
-  if !is_pure_read {
-    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback))
+  if !is_pure_read && !is_ckpt {
+    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
     if settle_bare { self.settling = true }
     match self.on_write { Some(cb) => cb(q); None => () }
     let kind2 = match self.classify_and_gate(q, expected, true, allow_settle=settle_bare) {
@@ -301,7 +302,7 @@ fn Sql::query_each_checked(self : Sql, sql : String, params : Array[SqlParam], o
       }
       GateAction::Proceed(k) => k
     }
-    if settle_bare && (kind2 is StmtKind::TxCommit) && (self.read_only || self.is_tx_tainted()) {
+    if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
       self.settling = false
       return self.rollback_tainted_bare(if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" })
     }
@@ -327,7 +328,7 @@ fn Sql::query_each_checked(self : Sql, sql : String, params : Array[SqlParam], o
   match r {
     Err(e) if is_pure_read && self.read_gave_way(b, e) => SqlResult::Err(e)
     Ok(_) => {
-      if !is_pure_read {
+      if !is_pure_read && !is_ckpt {
         self.note_tx_sql(q, ro_before=ro_before, allow_multi=false)
         if !is_tx_control_kind(kind) { self.note_wal_write(0, typed_payload_bytes(params)) }
       }
@@ -336,7 +337,7 @@ fn Sql::query_each_checked(self : Sql, sql : String, params : Array[SqlParam], o
       SqlResult::Ok(())
     }
     Err(e) => {
-      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare)
+      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare || (kind is StmtKind::Release))
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }

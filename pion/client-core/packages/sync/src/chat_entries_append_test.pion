@@ -93,7 +93,6 @@ test "chat entries append: old and separate logs stay stable across edits, rollb
   tcc_must(read().length() == 3, "an edit makes a letter")
   change(5, "{\"kind\":\"edit\",\"thread\":7,\"n\":5,\"target\":3,\"text\":\"plain\"}")
   tcc_must(read().length() == 2, "an edit takes it away")
-  let _ = core.db.flush_soon()
   tcc_must(core.db.exec("BEGIN") is sql::SqlResult::Ok(_), "begin")
   put(2, tcc_entry(2))
   tcc_must(read().length() == 1, "external overwrite")

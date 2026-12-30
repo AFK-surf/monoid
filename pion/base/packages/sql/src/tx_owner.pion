@@ -14,6 +14,7 @@ pub enum TxOwner {
 
 enum StmtKind {
   ReadOnly
+  WalCheckpoint
   Write
   TxBegin
   TxCommit
@@ -243,11 +244,11 @@ fn classify_pragma(sql : String, start : Int, end : Int) -> StmtKind {
     match sql_read_ident(sql, pa + 1, end) { Some(pair) => pair; None => return StmtKind::Write }
   } else { (first, pa) }
   let tail = sql_skip_trivia(sql, pe, end); if tail < 0 { return StmtKind::MultiStmt }
-  if tail >= end { return if is_read_only_pragma(name, false) { StmtKind::ReadOnly } else { StmtKind::Write } }
-  if sql.code_unit_at(tail) == 40 && is_read_only_pragma(name, true) {
+  if tail >= end { return if name == "wal_checkpoint" { StmtKind::WalCheckpoint } else if is_read_only_pragma(name, false) { StmtKind::ReadOnly } else { StmtKind::Write } }
+  if sql.code_unit_at(tail) == 40 && (is_read_only_pragma(name, true) || name == "wal_checkpoint") {
     let close = sql_skip_parens(sql, tail, end); if close < 0 { return StmtKind::MultiStmt }
     let after = sql_skip_trivia(sql, close, end)
-    if after >= end { return StmtKind::ReadOnly }; if after < 0 { return StmtKind::MultiStmt }
+    if after >= end { return if name == "wal_checkpoint" { StmtKind::WalCheckpoint } else { StmtKind::ReadOnly } }; if after < 0 { return StmtKind::MultiStmt }
   }
   StmtKind::Write
 }
@@ -306,10 +307,25 @@ fn multi_stmt_has_kind(sql : String, only_commit : Bool) -> Bool {
     Some(stmts) => {
       for sp in stmts {
         let k = classify_span(sql, sp.0, sp.1)
-        if if only_commit { k is StmtKind::TxCommit } else { is_tx_control_kind(k) } { return true }
+        if if only_commit { k is StmtKind::TxCommit || k is StmtKind::Release } else { is_tx_control_kind(k) } { return true }
       }
       false
     }
+  }
+}
+
+fn should_flush_soon_before_exec(sql : String) -> Bool {
+  match classify_stmt(sql) {
+    StmtKind::TxBegin => true
+    StmtKind::Savepoint => !touches_managed_savepoint(sql, StmtKind::Savepoint)
+    StmtKind::MultiStmt => match sql_scan_stmts(sql) {
+      None => false
+      Some(stmts) => if stmts.length() == 0 { false } else {
+        let first = classify_span(sql, stmts[0].0, stmts[0].1)
+        (first is StmtKind::TxBegin) || (first is StmtKind::Savepoint) || !multi_stmt_has_kind(sql, false)
+      }
+    }
+    _ => false
   }
 }
 
@@ -349,30 +365,33 @@ fn sql_has_multi_stmt_or_nul(sql : String, end : Int) -> Bool {
 fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_multi : Bool = true) -> Unit {
   if owner_is_managed(self.tx_owner) { return }
   match classify_stmt(sql) {
-    StmtKind::ReadOnly | StmtKind::RollbackTo | StmtKind::Write => ()
+    StmtKind::ReadOnly | StmtKind::WalCheckpoint | StmtKind::RollbackTo | StmtKind::Write => ()
     StmtKind::TxBegin | StmtKind::Savepoint => if self.tx_owner is TxOwner::Idle { self.enter_bare_tx(ro_before) }
     StmtKind::TxCommit | StmtKind::TxRollback => if self.tx_owner is TxOwner::Bare(_) && sql_is_plain_tx_end(sql) { self.tx_owner = TxOwner::Idle }
     StmtKind::Release =>
-    if self.tx_owner is TxOwner::Bare(_) && self.sp_depth() == 0 && self.use_native {
-      if let shell::AskResult::Ok(base_codec::Json::Bool(false)) = self.native_in_transaction() { self.tx_owner = TxOwner::Idle }
+    if (self.tx_owner is TxOwner::Bare(_)) && self.sp_depth() == 0 && !self.closed && (self.probe_tx_open() is SqlResult::Ok(Some(false))) {
+      self.tx_owner = TxOwner::Idle
     }
     StmtKind::MultiStmt =>
     if allow_multi {
       match sql_scan_stmts(sql) {
         None => self.enter_bare_tx(ro_before)
         Some(stmts) => {
-          let mut sim_open = owner_is_active(self.tx_owner); let mut sp_open = 0; let mut reentered = false
+          let mut sim_open = owner_is_active(self.tx_owner); let mut sp_open = 0; let mut reentered = false; let mut saw_rel = false
           for sp in stmts {
             match classify_span(sql, sp.0, sp.1) {
               StmtKind::TxBegin => { sim_open = true; reentered = true }
               StmtKind::Savepoint => { if !sim_open { reentered = true }; sim_open = true; sp_open += 1 }
-              StmtKind::Release => if sp_open > 0 { sp_open -= 1; if sp_open == 0 { sim_open = false } }
+              StmtKind::Release => { saw_rel = true; if sp_open > 0 { sp_open -= 1; if sp_open == 0 { sim_open = false } } }
               StmtKind::TxCommit | StmtKind::TxRollback => { sim_open = false; sp_open = 0 }
               _ => ()
             }
           }
           if reentered { if sim_open { self.enter_bare_tx(ro_before) } else { let _ = self.next_tx_gen(); self.tx_owner = TxOwner::Idle } }
           else if !sim_open { self.tx_owner = TxOwner::Idle }
+          if saw_rel && (self.tx_owner is TxOwner::Bare(_)) && self.sp_depth() == 0 && !self.closed && (self.probe_tx_open() is SqlResult::Ok(Some(false))) {
+            self.tx_owner = TxOwner::Idle
+          }
         }
       }
     }
@@ -409,13 +428,13 @@ fn Sql::classify_and_gate(
     }
   }
   let bare_commit = (self.tx_owner is TxOwner::Bare(_)) && !allow_settle &&
-  ((kind is StmtKind::TxCommit) || ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, true)))
+  ((kind is StmtKind::TxCommit) || (kind is StmtKind::Release) || ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, true)))
   if self.read_only {
     if is_pure_read { return GateAction::Proceed(kind) }
-    if allow_settle { return if kind is StmtKind::TxRollback { GateAction::Proceed(kind) } else { GateAction::Reject("sql handle read-only") } }
+    if allow_settle { return if kind is StmtKind::TxRollback || (internal_sp && (kind is StmtKind::Release)) { GateAction::Proceed(kind) } else { GateAction::Reject("sql handle read-only") } }
     if bare_commit { return GateAction::RollbackAndErr("sql handle read-only") }
-    if kind is StmtKind::TxCommit || kind is StmtKind::TxBegin || kind is StmtKind::Savepoint { return GateAction::Reject("sql handle read-only") }
-    if (kind is StmtKind::TxRollback || kind is StmtKind::Release || kind is StmtKind::RollbackTo) &&
+    if kind is StmtKind::TxCommit || kind is StmtKind::TxBegin || kind is StmtKind::Savepoint || (kind is StmtKind::Release) { return GateAction::Reject("sql handle read-only") }
+    if (kind is StmtKind::TxRollback || kind is StmtKind::RollbackTo) &&
     (owner_is_active(self.tx_owner) || self.sp_depth() > 0) { return GateAction::Proceed(kind) }
     return if is_query { GateAction::Reject("sql handle read-only") } else { GateAction::SkipOk }
   }

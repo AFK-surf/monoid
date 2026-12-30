@@ -251,20 +251,18 @@ test "list marks: hit, missing losses sentinel, ROLLBACK bypasses stale chats ca
   list_sessions_after_read(db, s2, b_s1)
   lmh_must(list_sessions_held(db, s1) && list_sessions_held(db, s2), "list_sessions_after_read gen+1 keeps s1 and adds s2")
 
-  // 6. ROLLBACK observer: list_mark_held returns None and list_marked("chats", s1) bypasses stale list_chats to SQL (returns true, not stale false).
+  // 6. ROLLBACK observer: settling blocks SQL (list_mark_held returns None, list_marked fails closed); after rollback_soon, disk re-read returns true.
   let g_rb = list_marks_before(db)
   db.row_caches.remove(LIST_MARKS_CHATS)
   list_marks_put(db, "chats", g_rb, [(s1, false)])
   list_marks_put(db, "archived", g_rb, [(s1, true)])
-  let chats_during_rb = [false]
   lmh_rollback_check(db, g_rb, "cc_list_marks", fn() -> Bool {
-    chats_during_rb[0] = list_marked(db, "chats", s1)
     list_mark_held(db, "archived", s1).is_none() &&
     list_mark_held(db, "chats", s1).is_none() &&
     !list_sessions_held(db, s1) &&
-    chats_during_rb[0]
+    !list_marked(db, "chats", s1)
   })
-  lmh_must(chats_during_rb[0], "ROLLBACK observer bypassed stale list_chats cache")
+  lmh_must(list_marked(db, "chats", s1), "after rollback_soon bypassed stale list_chats cache")
 
   // 7. Read-only, untrusted, and closed handles refuse caching and reuse.
   let g_ok = list_marks_before(db)

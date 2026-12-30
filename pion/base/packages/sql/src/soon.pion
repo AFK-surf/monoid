@@ -89,7 +89,7 @@ pub fn Sql::in_soon_tx[T](
     if self.closed {
       if self.tx_owner is TxOwner::Soon(_, _) { self.do_rollback_soon(force_loss=true) }
       SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
-    } else if self.soon_losses != losses_before || !owner_same(self.tx_owner, entry_owner) {
+    } else if self.soon_losses != losses_before || !owner_same(self.tx_owner, entry_owner) || self.tx_fatal_gen == owner_gen(entry_owner) {
       if self.tx_owner is TxOwner::Soon(_, _) { self.do_rollback_soon(force_loss=true) }
       SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back" })
     } else {
@@ -197,6 +197,8 @@ fn Sql::do_rollback_soon(self : Sql, force_loss : Bool = true) -> Unit {
 }
 
 pub fn Sql::has_soon_open(self : Sql) -> Bool { owner_is_soon(self.tx_owner) }
+pub fn Sql::has_active_tx(self : Sql) -> Bool { owner_is_active(self.tx_owner) }
+pub fn Sql::is_initializing(self : Sql) -> Bool { self.initializing }
 pub fn Sql::soon_batch(self : Sql) -> Int64 { self.soon_batches }
 pub fn Sql::in_savepoint(self : Sql) -> Bool { self.sp_depth() > 0 }
 

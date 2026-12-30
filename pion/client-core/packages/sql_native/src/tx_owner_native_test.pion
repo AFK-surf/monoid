@@ -110,6 +110,55 @@ test "tx_owner_native P1: ro_epoch taint, quoted PRAGMA, and trigger body on rea
   let _ = ok(db.exec("BEGIN IMMEDIATE"))
   let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (4, 0)"))
   let _ = ok(db.exec("COMMIT"))
+
+  // Bare SAVEPOINT + RELEASE under read_only, ro_epoch taint, MultiStmt, all(), or observer toggle must roll back (0 rows).
+  let _ = ok(db.exec("SAVEPOINT sp_ro"))
+  let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (10, 0)"))
+  db.set_read_only(true)
+  must(db.exec("RELEASE sp_ro") is sql::SqlResult::Err(_), "read_only RELEASE sp rejected")
+  must(!ok(db.in_transaction()), "idle after read_only RELEASE sp")
+  db.set_read_only(false)
+
+  let _ = ok(db.exec("SAVEPOINT sp_taint"))
+  let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (11, 0)"))
+  db.set_read_only(true)
+  db.set_read_only(false)
+  must(db.exec("RELEASE sp_taint") is sql::SqlResult::Err(_), "tainted RELEASE sp rejected")
+  must(!ok(db.in_transaction()), "idle after tainted RELEASE sp")
+
+  let _ = ok(db.exec("SAVEPOINT sp_multi"))
+  let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (12, 0)"))
+  db.set_read_only(true)
+  db.set_read_only(false)
+  must(db.exec("RELEASE sp_multi; SELECT 1") is sql::SqlResult::Err(_), "tainted MultiStmt RELEASE rejected")
+  must(!ok(db.in_transaction()), "idle after tainted MultiStmt RELEASE")
+
+  let _ = ok(db.exec("SAVEPOINT sp_all"))
+  let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (13, 0)"))
+  db.set_read_only(true)
+  db.set_read_only(false)
+  must(db.all("RELEASE sp_all") is sql::SqlResult::Err(_), "tainted all() RELEASE rejected")
+  must(!ok(db.in_transaction()), "idle after tainted all() RELEASE")
+
+  let obs_fired = [false]
+  let _ = ok(db.exec("SAVEPOINT sp_obs"))
+  let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (14, 0)"))
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "RELEASE sp_obs" && !obs_fired[0] {
+      obs_fired[0] = true
+      db.set_read_only(true)
+      db.set_read_only(false)
+    }
+  })
+  must(db.exec("RELEASE sp_obs") is sql::SqlResult::Err(_), "observer-tainted RELEASE rejected")
+  db.observe_writes(fn(_ : String) -> Unit {})
+  must(obs_fired[0] && !ok(db.in_transaction()), "idle after observer-tainted RELEASE")
+
+  // MultiStmt ROLLBACK TO + RELEASE returns Bare -> Idle cleanly.
+  let _ = ok(db.exec("SAVEPOINT sp_send"))
+  let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (15, 0)"))
+  let _ = ok(db.exec("ROLLBACK TO sp_send; RELEASE sp_send;"))
+  must(!ok(db.in_transaction()), "idle after multi rollback-to + release")
   db.close()
 
   let db2 = ok(sql::Sql::open(r.sh, "acct"))

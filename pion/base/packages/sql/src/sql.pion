@@ -475,10 +475,10 @@ fn Sql::rollback_tainted_bare[T](self : Sql, msg : String) -> SqlResult[T] {
 }
 
 fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> SqlResult[T] {
-  if e.message == "database or disk is full" || e.message == "SQLITE_FULL" || e.message.starts_with("SQLITE_FULL:") {
+  let is_full = e.message == "database or disk is full" || e.message == "SQLITE_FULL" || e.message.starts_with("SQLITE_FULL:")
+  if is_full {
     if self.full_error.is_none() { self.full_changed = true }
     self.full_error = Some(e.message)
-    self.note_tx_fatal()
   }
   let had_owner = self.tx_owner
   let had_soon = owner_is_soon(had_owner)
@@ -493,6 +493,7 @@ fn Sql::failed[T](self : Sql, e : shell::ShellError, check_tx : Bool = true) -> 
       still_open = b
     }
   }
+  if is_full && (!self.initializing || self.sp_depth() == 0 || !still_open) { self.note_tx_fatal() }
   if self.initializing {
     if still_open { self.init_error = None } else { self.close() }
   }
@@ -589,6 +590,14 @@ fn Sql::exec_statement(
   expected : ExpectedOwner = ExpectedOwner::Any,
   internal_sp : Bool = false,
 ) -> SqlResult[Unit] {
+  // Flush an idle top-level Soon batch before BEGIN / non-managed SAVEPOINT / non-ending MultiStmt.
+  if (expected is ExpectedOwner::Any) && owner_is_soon(self.tx_owner) && !self.closed && !self.settling && self.undo_depth == 0 && !self.read_only &&
+  self.sp_depth() == 0 && self.in_soon_depth == 0 && self.host_sp_stack.length() == 0 && should_flush_soon_before_exec(sql) {
+    match self.flush_soon() {
+      SqlResult::Ok(_) => ()
+      SqlResult::Err(e) => return SqlResult::Err(e)
+    }
+  }
   // Reject disallowed/settling/undo/unmanaged-control statements BEFORE touching soon batch state or timers.
   match self.classify_and_gate(sql, expected, false, internal_sp=internal_sp) {
     GateAction::Reject(msg) => return SqlResult::Err(shell::ShellError::{ message: msg })
@@ -629,9 +638,11 @@ fn Sql::exec_now(
     GateAction::Proceed(k) => k
   }
   let ro_before = self.ro_epoch
-  let settle_bare = !allow_settle && (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback))
+  let settle_bare = !allow_settle && (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
   if settle_bare { self.settling = true }
-  match self.on_write { Some(f) => f(sql); None => () }
+  if !(kind is StmtKind::WalCheckpoint) {
+    match self.on_write { Some(f) => f(sql); None => () }
+  }
   let can_settle_soon = settle_soon || (!allow_settle && !settle_bare && (expected is ExpectedOwner::Any) && self.sp_depth() == 0 && self.in_soon_depth == 0 && self.host_sp_stack.length() == 0)
   if can_settle_soon && !self.closed && !self.read_only && !self.settling && self.undo_depth == 0 && (self.tx_owner is TxOwner::Soon(_, _)) {
     match self.flush_soon() {
@@ -654,17 +665,18 @@ fn Sql::exec_now(
     }
     GateAction::Proceed(k) => k
   }
-  if settle_bare && (kind2 is StmtKind::TxCommit) && (self.read_only || self.is_tx_tainted()) {
+  if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
     self.settling = false
     return self.rollback_tainted_bare(if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" })
   }
   let is_tx_ctrl = is_tx_control_kind(kind2)
-  if seen { self.generation += 1L }
+  let is_ckpt = kind2 is StmtKind::WalCheckpoint
+  if seen && !is_ckpt { self.generation += 1L }
   let trimming = sql_incremental_vacuum(sql)
-  if !trimming { self.note_write(sql, true, index_ddl=index_ddl, new_table~) }
-  self.occupied = None
-  if self.page_bytes > 0L && !sql_tx_control(sql) { self.page_bytes = 0L }
-  if !is_tx_ctrl && !(kind2 is StmtKind::ReadOnly) && (self.tx_owner is TxOwner::Soon(_, _)) {
+  if !trimming && !is_ckpt { self.note_write(sql, true, index_ddl=index_ddl, new_table~) }
+  if !is_ckpt { self.occupied = None }
+  if !is_ckpt && self.page_bytes > 0L && !sql_tx_control(sql) { self.page_bytes = 0L }
+  if !is_tx_ctrl && !is_ckpt && !(kind2 is StmtKind::ReadOnly) && (self.tx_owner is TxOwner::Soon(_, _)) {
     self.soon_write_count += 1L
   }
   let asked = self.driver_exec(sql)
@@ -675,7 +687,7 @@ fn Sql::exec_now(
         self.enter_bare_tx(ro_before)
       }
       if index_ddl && !e.message.starts_with(shell::ASK_PREEMPTED) { self.watches.clear() }
-      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare)
+      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release))
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
@@ -685,7 +697,7 @@ fn Sql::exec_now(
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       if !allow_settle && (kind2 is StmtKind::TxCommit) && sql_is_plain_tx_end(sql) && self.full_error.is_some() { self.full_error = None; self.full_changed = true }
-      if !sql_tx_control(sql) { self.note_wal_write(1, sql.length().to_int64()) }
+      if !is_ckpt && !sql_tx_control(sql) { self.note_wal_write(1, sql.length().to_int64()) }
       if self.closed && !(allow_settle && (kind2 is StmtKind::TxRollback)) {
         return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" })
       }
@@ -747,9 +759,11 @@ fn Sql::run_ask(
     GateAction::Proceed(k) => k
   }
   let ro_before = self.ro_epoch
-  let settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback))
+  let settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
   if settle_bare { self.settling = true }
-  match self.on_write { Some(f) => f(sql); None => () }
+  if !(kind is StmtKind::WalCheckpoint) {
+    match self.on_write { Some(f) => f(sql); None => () }
+  }
   let kind2 = match self.classify_and_gate(sql, expected, false, allow_settle=settle_bare) {
     GateAction::Reject(msg) => {
       if settle_bare { self.settling = false; self.maybe_finish_close() }
@@ -765,16 +779,19 @@ fn Sql::run_ask(
     }
     GateAction::Proceed(k) => k
   }
-  if settle_bare && (kind2 is StmtKind::TxCommit) && (self.read_only || self.is_tx_tainted()) {
+  if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
     self.settling = false
     return self.rollback_tainted_bare(if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" })
   }
   let is_tx_ctrl = is_tx_control_kind(kind2)
-  self.generation += 1L
-  self.note_write(sql, false)
-  self.occupied = None
-  if !is_tx_ctrl && (self.tx_owner is TxOwner::Soon(_, _)) {
-    self.soon_write_count += 1L
+  let is_ckpt = kind2 is StmtKind::WalCheckpoint
+  if !is_ckpt {
+    self.generation += 1L
+    self.note_write(sql, false)
+    self.occupied = None
+    if !is_tx_ctrl && (self.tx_owner is TxOwner::Soon(_, _)) {
+      self.soon_write_count += 1L
+    }
   }
   let asked = match typed {
     Some(p) => self.native_run(sql, p, None)
@@ -785,7 +802,7 @@ fn Sql::run_ask(
       if !settle_bare && (self.tx_owner is TxOwner::Idle) && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql)) && multi_stmt_has_kind(sql, false) {
         self.enter_bare_tx(ro_before)
       }
-      let res : SqlResult[Int] = self.failed(e, check_tx=!settle_bare)
+      let res : SqlResult[Int] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release))
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
@@ -798,11 +815,11 @@ fn Sql::run_ask(
       match ans {
         base_codec::Json::Num(n, _) => {
           let changed = n.to_int()
-          if changed > 0 { self.note_wal_write(changed, payload_of(params, typed)) }
+          if !is_ckpt && changed > 0 { self.note_wal_write(changed, payload_of(params, typed)) }
           SqlResult::Ok(changed)
         }
         _ => {
-          self.note_wal_write(0, payload_of(params, typed))
+          if !is_ckpt { self.note_wal_write(0, payload_of(params, typed)) }
           SqlResult::Ok(0)
         }
       }
@@ -864,10 +881,11 @@ fn Sql::all_checked(
     GateAction::Proceed(k) => k
   }
   let is_pure_read = kind is StmtKind::ReadOnly
+  let is_ckpt = kind is StmtKind::WalCheckpoint
   let ro_before = self.ro_epoch
   let mut settle_bare = false
-  if !is_pure_read {
-    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback))
+  if !is_pure_read && !is_ckpt {
+    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
     if settle_bare { self.settling = true }
     match self.on_write { Some(f) => f(q); None => () }
     let kind2 = match self.classify_and_gate(q, expected, true, allow_settle=settle_bare) {
@@ -885,7 +903,7 @@ fn Sql::all_checked(
       }
       GateAction::Proceed(k) => k
     }
-    if settle_bare && (kind2 is StmtKind::TxCommit) && (self.read_only || self.is_tx_tainted()) {
+    if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
       self.settling = false
       return self.rollback_tainted_bare(if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" })
     }
@@ -915,12 +933,12 @@ fn Sql::all_checked(
   match read {
     SqlResult::Err(e) if is_pure_read && self.read_gave_way(b, e) => SqlResult::Err(e)
     SqlResult::Err(e) => {
-      let res : SqlResult[Array[Array[base_codec::Json]]] = self.failed(e, check_tx=!settle_bare)
+      let res : SqlResult[Array[Array[base_codec::Json]]] = self.failed(e, check_tx=!settle_bare || (kind is StmtKind::Release))
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
     SqlResult::Ok(rows) => {
-      if !is_pure_read {
+      if !is_pure_read && !is_ckpt {
         self.note_tx_sql(q, ro_before=ro_before, allow_multi=false)
         if !is_tx_control_kind(kind) { self.note_wal_write(rows.length(), json_payload_bytes(params)) }
       }

@@ -154,7 +154,6 @@ test "refresh chat reuse: linked meta held let go of by a trim, a raw write, a r
   let _ = dob_meta(core, ask)
   rcr_fetched(core, CO_ST, [rcr_row("rb-1", "Rolled back")])
   rcr_must(dob_meta(core, [(CO_ST, "rb-1")]).contains("rb-1=rb-1|true"), "carried")
-  let _ = db.flush_soon()
   match db.exec("BEGIN") { sql::SqlResult::Err(e) => panic(e.message); _ => () }
   match db.run("DELETE FROM chat_linked_meta WHERE station = ?1 AND req_id = 'rb-1'", params=[base_codec::json_str(CO_ST)]) {
     sql::SqlResult::Err(e) => panic(e.message)

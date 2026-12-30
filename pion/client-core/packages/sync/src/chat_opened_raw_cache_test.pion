@@ -347,7 +347,6 @@ test "w140: chat_opened written past the puts (direct SQL, a rollback) carries n
   let got2 = c.chat_opened_cached(CO_ST, row_a2, "en")
   om_must(co_ran(s, start2, RAW_SELECT) == 1 && got2.items[0].session == "sub-2", "direct write read")
   // (a rollback between: the same)
-  let _ = c.db.flush_soon()
   let _ = dns_ok(c.db.exec("BEGIN"))
   om_run(c.db, "UPDATE chat_opened SET json = '[{\"station\":\"a\",\"session\":\"sub-3\"}]' WHERE station = 'ws/a' AND id = 'parent-0'")
   let _ = c.chat_opened_cached(CO_ST, row_a2, "en")

@@ -95,10 +95,11 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
     GateAction::Proceed(k) => k
   }
   let is_pure_read = kind is StmtKind::ReadOnly
+  let is_ckpt = kind is StmtKind::WalCheckpoint
   let ro_before = self.ro_epoch
   let mut settle_bare = false
-  if !is_pure_read {
-    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback))
+  if !is_pure_read && !is_ckpt {
+    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
     if settle_bare { self.settling = true }
     match self.on_write { Some(f) => f(q); None => () }
     let kind2 = match self.classify_and_gate(q, ExpectedOwner::Any, true, allow_settle=settle_bare) {
@@ -117,7 +118,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
       }
       GateAction::Proceed(k) => k
     }
-    if settle_bare && (kind2 is StmtKind::TxCommit) && (self.read_only || self.is_tx_tainted()) {
+    if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
       self.settling = false
       let msg = if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" }
       let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
@@ -151,7 +152,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
       w
     }
     SqlResult::Ok(rows) => {
-      if !is_pure_read {
+      if !is_pure_read && !is_ckpt {
         self.note_tx_sql(q, ro_before=ro_before, allow_multi=false)
         if !is_tx_control_kind(kind) { self.note_wal_write(rows.length(), json_payload_bytes(params)) }
       }
@@ -207,7 +208,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
     }
     GateAction::Proceed(_) => ()
   }
-  if self.tx_owner is TxOwner::Soon(_, _) {
+  if owner_is_soon(self.tx_owner) && self.sp_depth() == 0 && self.in_soon_depth == 0 && self.host_sp_stack.length() == 0 {
     match self.flush_soon() {
       SqlResult::Err(e) => return Within::Failed(e)
       SqlResult::Ok(_) => ()
@@ -223,9 +224,11 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
     GateAction::Proceed(k) => k
   }
   let ro_before = self.ro_epoch
-  let settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback))
+  let settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
   if settle_bare { self.settling = true }
-  match self.on_write { Some(f) => f(sql); None => () }
+  if !(kind is StmtKind::WalCheckpoint) {
+    match self.on_write { Some(f) => f(sql); None => () }
+  }
   let kind2 = match self.classify_and_gate(sql, ExpectedOwner::Any, false, allow_settle=settle_bare) {
     GateAction::Reject(msg) => {
       if settle_bare { self.settling = false; self.maybe_finish_close() }
@@ -242,15 +245,18 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
     }
     GateAction::Proceed(k) => k
   }
-  if settle_bare && (kind2 is StmtKind::TxCommit) && (self.read_only || self.is_tx_tainted()) {
+  if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
     self.settling = false
     let msg = if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" }
     let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
     return Within::Failed(shell::ShellError::{ message: msg })
   }
-  self.generation += 1L
-  self.note_write(sql, false)
-  self.occupied = None
+  let is_ckpt = kind2 is StmtKind::WalCheckpoint
+  if !is_ckpt {
+    self.generation += 1L
+    self.note_write(sql, false)
+    self.occupied = None
+  }
   let asked = if self.use_native {
     self.native_run(sql, params_of_json(params), Some(b))
   } else {
@@ -279,11 +285,11 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
       match ans {
         base_codec::Json::Num(n, _) => {
           let changed = n.to_int()
-          if changed > 0 { self.note_wal_write(changed, json_payload_bytes(params)) }
+          if !is_ckpt && changed > 0 { self.note_wal_write(changed, json_payload_bytes(params)) }
           Within::Done(changed)
         }
         _ => {
-          self.note_wal_write(0, json_payload_bytes(params))
+          if !is_ckpt { self.note_wal_write(0, json_payload_bytes(params)) }
           Within::Done(0)
         }
       }
@@ -297,7 +303,7 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
   if self.settling { return Within::Refused("settling") }
   if self.undo_depth > 0 { return Within::Refused("undo") }
   if self.read_only { return Within::Refused("read_only") }
-  if self.tx_owner is TxOwner::Soon(_, _) {
+  if owner_is_soon(self.tx_owner) && self.sp_depth() == 0 && self.in_soon_depth == 0 && self.host_sp_stack.length() == 0 {
     match self.flush_soon() {
       SqlResult::Err(e) => return Within::Failed(e)
       SqlResult::Ok(_) => ()

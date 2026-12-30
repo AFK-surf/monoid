@@ -1027,12 +1027,12 @@ test "w196 R16 (b): outer SQLite savepoint rollback / external write invalidates
   w196_assert_chat_matches_full(sess, 62L, "after savepoint rollback")
   fsl_wakes(sess)
 
-  // 3a. Outer SAVEPOINT active when `chat.send` runs: `send_message` uses `BEGIN IMMEDIATE`, so SQLite
-  //     refuses the call cleanly with `sql_error`, and rolling back leaves 0 `ck-rb-send` rows in `outbox`.
+  // 3a. Outer SAVEPOINT active when `chat.send` runs: `Burst::begin()` nests cleanly under `Bare` via a
+  //     managed savepoint, and rolling back `sp_send` leaves 0 `ck-rb-send` rows in `outbox`.
   unsafe { pion_rt_test_emitted_clear() }
   must_hold(sess.db.exec("SAVEPOINT sp_send;") is sql::SqlResult::Ok(_), "begin sp_send")
   pf_send(w196_send_call(503, "ck-rb-send", "rolled back msg"))
-  must_hold(fus_lines(503L).length() == 1 && fus_lines(503L)[0].contains("sql_error"), "503 cleanly rejected inside outer savepoint: " + fus_lines(503L).join(" | "))
+  must_hold(fus_lines(503L).length() == 1 && fus_lines(503L)[0].contains("\"ok\":"), "503 nested cleanly inside outer savepoint: " + fus_lines(503L).join(" | "))
   must_hold(sess.db.exec("ROLLBACK TO sp_send; RELEASE sp_send;") is sql::SqlResult::Ok(_), "rollback sp_send")
   let rb_rows_a = match sess.db.all("SELECT json FROM outbox WHERE station = ? AND thread = 43", params=[base_codec::json_str(W196_ST)]) {
     sql::SqlResult::Ok(rs) => rs

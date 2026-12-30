@@ -1940,18 +1940,28 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
   omr_must(core.events.woke.reads_asked.get(26).is_none(), "mid-write rollback_soon skipped note_read_asked")
   omr_must(omr_count_thread_read(core) == 0, "mid-write rollback_soon skipped ThreadReadChanged")
 
-  // Nested `show_read_asked_ids` inside an open outer plain transaction returns `Err` (cannot start nested BEGIN)
-  // and leaves `p-race` unread and `meta` untouched.
+  // Nested `show_read_asked_ids` inside an open outer plain transaction runs inside a managed savepoint;
+  // when the outer plain transaction rolls back, `p-race` stays unread and `meta` stays untouched.
   let _ = omr_ok(db_a.flush_soon(), "flush before outer plain-tx")
-  let plain_nested_res = sql::Burst::new(db_a).in_tx(fn(b_outer : sql::Burst) -> sql::SqlResult[(Bool, Array[String])] {
+  let plain_nested_ran = [false]
+  let plain_nested_res = sql::Burst::new(db_a).in_tx(fn(b_outer : sql::Burst) -> sql::SqlResult[Unit] {
     match b_outer.run("DELETE FROM workspace_pref WHERE 0", params=[]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => core.show_read_asked_ids(OMR_ST, 26, 3)
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) =>
+      match core.show_read_asked_ids(OMR_ST, 26, 3) {
+        sql::SqlResult::Ok(_) => {
+          plain_nested_ran[0] = true
+          sql::SqlResult::Err(shell::ShellError::{ message: "abort outer plain tx" })
+        }
+        sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      }
     }
   })
-  omr_must(plain_nested_res is sql::SqlResult::Err(_), "nested show_read_asked_ids inside plain tx returns Err")
-  omr_must(omr_read_unread(db_a, OMR_ST, "p-race") == 1, "nested plain tx left p-race unread")
-  omr_must(!omr_read_meta(db_a, "read-asked").unwrap_or("").contains("p-race"), "nested plain tx left meta unchanged")
+  omr_must(plain_nested_ran[0] && (plain_nested_res is sql::SqlResult::Err(_)), "nested show_read_asked_ids ran in savepoint and outer abort returned Err")
+  omr_must(omr_read_unread(db_a, OMR_ST, "p-race") == 1, "outer plain tx rollback left p-race unread")
+  omr_must(!omr_read_meta(db_a, "read-asked").unwrap_or("").contains("p-race"), "outer plain tx rollback left meta unchanged")
+  core.events.woke.reads_asked.remove(26)
+  let _ = core.outbox.take()
 
   // Mid-write `set_read_only(true)` inside `show_read_asked_ids` returns `Err` and skips `note_read_asked`/`ThreadReadChanged`.
   omr_seed_chat(db_a, OMR_ST, "p-mid-ro", "p-mid-ro", 28, 1, Some("done"), 3)
