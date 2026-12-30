@@ -310,7 +310,32 @@ print(next(p["dir"] for p in json.load(sys.stdin)["packages"] if p["name"] == "h
       "$CC" -O0 -c "$OUT_DIR/sf_shell_stub.c" -o "$OUT_DIR/sf_shell_stub.obj"
     ) > "$OUT_DIR/rt_compile.log" 2>&1 &
     PID_RT=$!
-    trap 'kill "$PID_RT" 2>/dev/null || true' INT TERM
+    LINK_DIR="${STILLFAIL_EXPORT_PREBUILT_DIR:-$OUT_DIR/link}"
+    META_WORK="$OUT_DIR/link-meta-work"
+    mkdir -p "$LINK_DIR" "$META_WORK"
+    rm -f "$OUT_DIR/link_meta.log"
+    T_META0="$(date +%s)"
+    (
+      STILLFAIL_EXPORT_RT=0 STILLFAIL_FETCH_OFFLINE_ONLY=1 STILLFAIL_UI_WORK="$META_WORK" \
+        sh "$SCRIPT_DIR/link-stillfail.sh" --export-prebuilt-meta windows "$LINK_DIR"
+    ) > "$OUT_DIR/link_meta.log" 2>&1 &
+    PID_META=$!
+    PID_SYM=""
+    _win_kill_pid() {
+      case "${1:-}" in
+        ''|0|*[!0-9]*) return 0 ;;
+      esac
+      kill "$1" 2>/dev/null || true
+    }
+    _win_reap_pid() {
+      case "${1:-}" in
+        ''|0|*[!0-9]*) return 0 ;;
+      esac
+      kill "$1" 2>/dev/null || true
+      wait "$1" 2>/dev/null || true
+    }
+    trap '_win_kill_pid "${PID_RT:-}"; _win_kill_pid "${PID_META:-}"; _win_kill_pid "${PID_SYM:-}"' INT TERM
+    trap '_rc=$?; _had_sym="${PID_SYM:-}"; _win_reap_pid "${PID_RT:-}"; _win_reap_pid "${PID_META:-}"; _win_reap_pid "${PID_SYM:-}"; PID_RT=""; PID_META=""; PID_SYM=""; [ -z "$_had_sym" ] || cat "$OUT_DIR/syms.log" 2>/dev/null || true; exit "$_rc"' EXIT
 
     RC_BUILD=0
     if [ "${STILLFAIL_WIN_DIAG:-}" = 1 ]; then
@@ -333,8 +358,7 @@ print("Windows staticlib (ms):", "wall=" + str(report["wall_ms"]),
       sh "$SCRIPT_DIR/build-stillfail.sh" windows "$LIB" || RC_BUILD=$?
     fi
     # Verify exported symbols in parallel with waiting for pion_rt.c and running lld-link / llvm-readobj;
-    # lld-link and hard-link export only read $LIB. Keep EXIT trap fail-closed so syms.log is always reaped and printed.
-    PID_SYM=""
+    # lld-link and hard-link export only read $LIB. Keep EXIT trap fail-closed so syms.log and background jobs are always reaped.
     rm -f "$OUT_DIR/syms.log"
     if [ "$RC_BUILD" -eq 0 ]; then
       (
@@ -345,8 +369,6 @@ print("Windows staticlib (ms):", "wall=" + str(report["wall_ms"]),
           stillfail_host_station_win_init invar_host_app_calls_utf8 bsh_start bsh_random
       ) > "$OUT_DIR/syms.log" 2>&1 &
       PID_SYM=$!
-      trap '[ -z "${PID_RT:-}" ] || kill "$PID_RT" 2>/dev/null || true; [ -z "${PID_SYM:-}" ] || kill "$PID_SYM" 2>/dev/null || true' INT TERM
-      trap '_rc=$?; if [ -n "${PID_SYM:-}" ]; then wait "$PID_SYM" 2>/dev/null || true; PID_SYM=""; cat "$OUT_DIR/syms.log" 2>/dev/null || true; fi; exit "$_rc"' EXIT
     fi
     RC_RT=0
     wait "$PID_RT" || RC_RT=$?
@@ -361,13 +383,24 @@ print("Windows staticlib (ms):", "wall=" + str(report["wall_ms"]),
     # (link-stillfail.sh's sys-args.txt), never a list kept here. When STILLFAIL_EXPORT_PREBUILT_DIR is set (PR /
     # merge_group) the archive and the runtime are exported beside them (hard-linked when on the same volume), and this
     # one lld-link takes them from there, so it checks the exported directory too.
-    LINK_DIR="${STILLFAIL_EXPORT_PREBUILT_DIR:-$OUT_DIR/link}"
-    mkdir -p "$LINK_DIR"
+    T_MW0="$(date +%s)"
+    RC_META=0
+    wait "$PID_META" || RC_META=$?
+    PID_META=""
+    if [ -s "$OUT_DIR/link_meta.log" ]; then
+      cat "$OUT_DIR/link_meta.log" >&2
+    fi
+    echo "Phase Windows $WIN_ARCH link-meta: wait=$(( $(date +%s) - T_MW0 ))s span=$(( $(date +%s) - T_META0 ))s (parallel rc=$RC_META)"
+    if [ "$RC_META" -ne 0 ] || [ ! -s "$LINK_DIR/sys-args.txt" ] || [ ! -f "$LINK_DIR/compat/moonbit.h" ]; then
+      echo "check-native-host.sh: parallel offline link-meta failed (rc=$RC_META); falling back to serial export" >&2
+      T_META_FB="$(date +%s)"
+      STILLFAIL_EXPORT_RT=0 sh "$SCRIPT_DIR/link-stillfail.sh" --export-prebuilt-meta windows "$LINK_DIR"
+      echo "Phase Windows $WIN_ARCH link-meta: $(( $(date +%s) - T_META_FB ))s (serial fallback)"
+    fi
     ln -f "$LIB" "$LINK_DIR/libstillfail_win_$WIN_ARCH.a" 2>/dev/null ||
       cp -f "$LIB" "$LINK_DIR/libstillfail_win_$WIN_ARCH.a"
     ln -f "$OUT_DIR/pion_rt.obj" "$LINK_DIR/pion_rt.obj" 2>/dev/null ||
       cp -f "$OUT_DIR/pion_rt.obj" "$LINK_DIR/pion_rt.obj"
-    sh "$SCRIPT_DIR/link-stillfail.sh" --export-prebuilt-meta windows "$LINK_DIR"
     PREBUILT_DIR_WIN="$LINK_DIR"
     ! command -v cygpath > /dev/null 2>&1 || PREBUILT_DIR_WIN="$(cygpath -m "$PREBUILT_DIR_WIN")"
     PY_BIN="$(command -v python3 || command -v python)"
