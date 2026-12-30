@@ -441,6 +441,7 @@ fn handoff_connect_insert_row_in_tx(
       }
     }
     let ts = field(row, "ts")
+    if ts == "" { row = with_key(row, "ts", base_codec::json_null()) }
     if ts != "" {
       match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)]) {
         Ok(Some(ex)) => { note_dedup(entry_n_map, src_n, int_column(ex, "n")); return Ok(()) }
@@ -449,11 +450,12 @@ fn handoff_connect_insert_row_in_tx(
       }
     } else {
       match t.first(
-        "SELECT n FROM entries WHERE thread=?1 AND COALESCE(kind,'')=COALESCE(?2,'') AND COALESCE(target,-1)=COALESCE(?3,-1) AND COALESCE(author_kind,'')=COALESCE(?4,'') AND COALESCE(author,'')=COALESCE(?5,'') AND COALESCE(text,'')=COALESCE(?6,'') AND COALESCE(attachments,'')=COALESCE(?7,'') AND COALESCE(quotes,'')=COALESCE(?8,'') AND COALESCE(notice,'')=COALESCE(?9,'') AND COALESCE(card,'')=COALESCE(?10,'') AND COALESCE(proposal,'')=COALESCE(?11,'') AND COALESCE(change,'')=COALESCE(?12,'') AND COALESCE(letter,'')=COALESCE(?13,'') AND at=?14 LIMIT 1",
+        "SELECT n FROM entries WHERE thread=?1 AND (ts IS NULL OR ts='') AND COALESCE(kind,'')=COALESCE(?2,'') AND COALESCE(target,-1)=COALESCE(?3,-1) AND COALESCE(author_kind,'')=COALESCE(?4,'') AND COALESCE(author,'')=COALESCE(?5,'') AND COALESCE(text,'')=COALESCE(?6,'') AND COALESCE(attachments,'')=COALESCE(?7,'') AND COALESCE(quotes,'')=COALESCE(?8,'') AND COALESCE(notice,'')=COALESCE(?9,'') AND COALESCE(card,'')=COALESCE(?10,'') AND COALESCE(proposal,'')=COALESCE(?11,'') AND COALESCE(change,'')=COALESCE(?12,'') AND COALESCE(letter,'')=COALESCE(?13,'') AND COALESCE(declared,'')=COALESCE(?14,'') AND COALESCE(options,'')=COALESCE(?15,'') AND COALESCE(agent_identity,'')=COALESCE(?16,'') AND COALESCE(from_bot,0)=COALESCE(?17,0) AND COALESCE(agy_text,'')=COALESCE(?18,'') AND at=?19 LIMIT 1",
         [
           tid_j, opt(row, "kind"), opt(row, "target"), opt(row, "author_kind"), opt(row, "author"), opt(row, "text"),
           opt(row, "attachments"), opt(row, "quotes"), opt(row, "notice"), opt(row, "card"), opt(row, "proposal"),
-          opt(row, "change"), opt(row, "letter"), opt(row, "at"),
+          opt(row, "change"), opt(row, "letter"), opt(row, "declared"), opt(row, "options"), opt(row, "agent_identity"),
+          opt(row, "from_bot"), opt(row, "agy_text"), opt(row, "at"),
         ],
       ) {
         Ok(Some(ex)) => { note_dedup(entry_n_map, src_n, int_column(ex, "n")); return Ok(()) }
@@ -463,11 +465,11 @@ fn handoff_connect_insert_row_in_tx(
     }
     let floor = entry_n_map.get(floor_key).unwrap_or(0L)
     let n_val = opt(row, "n")
-    let collides = match (if n_val is Null { Ok(None) } else { t.first("SELECT kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_val]) }) {
+    let collides = match (if n_val is Null { Ok(None) } else { t.first("SELECT kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, declared, options, agent_identity, from_bot, agy_text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_val]) }) {
       Ok(None) => false
       Ok(Some(ex)) => {
         let mut same = true
-        for col in ["kind", "target", "ts", "author_kind", "author", "text", "attachments", "quotes", "notice", "card", "proposal", "change", "letter", "at"] {
+        for col in ["kind", "target", "ts", "author_kind", "author", "text", "attachments", "quotes", "notice", "card", "proposal", "change", "letter", "declared", "options", "agent_identity", "from_bot", "agy_text", "at"] {
           if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
         }
         if same { return Ok(()) }
@@ -484,13 +486,21 @@ fn handoff_connect_insert_row_in_tx(
       (row, src_n)
     }
     handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, row_to_insert, from~, here~, link~)?
-    if inserted_n > 0L { ins_entries.push(inserted_n) }
+    if inserted_n > 0L {
+      match t.first("SELECT 1 FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(inserted_n)]) {
+        Ok(Some(_)) => ins_entries.push(inserted_n)
+        Ok(None) => return Err("connect handoff row was not inserted")
+        Err(e) => return Err(e.message)
+      }
+    }
     return Ok(())
   }
   if table == "letters" {
     let src_n = handoff_json_i64(r, "n", -1L)
-    let ts = field(r, "ts")
-    let author = field(r, "author")
+    let mut lrow = r
+    let ts = field(lrow, "ts")
+    let author = field(lrow, "author")
+    if ts == "" { lrow = with_key(lrow, "ts", base_codec::json_null()) }
     if ts != "" {
       match t.first("SELECT n FROM letters WHERE thread=?1 AND ts=?2 AND author=?3 LIMIT 1", [tid_j, base_codec::json_str(ts), base_codec::json_str(author)]) {
         Ok(Some(ex)) => { note_dedup(letter_n_map, src_n, int_column(ex, "n")); return Ok(()) }
@@ -499,8 +509,8 @@ fn handoff_connect_insert_row_in_tx(
       }
     } else {
       match t.first(
-        "SELECT n FROM letters WHERE thread=?1 AND COALESCE(author_kind,'')=COALESCE(?2,'') AND COALESCE(author,'')=COALESCE(?3,'') AND COALESCE(text,'')=COALESCE(?4,'') AND COALESCE(attachments,'')=COALESCE(?5,'') AND COALESCE(letter,'')=COALESCE(?6,'') AND at=?7 LIMIT 1",
-        [tid_j, opt(r, "author_kind"), opt(r, "author"), opt(r, "text"), opt(r, "attachments"), opt(r, "letter"), opt(r, "at")],
+        "SELECT n FROM letters WHERE thread=?1 AND (ts IS NULL OR ts='') AND COALESCE(author_kind,'')=COALESCE(?2,'') AND COALESCE(author,'')=COALESCE(?3,'') AND COALESCE(text,'')=COALESCE(?4,'') AND COALESCE(attachments,'')=COALESCE(?5,'') AND COALESCE(letter,'')=COALESCE(?6,'') AND at=?7 LIMIT 1",
+        [tid_j, opt(lrow, "author_kind"), opt(lrow, "author"), opt(lrow, "text"), opt(lrow, "attachments"), opt(lrow, "letter"), opt(lrow, "at")],
       ) {
         Ok(Some(ex)) => { note_dedup(letter_n_map, src_n, int_column(ex, "n")); return Ok(()) }
         Ok(None) => ()
@@ -508,13 +518,13 @@ fn handoff_connect_insert_row_in_tx(
       }
     }
     let floor = letter_n_map.get(floor_key).unwrap_or(0L)
-    let n_val = opt(r, "n")
+    let n_val = opt(lrow, "n")
     let collides = match (if n_val is Null { Ok(None) } else { t.first("SELECT ts, author_kind, author, text, attachments, letter, at FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_val]) }) {
       Ok(None) => false
       Ok(Some(ex)) => {
         let mut same = true
         for col in ["ts", "author_kind", "author", "text", "attachments", "letter", "at"] {
-          if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(r, col)) { same = false; break }
+          if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(lrow, col)) { same = false; break }
         }
         if same { return Ok(()) }
         true
@@ -525,12 +535,18 @@ fn handoff_connect_insert_row_in_tx(
       let next_n = handoff_connect_alloc_next_n(t, "letters", tid_j, floor)?
       letter_n_map.set(floor_key, next_n)
       if src_n > 0L { letter_n_map.set(tid_s + ":" + src_n.to_string(), next_n) }
-      (with_key(r, "n", sql_db::int64_to_json(next_n)), next_n)
+      (with_key(lrow, "n", sql_db::int64_to_json(next_n)), next_n)
     } else {
-      (r, src_n)
+      (lrow, src_n)
     }
     handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, row_to_insert, from~, here~, link~)?
-    if inserted_n > 0L { ins_letters.push(inserted_n) }
+    if inserted_n > 0L {
+      match t.first("SELECT 1 FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, sql_db::int64_to_json(inserted_n)]) {
+        Ok(Some(_)) => ins_letters.push(inserted_n)
+        Ok(None) => return Err("connect handoff row was not inserted")
+        Err(e) => return Err(e.message)
+      }
+    }
     return Ok(())
   }
   if table == "deliveries" || table == "letter_deliveries" {
@@ -580,19 +596,20 @@ fn handoff_handle_connect_rows(
     return Err("handoff is no longer in prepared state")
   }
   let direct_ok = field(meta, "handoffId") == handoff_id && field(prop(meta, "origin"), "station") == peer
-  let mut is_chain_hop = false
+  let mut chain_hop_idx = -1
   if !direct_ok {
     if st != "active" { return Err("handoff metadata mismatch") }
-    match handoff_chain_hop_index(meta, session_key, peer) {
+    match handoff_chain_hop_index(meta, session_key, peer, req_handoff_id=handoff_id) {
       Some(i) => {
         if prop(values(prop(meta, "chain"))[i], "activatedByOrigin") is Bool(true) {
           return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
         }
-        is_chain_hop = true
+        chain_hop_idx = i
       }
       None => return Err("handoff metadata mismatch")
     }
   }
+  let is_chain_hop = chain_hop_idx >= 0
   let expected_ws = if st == "prepared" { "coming:" + ws } else { ws }
   let missing_msg = if st == "active" { "unknown handoff session" } else { "session is not staging on target station" }
   if handoff_ws_of(db, session_key)? != Some(expected_ws) {
@@ -607,7 +624,18 @@ fn handoff_handle_connect_rows(
     return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
   }
   let mut target_tid = handoff_json_i64(request, "targetThread", 0L)
-  if !is_chain_hop && !handoff_connect_thread_map_contains_dst(values(prop(meta, "threadMap")), target_tid) {
+  let mut hop_mid_tid = 0L
+  if is_chain_hop {
+    let hop = values(prop(meta, "chain"))[chain_hop_idx]
+    if values(prop(hop, "threadMap")).length() > 0 {
+      let pair = handoff_connect_chain_tmap_lookup(hop, handoff_json_i64(request, "sourceThreadId", 0L))
+      if pair.0 <= 0L { return Err("missing staged thread id") }
+      target_tid = pair.0
+      hop_mid_tid = pair.1
+    } else {
+      target_tid = 0L
+    }
+  } else if !handoff_connect_thread_map_contains_dst(values(prop(meta, "threadMap")), target_tid) {
     return Err("missing staged thread id")
   }
   let tables_j = prop(request, "tables")
@@ -620,8 +648,16 @@ fn handoff_handle_connect_rows(
   if total > HANDOFF_CHAT_PAGE_LIMIT { return Err("too many rows in single page") }
   let here = field(meta, "here")
   let link = field(meta, "link")
-  let base_entry_map = handoff_n_map_load(prop(meta, "entryNMap"))
-  let base_letter_map = handoff_n_map_load(prop(meta, "letterNMap"))
+  let dst_entry_map = handoff_n_map_load(prop(meta, "entryNMap"))
+  let dst_letter_map = handoff_n_map_load(prop(meta, "letterNMap"))
+  let base_entry_map = if is_chain_hop {
+    let hop = values(prop(meta, "chain"))[chain_hop_idx]
+    handoff_connect_compose_hop_n_map(prop(hop, "resolvedEntryNMap"), prop(hop, "entryNMap"), dst_entry_map, target_tid, hop_mid_tid)
+  } else { dst_entry_map }
+  let base_letter_map = if is_chain_hop {
+    let hop = values(prop(meta, "chain"))[chain_hop_idx]
+    handoff_connect_compose_hop_n_map(prop(hop, "resolvedLetterNMap"), prop(hop, "letterNMap"), dst_letter_map, target_tid, hop_mid_tid)
+  } else { dst_letter_map }
   let mut final_entry_map = base_entry_map
   let mut final_letter_map = base_letter_map
   let mut final_ins_e : Array[Int64] = []
@@ -630,7 +666,7 @@ fn handoff_handle_connect_rows(
     if handoff_ws_of(t, session_key)? != Some(expected_ws) {
       return Err(missing_msg)
     }
-    if is_chain_hop {
+    if is_chain_hop && target_tid <= 0L {
       target_tid = match handoff_connect_find_chain_thread_in_tx(t, session_key, field(request, "channel"), field(request, "threadTs"), prop(request, "isNative") is Bool(true))? {
         Some(id) => id
         None => return Err("missing staged thread id")
@@ -646,6 +682,9 @@ fn handoff_handle_connect_rows(
         handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, ins_entries=ins_e, ins_letters=ins_l)?
       }
     }
+    if st == "prepared" && handoff_connect_rebound_contains(meta, target_tid) {
+      handoff_connect_undo_merge_in_tx(t, handoff_id, session_key, target_tid, ins_e, ins_l)?
+    }
     final_entry_map = e_map
     final_letter_map = l_map
     final_ins_e = ins_e
@@ -653,17 +692,13 @@ fn handoff_handle_connect_rows(
     Ok(())
   })
   write_res?
-  let mut updated = with_key(
-    with_key(
-      with_key(meta, "lastRowAt", sql_db::int64_to_json(now_ms)),
-      "entryNMap",
-      handoff_n_map_to_json(final_entry_map),
-    ),
-    "letterNMap",
-    handoff_n_map_to_json(final_letter_map),
-  )
-  if !is_chain_hop {
-    updated = with_key(updated, "lastPage", base_codec::json_str(page))
+  let mut updated = with_key(meta, "lastRowAt", sql_db::int64_to_json(now_ms))
+  if is_chain_hop {
+    let hops = values(prop(updated, "chain"))
+    hops[chain_hop_idx] = with_key(with_key(hops[chain_hop_idx], "resolvedEntryNMap", handoff_n_map_to_json(final_entry_map)), "resolvedLetterNMap", handoff_n_map_to_json(final_letter_map))
+    updated = with_key(updated, "chain", base_codec::json_arr(hops))
+  } else {
+    updated = with_key(with_key(with_key(updated, "lastPage", base_codec::json_str(page)), "entryNMap", handoff_n_map_to_json(final_entry_map)), "letterNMap", handoff_n_map_to_json(final_letter_map))
   }
   if st == "prepared" && handoff_connect_rebound_contains(meta, target_tid) {
     let tid_s = target_tid.to_string()

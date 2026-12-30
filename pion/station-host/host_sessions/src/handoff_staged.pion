@@ -289,7 +289,7 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
         Some(m) if was_handed => {
           handoff_connect_unstage_in_tx(
             t, session_key, field(m, "workspace"), prop(m, "prevSession"), values(prop(m, "reboundThreads")), created_tids,
-            inserted_entries=prop(m, "insertedEntries"), inserted_letters=prop(m, "insertedLetters"),
+            inserted_entries=prop(m, "insertedEntries"), inserted_letters=prop(m, "insertedLetters"), handoff_id=handoff_id,
           )?
           return Ok(())
         }
@@ -300,8 +300,8 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
             Err(e) => return Err(e.message)
           }
           handoff_connect_drop_in_tx(
-            t, session_key, field(prop(m, "origin"), "station"), created_tids,
-            rebound=values(prop(m, "reboundThreads")), inserted_entries=prop(m, "insertedEntries"), inserted_letters=prop(m, "insertedLetters"),
+            t, session_key, field(m, "workspace"), field(prop(m, "origin"), "station"), created_tids,
+            rebound=values(prop(m, "reboundThreads")), inserted_entries=prop(m, "insertedEntries"), inserted_letters=prop(m, "insertedLetters"), handoff_id=handoff_id,
           )?
           return Ok(())
         }

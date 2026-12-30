@@ -1,0 +1,474 @@
+// Zero-file Cross-Station Session Handoff (Phase 1 multi-hop chain composition, undo log in `handed_in`,
+// returned-owed recovery, and active-file repair helpers).
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+let HANDOFF_CONNECT_UNDO_STATE : String = "connect_undo"
+
+fn handoff_connect_undo_key(handoff_id : String) -> String { "connect_undo:" + handoff_id }
+
+/// Matches a preserved multi-hop chain entry. When `req_handoff_id` is non-empty and hops carry `handoffId`,
+/// prefers an unactivated exact `handoffId` match before falling back to `(session, peer)` reverse scan.
+fn handoff_chain_hop_index(meta : base_codec::Json, session_key : String, peer : String, req_handoff_id~ : String = "") -> Option[Int] {
+  let hops = values(prop(meta, "chain"))
+  if req_handoff_id != "" {
+    let mut latest_id : Option[Int] = None
+    let mut i = hops.length() - 1
+    while i >= 0 {
+      if field(hops[i], "handoffId") == req_handoff_id {
+        if !(prop(hops[i], "activatedByOrigin") is Bool(true)) { return Some(i) }
+        if latest_id.is_none() { latest_id = Some(i) }
+      }
+      i = i - 1
+    }
+    if latest_id.is_some() { return latest_id }
+  }
+  let mut latest : Option[Int] = None
+  let mut i = hops.length() - 1
+  while i >= 1 {
+    if field(hops[i], "session") == session_key && field(hops[i - 1], "station") == peer {
+      if !(prop(hops[i], "activatedByOrigin") is Bool(true)) { return Some(i) }
+      if latest.is_none() { latest = Some(i) }
+    }
+    i = i - 1
+  }
+  latest
+}
+
+/// Composes every unactivated hop's `threadMap` (`from: X, to: B`) through `b_to_c_tmap` (`from: B, to: C`)
+/// into `(from: X, to: C, mid: B)` so downstream multi-hop catch-up resolves renamed/collided threads deterministically.
+fn handoff_connect_compose_chain(chain : Array[base_codec::Json], b_to_c_tmap : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for hop in chain {
+    if prop(hop, "activatedByOrigin") is Bool(true) {
+      out.push(hop)
+      continue
+    }
+    let src_tmap = values(prop(hop, "threadMap"))
+    if src_tmap.length() == 0 {
+      out.push(hop)
+      continue
+    }
+    let composed : Array[base_codec::Json] = []
+    for pair in src_tmap {
+      let x_tid = handoff_json_i64(pair, "from", 0L)
+      let b_tid = handoff_json_i64(pair, "to", 0L)
+      let c_tid = handoff_connect_thread_map_lookup(b_to_c_tmap, b_tid)
+      if x_tid > 0L && b_tid > 0L && c_tid > 0L {
+        composed.push(base_codec::json_obj([
+          ("from", sql_db::int64_to_json(x_tid)),
+          ("to", sql_db::int64_to_json(c_tid)),
+          ("mid", sql_db::int64_to_json(b_tid)),
+        ]))
+      }
+    }
+    let next_hop = if prop(hop, "resolvedEntryNMap") is Obj(_) {
+      with_key(with_key(hop, "entryNMap", prop(hop, "resolvedEntryNMap")), "letterNMap", prop(hop, "resolvedLetterNMap"))
+    } else {
+      hop
+    }
+    let next_hop = without_key(without_key(next_hop, "resolvedEntryNMap"), "resolvedLetterNMap")
+    out.push(with_key(next_hop, "threadMap", base_codec::json_arr(composed)))
+  }
+  out
+}
+
+/// Returns `(dst_tid, mid_tid)` for `src_tid` in a composed hop's `threadMap`; `(0, 0)` if unmapped.
+fn handoff_connect_chain_tmap_lookup(hop : base_codec::Json, src_tid : Int64) -> (Int64, Int64) {
+  for pair in values(prop(hop, "threadMap")) {
+    if handoff_json_i64(pair, "from", 0L) == src_tid {
+      return (handoff_json_i64(pair, "to", 0L), handoff_json_i64(pair, "mid", 0L))
+    }
+  }
+  (0L, 0L)
+}
+
+/// Builds a hop-scoped `n`-map for `(dst_tid, mid_tid)`: seeds from `dst_map` for unremapped entries,
+/// composes `hop_src_map[<mid_tid>:<a_n>] -> b_n` through `dst_map[<dst_tid>:<b_n>] -> c_n`, and finally
+/// overlays `hop_resolved` last (taking max for `_floor`) so already-written destination mappings always win.
+fn handoff_connect_compose_hop_n_map(
+  hop_resolved : base_codec::Json,
+  hop_src_map : base_codec::Json,
+  dst_map : Map[String, Int64],
+  dst_tid : Int64,
+  mid_tid : Int64,
+) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  let dst_s = dst_tid.to_string()
+  let dst_prefix = dst_s + ":"
+  let floor_key = dst_prefix + "_floor"
+  for k in dst_map.keys() {
+    if k.starts_with(dst_prefix) {
+      if let Some(v) = dst_map.get(k) { out.set(k, v) }
+    }
+  }
+  if mid_tid > 0L {
+    let mid_src = handoff_n_map_load(hop_src_map)
+    let mid_prefix = mid_tid.to_string() + ":"
+    for k in mid_src.keys() {
+      if !k.starts_with(mid_prefix) { continue }
+      let suffix = k.slice(mid_prefix.length(), k.length())
+      if let Some(b_n) = mid_src.get(k) {
+        if suffix == "_floor" {
+          let c_floor = dst_map.get(floor_key).unwrap_or(b_n)
+          let best = if b_n > c_floor { b_n } else { c_floor }
+          if best > out.get(floor_key).unwrap_or(0L) { out.set(floor_key, best) }
+        } else {
+          let c_n = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
+          out.set(dst_prefix + suffix, c_n)
+        }
+      }
+    }
+  }
+  let resolved = handoff_n_map_load(hop_resolved)
+  for k in resolved.keys() {
+    if !k.starts_with(dst_prefix) { continue }
+    if let Some(v) = resolved.get(k) {
+      if k == floor_key {
+        if v > out.get(floor_key).unwrap_or(0L) { out.set(floor_key, v) }
+      } else {
+        out.set(k, v)
+      }
+    }
+  }
+  out
+}
+
+/// Folds `prev_meta.chain` on station `C` before forwarding to `D`: for each unactivated hop, composes
+/// `(from: x_tid, to: c_tid, mid: b_tid)` with `prev_meta.entryNMap`/`letterNMap` into a single `c_tid`-keyed map
+/// and strips `mid` plus `resolved*` so `C -> D` satisfies the same inductive invariant as `B -> C` for any hop count.
+fn handoff_connect_forward_chain(prev_meta : base_codec::Json) -> Array[base_codec::Json] {
+  let prev_e = handoff_n_map_load(prop(prev_meta, "entryNMap"))
+  let prev_l = handoff_n_map_load(prop(prev_meta, "letterNMap"))
+  let out : Array[base_codec::Json] = []
+  for hop in values(prop(prev_meta, "chain")) {
+    if prop(hop, "activatedByOrigin") is Bool(true) {
+      out.push(hop)
+      continue
+    }
+    let tmap = values(prop(hop, "threadMap"))
+    if tmap.length() == 0 {
+      out.push(hop)
+      continue
+    }
+    let fwd_e : Map[String, Int64] = Map::new()
+    let fwd_l : Map[String, Int64] = Map::new()
+    let fwd_tmap : Array[base_codec::Json] = []
+    for pair in tmap {
+      let x_tid = handoff_json_i64(pair, "from", 0L)
+      let c_tid = handoff_json_i64(pair, "to", 0L)
+      let b_tid = handoff_json_i64(pair, "mid", 0L)
+      if x_tid <= 0L || c_tid <= 0L { continue }
+      let c_prefix = c_tid.to_string() + ":"
+      let ce = handoff_connect_compose_hop_n_map(prop(hop, "resolvedEntryNMap"), prop(hop, "entryNMap"), prev_e, c_tid, b_tid)
+      for k in ce.keys() {
+        if k.starts_with(c_prefix) { if let Some(v) = ce.get(k) { fwd_e.set(k, v) } }
+      }
+      let cl = handoff_connect_compose_hop_n_map(prop(hop, "resolvedLetterNMap"), prop(hop, "letterNMap"), prev_l, c_tid, b_tid)
+      for k in cl.keys() {
+        if k.starts_with(c_prefix) { if let Some(v) = cl.get(k) { fwd_l.set(k, v) } }
+      }
+      fwd_tmap.push(base_codec::json_obj([("from", sql_db::int64_to_json(x_tid)), ("to", sql_db::int64_to_json(c_tid))]))
+    }
+    let next_hop = without_key(without_key(hop, "resolvedEntryNMap"), "resolvedLetterNMap")
+    let next_hop = with_key(next_hop, "threadMap", base_codec::json_arr(fwd_tmap))
+    let next_hop = with_key(next_hop, "entryNMap", handoff_n_map_to_json(fwd_e))
+    out.push(with_key(next_hop, "letterNMap", handoff_n_map_to_json(fwd_l)))
+  }
+  out
+}
+
+/// Resolves the target thread on a downstream chain-hop station by `(channel, threadTs, isNative)`.
+fn handoff_connect_find_chain_thread_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  channel : String,
+  thread_ts : String,
+  is_native : Bool,
+) -> Result[Option[Int64], String] {
+  if channel == "" || thread_ts == "" { return Ok(None) }
+  let sql = if is_native {
+    "SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND m.left_at IS NULL AND t.home=?1 AND t.surface IN ('chat','stillfail','ember') AND t.channel=?2 AND t.thread_ts=?3 LIMIT 1"
+  } else {
+    "SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') AND t.channel=?2 AND t.thread_ts=?3 LIMIT 1"
+  }
+  match t.first(sql, [base_codec::json_str(session_key), base_codec::json_str(channel), base_codec::json_str(thread_ts)]) {
+    Ok(Some(r)) => Ok(Some(int_column(r, "id")))
+    Ok(None) => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Applies `deltaEntries`/`deltaLetters` in `session.handoff.activate`; fails closed when a thread cannot be resolved.
+fn handoff_connect_apply_deltas_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  tmap : Array[base_codec::Json],
+  delta_entries : Array[base_codec::Json],
+  delta_letters : Array[base_codec::Json],
+  touched : Array[Int64],
+  entry_n_map : Map[String, Int64],
+  letter_n_map : Map[String, Int64],
+  use_chain_lookup~ : Bool = false,
+  delta_wms~ : Array[base_codec::Json] = [],
+  hop_opt~ : Option[base_codec::Json] = None,
+  dst_e_map~ : Map[String, Int64] = Map::new(),
+  dst_l_map~ : Map[String, Int64] = Map::new(),
+) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
+  let mut cur_e = entry_n_map
+  let mut cur_l = letter_n_map
+  let resolve_pair = fn(item : base_codec::Json) -> Result[(Int64, Int64), String] {
+    let src_tid = handoff_json_i64(item, "sourceThreadId", 0L)
+    if !use_chain_lookup {
+      let dst = handoff_connect_thread_map_lookup(tmap, src_tid)
+      return if dst > 0L { Ok((dst, 0L)) } else { Err("missing staged thread id") }
+    }
+    match hop_opt {
+      Some(hop) if values(prop(hop, "threadMap")).length() > 0 => {
+        let pair = handoff_connect_chain_tmap_lookup(hop, src_tid)
+        if pair.0 <= 0L { return Err("missing staged thread id") }
+        return Ok(pair)
+      }
+      _ => ()
+    }
+    for wm in delta_wms {
+      if handoff_json_i64(wm, "sourceThreadId", 0L) == src_tid {
+        match handoff_connect_find_chain_thread_in_tx(t, session_key, field(wm, "channel"), field(wm, "threadTs"), prop(wm, "isNative") is Bool(true))? {
+          Some(id) => return Ok((id, 0L))
+          None => return Err("missing staged thread id")
+        }
+      }
+    }
+    match handoff_connect_find_chain_thread_in_tx(t, session_key, field(item, "channel"), field(item, "threadTs"), prop(item, "isNative") is Bool(true))? {
+      Some(id) => Ok((id, 0L))
+      None => Err("missing staged thread id")
+    }
+  }
+  let apply_one = fn(table : String, item : base_codec::Json) -> Result[Unit, String] {
+    let (dst, mid) = resolve_pair(item)?
+    let mut e_map = cur_e
+    let mut l_map = cur_l
+    if use_chain_lookup {
+      if let Some(hop) = hop_opt {
+        e_map = handoff_connect_compose_hop_n_map(base_codec::json_obj([]), prop(hop, "entryNMap"), dst_e_map, dst, mid)
+        for k in cur_e.keys() { if let Some(v) = cur_e.get(k) { e_map.set(k, v) } }
+        l_map = handoff_connect_compose_hop_n_map(base_codec::json_obj([]), prop(hop, "letterNMap"), dst_l_map, dst, mid)
+        for k in cur_l.keys() { if let Some(v) = cur_l.get(k) { l_map.set(k, v) } }
+      }
+    }
+    let ins_e : Array[Int64] = []
+    let ins_l : Array[Int64] = []
+    handoff_connect_insert_row_in_tx(t, table, dst, session_key, prop(item, "row"), e_map, l_map, ins_entries=ins_e, ins_letters=ins_l)?
+    cur_e = e_map
+    cur_l = l_map
+    if !touched.contains(dst) { touched.push(dst) }
+    Ok(())
+  }
+  for item in delta_entries { apply_one("entries", item)? }
+  for item in delta_letters { apply_one("letters", item)? }
+  Ok((cur_e, cur_l))
+}
+
+/// Persists inserted `n` lists into `handed_in` (`state = 'connect_undo'`) inside the same SQLite tx as row inserts.
+fn handoff_connect_undo_merge_in_tx(
+  t : sql_db::Db,
+  handoff_id : String,
+  session_key : String,
+  tid : Int64,
+  ins_e : Array[Int64],
+  ins_l : Array[Int64],
+) -> Result[Unit, String] {
+  if handoff_id == "" || (ins_e.length() == 0 && ins_l.length() == 0) { return Ok(()) }
+  let ukey = handoff_connect_undo_key(handoff_id)
+  let prev = match ix(station_store::handed_in(t, ukey))? {
+    Some(h) => h.record
+    None => base_codec::json_obj([("entries", base_codec::json_obj([])), ("letters", base_codec::json_obj([]))])
+  }
+  let tid_s = tid.to_string()
+  let prev_e = match prop(prev, "entries") { Obj(_) => prop(prev, "entries"); _ => base_codec::json_obj([]) }
+  let prev_l = match prop(prev, "letters") { Obj(_) => prop(prev, "letters"); _ => base_codec::json_obj([]) }
+  let merged = base_codec::json_obj([
+    ("entries", handoff_connect_append_inserted_ns(prev_e, tid_s, ins_e)),
+    ("letters", handoff_connect_append_inserted_ns(prev_l, tid_s, ins_l)),
+  ])
+  ix(station_store::handed_in_keep(t, ukey, session_key, HANDOFF_CONNECT_UNDO_STATE, record=merged))
+}
+
+fn handoff_connect_undo_load_in_tx(t : sql_db::Db, handoff_id : String) -> Result[(base_codec::Json, base_codec::Json), String] {
+  if handoff_id == "" { return Ok((base_codec::json_obj([]), base_codec::json_obj([]))) }
+  match ix(station_store::handed_in(t, handoff_connect_undo_key(handoff_id)))? {
+    Some(h) => Ok((prop(h.record, "entries"), prop(h.record, "letters")))
+    None => Ok((base_codec::json_obj([]), base_codec::json_obj([])))
+  }
+}
+
+fn handoff_connect_undo_clear_in_tx(t : sql_db::Db, handoff_id : String) -> Result[Unit, String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_undo'", [base_codec::json_str(handoff_connect_undo_key(handoff_id))]))?
+  Ok(())
+}
+
+/// Unions two `{ "<tid>": [n...] }` JSON maps into a `{ "<tid>": [n...] }` object for `tid_s`.
+fn handoff_connect_union_json(a : base_codec::Json, b : base_codec::Json, tid_s : String) -> base_codec::Json {
+  let la = handoff_connect_json_i64_list(a, tid_s)
+  let lb = handoff_connect_json_i64_list(b, tid_s)
+  match (la, lb) {
+    (None, None) => base_codec::json_obj([])
+    _ => {
+      let seen : Map[Int64, Bool] = Map::new()
+      let out : Array[base_codec::Json] = []
+      for src in [la.unwrap_or([]), lb.unwrap_or([])] {
+        for n in src { if !seen.contains(n) { seen.set(n, true); out.push(sql_db::int64_to_json(n)) } }
+      }
+      base_codec::json_obj([(tid_s, base_codec::json_arr(out))])
+    }
+  }
+}
+
+/// When a preserved session self-activated on B and bounced back to A before A's `activate` arrived,
+/// restores pending deliveries for `triggeringMessages` that have no later agent reply in the thread.
+fn handoff_connect_restore_returned_owed(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  rec : base_codec::Json,
+  now_ms : Int64,
+) -> Result[Unit, String] {
+  if field(rec, "state") != "activating" { return Ok(()) }
+  let msgs = values(prop(rec, "triggeringMessages"))
+  if msgs.length() == 0 { return Ok(()) }
+  let by = match ix(db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(key)]))? { Some(r) => text_column(r, "created_by"); None => "" }
+  let touched : Array[Int64] = []
+  let told : Array[base_codec::Json] = []
+  let k = base_codec::json_str(key)
+  handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+    for m in msgs {
+      let ts = field(m, "ts")
+      if ts == "" { continue }
+      let replied = if handoff_is_letter(m) {
+        let author = optional(field(m, "author")).unwrap_or(by)
+        match ix(t.first("SELECT l.thread, l.at FROM thread_sessions m JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1", [k, base_codec::json_str(ts), base_codec::json_str(author)]))? {
+          Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND at>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "at")]))?.is_some()
+          None => false
+        }
+      } else {
+        let own = prop(m, "own") is Bool(true)
+        let q = if own {
+          "SELECT t.id AS thread, e.n FROM threads t JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE t.home=?1 AND t.surface IN ('chat','stillfail','ember') LIMIT 1"
+        } else {
+          "SELECT t.id AS thread, e.n FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN entries e ON e.thread=t.id AND e.ts=?2 WHERE m.session=?1 AND m.left_at IS NULL AND t.channel=?3 AND t.thread_ts=?4 LIMIT 1"
+        }
+        let args = if own { [k, base_codec::json_str(ts)] } else { [k, base_codec::json_str(ts), prop(m, "channel"), prop(m, "threadTs")] }
+        match ix(t.first(q, args))? {
+          Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND n>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")]))?.is_some()
+          None => false
+        }
+      }
+      if !replied { ix(handoff_take_in_tx(t, key, m, by, now_ms, touched, told, reset_stale=true))? }
+    }
+    Ok(())
+  })?
+  for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [key]) }
+  told_rows(owner, told)
+  Ok(())
+}
+
+/// Repairs a preserved connect `in-*.json` stuck in `prepared` after SQLite already promoted `coming:<ws> -> <ws>`.
+fn handoff_connect_repair_active_file(owner : TurnOwner, fpath : String, sk : String, meta : base_codec::Json, now_ms : Int64) -> Bool {
+  let began = with_key(with_key(meta, "state", base_codec::json_str("active")), "beganAt", sql_db::int64_to_json(now_ms))
+  if !handoff_write_json(fpath, began) { return false }
+  handoff_settle_prepared(owner, sk)
+  true
+}
+
+/// Repairs a stuck `prepared` file during sweep, notifies clients if `remoting` is given, and records `sk`.
+fn handoff_connect_sweep_repair(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  fpath : String,
+  sk : String,
+  meta : base_codec::Json,
+  now_ms : Int64,
+  remoting : Option[Remoting],
+  home_ws : String,
+  repaired_out : Option[Array[String]],
+) -> Bool {
+  if !handoff_connect_repair_active_file(owner, fpath, sk, meta, now_ms) { return false }
+  if let Some(out) = repaired_out { out.push(sk) }
+  if let Some(r) = remoting {
+    let ws_here = field(meta, "workspace")
+    if handoff_ws_of(db, sk) == Ok(Some(ws_here)) {
+      handoff_connect_emit_activated_events(db, r, sk, ws_here, home_ws, true, handoff_connect_bound_tids(db, sk))
+    }
+  }
+  true
+}
+
+/// Persists updated `entryNMap`/`letterNMap` into the direct record or the matching chain hop after `activate`.
+fn handoff_connect_update_record_maps(
+  record : Option[base_codec::Json],
+  at : Option[Int],
+  final_entry_map : Map[String, Int64],
+  final_letter_map : Map[String, Int64],
+) -> Option[base_codec::Json] {
+  match (record, at) {
+    (Some(r), Some(i)) => {
+      let hops = values(prop(r, "chain"))
+      hops[i] = with_key(with_key(hops[i], "resolvedEntryNMap", handoff_n_map_to_json(final_entry_map)), "resolvedLetterNMap", handoff_n_map_to_json(final_letter_map))
+      Some(with_key(r, "chain", base_codec::json_arr(hops)))
+    }
+    (Some(r), None) => Some(with_key(with_key(r, "entryNMap", handoff_n_map_to_json(final_entry_map)), "letterNMap", handoff_n_map_to_json(final_letter_map)))
+    _ => None
+  }
+}
+
+/// Builds the full `preserved: true` activation response including touched and currently bound thread ids.
+fn handoff_connect_activate_reply(
+  db : sql_db::Db,
+  session_key : String,
+  touched : Array[Int64],
+  was_coming : Bool,
+  cleared_moved : Bool,
+) -> base_codec::Json {
+  let tid_vals : Array[base_codec::Json] = []
+  for tid in touched { tid_vals.push(sql_db::int64_to_json(tid)) }
+  for tid in handoff_connect_bound_tids(db, session_key) {
+    if !touched.contains(tid) { tid_vals.push(sql_db::int64_to_json(tid)) }
+  }
+  base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(session_key)),
+    ("preserved", base_codec::json_bool(true)), ("wasComing", base_codec::json_bool(was_coming)),
+    ("clearedMoved", base_codec::json_bool(cleared_moved)), ("threads", base_codec::json_arr(tid_vals)),
+  ])
+}
+
+/// Builds the idempotent `preserved: true` activation response when a preserved session is live here.
+fn handoff_connect_preserved_active_reply(db : sql_db::Db, session_key : String) -> base_codec::Json {
+  let tid_vals : Array[base_codec::Json] = []
+  for tid in handoff_connect_bound_tids(db, session_key) { tid_vals.push(sql_db::int64_to_json(tid)) }
+  base_codec::json_obj([
+    ("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(session_key)),
+    ("preserved", base_codec::json_bool(true)), ("threads", base_codec::json_arr(tid_vals)),
+  ])
+}
+
+/// Validates direct or chain-hop ownership for `session.handoff.activate`; returns `Ok(Some(i))` for chain-hop.
+fn handoff_activate_check_meta(
+  meta : Option[base_codec::Json],
+  ws : String,
+  handoff_id : String,
+  named : String,
+  peer : String,
+) -> Result[Option[Int], String] {
+  let m = match meta { Some(m) => m; None => return Ok(None) }
+  if field(m, "workspace") != ws { return Err("handoff metadata mismatch") }
+  let expected_origin = field(prop(m, "origin"), "station")
+  if (handoff_id == "" || field(m, "handoffId") == handoff_id) && (expected_origin == "" || expected_origin == peer) {
+    return Ok(None)
+  }
+  match handoff_chain_hop_index(m, named, peer, req_handoff_id=handoff_id) {
+    Some(i) => Ok(Some(i))
+    None => if handoff_id != "" && field(m, "handoffId") != handoff_id { Err("handoff metadata mismatch") } else { Err("origin station mismatch") }
+  }
+}

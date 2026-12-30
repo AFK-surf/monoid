@@ -72,6 +72,7 @@ fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json, r
     if handoff_is_abandoned(owner.data, handoff_id)? { return Ok(None) }
     // (it only goes forward, and its session was not let go of here yet; a preserved session that already bounced back here is over)
     if field(rec, "state") == "activating" && prop(rec, "preserveSession") is Bool(true) && handoff_returned_here_after(db, owner.data, key, rec)? {
+      handoff_connect_restore_returned_owed(db, owner, key, rec, owner.wall_ms_opt(None))?
       return Ok(None)
     }
     let here = field(rec, "state") == "activating" && match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false }
@@ -201,7 +202,7 @@ fn handoff_recover_threads(
     }
   }
   let tell = fn(station : String) -> Result[Unit, String] {
-    handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }, data~)
+    handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }, data~, to_station=station)
   }
   let nobody = "unknown handoff session"
   // (the target is asked first: it may have taken it, though its answer did not come)
@@ -329,8 +330,10 @@ fn handle_cross_station_handoff_recovered(
     let hops = values(prop(rec, "chain"))
     if hops.length() > 0 { field(hops[hops.length() - 1], "station") } else { "" }
   }
+  let wake_keys : Array[String] = []
   settle(completed, fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
     let returned = field(rec, "kind") != "chat" && prop(rec, "preserveSession") is Bool(true) && handoff_returned_here_after(db, owner.data, sk, rec)?
+    if returned { handoff_connect_restore_returned_owed(db, owner, sk, rec, now_ms)?; wake_keys.push(sk) }
     let gone = field(rec, "kind") != "chat" || handoff_finalize_recovered_chat_in_actor(db, owner, remoting, field(rec, "workspace"), home_ws, sk, now_ms)?
     // (a chat here again keeps what it was lent here)
     if gone && !returned { revoke(sk) }
@@ -340,6 +343,8 @@ fn handle_cross_station_handoff_recovered(
   for one in back {
     settle(ImmArray::from_array([(one.0, one.1)]), fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
       if prop(rec, "preserveSession") is Bool(true) && handoff_returned_here_after(db, owner.data, sk, rec)? {
+        handoff_connect_restore_returned_owed(db, owner, sk, rec, now_ms)?
+        wake_keys.push(sk)
         handoff_release(owner, sk)
         return Ok(())
       }
@@ -362,7 +367,6 @@ fn handle_cross_station_handoff_recovered(
   }
   settle(went, fn(_ : String, rec : base_codec::Json) -> Result[Unit, String] { goes(rec) })
   for pair in aborted { if pair.0 == "" && !handoff_told(owner.data, pair.1) { left = left + 1 } }
-  let wake_keys : Array[String] = []
   settle(aborted, fn(sk : String, rec : base_codec::Json) -> Result[Unit, String] {
     // (what its target had of a chat it let go of already)
     if field(rec, "kind") != "chat" {
@@ -371,6 +375,8 @@ fn handle_cross_station_handoff_recovered(
       // session `there == sk`, never mistake our own live session for a target to retire — if it bounced back here, just release)
       if there == sk {
         if handoff_returned_here_after(db, owner.data, sk, rec)? {
+          handoff_connect_restore_returned_owed(db, owner, sk, rec, now_ms)?
+          wake_keys.push(sk)
           handoff_release(owner, sk)
           return Ok(())
         }

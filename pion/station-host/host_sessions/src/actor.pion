@@ -1042,7 +1042,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         // timer: deadline/backoff sweep for expired prepared handoffs
         if owner.failover.handoff_sweep_next_mono > 0L && now_mono >= owner.failover.handoff_sweep_next_mono {
           owner.failover.handoff_sweep_next_mono = 0L
-          let _ = handoff_sweep_stale_files(db, owner, data, now_tick)
+          let repaired : Array[String] = []
+          let _ = handoff_sweep_stale_files(db, owner, data, now_tick, remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"), repaired_out=Some(repaired))
+          if repaired.length() > 0 { match deliver_pending(w, s, engine, db, owner, only_keys=Some(repaired)) { Err(e) => io_eprintln(w, e); _ => () } }
         }
         // timer: backoff retry for queued batch native chat handoffs after connect pool full
         if owner.failover.handoff_batch_queue.length() > 0 && owner.failover.handoff_batch_retry_next_mono > 0L && now_mono >= owner.failover.handoff_batch_retry_next_mono {
@@ -1686,7 +1688,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 if owner.failover.handoff_prepared.length() > 0 {
                   owner.failover.handoff_sweep_backoff_ms = 0L
                   owner.failover.handoff_sweep_next_mono = 0L
-                  let _ = handoff_sweep_stale_files(db, owner, data, owner.wall_ms(w))
+                  let repaired : Array[String] = []
+                  let _ = handoff_sweep_stale_files(db, owner, data, owner.wall_ms(w), remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"), repaired_out=Some(repaired))
+                  if repaired.length() > 0 { match deliver_pending(w, s, engine, db, owner, only_keys=Some(repaired)) { Err(e) => io_eprintln(w, e); _ => () } }
                 }
               }
               // (taken up above, as after any request)

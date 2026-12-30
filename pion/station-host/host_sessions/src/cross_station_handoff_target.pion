@@ -199,7 +199,15 @@ fn handle_handoff_prepared_verified(
 /// A chat's file is a copy of what the store says of it, or that of a station from before, which the store takes in here: it goes with
 /// the chat, or with its hand-over where that was called off.
 /// What cannot be read now is looked at again, never taken for nothing.
-fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, now_ms : Int64) -> Array[String] {
+fn handoff_sweep_stale_files(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  now_ms : Int64,
+  remoting~ : Option[Remoting] = None,
+  home_ws~ : String = "",
+  repaired_out~ : Option[Array[String]] = None,
+) -> Array[String] {
   let verified_or_cleaned : Array[String] = []
   let dir = handoff_dir(data)
   let mut look_again = false
@@ -270,7 +278,11 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
     }
     if prepared {
       if handoff_is_preserved_connect(meta) && row == Some(field(meta, "workspace")) {
-        if handoff_connect_repair_active_file(owner, fpath, sk, meta, now_ms) { verified_or_cleaned.push(sk) } else { look_again = true }
+        if handoff_connect_sweep_repair(db, owner, fpath, sk, meta, now_ms, remoting, home_ws, repaired_out) {
+          verified_or_cleaned.push(sk)
+        } else {
+          look_again = true
+        }
         continue
       }
       staged(sk, meta)
@@ -573,7 +585,7 @@ fn handoff_handle_prepare(
         ("stationName", base_codec::json_str(anchor_name)),
         ("path", base_codec::json_str(anchor_path)),
       ])),
-      ("chain", base_codec::json_arr(chain)),
+      ("chain", base_codec::json_arr(if preserve_session { handoff_connect_compose_chain(chain, thread_map) } else { chain })),
       ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
     ]
     let id_fields : Array[(String, base_codec::Json)] = [
@@ -664,8 +676,11 @@ fn handoff_handle_activate(
     return Err("unknown handoff session")
   }
   let tmap = if preserve_session { values(prop(rec, "threadMap")) } else { [] }
-  let base_entry_map = if preserve_session { handoff_n_map_load(prop(rec, "entryNMap")) } else { Map::new() }
-  let base_letter_map = if preserve_session { handoff_n_map_load(prop(rec, "letterNMap")) } else { Map::new() }
+  let hop_opt = match at { Some(i) => Some(values(prop(rec, "chain"))[i]); None => None }
+  let dst_e_map = if preserve_session { handoff_n_map_load(prop(rec, "entryNMap")) } else { Map::new() }
+  let dst_l_map = if preserve_session { handoff_n_map_load(prop(rec, "letterNMap")) } else { Map::new() }
+  let base_entry_map = match hop_opt { Some(h) => handoff_n_map_load(prop(h, "resolvedEntryNMap")); None => dst_e_map }
+  let base_letter_map = match hop_opt { Some(h) => handoff_n_map_load(prop(h, "resolvedLetterNMap")); None => dst_l_map }
   let mut final_entry_map = base_entry_map
   let mut final_letter_map = base_letter_map
   let touched : Array[Int64] = []
@@ -681,44 +696,24 @@ fn handoff_handle_activate(
         was_coming = wc
         cleared_moved = cm
       }
-      handoff_connect_apply_deltas_in_tx(
+      let (fe, fl) = handoff_connect_apply_deltas_in_tx(
         t, session_key, tmap, values(prop(request, "deltaEntries")), values(prop(request, "deltaLetters")),
         touched, e_map, l_map, use_chain_lookup~, delta_wms=values(prop(request, "deltaWatermarks")),
+        hop_opt~, dst_e_map~, dst_l_map~,
       )?
-      final_entry_map = e_map
-      final_letter_map = l_map
+      final_entry_map = fe
+      final_letter_map = fl
     }
     for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told, reset_stale=preserve_session && !use_chain_lookup))? }
     Ok(())
   })?
-  let record = if preserve_session {
-    match record {
-      Some(r) => Some(with_key(with_key(r, "entryNMap", handoff_n_map_to_json(final_entry_map)), "letterNMap", handoff_n_map_to_json(final_letter_map)))
-      None => None
-    }
-  } else {
-    record
-  }
+  let record = if preserve_session { handoff_connect_update_record_maps(record, at, final_entry_map, final_letter_map) } else { record }
   for tid in touched { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
   told_rows(owner, told)
   // (its record alone says it may run: while that cannot be written it is asked again, and takes the same words once)
   if record is Some(rec) && !handoff_write_json(handoff_in_path(data, session_key), rec) { return Err("the handoff could not be kept on the target station") }
   handoff_settle_prepared(owner, session_key)
-  if preserve_session {
-    let tid_vals : Array[base_codec::Json] = []
-    for tid in touched { tid_vals.push(sql_db::int64_to_json(tid)) }
-    for tid in handoff_connect_bound_tids(db, session_key) {
-      if !touched.contains(tid) { tid_vals.push(sql_db::int64_to_json(tid)) }
-    }
-    return Ok(base_codec::json_obj([
-      ("ok", base_codec::json_bool(true)),
-      ("session", base_codec::json_str(session_key)),
-      ("preserved", base_codec::json_bool(true)),
-      ("wasComing", base_codec::json_bool(was_coming)),
-      ("clearedMoved", base_codec::json_bool(cleared_moved)),
-      ("threads", base_codec::json_arr(tid_vals)),
-    ]))
-  }
+  if preserve_session { return Ok(handoff_connect_activate_reply(db, session_key, touched, was_coming, cleared_moved)) }
   Ok(said(session_key))
 }
 
@@ -769,6 +764,11 @@ fn handoff_handle_abort(
       let expected_origin = field(prop(m, "origin"), "station")
       if expected_origin != "" && expected_origin != peer { return Err("origin station mismatch") }
       if field(m, "state") == "active" { return answer(false, true) }
+      if handoff_is_preserved_connect(m) && handoff_ws_of(db, session_key)? == Some(field(m, "workspace")) {
+        // Keep `prepared` so the sweep completes `handoff_connect_sweep_repair` (emit moved_row + wake deliveries).
+        handoff_arm_prepared_sweep(owner, owner.mono_ms())
+        return answer(false, true)
+      }
       if !handoff_cleanup_prepared(db, owner, data, session_key, handoff_id) { return Err(not_yet) }
       let_go = true
     }

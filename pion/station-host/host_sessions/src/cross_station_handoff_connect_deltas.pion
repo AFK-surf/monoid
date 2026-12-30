@@ -1,4 +1,4 @@
-// Zero-file Cross-Station Session Handoff (Phase 1 connect delta streaming, 180 KiB Hub-safe framing, and chain-hop lookup).
+// Zero-file Cross-Station Session Handoff (Phase 1 connect delta streaming and 180 KiB Hub-safe framing).
 import "base_codec"
 import "sql_db"
 import "station_mesh"
@@ -14,43 +14,6 @@ fn handoff_connect_thread_map_lookup(thread_map : Array[base_codec::Json], src_t
     }
   }
   0L
-}
-
-/// Matches a preserved multi-hop chain entry whose session is `session_key` and prior hop station is `peer`.
-/// Scans in reverse, preferring an unactivated hop before falling back to the latest matching hop.
-fn handoff_chain_hop_index(meta : base_codec::Json, session_key : String, peer : String) -> Option[Int] {
-  let hops = values(prop(meta, "chain"))
-  let mut latest : Option[Int] = None
-  let mut i = hops.length() - 1
-  while i >= 1 {
-    if field(hops[i], "session") == session_key && field(hops[i - 1], "station") == peer {
-      if !(prop(hops[i], "activatedByOrigin") is Bool(true)) { return Some(i) }
-      if latest.is_none() { latest = Some(i) }
-    }
-    i = i - 1
-  }
-  latest
-}
-
-/// Resolves the target thread on a downstream chain-hop station by `(channel, threadTs, isNative)`.
-fn handoff_connect_find_chain_thread_in_tx(
-  t : sql_db::Db,
-  session_key : String,
-  channel : String,
-  thread_ts : String,
-  is_native : Bool,
-) -> Result[Option[Int64], String] {
-  if channel == "" || thread_ts == "" { return Ok(None) }
-  let sql = if is_native {
-    "SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND m.left_at IS NULL AND t.home=?1 AND t.surface IN ('chat','stillfail','ember') AND t.channel=?2 AND t.thread_ts=?3 LIMIT 1"
-  } else {
-    "SELECT t.id FROM threads t JOIN thread_sessions m ON m.thread=t.id WHERE m.session=?1 AND m.left_at IS NULL AND t.surface NOT IN ('chat','stillfail','ember') AND t.channel=?2 AND t.thread_ts=?3 LIMIT 1"
-  }
-  match t.first(sql, [base_codec::json_str(session_key), base_codec::json_str(channel), base_codec::json_str(thread_ts)]) {
-    Ok(Some(r)) => Ok(Some(int_column(r, "id")))
-    Ok(None) => Ok(None)
-    Err(e) => Err(e.message)
-  }
 }
 
 /// Packs exported row chunks into `tables` arrays strictly bounded by `HANDOFF_CONNECT_PAGE_MAX_BYTES` (180 KiB)
@@ -106,16 +69,17 @@ fn handoff_connect_pack_row_batches(
   batches
 }
 
-/// Sends a connect handoff RPC, splitting into `<= 180 KiB` `handoff_pieces` whenever its encoded Hub frame exceeds 256 KiB.
+/// Sends a connect handoff RPC, splitting into `<= 180 KiB` `handoff_pieces` whenever its JSON size exceeds
+/// `HANDOFF_CONNECT_PAGE_MAX_BYTES` or its worst-case encoded Hub frame exceeds 256 KiB.
 fn handoff_connect_send_framed(
   ws : String,
   to_id : String,
   req : base_codec::Json,
   ask : (base_codec::Json) -> Result[base_codec::Json, String],
 ) -> Result[base_codec::Json, String] {
-  if station_mesh::hub_encode(station_mesh::hub_ask("a0", ws, to_id, req, 30000L, false)).is_ok() {
-    return ask(req)
-  }
+  let fits = base_codec::json_stringify(req).to_bytes().length() <= HANDOFF_CONNECT_PAGE_MAX_BYTES &&
+  station_mesh::hub_encode(station_mesh::hub_ask("a-9999999999999999", ws, to_id, req, 30000L, false)).is_ok()
+  if fits { return ask(req) }
   let pieces = handoff_pieces(req, max_bytes=HANDOFF_CONNECT_PIECE_MAX_BYTES)
   let mut last = base_codec::json_obj([("ok", base_codec::json_bool(true))])
   for one in pieces {
@@ -227,21 +191,26 @@ fn handoff_connect_deltas_in_tx(
 }
 
 /// Streams `(exportedMaxN ..= deltaEndN]` (falling back to `deltaCursorN`) in strict ascending `n` order
-/// under Hub 256 KiB framing via `session.handoff.rows` before `activate`.
+/// under Hub 256 KiB framing via `session.handoff.rows` before `activate`. Requires `target_desc` to advertise
+/// `sessionConnectHandoffHistory` and refuses silent skipping of pending `letters`.
 fn handoff_connect_send_delta_pages(
   data : String,
   rec : base_codec::Json,
   ask : (base_codec::Json) -> Result[base_codec::Json, String],
+  target_desc~ : base_codec::Json = base_codec::json_null(),
+  to_station~ : String = "",
 ) -> Result[Unit, String] {
   let wms = values(prop(rec, "deltaWatermarks"))
   if wms.length() == 0 { return Ok(()) }
   let ws = field(rec, "workspace")
-  let to_id = field(rec, "to")
+  let to_id = if to_station != "" { to_station } else { field(rec, "to") }
   let handoff_id = field(rec, "handoffId")
   let target_session = field(rec, "targetSession")
   let tmap = values(prop(rec, "threadMap"))
-  let desc = ask(build_connect_describe_request(ws))?
-  if !(prop(desc, HANDOFF_CONNECT_HISTORY_FLAG) is Bool(true)) { return Ok(()) }
+  let desc = if target_desc is Null { ask(build_connect_describe_request(ws))? } else { target_desc }
+  if !(prop(desc, HANDOFF_CONNECT_HISTORY_FLAG) is Bool(true)) {
+    return Err("target station does not support connect handoff history catch-up")
+  }
   let has_letters = prop(desc, HANDOFF_CHAT_LETTERS_FLAG) is Bool(true)
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
@@ -255,7 +224,7 @@ fn handoff_connect_send_delta_pages(
   let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
   let send_range = fn(wm : base_codec::Json, dst_tid : Int64, table : String, src_tid : Int64, start_n : Int64, end_n : Int64) -> Result[Unit, String] {
     if end_n <= start_n { return Ok(()) }
-    if table == "letters" && !has_letters { return Ok(()) }
+    if table == "letters" && !has_letters { return Err("target station does not support letters catch-up") }
     let mut after_n = start_n
     let tid_j = sql_db::int64_to_json(src_tid)
     let end_j = sql_db::int64_to_json(end_n)
@@ -279,6 +248,7 @@ fn handoff_connect_send_delta_pages(
           ("workspace", base_codec::json_str(ws)),
           ("handoffId", base_codec::json_str(handoff_id)),
           ("session", base_codec::json_str(target_session)),
+          ("sourceThreadId", tid_j),
           ("targetThread", sql_db::int64_to_json(dst_tid)),
           ("channel", prop(wm, "channel")),
           ("threadTs", prop(wm, "threadTs")),
@@ -378,87 +348,4 @@ fn handoff_connect_send_rows(
     send_batches(primary_dst_tid, exported.session_pages)?
   }
   Ok(last_sent_at)
-}
-
-/// Applies `deltaEntries` and `deltaLetters` carried in `session.handoff.activate` using `thread_map`
-/// (or `(channel, threadTs, isNative)` lookup on downstream chain-hop stations).
-fn handoff_connect_apply_deltas_in_tx(
-  t : sql_db::Db,
-  session_key : String,
-  tmap : Array[base_codec::Json],
-  delta_entries : Array[base_codec::Json],
-  delta_letters : Array[base_codec::Json],
-  touched : Array[Int64],
-  entry_n_map : Map[String, Int64],
-  letter_n_map : Map[String, Int64],
-  use_chain_lookup~ : Bool = false,
-  delta_wms~ : Array[base_codec::Json] = [],
-) -> Result[Unit, String] {
-  let resolve_tid = fn(item : base_codec::Json) -> Result[Int64, String] {
-    let src_tid = handoff_json_i64(item, "sourceThreadId", 0L)
-    if !use_chain_lookup { return Ok(handoff_connect_thread_map_lookup(tmap, src_tid)) }
-    for wm in delta_wms {
-      if handoff_json_i64(wm, "sourceThreadId", 0L) == src_tid {
-        return Ok(handoff_connect_find_chain_thread_in_tx(t, session_key, field(wm, "channel"), field(wm, "threadTs"), prop(wm, "isNative") is Bool(true))?.unwrap_or(0L))
-      }
-    }
-    Ok(handoff_connect_find_chain_thread_in_tx(t, session_key, field(item, "channel"), field(item, "threadTs"), prop(item, "isNative") is Bool(true))?.unwrap_or(0L))
-  }
-  for item in delta_entries {
-    let dst = resolve_tid(item)?
-    if dst > 0L {
-      let ins_e : Array[Int64] = []
-      let ins_l : Array[Int64] = []
-      handoff_connect_insert_row_in_tx(t, "entries", dst, session_key, prop(item, "row"), entry_n_map, letter_n_map, ins_entries=ins_e, ins_letters=ins_l)?
-      if !touched.contains(dst) { touched.push(dst) }
-    }
-  }
-  for item in delta_letters {
-    let dst = resolve_tid(item)?
-    if dst > 0L {
-      let ins_e : Array[Int64] = []
-      let ins_l : Array[Int64] = []
-      handoff_connect_insert_row_in_tx(t, "letters", dst, session_key, prop(item, "row"), entry_n_map, letter_n_map, ins_entries=ins_e, ins_letters=ins_l)?
-      if !touched.contains(dst) { touched.push(dst) }
-    }
-  }
-  Ok(())
-}
-
-/// Repairs a preserved connect `in-*.json` stuck in `prepared` after SQLite already promoted `coming:<ws> -> <ws>`.
-fn handoff_connect_repair_active_file(owner : TurnOwner, fpath : String, sk : String, meta : base_codec::Json, now_ms : Int64) -> Bool {
-  let began = with_key(with_key(meta, "state", base_codec::json_str("active")), "beganAt", sql_db::int64_to_json(now_ms))
-  if !handoff_write_json(fpath, began) { return false }
-  handoff_settle_prepared(owner, sk)
-  true
-}
-
-/// Builds the idempotent `preserved: true` activation response when a preserved session is live here.
-fn handoff_connect_preserved_active_reply(db : sql_db::Db, session_key : String) -> base_codec::Json {
-  let tid_vals : Array[base_codec::Json] = []
-  for tid in handoff_connect_bound_tids(db, session_key) { tid_vals.push(sql_db::int64_to_json(tid)) }
-  base_codec::json_obj([
-    ("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(session_key)),
-    ("preserved", base_codec::json_bool(true)), ("threads", base_codec::json_arr(tid_vals)),
-  ])
-}
-
-/// Validates direct or chain-hop ownership for `session.handoff.activate`; returns `Ok(Some(i))` for chain-hop.
-fn handoff_activate_check_meta(
-  meta : Option[base_codec::Json],
-  ws : String,
-  handoff_id : String,
-  named : String,
-  peer : String,
-) -> Result[Option[Int], String] {
-  let m = match meta { Some(m) => m; None => return Ok(None) }
-  if field(m, "workspace") != ws { return Err("handoff metadata mismatch") }
-  let expected_origin = field(prop(m, "origin"), "station")
-  if (handoff_id == "" || field(m, "handoffId") == handoff_id) && (expected_origin == "" || expected_origin == peer) {
-    return Ok(None)
-  }
-  match handoff_chain_hop_index(m, named, peer) {
-    Some(i) => Ok(Some(i))
-    None => if handoff_id != "" && field(m, "handoffId") != handoff_id { Err("handoff metadata mismatch") } else { Err("origin station mismatch") }
-  }
 }
