@@ -98,6 +98,7 @@ struct PluginPendingCleanup {
   instance_id : String
   max_serial : Int
   pending_ops : ImmArray[String]
+  clear_moving_on_exit : Bool
 }
 
 let PLUGIN_PENDING_CLEANUPS : Mutex[Map[String, PluginPendingCleanup]] = Mutex::new(Map::new())
@@ -465,6 +466,7 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
           n
         })
         if !newer_alive { cleanup_plugin_media_dir_for(p.data, p.ws, p.plugin_id, p.instance_id) }
+        if p.clear_moving_on_exit { host_upkeep::finish_moving_connect(p.data, p.instance_id) }
         for op_id in p.pending_ops {
           if op_id != "" { let _ = plugin_move_pause_release_op(op_id) }
         }
@@ -522,7 +524,7 @@ fn abort_plugin_delete_cleanup(plan : PluginDeleteCleanupPlan) -> Unit {
   host_plugins::connects_changed()
 }
 
-fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool {
+fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS, clear_moving_on_exit~ : Bool = false) -> Bool {
   let drained = drained_in(plan.runs.to_array(), budget_ms)
   if !drained {
     let any_old = PLUGIN_CONNECTS.with_lock(fn(running) {
@@ -542,11 +544,12 @@ fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, bud
               let ops = prev.pending_ops.to_array()
               if plan.op_id != "" && !ops.contains(plan.op_id) { ops.push(plan.op_id) }
               let max_s = if plan.max_serial > prev.max_serial { plan.max_serial } else { prev.max_serial }
-              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: max_s, pending_ops: ops.to_imm() })
+              let clear_mv = prev.clear_moving_on_exit || clear_moving_on_exit
+              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: max_s, pending_ops: ops.to_imm(), clear_moving_on_exit: clear_mv })
             }
             None => {
               let ops = if plan.op_id != "" { [plan.op_id].to_imm() } else { [].to_imm() }
-              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: plan.max_serial, pending_ops: ops })
+              m.set(plan.prefix, PluginPendingCleanup::{ data: plan.data, ws: plan.ws, plugin_id: plan.plugin_id, instance_id: plan.instance_id, max_serial: plan.max_serial, pending_ops: ops, clear_moving_on_exit })
             }
           }
         })
@@ -569,12 +572,13 @@ fn complete_plugin_delete_cleanup(w : World, plan : PluginDeleteCleanupPlan, bud
     n
   })
   if !newer_alive { cleanup_plugin_media_dir_for(plan.data, plan.ws, plan.plugin_id, plan.instance_id) }
-  let prev_ops = PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) {
+  let (prev_ops, prev_clear_mv) = PLUGIN_PENDING_CLEANUPS.with_lock(fn(m) {
     match m.get(plan.prefix) {
-      Some(prev) => { let _ = m.remove(plan.prefix); prev.pending_ops.to_array() }
-      None => []
+      Some(prev) => { let _ = m.remove(plan.prefix); (prev.pending_ops.to_array(), prev.clear_moving_on_exit) }
+      None => ([], false)
     }
   })
+  if clear_moving_on_exit || prev_clear_mv { host_upkeep::finish_moving_connect(plan.data, plan.instance_id) }
   PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { let _ = items.remove(plan.prefix) })
   for op_id in prev_ops {
     if op_id != "" && op_id != plan.op_id { let _ = plugin_move_pause_release_op(op_id) }
@@ -728,4 +732,23 @@ fn is_plugin_fallback_msg_ts(ts : String) -> Bool {
     if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
   }
   true
+}
+
+/// True if this station holds a non-handed-over local message for singleton plugin `id` not routed to a remote station.
+fn plugin_local_edit_message_exists(db : sql_db::Db, ws : String, eff_home : String, id : String, route_id : String, channel : String, message_ts : String) -> Bool {
+  if message_ts == "" { return false }
+  let p = "plugin:" + id
+  db.first(
+    "SELECT 1 FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE h.session IS NULL AND (t.surface=?1 OR t.surface LIKE ?2) AND t.channel=?3 AND e.ts=?4 AND e.kind='message' AND m.connect=?5 AND COALESCE(s.ws,?6)=?7 AND NOT EXISTS (SELECT 1 FROM connect_threads ct WHERE ct.connect=?8 AND ct.channel=t.channel AND ct.thread_ts=t.thread_ts AND ct.station != '') LIMIT 1",
+    [base_codec::json_str(p), base_codec::json_str(p + "@%"), base_codec::json_str(channel), base_codec::json_str(message_ts), base_codec::json_str(p), base_codec::json_str(eff_home), base_codec::json_str(ws), base_codec::json_str(route_id)],
+  ) is Ok(Some(_))
+}
+
+/// True if this station holds any non-handed-over local thread in `channel` for singleton plugin `id` not routed remotely.
+fn plugin_local_channel_thread_exists(db : sql_db::Db, ws : String, eff_home : String, id : String, route_id : String, channel : String) -> Bool {
+  let p = "plugin:" + id
+  db.first(
+    "SELECT 1 FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN sessions s ON s.key=m.session LEFT JOIN handed_over h ON h.session=m.session WHERE h.session IS NULL AND m.connect=?1 AND t.channel=?2 AND COALESCE(s.ws,?3)=?4 AND NOT EXISTS (SELECT 1 FROM connect_threads ct WHERE ct.connect=?5 AND ct.channel=t.channel AND ct.thread_ts=t.thread_ts AND ct.station != '') LIMIT 1",
+    [base_codec::json_str(p), base_codec::json_str(channel), base_codec::json_str(eff_home), base_codec::json_str(ws), base_codec::json_str(route_id)],
+  ) is Ok(Some(_))
 }

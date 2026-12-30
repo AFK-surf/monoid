@@ -1,0 +1,291 @@
+// Regression tests for PR #18809 R9 review findings (#1–#4).
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_mesh"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn r9_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("R9 assertion failed: " + msg)
+  }
+}
+
+fn r9_db(path : String) -> sql_db::Db {
+  let db = match sql_db::Db::create(path) {
+    Ok(d) => d
+    Err(e) => panic("db open: " + e.message)
+  }
+  r9_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  db
+}
+
+fn r9_mkdata(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/r9-" + tag + "-" + station_sys::random_hex(6).unwrap_or("x")
+  r9_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn r9_move_handle(data : String) -> MoveHandle {
+  MoveHandle::{
+    asks: Channel::new(4),
+    peers: host_mesh::PeerQueue::new(),
+    turns: Channel::new(4),
+    state: Mutex::new(Map::new()),
+    share: None,
+    waiting: Mutex::new(Map::new()),
+    pending: Mutex::new(Map::new()),
+    logins: host_upkeep::MachineLogins::new(),
+    rosters: host_mesh::RosterLatch::new(),
+    exchanging: Mutex::new(Map::new()),
+    exchanging_waiter: Mutex::new(Map::new()),
+    unanswered: Mutex::new(Map::new()),
+    sizes: host_upkeep::MoveSizes::open(data),
+    sizes_wake: host_mesh::RosterLatch::new(),
+    size_wake: host_mesh::RosterLatch::new(),
+    usage_wake: host_mesh::RosterLatch::new(),
+    usage_stop: AtomicInt::new(0),
+    usage_pending: Mutex::new([]),
+    held_plan: host_upkeep::HeldMovePlans::new(),
+    stop_token: host_runtime::CancelToken::new(),
+    leaving: host_runtime::CancelToken::new(),
+    once: host_mesh::OnceBook::new(),
+    move_off: AtomicInt::new(0),
+    turn_wait_ch: Mutex::new(Map::new()),
+    shown: MovingOut::new(),
+  }
+}
+
+fn r9_ev(channel : String, thread_ts : String, message_ts : String) -> host_connects::ConnectInboundEvent {
+  host_connects::ConnectInboundEvent::{
+    kind: "plugin-edit", connect_id: "plugin:acme.r9", workspace: "ws_1", surface: "plugin:acme.r9",
+    channel, thread_ts, message_ts, author: "", text: "edited",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "",
+    message_position: "", card_choices: [],
+  }
+}
+
+test "R9 #1: authorless plugin-edit keeps local m-new on B and respects Step A-D" {
+  let db = r9_db("")
+  let rid = host_upkeep::plugin_route_id("ws_1", "acme.r9")
+  r9_ck(db.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','room-1','st-a'),(?1,'room-1','T2','st-a')", [base_codec::json_str(rid)]) is Ok(_), "remote routes")
+  record_plugin_msg_route_db(db, rid, "room-1", "m-local", "room-1")
+
+  // B has a local non-handed-over thread T3 containing m-new
+  r9_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.r9','room-1','T3',0)", []) is Ok(_), "t3")
+  r9_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s3','plugin:acme.r9','s3','u','claude','p','/w','ws_1','tk',0,0)", []) is Ok(_), "s3")
+  r9_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s3','plugin:acme.r9',0)", []) is Ok(_), "ts3")
+  r9_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m-new','person','plugin:acme.r9:u','hi',1)", []) is Ok(_), "m-new")
+
+  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-new"), home_ws="ws_1").0 == "", "m-new without threadId stays local")
+  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "T3", "m-new"), home_ws="ws_1").0 == "", "m-new with explicit T3 stays local")
+  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-local"), home_ws="ws_1") == ("st-a", "room-1"), "m-local still routes to st-a")
+  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "T99", "m-unknown"), home_ws="ws_1").0 == "", "explicit unknown threadId T99 does not fall back")
+  r9_ck(plugin_thread_station(db, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-unknown"), home_ws="ws_1").0 == "", "local un-handed-over thread blocks channel fallback")
+
+  // Without local threads: single remote station A collapses; two remote stations A+C refuse
+  let db2 = r9_db("")
+  r9_ck(db2.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','room-1','st-a'),(?1,'room-1','T2','st-a')", [base_codec::json_str(rid)]) is Ok(_), "db2 routes")
+  r9_ck(plugin_thread_station(db2, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-any"), home_ws="ws_1").0 == "st-a", "single remote station fallback")
+  r9_ck(db2.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','@c/u','st-c')", [base_codec::json_str(rid)]) is Ok(_), "add st-c")
+  r9_ck(plugin_thread_station(db2, "ws_1", "acme.r9", r9_ev("room-1", "room-1", "m-any"), home_ws="ws_1").0 == "", "two remote stations refuse fallback")
+  db.close()
+  db2.close()
+}
+
+test "R9 #2: singleton export keeps older m-local past 2005 newer messages across two sessions" (w : World) {
+  station_sys::set_world(w)
+  let data = r9_mkdata("r9-export-2005")
+  let db = r9_db(data + "/stillfail.db")
+  r9_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.e','room-1','room-1',0),(2,'plugin:acme.e','other','other',0)", []) is Ok(_), "threads")
+  r9_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','plugin:acme.e','s1','u','claude','p','/w','ws_1','t1',0,0),('s2','plugin:acme.e','s2','u','claude','p','/w','ws_1','t2',0,0)", []) is Ok(_), "sessions")
+  r9_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','plugin:acme.e',0),(2,'s1','plugin:acme.e',0),(2,'s2','plugin:acme.e',0)", []) is Ok(_), "ts")
+  r9_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m-local','person','u','old',1)", []) is Ok(_), "m-local")
+  r9_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for i in 0..<2005 {
+      let n = i + 1
+      let _ = t.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,?1,'message',?2,'person','u','x',?3)", [sql_db::int64_to_json(n.to_int64()), base_codec::json_str("o-" + n.to_string()), sql_db::int64_to_json((n + 10).to_int64())])?
+    }
+    Ok(())
+  }).is_ok(), "insert 2005 newer msgs")
+  db.close()
+
+  let exported = match host_upkeep::plugin_connect_threads(data, "st-a", "ws_1", "ws_1", "acme.e", "st-b") {
+    Ok(xs) => xs
+    Err(e) => panic("export failed: " + e)
+  }
+  let mut found = false
+  for j in exported {
+    if field(j, "kind") == "msg" && field(j, "channel") == "room-1" && field(j, "messageTs") == "m-local" && field(j, "routedTs") == "room-1" {
+      found = true
+    }
+  }
+  r9_ck(found, "m-local preserved past 2005 newer rows across two sessions")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R9 #3: yield keeps moving record with backfilled kind/pluginId until deferred media cleanup finishes" (w : World) {
+  station_sys::set_world(w)
+  let data = r9_mkdata("r9-yield-mv")
+  let db = r9_db(data + "/stillfail.db")
+  db.close()
+  let cfg = "{\"connects\":[{\"id\":\"bot-3\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"epoch\":1,\"plugin\":{\"pluginId\":\"acme.three\",\"config\":{}}},{\"id\":\"bot-3s\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"epoch\":1,\"plugin\":{\"pluginId\":\"acme.s3\",\"config\":{}}},{\"id\":\"bot-keep\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"epoch\":1,\"plugin\":{\"pluginId\":\"acme.k\",\"config\":{}}}]}"
+  r9_ck(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), 384), "cfg")
+  r9_ck(station_sys::mkdir_p(data + "/replica/connects-moving"), "mkdir moving")
+
+  // Legacy moving records WITHOUT kind/pluginId
+  for pair in [("bot-3", "st-b", "tr-3"), ("bot-3s", "st-b", "tr-3s"), ("bot-keep", "st-b", "tr-k")] {
+    let (id, to, tr) = pair
+    let mk = crypto::sha256_hex(id.to_bytes()).slice(0, 32)
+    let mj = "{\"id\":\"" + id + "\",\"to\":\"" + to + "\",\"ws\":\"ws_a\",\"localsTo\":\"st-a\",\"transferId\":\"" + tr + "\",\"epoch\":2}"
+    r9_ck(station_sys::write_file_atomic(data + "/replica/connects-moving/" + mk + ".json", mj.to_bytes(), 384), "mv " + id)
+    let md = plugin_media_dir(data, "ws_a", id, is_singleton=false)
+    r9_ck(station_sys::mkdir_p(md) && station_sys::write_file_atomic(md + "/f", "x".to_bytes(), 384), "md " + id)
+  }
+
+  // (a) moving.to == winner.holder => yield_should_clear_moving is false
+  let w_keep = base_codec::json_obj([("holder", base_codec::json_str("st-b")), ("removed", base_codec::json_bool(false))])
+  r9_ck(!host_upkeep::yield_should_clear_moving(w, data, "bot-keep", w_keep), "moving.to == holder kept")
+
+  // (b) Deferred drain on bot-3: moving/bot-3.json stays with backfilled kind/pluginId until plugin_connect_ended runs
+  let fake_stop = host_runtime::CancelToken::new()
+  let fake_run = PluginConnectRun::{
+    serial: 910001, ws: "ws_a", plugin_id: "acme.three", instance_id: "bot-3",
+    media_dir: plugin_media_dir(data, "ws_a", "bot-3", is_singleton=false),
+    inbox: host_plugins::ConnectInbox::new(), stop: fake_stop, hard: host_runtime::CancelToken::new(),
+    ended: Channel::new(1),
+  }
+  let fake_key = plugin_connect_prefix("ws_a", "acme.three", "bot-3") + "fake"
+  PLUGIN_CONNECTS.with_lock(fn(m) { m.set(fake_key, fake_run) })
+  let plan = begin_plugin_delete_cleanup(w, data, "ws_a", "acme.three", "bot-3")
+  let w_c = base_codec::json_obj([("holder", base_codec::json_str("st-c")), ("epoch", base_codec::json_int64(9L)), ("removed", base_codec::json_bool(false))])
+  host_upkeep::ensure_moving_plugin_meta(w, data, "bot-3", "acme.three")
+  let clear_mv = host_upkeep::yield_should_clear_moving(w, data, "bot-3", w_c)
+  r9_ck(clear_mv, "bot-3 moving != st-c so clear_moving=true")
+  r9_ck(host_upkeep::connect_yield(w, data, "bot-3", w_c, keep_moving=true) is Ok(true), "yield bot-3 keep_moving")
+  r9_ck(!complete_plugin_delete_cleanup(w, plan, budget_ms=0L, clear_moving_on_exit=clear_mv), "bot-3 deferred while running")
+  let mk3 = crypto::sha256_hex("bot-3".to_bytes()).slice(0, 32)
+  let mv3_path = data + "/replica/connects-moving/" + mk3 + ".json"
+  let mv3_txt = match station_sys::read_file_strict(mv3_path) { Ok(b) => b.to_string(); Err(_) => "" }
+  r9_ck(mv3_txt.contains("\"kind\":\"plugin\"") && mv3_txt.contains("\"pluginId\":\"acme.three\""), "moving/bot-3.json kept with backfilled meta: " + mv3_txt)
+  plugin_connect_ended(fake_key, fake_run)
+  r9_ck((station_jobs::sys_fs().stat)(mv3_path).is_none(), "moving/bot-3.json cleared after deferred exit")
+  r9_ck((station_jobs::sys_fs().stat)(fake_run.media_dir + "/f").is_none(), "bot-3 media removed after deferred exit")
+
+  // (c) settle_connect_moves third-station branch with legacy moving/bot-3s.json
+  let e3s = match host_upkeep::connect_entry(w, data, "bot-3s") { Some(e) => e; None => panic("missing bot-3s") }
+  let fp3s = host_upkeep::connect_entry_fingerprint(e3s)
+  let c3s = base_codec::json_obj([
+    ("known", host_upkeep::known_of("bot-3s", "st-a")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("holder", base_codec::json_str("st-c")),
+    ("epoch", base_codec::json_int64(9L)),
+    ("kind", base_codec::json_str("plugin")),
+    ("fingerprint", base_codec::json_str(fp3s)),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws_a", "bot-3s", "st-a", "st-c", 9L, fp3s, false))),
+  ])
+  r9_ck(host_upkeep::directory_merge(w, data, [c3s]).is_ok(), "merge c3s")
+  let _ = host_upkeep::settle_connect_moves(
+    w, data, "st-a", "",
+    fn(_to, _ws, _req) { Ok(base_codec::json_obj([("holds", base_codec::json_bool(false))])) },
+    fn(_p, _m) { () },
+    fn(_ws) { [] },
+    whole=Some(fn(_p) { true }),
+    persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }),
+    on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }),
+  )
+  r9_ck(!host_upkeep::connect_move_pending(data, "bot-3s"), "bot-3s moving cleared")
+  r9_ck((station_jobs::sys_fs().stat)(plugin_media_dir(data, "ws_a", "bot-3s", is_singleton=false) + "/f").is_none(), "bot-3s media cleaned despite legacy moving record")
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "R9 #4: claims_answer preserves remote route and schedules retry on SQL lock" (w : World) {
+  station_sys::set_world(w)
+  let data = r9_mkdata("r9-claim-lock")
+  let db = r9_db(data + "/stillfail.db")
+  db.close()
+  let cfg = "{\"connects\":[{\"id\":\"bot-r9\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"epoch\":1,\"plugin\":{\"pluginId\":\"acme.r9p\",\"config\":{}}}]}"
+  r9_ck(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), 384), "cfg")
+  let mdir = plugin_media_dir(data, "ws_a", "bot-r9", is_singleton=false)
+  r9_ck(station_sys::mkdir_p(mdir) && station_sys::write_file_atomic(mdir + "/m", "1".to_bytes(), 384), "seed media")
+  let entry = match host_upkeep::connect_entry(w, data, "bot-r9") { Some(e) => e; None => panic("missing entry") }
+  let fp = host_upkeep::connect_entry_fingerprint(entry)
+  let claim_b = base_codec::json_obj([
+    ("known", host_upkeep::known_of("bot-r9", "st-a")),
+    ("workspace", base_codec::json_str("ws_a")),
+    ("holder", base_codec::json_str("st-b")),
+    ("epoch", base_codec::json_int64(7L)),
+    ("kind", base_codec::json_str("plugin")),
+    ("fingerprint", base_codec::json_str(fp)),
+    ("removed", base_codec::json_bool(false)),
+    ("claimHash", base_codec::json_str(host_upkeep::claim_hash("ws_a", "bot-r9", "st-a", "st-b", 7L, fp, false))),
+  ])
+
+  let claim_b_text = base_codec::json_stringify(claim_b)
+  scope(w, fn(s : Scope) -> Unit {
+    let plane = host_mesh::PlaneInbox::new()
+    spawn(s, fn() -> Unit {
+      while true {
+        match plane.input.recv() {
+          None => break
+          Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+            let j = match base_codec::json_parse("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws_a\"}") { Ok(x) => x; Err(e) => panic(e) }
+            reply.tell(Ok(host_mesh::PeerAnswer::of(j, None)))
+          }
+          Some(host_mesh::PlaneMessage::Roster(_ws, reply)) => {
+            let j = match base_codec::json_parse("{\"stations\":[{\"id\":\"st-a\",\"mode\":\"full\"},{\"id\":\"st-b\",\"mode\":\"full\"}]}") { Ok(x) => x; Err(e) => panic(e) }
+            reply.tell(Ok(host_mesh::PeerAnswer::of(j, None)))
+          }
+          Some(host_mesh::PlaneMessage::Ask(_ws, _peer, _raw, _, _, reply)) | Some(host_mesh::PlaneMessage::AskBackground(_ws, _peer, _raw, _, _, reply)) => {
+            let cb = match base_codec::json_parse(claim_b_text) { Ok(x) => x; Err(e) => panic(e) }
+            let j = base_codec::json_obj([
+              ("claims", base_codec::json_arr([cb])),
+              ("nextCursor", base_codec::json_null()),
+            ])
+            reply.tell(Ok(host_mesh::PeerAnswer::of(j, None)))
+          }
+          _ => ()
+        }
+      }
+    })
+
+    let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(b) => b; Err(e) => panic(e) }
+    let mh = r9_move_handle(data)
+    mh.set("told:st-b", base_codec::json_int64(mh.dir_version()))
+    let body = base_codec::json_obj([("method", base_codec::json_str("connect.claim")), ("workspace", base_codec::json_str("ws_a")), ("claims", base_codec::json_arr([claim_b]))])
+    let req = host_mesh::PeerRequest::local("ws_a", "st-b", base_codec::json_stringify(body), plane)
+
+    let locker = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=500) { Ok(d) => d; Err(e) => panic("locker: " + e.message) }
+    r9_ck(locker.exec("BEGIN IMMEDIATE;").is_ok(), "begin immediate")
+    let res = mh.claims_answer(w, data, plane, box, req, "connect.claim", body)
+    let _ = locker.exec("ROLLBACK;")
+    locker.close()
+
+    r9_ck(res is Err(_), "claims_answer returns Err on SQL write lock")
+    r9_ck(local_connect_entry(data, "bot-r9").is_some(), "config retained on SQL lock")
+    r9_ck(match remote_connect_of(data, "bot-r9") { Some((st, _)) => st == "st-b"; None => false }, "remote route to st-b preserved after dir accepted claim")
+    r9_ck(mh.get("told:st-b") is Null, "told:st-b cleared on merge_claims_with Err")
+    r9_ck(!(mh.get("retry:st-b") is Null), "retry:st-b scheduled on merge_claims_with Err")
+
+    // Once unlocked, retries_due_with re-exchanges and finishes yielding bot-r9
+    let due_at = match prop(mh.get("retry:st-b"), "at") { Num(n, _) => n.to_int64(); _ => panic("missing retry at") }
+    let _ = mh.retries_due_with(due_at, fn(p : String) -> Unit {
+      let _ = mh.exchange_directory(w, data, plane, box, p, 2000L)
+    })
+    r9_ck(local_connect_entry(data, "bot-r9").is_none(), "bot-r9 yielded on retry exchange")
+    r9_ck((station_jobs::sys_fs().stat)(mdir + "/m").is_none(), "bot-r9 media removed on retry yield")
+    r9_ck(match remote_connect_of(data, "bot-r9") { Some((st, _)) => st == "st-b"; None => false }, "remote route stays st-b")
+
+    plane.input.close()
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}

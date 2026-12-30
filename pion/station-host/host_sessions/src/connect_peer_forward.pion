@@ -457,7 +457,7 @@ fn maybe_forward_connect_inbound(
       base_codec::json_str(ev.thread_ts),
     ],
   )) {
-    (Some(id), _) => plugin_thread_station(db, ws, id, ev)
+    (Some(id), _) => plugin_thread_station(db, ws, id, ev, home_ws=home_str)
     (None, Ok(Some(r))) => (text_column(r, "station"), ev.thread_ts)
     (None, _) if ev.kind == "plugin" || ev.kind == "plugin-edit" || ev.kind == "plugin-card" => {
       match db.first(

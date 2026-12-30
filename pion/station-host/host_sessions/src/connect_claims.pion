@@ -156,13 +156,20 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
     } else {
       None
     }
-    match host_upkeep::connect_yield(w,data,id,winner) {
+    let clear_moving = match plugin_plan {
+      Some(plan) => {
+        host_upkeep::ensure_moving_plugin_meta(w, data, id, plan.plugin_id)
+        host_upkeep::yield_should_clear_moving(w, data, id, winner)
+      }
+      None => false
+    }
+    match host_upkeep::connect_yield(w,data,id,winner,keep_moving=plugin_plan.is_some()) {
       Ok(true) => {
         for wc in prev_weixin { host_connects::cleanup_weixin_state(data,wc) }
         for tc in prev_telegram { host_connects::cleanup_telegram_state(data,tc) }
         match plugin_plan {
           Some(plan) => {
-            if !complete_plugin_delete_cleanup(w, plan) {
+            if !complete_plugin_delete_cleanup(w, plan, clear_moving_on_exit=clear_moving) {
               io_eprintln(w, "connects: yielded plugin instance " + id + " still draining; deferred cleanup until exit")
               if failed == "" { failed = "plugin instance " + id + " is still draining" }
             }
@@ -203,16 +210,23 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
           if plugin_pre_remote is Some(true) { let _ = remote_connect_forget(data, id) }
           match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
         } else {
-          match plugin_plan { Some(plan) => { let _ = complete_plugin_delete_cleanup(w, plan) }; None if field(entry,"kind") == "plugin" => cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false); None => () }
+          match plugin_plan { Some(plan) => { let _ = complete_plugin_delete_cleanup(w, plan, clear_moving_on_exit=clear_moving) }; None if field(entry,"kind") == "plugin" => cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false); None => () }
           any = true
         }
       }
       Err(e) => {
         if local_connect_entry(data, id).is_some() {
-          if plugin_pre_remote is Some(true) { let _ = remote_connect_forget(data, id) }
+          let dir_keeps_holder = if plugin_pre_remote is Some(true) {
+            let known = host_upkeep::known_of(id, here)
+            match host_upkeep::directory_claim_of(data, plugin_yield_ws, field(known, "id"), field(known, "origin")) {
+              Some(cur) => !said_true(cur, "removed") && field(cur, "holder") == holder
+              None => false
+            }
+          } else { false }
+          if plugin_pre_remote is Some(true) && !dir_keeps_holder { let _ = remote_connect_forget(data, id) }
           match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
         } else {
-          match plugin_plan { Some(plan) => { let _ = complete_plugin_delete_cleanup(w, plan) }; None if field(entry,"kind") == "plugin" => cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false); None => () }
+          match plugin_plan { Some(plan) => { let _ = complete_plugin_delete_cleanup(w, plan, clear_moving_on_exit=clear_moving) }; None if field(entry,"kind") == "plugin" => cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false); None => () }
           any = true
         }
         io_eprintln(w,"connects: a connect another station holds now not let go here: " + e)
@@ -580,7 +594,16 @@ fn MoveHandle::claims_answer(self : MoveHandle, w : World, data : String, plane 
   if req.workspace == "" || here == "" || !full.contains(req.peer) { return Err("not a full station of this workspace") }
   if method == "connect.threadsOwned" { return host_upkeep::threads_owned_answer(w,data,here,home,req.workspace,request,host_upkeep::PAGE_SIZE) }
   // (one pushes only claims it holds; what it learnt of others goes by `connect.directory`)
-  self.merge_claims_with(w,data,plane,box,req.workspace,prop(request,"claims"),if method == "connect.claim" { req.peer } else { "" },here,home,full)?
+  match self.merge_claims_with(w,data,plane,box,req.workspace,prop(request,"claims"),if method == "connect.claim" { req.peer } else { "" },here,home,full) {
+    Ok(_) => ()
+    Err(e) => {
+      if req.peer != "" {
+        self.set("told:" + req.peer, base_codec::json_null())
+        self.exchanged(w, req.peer, false)
+      }
+      return Err(e)
+    }
+  }
   if method == "connect.claim" { return Ok(base_codec::json_obj([("ok",base_codec::json_bool(true))])) }
   let (claims,next) = host_upkeep::directory_page(w,data,req.workspace,field(request,"after"),host_upkeep::PAGE_SIZE)
   Ok(base_codec::json_obj([("claims",base_codec::json_arr(claims)),("nextCursor",if next == "" { base_codec::json_null() } else { base_codec::json_str(next) })]))

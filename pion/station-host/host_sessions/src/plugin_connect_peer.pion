@@ -522,54 +522,42 @@ fn record_plugin_msg_route_db(db : sql_db::Db, route_id : String, channel : Stri
 
 /// The station the chat of plugin message `ev` runs on ("": none known) and the thread it is routed by: its sender's claimed chat first, which that
 /// station judges again, else the channel's, but for a sender claimed here, whose chat is this station's.
-fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_connects::ConnectInboundEvent) -> (String, String) {
+fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_connects::ConnectInboundEvent, home_ws~ : String = "") -> (String, String) {
   let none = ("", ev.thread_ts)
   let route_id = host_upkeep::plugin_route_id(ws, id)
+  let eff_home = if home_ws != "" { home_ws } else { ws }
   if ev.kind == "plugin-edit" && ev.author == "" {
+    // Step A: exact \x01msg mapping.
     if ev.message_ts != "" {
-      match db.first(
-        "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
-        [base_codec::json_str(route_id + "\u{1}msg"), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts)],
-      ) {
-        Ok(Some(r)) => {
-          let raw = text_column(r, "station")
-          let sep = raw.index_of("\u{1}")
-          let routed = if sep > 0 { raw.slice(sep + 1, raw.length()) } else { raw }
-          if routed != "" {
-            return match db.first(
-              "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
-              [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(routed)],
-            ) {
-              Ok(Some(tr)) => (text_column(tr, "station"), routed)
-              _ => none
-            }
+      if let Ok(Some(r)) = db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(route_id + "\u{1}msg"), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts)]) {
+        let raw = text_column(r, "station")
+        let sep = raw.index_of("\u{1}")
+        let routed = if sep > 0 { raw.slice(sep + 1, raw.length()) } else { raw }
+        if routed != "" {
+          return match db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(routed)]) {
+            Ok(Some(tr)) => (text_column(tr, "station"), routed); _ => none
           }
         }
-        _ => ()
       }
     }
+    // Step B: local non-handed-over message stays here instead of falling back to an old remote station.
+    if plugin_local_edit_message_exists(db, ws, eff_home, id, route_id, ev.channel, ev.message_ts) { return none }
+    // Step C: explicit non-channel threadId never falls back across threads.
     if ev.thread_ts != "" && ev.thread_ts != ev.channel {
-      match db.first(
-        "SELECT station, thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
-        [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)],
-      ) {
-        Ok(Some(r)) => return (text_column(r, "station"), text_column(r, "thread_ts"))
-        _ => ()
+      return match db.first("SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1", [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(ev.thread_ts)]) {
+        Ok(Some(r)) => (text_column(r, "station"), ev.thread_ts); _ => none
       }
     }
-    return match db.all(
-      "SELECT station, thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2",
-      [base_codec::json_str(route_id), base_codec::json_str(ev.channel)],
-    ) {
-      Ok(rs) if rs.length() > 0 => {
-        let first_st = text_column(rs[0], "station")
-        let mut pick_ts = text_column(rs[0], "thread_ts")
-        let mut same = first_st != ""
-        for r in rs {
-          if text_column(r, "station") != first_st { same = false; break }
-          if text_column(r, "thread_ts") == ev.thread_ts { pick_ts = ev.thread_ts }
+    // Step D: bounded single-station fallback only when no local un-handed-over thread exists in this channel.
+    if plugin_local_channel_thread_exists(db, ws, eff_home, id, route_id, ev.channel) { return none }
+    return match db.all("SELECT DISTINCT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND station != '' LIMIT 2", [base_codec::json_str(route_id), base_codec::json_str(ev.channel)]) {
+      Ok(rs) if rs.length() == 1 && text_column(rs[0], "station") != "" => {
+        let st = text_column(rs[0], "station")
+        let pick_ts = match db.first("SELECT thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 AND station=?3 AND thread_ts=?4 LIMIT 1", [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(st), base_codec::json_str(ev.thread_ts)]) {
+          Ok(Some(_)) => ev.thread_ts
+          _ => match db.first("SELECT thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 AND station=?3 LIMIT 1", [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(st)]) { Ok(Some(r)) => text_column(r, "thread_ts"); _ => ev.thread_ts }
         }
-        if same { (first_st, pick_ts) } else { none }
+        (st, pick_ts)
       }
       _ => none
     }
