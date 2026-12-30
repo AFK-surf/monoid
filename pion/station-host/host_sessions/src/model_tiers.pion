@@ -669,13 +669,16 @@ fn tier_decided_connect(w : Option[World], db : sql_db::Db, owner : TurnOwner, c
       match w { Some(world) => io_eprintln(world, "hub: automatic run's ACP tier has no available bound profile, deleting unstarted session=" + d.key + " tier=" + d.tier); None => () }
       return
     }
-    None => {
-      let fallback = tier_run(owner.data, bind, ws=ws, home=home, console_only=effective_console_only(owner.borrow.share, owner.data))
-      if fallback.profile == "" {
-        match w { Some(world) => io_eprintln(world, "hub: automatic run's tier has no available profile, keeping medium session=" + d.key + " tier=" + d.tier + " runtime=" + fallback.runtime); None => () }
+    None => match w {
+      Some(world) => {
+        io_eprintln(world, "hub: automatic run's tier has no available profile, keeping medium session=" + d.key + " tier=" + d.tier + " runtime=" + field(bind, "runtime"))
         return
       }
-      fallback
+      None => {
+        let fallback = tier_run(owner.data, bind, ws=ws, home=home, console_only=effective_console_only(owner.borrow.share, owner.data))
+        if fallback.profile == "" { return }
+        fallback
+      }
     }
   }
   // (a tier whose run the workspace's scheduling policy lets no account take leaves the session on the run it was

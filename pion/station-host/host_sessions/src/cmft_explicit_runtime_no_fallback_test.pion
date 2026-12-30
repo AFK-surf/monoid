@@ -153,7 +153,11 @@ test "cmft_dispatch fails closed on existing sessions: disabled bound profile wi
       Ok(_) => panic("expected Err when bound profile p-agy-1 is disabled with unchanged target sig")
       Err(e) => cnf_check(e.contains("bound") && e.contains("agy"), "unexpected err for disabled bound sig-unchanged: " + e)
     }
-    cnf_check(db.first("SELECT id FROM cloud_channel_inbound WHERE id='ex-2'", []).unwrap_or(None).is_none(), "rejected ex-2 must not write cloud_channel_inbound")
+    match db.first("SELECT id FROM cloud_channel_inbound WHERE id='ex-2'", []) {
+      Ok(None) => ()
+      Ok(Some(_)) => panic("rejected ex-2 must not write cloud_channel_inbound")
+      Err(e) => panic("query inbound ex-2: " + e.message)
+    }
     let deliv_after = match db.first("SELECT count(*) AS c FROM deliveries WHERE session=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => row_int(r, "c"); _ => panic("deliv_after") }
     cnf_check(deliv_after == deliv_before, "rejected ex-2 must not enqueue delivery")
     let r2 = match db.first("SELECT runtime, profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("r2") }
@@ -169,7 +173,11 @@ test "cmft_dispatch fails closed on existing sessions: disabled bound profile wi
       Ok(_) => panic("expected Err for unknown runtime on existing session")
       Err(e) => cnf_check(e.contains("unknown runtime"), "unexpected err for unknown runtime on existing session: " + e)
     }
-    cnf_check(db.first("SELECT id FROM cloud_channel_inbound WHERE id='ex-unk'", []).unwrap_or(None).is_none(), "rejected ex-unk must not write cloud_channel_inbound")
+    match db.first("SELECT id FROM cloud_channel_inbound WHERE id='ex-unk'", []) {
+      Ok(None) => ()
+      Ok(Some(_)) => panic("rejected ex-unk must not write cloud_channel_inbound")
+      Err(e) => panic("query inbound ex-unk: " + e.message)
+    }
 
     // 3. Same-runtime pool switch to disabled bound pool ["p-agy-2"] -> fails closed, does not stay on p-agy-1 or record inbound.
     cnf_check(station_sys::write_file_mode(data + "/config.json", mk_cfg(true, false, "[\"p-agy-2\"]").to_bytes(), 420, false), "switch bind to disabled p-agy-2")
@@ -177,7 +185,11 @@ test "cmft_dispatch fails closed on existing sessions: disabled bound profile wi
       Ok(_) => panic("expected Err for same-runtime switch to disabled bound pool")
       Err(e) => cnf_check(e.contains("bound") && e.contains("agy"), "unexpected err for same-runtime pool switch: " + e)
     }
-    cnf_check(db.first("SELECT id FROM cloud_channel_inbound WHERE id='ex-pool'", []).unwrap_or(None).is_none(), "rejected ex-pool must not write cloud_channel_inbound")
+    match db.first("SELECT id FROM cloud_channel_inbound WHERE id='ex-pool'", []) {
+      Ok(None) => ()
+      Ok(Some(_)) => panic("rejected ex-pool must not write cloud_channel_inbound")
+      Err(e) => panic("query inbound ex-pool: " + e.message)
+    }
     let r3 = match db.first("SELECT runtime, profile FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("r3") }
     cnf_check(text_column(r3, "runtime") == "agy" && text_column(r3, "profile") == "p-agy-1", "session row stays untouched on failed same-runtime pool switch")
   })
@@ -265,6 +277,69 @@ test "tier_decided for ordinary Slack connect preserves runnable medium session 
     "ordinary Slack session must stay on runnable claude/p-claude-1 medium instead of empty profile: " + text_column(row, "runtime") + "/" + text_column(row, "profile"),
   )
 
+  // Also verify station-level disabledRuntimes:["agy"] with enabled p-agy-1 + p-claude-1 keeps medium claude/p-claude-1.
+  let cfg_dis_agy = "{\"disabledRuntimes\":[\"agy\"],\"profiles\":[" +
+  "{\"id\":\"p-agy-1\",\"runtime\":\"agy\",\"runtimes\":[\"agy\"],\"enabled\":true,\"home\":\"" + data + "/h-agy\",\"models\":[\"gemini-4-hydrogen\"]}," +
+  "{\"id\":\"p-claude-1\",\"runtime\":\"claude\",\"runtimes\":[\"claude\"],\"enabled\":true,\"home\":\"" + data + "/h-claude\",\"models\":[\"claude-sonnet-5-5\"]}" +
+  "],\"connects\":[" +
+  "{\"id\":\"slack-1\",\"kind\":\"slack\",\"enabled\":true,\"workspace\":\"ws-1\",\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}}}}" +
+  "]}"
+  cnf_check(station_sys::write_file_mode(data + "/config.json", cfg_dis_agy.to_bytes(), 420, false), "write slack cfg_dis_agy")
+  let due2 = owner.tiers.hold(sl_key, owner.mono_ms())
+  tier_decided(w, db, owner, TierDecided::{ key: sl_key, kind: "connect", tier: "low", decided: true, why: "", targets: "", hidden: false, held: true, thread: 0L, due_mono_ms: due2 })
+  let row2 = match db.first("SELECT runtime, profile, model FROM sessions WHERE key=?1", [base_codec::json_str(sl_key)]) { Ok(Some(r)) => r; _ => panic("missing slack session 2") }
+  cnf_check(
+    text_column(row2, "runtime") == "claude" && text_column(row2, "profile") == "p-claude-1" && text_column(row2, "model") == "claude-sonnet-5-5",
+    "ordinary Slack session must stay on claude/p-claude-1 when low tier runtime agy is disabledRuntimes: " + text_column(row2, "runtime") + "/" + text_column(row2, "profile"),
+  )
+
+  st.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "cmft_dispatch fail-closed rejection preserves pending first-frame auto-tier hold so tier_decided still applies" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/host-sessions-cmft-hold-preserve-" + host_shim::pid().to_string()
+  cnf_check(station_sys::mkdir_p(data), "mkdir")
+  let cfg_text = "{\"profiles\":[" +
+  "{\"id\":\"p-agy-1\",\"runtime\":\"agy\",\"runtimes\":[\"agy\"],\"enabled\":true,\"home\":\"" + data + "/h-agy\",\"models\":[\"gemini-4-hydrogen\",\"gemini-4-carbon\",\"gemini-4-neon\"]}" +
+  "],\"connects\":[" +
+  "{\"id\":\"comma-hold\",\"kind\":\"comma\",\"enabled\":true,\"workspace\":\"ws-1\",\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-carbon\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-neon\"}}}},\"comma\":{\"server\":\"https://comma.example\",\"token\":\"tok-1\"}}" +
+  "]}"
+  cnf_check(station_sys::write_file_mode(data + "/config.json", cfg_text.to_bytes(), 420, false), "write hold cfg")
+  let st = match station_store::Store::open(data + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = st.db
+  cnf_check(cmft_ensure_tables(db).is_ok(), "cmft schema")
+  let owner = wt_test_owner(data)
+  let admin_res : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(4)
+  let admin = match admin_res { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(data, admin)
+
+  scope(w, fn(s : Scope) -> Unit {
+    let key = "channel:c:comma-hold:cmft:worker:hold-survives"
+    cnf_check(cmft_dispatch(w, s, engine, db, owner, "comma-hold", "ws-1", "https://comma.example", "{\"id\":\"h-1\",\"thread_key\":\"cmft:worker:hold-survives\",\"text\":\"first\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "h-1")
+    let due = owner.tiers.hold(key, owner.mono_ms())
+    cnf_check(owner.tiers.holds(key), "first frame holds tier decision")
+
+    // Second frame with unknown runtime is rejected fail-closed -> MUST NOT release pending hold.
+    match cmft_dispatch(w, s, engine, db, owner, "comma-hold", "ws-1", "https://comma.example", "{\"id\":\"h-bad\",\"thread_key\":\"cmft:worker:hold-survives\",\"text\":\"bad\",\"runtime\":\"unknown-rt\",\"metadata\":{\"role\":\"worker\"}}") {
+      Ok(_) => panic("expected Err for unknown runtime")
+      Err(e) => cnf_check(e.contains("unknown runtime"), "unexpected err: " + e)
+    }
+    cnf_check(owner.tiers.holds(key), "rejected explicit frame must preserve pending first-frame tier hold")
+
+    // Subsequent tier_decided(low) still applies cleanly.
+    let targets : Map[String, CmftTarget] = Map::new()
+    targets.set("low", CmftTarget::{ runtime: "agy", model: Some("gemini-4-hydrogen"), effort: "", profiles: None, from_bind: true })
+    targets.set("medium", CmftTarget::{ runtime: "agy", model: Some("gemini-4-carbon"), effort: "", profiles: None, from_bind: true })
+    targets.set("high", CmftTarget::{ runtime: "agy", model: Some("gemini-4-neon"), effort: "", profiles: None, from_bind: true })
+    tier_decided(w, db, owner, TierDecided::{ key: key, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets), hidden: false, held: true, thread: 0L, due_mono_ms: due })
+    let row = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => panic("missing worker row") }
+    cnf_check(text_column(row, "model") == "gemini-4-hydrogen", "tier_decided(low) must still apply after rejected frame, got: " + text_column(row, "model"))
+  })
+
+  engine.close()
+  admin.stop()
   st.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

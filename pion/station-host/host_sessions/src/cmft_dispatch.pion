@@ -295,10 +295,6 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   let auto = if worker && !explicit_frame { connect_auto(cfg, cid, true) } else { None }
   let targets : Map[String, CmftTarget] = Map::new()
   let min_tier = cmft_read_min_tier(msg.metadata)
-  // Release any pending judge hold when auto is inactive/revoked, a frame names runtime/model, or min_tier=high.
-  if (auto.is_none() || min_tier == Some("high")) && owner.tiers.let_go(key) {
-    io_eprintln(w, "hub: automatic run's tier let go session=" + key)
-  }
   let prev_meta = match cc { Some(r) => text_column(r, "meta_json"); None => "{}" }
   let is_auto_session = auto.is_some() || cmft_read_auto_tier(prev_meta).is_some()
   let prev_sig = cmft_read_target_sig(prev_meta)
@@ -501,6 +497,10 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
   if !inserted {
     cmft_wake_replayed(w, s, engine, db, owner, key, msg.id)
     return Ok(ok)
+  }
+  // Release any pending judge hold only after the dispatch validated and committed (never on a fail-closed rejection).
+  if (auto.is_none() || min_tier == Some("high")) && owner.tiers.let_go(key) {
+    io_eprintln(w, "hub: automatic run's tier let go session=" + key)
   }
   if cmft_is_ordinary_router(msg.metadata, msg.thread_key) {
     let mut cft_url = ""

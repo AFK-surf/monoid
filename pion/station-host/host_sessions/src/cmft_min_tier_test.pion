@@ -450,8 +450,11 @@ test "cmft_min_tier: pool-disabled bind fails closed without escaping to unbound
     cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-2\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w4\",\"metadata\":{\"role\":\"worker\"}}").is_err(), "na2 must fail closed when bound pool is disabled")
     let r_na2 = match db.first("SELECT runtime, profile, model FROM sessions WHERE key=?1", [base_codec::json_str(kw)]) { Ok(Some(r)) => r; _ => panic("r_na2") }
     cmt_check(text_column(r_na2, "runtime") == "codex" && text_column(r_na2, "profile") == "p-codex" && text_column(r_na2, "model") == "gpt-6.2-sol", "disabled bound pool must not escape to unbound p-opus: " + text_column(r_na2, "profile"))
-    let in_na2 = db.first("SELECT id FROM cloud_channel_inbound WHERE id='na-2'", []).unwrap_or(None)
-    cmt_check(in_na2.is_none(), "rejected na-2 must not record cloud_channel_inbound")
+    match db.first("SELECT id FROM cloud_channel_inbound WHERE id='na-2'", []) {
+      Ok(None) => ()
+      Ok(Some(_)) => panic("rejected na-2 must not record cloud_channel_inbound")
+      Err(e) => panic("query inbound na-2: " + e.message)
+    }
     cmt_check(station_sys::write_file_mode(data + "/config.json", mk_non_auto_cfg(true, true).to_bytes(), 420, false), "cfg non-auto pool enabled")
     // Replaying the same frame id (na-2) once the pool re-enables succeeds and converges into [p-pool-a, p-pool-b].
     cmt_check(cmft_dispatch(w, s, engine, db, owner, "comma-2", "ws-1", "https://salix.example.com", "{\"id\":\"na-2\",\"thread_key\":\"cmft:worker:non-auto-pool\",\"text\":\"w4\",\"metadata\":{\"role\":\"worker\"}}").is_ok(), "na2 replay after pool re-enable")
