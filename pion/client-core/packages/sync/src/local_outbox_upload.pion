@@ -1102,13 +1102,24 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           error: msg.error,
           raw_json: raw,
         }
+        if self.keep_refused().is_some() || self.db.in_unsettled_tx() {
+          let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+          return
+        }
         // (taken back meanwhile: nothing more of it)
         if !self.replace_queued_message(next) {
           let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
           return
         }
         let burst = sql::Burst::new(self.db)
-        let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
+        match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) }) {
+          sql::SqlResult::Err(_) => {
+            let _ = self.replace_queued_message(msg)
+            let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+            return
+          }
+          sql::SqlResult::Ok(_) => ()
+        }
         let ids : Array[String] = []
         for i in 0..<due.length() {
           ids.push(due[i].0)

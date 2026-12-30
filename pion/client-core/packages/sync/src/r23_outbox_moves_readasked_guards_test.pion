@@ -1339,10 +1339,11 @@ test "keep_moved_event guard: normal move counts chat write; rollback, read-only
     }
   })
   let p3 = omr_parse("{\"session\":\"sess-mv-3\",\"station\":\"st2\",\"thread\":23,\"there\":103}")
-  let r3 = omr_ok(sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p3) }), "move ro")
+  // Ordinary in_tx tainted by mid-write set_read_only(true) rolls back instead of committing a partial move.
+  let r3 = sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p3) })
   hook_a[0] = None
   omr_must(!armed_a[0], "move mid-write ro hook fired")
-  omr_must(r3.is_some(), "mv-3 returned payload")
+  omr_must(r3 is sql::SqlResult::Err(_), "mv-3 rolled back on mid-write read-only")
   omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mid-write read-only tainted untracked with 0L")
   db_a.set_read_only(false)
 

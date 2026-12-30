@@ -129,6 +129,27 @@ fn outbox_contains_message(xs : Array[OutboxMessage], target : OutboxMessage) ->
   false
 }
 
+/// Group transient `unreached` re-arm candidates by `thread_flight_key` to avoid O(N^2) encoding scans.
+fn collect_rearm_candidates(messages : Array[OutboxMessage]) -> (Array[OutboxMessage], Array[(String, Int)], Map[String, Array[OutboxMessage]]) {
+  let candidates : Array[OutboxMessage] = []
+  let threads : Array[(String, Int)] = []
+  let buckets : Map[String, Array[OutboxMessage]] = Map::new()
+  for m in messages {
+    if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
+      candidates.push(m)
+      let fk = thread_flight_key(m.station, m.thread)
+      match buckets.get(fk) {
+        Some(xs) => xs.push(m)
+        None => {
+          buckets.set(fk, [m])
+          threads.push((m.station, m.thread))
+        }
+      }
+    }
+  }
+  (candidates, threads, buckets)
+}
+
 /// Encode `m` in its re-armed `sending` shape without mutating the live `OutboxMessage`.
 fn encode_outbox_item_as_rearmed(m : OutboxMessage) -> base_codec::Json {
   encode_outbox_item(OutboxMessage::{

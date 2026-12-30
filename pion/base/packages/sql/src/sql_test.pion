@@ -2897,3 +2897,165 @@ test "sql round2: soon_tainted, unreleased savepoint, before_commit, close, and 
     panic("P2-3 batch must commit cleanly once outside in_soon_tx")
   }
 }
+
+test "round3 sql invariants: P1-1 P1-2 P1-3 P1-4 P2-1 P2-2" {
+  // P1-1: batch switch A -> B, taint B, outer Err must roll back B.
+  let stand1 = Stand::new()
+  let db1 = unwrap_sql(Sql::open(stand1.shell, "r3_p1_1_switch_taint_err"))
+  let sched1 = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let losses1 = [0L]
+  let res1 = db1.in_soon_tx(sched1, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(1)]))
+    db1.rollback_soon()
+    // Re-open batch B directly and taint it before outer Err.
+    let _ = unwrap_sql(db1.run_soon("INSERT INTO items (k) VALUES (?)", [base_codec::json_int(2)], sched1))
+    losses1[0] = db1.soon_rollback_count()
+    db1.set_read_only(true)
+    SqlResult::Err(shell::ShellError::{ message: "outer err after switch+taint" })
+  })
+  if !(res1 is SqlResult::Err(_)) || db1.soon_commit_count() != 0L || db1.soon_rollback_count() != losses1[0] + 1L || db1.has_soon_open() || unwrap_sql(db1.in_transaction()) {
+    panic("P1-1 switched tainted batch must roll back on outer Err")
+  }
+  db1.set_read_only(false)
+
+  // P1-2: ordinary in_tx borrowing existing soon batch flips read-only and rolls back -> tainted batch settled.
+  let stand2 = Stand::new()
+  let db2 = unwrap_sql(Sql::open(stand2.shell, "r3_p1_2_borrow_ro_rb"))
+  let sched2 = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = unwrap_sql(db2.run_soon("INSERT INTO items (k) VALUES (?)", [base_codec::json_int(10)], sched2))
+  let res2 = Burst::new(db2).in_tx(fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(11)]))
+    db2.set_read_only(true)
+    SqlResult::Err(shell::ShellError::{ message: "rollback borrowed tx" })
+  })
+  if !(res2 is SqlResult::Err(_)) || db2.has_soon_open() || db2.soon_commit_count() != 0L || db2.soon_rollback_count() != 1L || unwrap_sql(db2.in_transaction()) {
+    panic("P1-2 tainted borrowed soon batch must be settled on outermost savepoint rollback")
+  }
+  db2.set_read_only(false)
+  let _ = unwrap_sql(Burst::new(db2).in_tx(fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(12)]))
+    SqlResult::Ok(())
+  }))
+  if unwrap_sql(db2.in_transaction()) {
+    panic("P1-2 retry after restoring writable must finish cleanly")
+  }
+
+  // P1-3a: lazy Burst starting under read_only must not set open=true (so writable write B runs in tx, not autocommit).
+  let stand3a = Stand::new()
+  let db3a = unwrap_sql(Sql::open(stand3a.shell, "r3_p1_3a_lazy_ro"))
+  db3a.set_read_only(true)
+  let b3a = Burst::new(db3a)
+  let res3a = b3a.in_tx(fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(21)]))
+    db3a.set_read_only(false)
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(22)]))
+    SqlResult::Err(shell::ShellError::{ message: "abort write B" })
+  })
+  if !(res3a is SqlResult::Err(_)) || unwrap_sql(db3a.in_transaction()) {
+    panic("P1-3a lazy Burst must return Err and leave no open tx")
+  }
+  if !sql_strs_eq(stand3a.statements(), [
+    "BEGIN IMMEDIATE",
+    "INSERT INTO items (k) VALUES (?)",
+    "ROLLBACK",
+  ]) {
+    panic("P1-3a write B must run inside BEGIN IMMEDIATE..ROLLBACK, got: " + stand3a.statements().join(" | "))
+  }
+
+  // P1-3b: ordinary in_tx writes A, flips read_only true (and back false), writes B, returns Ok -> rolls back.
+  let stand3b = Stand::new()
+  let db3b = unwrap_sql(Sql::open(stand3b.shell, "r3_p1_3b_tx_taint"))
+  let res3b = Burst::new(db3b).in_tx(fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(31)]))
+    db3b.set_read_only(true)
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(32)]))
+    db3b.set_read_only(false)
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(33)]))
+    SqlResult::Ok(())
+  })
+  if !(res3b is SqlResult::Err(_)) || unwrap_sql(db3b.in_transaction()) {
+    panic("P1-3b ordinary in_tx tainted by read_only must rollback and return Err")
+  }
+  if !sql_strs_eq(stand3b.statements(), [
+    "BEGIN IMMEDIATE",
+    "INSERT INTO items (k) VALUES (?)",
+    "INSERT INTO items (k) VALUES (?)",
+    "ROLLBACK",
+  ]) {
+    panic("P1-3b must emit ROLLBACK instead of COMMIT, got: " + stand3b.statements().join(" | "))
+  }
+  // Confirm in_unsettled_tx reports true during ordinary tx and false after.
+  let unsettled_in = [false]
+  let _ = unwrap_sql(Burst::new(db3b).in_tx(fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(34)]))
+    unsettled_in[0] = db3b.in_unsettled_tx()
+    SqlResult::Ok(())
+  }))
+  if !unsettled_in[0] || db3b.in_unsettled_tx() {
+    panic("P1-5 in_unsettled_tx must reflect ordinary non-soon tx")
+  }
+
+  // P1-4: on_soon_before_commit leaving an unreleased savepoint + undo returns Err, rolls back, runs undo.
+  let stand4 = Stand::new()
+  let db4 = unwrap_sql(Sql::open(stand4.shell, "r3_p1_4_hook_sp"))
+  let sched4 = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let undo4 = [0]
+  let _ = unwrap_sql(db4.run_soon("INSERT INTO items (k) VALUES (?)", [base_codec::json_int(41)], sched4))
+  db4.on_soon_before_commit("r3_p1_4", fn(_b : Burst) -> SqlResult[Unit] {
+    let sp = Burst::new(db4)
+    let _ = unwrap_sql(sp.begin())
+    db4.on_savepoint_rollback(fn() -> Unit { undo4[0] += 1 })
+    SqlResult::Ok(())
+  })
+  let res4 = db4.flush_soon()
+  if !(res4 is SqlResult::Err(_)) || undo4[0] != 1 || db4.soon_rollback_count() != 1L || db4.soon_commit_count() != 0L || db4.has_soon_open() || unwrap_sql(db4.in_transaction()) {
+    panic("P1-4 flush_soon must rollback and run undo when before_commit leaves savepoint")
+  }
+
+  // P2-1: observe_writes inserting row B right before SAVEPOINT burst_1 then Err => losses == 1.
+  let stand5 = Stand::new()
+  let db5 = unwrap_sql(Sql::open(stand5.shell, "r3_p2_1_obs_sp"))
+  let sched5 = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let injected5 = [false]
+  db5.observe_writes(fn(stmt : String) -> Unit {
+    if !injected5[0] && stmt == "SAVEPOINT burst_1" {
+      injected5[0] = true
+      let _ = unwrap_sql(db5.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(51)]))
+    }
+  })
+  let res5 = Burst::new(db5).in_soon_tx(sched5, fn(b : Burst) -> SqlResult[Unit] {
+    let _ = unwrap_sql(b.run("INSERT INTO items (k) VALUES (?)", params=[base_codec::json_int(52)]))
+    SqlResult::Err(shell::ShellError::{ message: "abort after observe_writes insert" })
+  })
+  if !injected5[0] || !(res5 is SqlResult::Err(_)) || db5.soon_rollback_count() != 1L || db5.soon_commit_count() != 0L || db5.has_soon_open() || unwrap_sql(db5.in_transaction()) {
+    panic("P2-1 observe_writes insert before SAVEPOINT burst_1 must bump soon_losses to 1")
+  }
+
+  // P2-2: close() undo callback calls run_soon(B) and recursive close() -> closed && !has_soon_open(), no panic/recursion.
+  let stand6 = Stand::new()
+  let db6 = unwrap_sql(Sql::open(stand6.shell, "r3_p2_2_close_undo"))
+  let sched6 = fn(_ready : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let undo6 = [0]
+  let _ = unwrap_sql(db6.run_soon("INSERT INTO items (k) VALUES (?)", [base_codec::json_int(61)], sched6))
+  db6.on_soon_before_commit("r3_p2_2", fn(_b : Burst) -> SqlResult[Unit] {
+    let sp = Burst::new(db6)
+    let _ = unwrap_sql(sp.begin())
+    db6.on_savepoint_rollback(fn() -> Unit {
+      undo6[0] += 1
+      let _ = db6.run_soon("INSERT INTO items (k) VALUES (?)", [base_codec::json_int(62)], sched6)
+      db6.close()
+    })
+    SqlResult::Err(shell::ShellError::{ message: "force rollback in close" })
+  })
+  db6.close()
+  if undo6[0] != 1 || !db6.is_closed() || db6.has_soon_open() || db6.soon_commit_count() != 0L {
+    panic("P2-2 close undo reentry must stay closed with no reopened soon batch")
+  }
+  let mut inserts6 = 0
+  for stmt in stand6.statements() {
+    if stmt.contains("INSERT INTO items") { inserts6 += 1 }
+  }
+  if inserts6 != 1 {
+    panic("P2-2 expected only 1 INSERT (no run_soon B), got: " + stand6.statements().join(" | "))
+  }
+}

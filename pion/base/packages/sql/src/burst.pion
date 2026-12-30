@@ -108,8 +108,10 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
     }
     return SqlResult::Ok(())
   }
+  let mut opened_now = false
+  let mut gen_after_begin = 0L
   match self.soon_schedule {
-    Some(schedule) if !self.db.read_only && !self.db.closed =>
+    Some(schedule) if !self.db.read_only && !self.db.closed && !self.db.closing =>
     if !self.db.soon_open {
       match self.db.in_transaction() {
         SqlResult::Err(e) => return SqlResult::Err(e)
@@ -121,7 +123,8 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
             self.db.soon_open = true
             self.db.soon_tainted = false
             self.db.soon_batches += 1L
-            self.opened_soon_batch = self.db.soon_batches
+            opened_now = true
+            gen_after_begin = self.db.generation
             self.db.arm_soon_timer(schedule, self.soon_deadline_ms, true)
           }
         }
@@ -138,6 +141,7 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
     match self.db.exec_now("SAVEPOINT " + sp) {
       SqlResult::Err(e) => SqlResult::Err(e)
       SqlResult::Ok(_) => {
+        self.opened_soon_batch = if opened_now && self.db.generation == gen_after_begin + 1L { self.db.soon_batches } else { 0L }
         self.db.savepoint_seq += 1L
         let id = self.db.savepoint_seq
         self.db.savepoint_owners.push(id)
@@ -150,6 +154,9 @@ pub fn Burst::begin(self : Burst) -> SqlResult[Unit] {
       }
     }
   } else {
+    if self.db.read_only {
+      return SqlResult::Ok(())
+    }
     match self.db.exec("BEGIN IMMEDIATE") {
       SqlResult::Err(e) => SqlResult::Err(e)
       SqlResult::Ok(_) => {
@@ -232,15 +239,20 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
       }
     }
     None =>
-    match self.db.exec("COMMIT") {
-      SqlResult::Err(e) => {
-        self.rollback()
-        SqlResult::Err(e)
-      }
-      SqlResult::Ok(_) => {
-        self.open = false
-        self.committed_count += 1
-        SqlResult::Ok(())
+    if self.db.tx_tainted || self.db.read_only {
+      self.rollback()
+      SqlResult::Err(shell::ShellError::{ message: "transaction rolled back on read-only transition" })
+    } else {
+      match self.db.exec("COMMIT") {
+        SqlResult::Err(e) => {
+          self.rollback()
+          SqlResult::Err(e)
+        }
+        SqlResult::Ok(_) => {
+          self.open = false
+          self.committed_count += 1
+          SqlResult::Ok(())
+        }
       }
     }
   }
@@ -275,6 +287,9 @@ pub fn Burst::rollback(self : Burst) -> Unit {
         } else {
           self.db.truncate_savepoint_owners(idx)
           self.db.run_savepoint_undo(rolled)
+          if self.db.soon_open && (self.db.soon_tainted || self.db.read_only) && self.db.savepoint_depth == 0 && self.db.in_soon_depth == 0 {
+            self.db.rollback_soon()
+          }
         }
       } else {
         self.db.truncate_savepoint_owners(idx)
@@ -325,7 +340,7 @@ pub fn Burst::in_soon_tx[T](
   f : (Burst) -> SqlResult[T],
   deadline_ms : Option[Int64] = None,
 ) -> SqlResult[T] {
-  if self.db.read_only || self.db.closed {
+  if self.db.read_only || self.db.closed || self.db.closing {
     return f(self)
   }
   let was_soon_open = self.db.soon_open

@@ -51,6 +51,7 @@ fn within_of[T](e : shell::ShellError) -> Within[T] {
 /// What a rollback the shell did behind a statement drops: every derived read.
 fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
   self.tx_open = false
+  self.tx_tainted = false
   self.generation += 1L
   self.any_table_gen += 1L
   self.occupied = None

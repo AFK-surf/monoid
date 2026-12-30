@@ -767,6 +767,9 @@ pub fn LocalOutbox::make_pending_again(self : LocalOutbox, rt : effect::Runtime,
     Some(e) => return Err(e)
     None => ()
   }
+  if self.db.in_unsettled_tx() {
+    return Ok(false)
+  }
   // (kept first, held as kept: what it was put back where the write fails)
   let (was_failed, was_code, was_making, was_unsent, was_queue) = (op.failed, op.failed_code, op.making, op.unsent, op.queue)
   op.failed = None

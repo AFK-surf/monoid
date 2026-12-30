@@ -8,7 +8,7 @@ pub fn Sql::run_soon(
   self : Sql, stmt : String, params : Array[base_codec::Json], schedule : (() -> Unit) -> (() -> Unit),
   deadline_ms : Option[Int64] = None,
 ) -> SqlResult[Int] {
-  if self.read_only || self.closed {
+  if self.read_only || self.closed || self.closing {
     return SqlResult::Ok(0)
   }
   self.in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
@@ -24,7 +24,7 @@ pub fn Sql::in_soon_tx[T](
   f : (Burst) -> SqlResult[T],
   deadline_ms : Option[Int64] = None,
 ) -> SqlResult[T] {
-  if self.read_only || self.closed {
+  if self.read_only || self.closed || self.closing {
     return f(Burst::in_step(self))
   }
   let mut opened = false
@@ -58,12 +58,14 @@ pub fn Sql::in_soon_tx[T](
         self.rollback_soon()
         SqlResult::Err(shell::ShellError::{ message: "deferred batch rolled back on read-only transition" })
       } else {
-        if self.soon_open && !self.closed && !self.read_only && !self.soon_tainted { self.arm_soon_timer(schedule, deadline_ms, opened) }
+        if self.soon_open && !self.closed && !self.closing && !self.read_only && !self.soon_tainted { self.arm_soon_timer(schedule, deadline_ms, opened) }
         SqlResult::Ok(n)
       }
     }
     SqlResult::Err(e) => {
-      if self.soon_open && self.soon_batches == batch_before { self.rollback_soon() }
+      if self.soon_open && (self.soon_batches == batch_before || ((self.soon_tainted || self.read_only) && self.in_soon_depth == 0)) {
+        self.rollback_soon()
+      }
       SqlResult::Err(e)
     }
   }
@@ -273,6 +275,10 @@ pub fn Sql::flush_soon(self : Sql) -> SqlResult[Unit] {
       return SqlResult::Err(e)
     }
     SqlResult::Ok(_) => ()
+  }
+  if self.in_savepoint() || self.soon_tainted || self.read_only {
+    if self.soon_open { self.rollback_soon() }
+    return SqlResult::Err(shell::ShellError::{ message: "cannot flush_soon with active savepoint or read-only transition" })
   }
   self.soon_open = false
   self.soon_flush_checks.clear()
