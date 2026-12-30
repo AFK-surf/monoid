@@ -4016,8 +4016,11 @@ jobs:
           echo "JOB_END=$(( now + 10 * 60 - 5 ))" >> "$GITHUB_ENV"
       - name: Mount HFS+ RAM disk in background
         if: runner.os == 'macOS'
-        run: |
+        env:
+          HFS_RAM_LABEL: station-host-macos-sessions
+        run: &hfs-ram-mount-run |
           set -euo pipefail
+          hfs_label="${HFS_RAM_LABEL:-station-host-macos-sessions}"
           pid_file="$RUNNER_TEMP/hfs-ram.pid"
           dir_file="$RUNNER_TEMP/hfs-ram.dir"
           name_file="$RUNNER_TEMP/hfs-ram.name"
@@ -4039,7 +4042,7 @@ jobs:
             env -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STEP_SUMMARY \
             bash -c '
               set -uo pipefail
-              job_tmp="$1" ram_name="$2" dev_file="$3" rc_file="$4" elapsed_file="$5"
+              job_tmp="$1" ram_name="$2" dev_file="$3" rc_file="$4" elapsed_file="$5" hfs_label="$6"
               t0=$(date +%s)
               rc=1
               ram_dev=
@@ -4057,7 +4060,7 @@ jobs:
               trap "exit 143" TERM INT
               raw_dev=$(hdiutil attach -nomount ram://4194304 | awk "{print \$1}") || raw_dev=""
               if [ -z "$raw_dev" ]; then
-                echo "station-host-macos-sessions: hdiutil attach failed" >&2
+                echo "${hfs_label}: hdiutil attach failed" >&2
                 exit 1
               fi
               ram_dev="$raw_dev"
@@ -4065,14 +4068,14 @@ jobs:
               if diskutil erasevolume HFS+ "$ram_name" "$ram_dev" >/dev/null && diskutil unmount "/Volumes/$ram_name" >/dev/null && diskutil mount -mountPoint "$job_tmp" "$ram_dev" >/dev/null; then
                 touch "$job_tmp/.metadata_never_index" 2>/dev/null || true
                 mdutil -i off "$job_tmp" >/dev/null 2>&1 || true
-                echo "station-host-macos-sessions: HFS+ RAM disk $ram_dev at $job_tmp (cpus=$(sysctl -n hw.ncpu 2>/dev/null || echo ?) mem=$(sysctl -n hw.memsize 2>/dev/null || echo ?))"
+                echo "${hfs_label}: HFS+ RAM disk $ram_dev at $job_tmp (cpus=$(sysctl -n hw.ncpu 2>/dev/null || echo ?) mem=$(sysctl -n hw.memsize 2>/dev/null || echo ?))"
                 df -h "$job_tmp" || true
                 rc=0
               else
-                echo "station-host-macos-sessions: HFS+ RAM disk setup failed; falling back to $job_tmp" >&2
+                echo "${hfs_label}: HFS+ RAM disk setup failed; falling back to $job_tmp" >&2
                 exit 1
               fi
-            ' _ "$job_tmp" "$ram_name" "$dev_file" "$rc_file" "$elapsed_file" \
+            ' _ "$job_tmp" "$ram_name" "$dev_file" "$rc_file" "$elapsed_file" "$hfs_label" \
             </dev/null >"$log_file" 2>&1 &
           echo "$!" > "$pid_file"
       - name: Disable Spotlight indexing on GitHub-hosted macOS
@@ -4590,7 +4593,10 @@ jobs:
           key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Stop and unmount HFS+ RAM disk
         if: always() && runner.os == 'macOS'
-        run: |
+        env:
+          HFS_RAM_LABEL: station-host-macos-sessions
+        run: &hfs-ram-stop-run |
+          hfs_label="${HFS_RAM_LABEL:-station-host-macos-sessions}"
           pid_file="$RUNNER_TEMP/hfs-ram.pid"
           dir_file="$RUNNER_TEMP/hfs-ram.dir"
           name_file="$RUNNER_TEMP/hfs-ram.name"
@@ -4618,7 +4624,7 @@ jobs:
           fi
           if [ -n "$ram_dir" ] && [ -d "$ram_dir" ]; then
             if mount | grep -qF " on $ram_dir "; then
-              echo "station-host-macos-sessions: $ram_dir is still mounted; skipping rm -rf" >&2
+              echo "${hfs_label}: $ram_dir is still mounted; skipping rm -rf" >&2
             else
               find "$ram_dir" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
               rm -rf "$ram_dir"
@@ -4638,6 +4644,11 @@ jobs:
           now=$(date +%s)
           echo "JOB_START_EPOCH=$now" >> "$GITHUB_ENV"
           echo "JOB_END=$(( now + 5 * 60 - 5 ))" >> "$GITHUB_ENV"
+      - name: Mount HFS+ RAM disk in background
+        if: runner.os == 'macOS'
+        env:
+          HFS_RAM_LABEL: station-host-macos-build
+        run: *hfs-ram-mount-run
       - name: Disable Spotlight indexing on GitHub-hosted macOS
         run: |
           touch "$RUNNER_TEMP/.metadata_never_index" 2>/dev/null || true
@@ -4870,18 +4881,85 @@ jobs:
           pt_bin="$RUNNER_TEMP/host-mesh-integration-darwin-arm64"
           upkeep_bin="$RUNNER_TEMP/host-upkeep-contract-darwin-arm64"
           source scripts/station-host-macos-cleanup.sh
-          job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX)
+          ram_pid_file="$RUNNER_TEMP/hfs-ram.pid"
+          ram_dir_file="$RUNNER_TEMP/hfs-ram.dir"
+          ram_name_file="$RUNNER_TEMP/hfs-ram.name"
+          ram_dev_file="$RUNNER_TEMP/hfs-ram.dev"
+          ram_rc_file="$RUNNER_TEMP/hfs-ram.rc"
+          ram_elapsed_file="$RUNNER_TEMP/hfs-ram.elapsed"
+          ram_log_file="$RUNNER_TEMP/hfs-ram.log"
+          ram_pid=
+          ram_name=
+          ram_dev=
+          ram_mounted=0
+          job_tmp=
           p_bin= p_hc= p_pa= p_hr_b= p_pt_b= p_fast= p_hc_a= p_hc_b= p_hc_tail= p_hr= p_up= p_pack=
           cleanup() {
             trap '' INT TERM
             stop_tree "$p_bin" "$p_hc" "$p_pa" "$p_hr_b" "$p_pt_b" "$p_fast" "$p_hc_a" "$p_hc_b" "$p_hc_tail" "$p_hr" "$p_up" "$p_pack" || return 1
+            if [ -n "$ram_pid" ] && [ ! -f "$ram_rc_file" ]; then
+              stop_tree "$ram_pid" || true
+            fi
             rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
-            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
-            rm -rf "$job_tmp"
+            if [ -z "$ram_dev" ] && [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
+            if [ -z "$ram_name" ] && [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
+            if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then
+              diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true
+            fi
+            if [ -n "$job_tmp" ] && { [ "$ram_mounted" -eq 1 ] || mount | grep -qF " on $job_tmp "; }; then
+              diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true
+              ram_mounted=0
+            fi
+            if [ -n "$ram_dev" ]; then
+              hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true
+              if ! diskutil info "$ram_dev" >/dev/null 2>&1; then
+                rm -f "$ram_dev_file"
+              fi
+              ram_dev=
+            fi
+            if [ -n "$job_tmp" ]; then
+              if mount | grep -qF " on $job_tmp "; then
+                echo "station-host-macos-build: $job_tmp is still mounted; skipping rm -rf" >&2
+              else
+                find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+                rm -rf "$job_tmp"
+                rm -f "$ram_dir_file"
+              fi
+            fi
           }
           trap cleanup EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
+          if [ -s "$ram_pid_file" ]; then
+            ram_pid="$(cat "$ram_pid_file")"
+            if [ -s "$ram_dir_file" ]; then job_tmp="$(cat "$ram_dir_file")"; fi
+            if [ -s "$ram_name_file" ]; then ram_name="$(cat "$ram_name_file")"; fi
+            t_wait0=$(date +%s)
+            ram_tick=0
+            while kill -0 "$ram_pid" 2>/dev/null && [ "$ram_tick" -lt 125 ]; do
+              sleep 0.2
+              ram_tick=$((ram_tick + 1))
+            done
+            ram_wait_s=$(( $(date +%s) - t_wait0 ))
+            if [ ! -f "$ram_rc_file" ] && kill -0 "$ram_pid" 2>/dev/null; then
+              echo "station-host-macos-build: HFS+ RAM disk mount timed out after ${ram_wait_s}s; stopping it" >&2
+              stop_tree "$ram_pid" || true
+            fi
+            if [ -s "$ram_log_file" ]; then cat "$ram_log_file"; fi
+            if [ -s "$ram_dev_file" ]; then ram_dev="$(cat "$ram_dev_file")"; fi
+            ram_elapsed_s="$(cat "$ram_elapsed_file" 2>/dev/null || echo '?')"
+            if [ "$(cat "$ram_rc_file" 2>/dev/null || echo 1)" = "0" ] && [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then
+              ram_mounted=1
+              echo "station-host-macos-build: HFS+ RAM disk ready (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s)"
+            else
+              echo "station-host-macos-build: HFS+ RAM disk unavailable (mount=${ram_elapsed_s}s, wait=${ram_wait_s}s); falling back to APFS" >&2
+              if [ -n "$ram_name" ] && [ -d "/Volumes/$ram_name" ]; then diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true; fi
+              if [ -n "$job_tmp" ] && mount | grep -qF " on $job_tmp "; then diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true; fi
+              if [ -n "$ram_dev" ]; then hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true; ram_dev=; fi
+              if [ -z "$job_tmp" ] || [ ! -d "$job_tmp" ]; then job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX); fi
+            fi
+          fi
+          if [ -z "$job_tmp" ]; then job_tmp=$(mktemp -d /private/tmp/sf-ci-XXXXXX); fi
           export TMPDIR="$job_tmp"
           rm -f "$rt_bin" "$st_bin" "$hub_rig_bin" "$hc_bin" "$pt_bin" "$upkeep_bin"
           # Phase 1: build release host_main and all 6 debug contract/integration binaries with per-binary timings.
@@ -5107,6 +5185,11 @@ jobs:
         timeout-minutes: 1
         continue-on-error: true
         with: { mode: save, slot: pipeline-station-host-macos-build, key: "${{ steps.pion-cas.outputs.key }}", hit: "${{ steps.pion-cas.outputs.hit }}", reserve: '25' }
+      - name: Stop and unmount HFS+ RAM disk
+        if: always() && runner.os == 'macOS'
+        env:
+          HFS_RAM_LABEL: station-host-macos-build
+        run: *hfs-ram-stop-run
 
   # A branch: the one check main's protection requires (2026-10-20, asked: "main 开保护"; an admin may merge past it,
   # 2026-10-22): every job a branch runs, one skipped as passing, one failed or cancelled failing it. Its list

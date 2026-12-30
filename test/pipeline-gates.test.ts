@@ -6429,6 +6429,39 @@ exit 1
   }
 });
 
+test("station-host-macos-build reuses the HFS+ RAM disk mount and cleanup anchors", () => {
+  const steps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-build"]!.steps!;
+  const idx = (name: string) => steps.findIndex((s) => s.name === name);
+  const startIdx = idx("Record job start time");
+  const mountIdx = idx("Mount HFS+ RAM disk in background");
+  const spotIdx = idx("Disable Spotlight indexing on GitHub-hosted macOS");
+  const mqIdx = idx("Build and run macOS host contracts/integration");
+  const casSaveIdx = steps.findIndex((s) => s.uses === "./.github/actions/pion-cas" && s.with?.mode === "save");
+  const stopIdx = idx("Stop and unmount HFS+ RAM disk");
+  assert.ok(startIdx >= 0 && startIdx < mountIdx && mountIdx < spotIdx && spotIdx < mqIdx && casSaveIdx < stopIdx,
+    "background mount starts right after start time and cleanup runs last");
+
+  const mountStep = steps[mountIdx]!;
+  const mqStep = steps[mqIdx]!;
+  const stopStep = steps[stopIdx]!;
+  const sessionsSteps = docs[".github/workflows/pipeline.yml"]!.jobs!["station-host-macos-sessions"]!.steps!;
+  const sessionsMount = sessionsSteps.find((s) => s.name === "Mount HFS+ RAM disk in background")!;
+  const sessionsStop = sessionsSteps.find((s) => s.name === "Stop and unmount HFS+ RAM disk")!;
+  assert.equal(mountStep.if, "runner.os == 'macOS'");
+  assert.equal(mountStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
+  assert.equal(String(mountStep.run ?? ""), String(sessionsMount.run ?? ""), "reuses sessions mount anchor");
+  assert.equal(stopStep.if, "always() && runner.os == 'macOS'");
+  assert.equal(stopStep.env?.HFS_RAM_LABEL, "station-host-macos-build");
+  assert.equal(String(stopStep.run ?? ""), String(sessionsStop.run ?? ""), "reuses sessions stop anchor");
+
+  const mqRun = String(mqStep.run ?? "");
+  assert.match(mqRun, /station-host-macos-build: HFS\+ RAM disk ready \(mount=/);
+  assert.match(mqRun, /station-host-macos-build: HFS\+ RAM disk unavailable .* falling back to APFS/);
+  assert.match(mqRun, /if ! diskutil info "\$ram_dev" >\/dev\/null 2>&1; then\n\s+rm -f "\$ram_dev_file"/);
+  assert.match(mqRun, /station-host-macos-build: \$job_tmp is still mounted; skipping rm -rf/);
+  assert.match(mqRun, /export TMPDIR="\$job_tmp"/);
+});
+
 test("pipeline plan uses full-tree pack seed, undone history on non-main, and build_number only when needed", () => {
   const planSteps = docs[".github/workflows/pipeline.yml"]!.jobs!.plan!.steps!;
   const histStep = planSteps.find((s) => String(s.run ?? "").includes("git-history.sh"))!;
