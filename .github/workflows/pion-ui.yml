@@ -853,6 +853,10 @@ jobs:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft)) && (needs.plan.result == 'skipped' || (needs.plan.result != 'success' && github.workflow == 'pion-ui' && github.event_name == 'push' && github.ref == 'refs/heads/main') || (needs.plan.result == 'success' && needs.plan.outputs.ui_check == 'true')) && (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped') }}
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}
+    # (PR / MQ / main push read the merge queue's ui-check reach bundle artifact)
+    permissions:
+      actions: read
+      contents: read
     env:
       # Workspace cold build peaks at ~530 MB (obj + sig + testbin); keep headroom during run
       # to prevent mid-run CAS thrashing, then prune testbin/bin + LRU before saving on main.
@@ -1344,6 +1348,16 @@ jobs:
           test "${#src_hash}" -eq 16
           echo "src_hash=$src_hash" >> "$GITHUB_OUTPUT"
 
+      - name: Start taking the merge queue's ui-check reach bundle (PR / merge_group / main push)
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && github.run_attempt == 1
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf "$RUNNER_TEMP/ui-queue-reach" "$RUNNER_TEMP/ui-queue-reach.commits" "$RUNNER_TEMP/ui-queue-reach.log"
+          nohup setsid env -u GITHUB_ENV timeout -k 1 15 python3 -B pion/app/scripts/ci_core_reach.py take-bundle \
+            "$RUNNER_TEMP/ui-queue-reach" "ui-check-reach-linux-x64-${{ steps.pin.outputs.pion_sha }}" \
+            > "$RUNNER_TEMP/ui-queue-reach.log" 2>&1 < /dev/null &
+
       - name: Restore pinned Pion toolchain
         id: toolchain-cache
         uses: actions/cache/restore@v6
@@ -1395,6 +1409,38 @@ jobs:
 
       - uses: ./.github/actions/linux-linker
 
+      - name: Key the ui-check reach cache by pinned pionc
+        id: reach-key
+        if: github.run_attempt == 1
+        run: |
+          set -euo pipefail
+          pionc_bin="$HOME/.cache/pion-ui-toolchain/${{ steps.pin.outputs.pion_sha }}/bin/pionc"
+          if [ -x "$pionc_bin" ]; then
+            pionc_sha="$(sha256sum "$pionc_bin" | cut -c1-64)"
+            echo "prefix=pion-ui-reach-ui-check-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-$pionc_sha" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Ask whether main's ui-check reach bundle can be of use (PR / merge_group)
+        id: reach-need
+        if: (github.event_name == 'pull_request' || github.event_name == 'merge_group') && github.run_attempt == 1
+        run: |
+          q="$RUNNER_TEMP/ui-queue-reach"
+          if [ -d "$q" ] && [ "$(grep -c . "$q.commits" 2>/dev/null)" = 1 ]; then
+            echo "The merge queue's ui-check reach bundle is of $(cat "$q.commits"), the nearest there is: main's is not restored"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Restore ui-check reach snapshot
+        id: reach-cache
+        if: github.run_attempt == 1 && steps.reach-key.outputs.prefix != '' && steps.reach-need.outputs.skip != 'true'
+        uses: actions/cache/restore@v6
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-reach/ui-check
+          key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ steps.reach-key.outputs.prefix }}-
+
       # Single dependency-driven DAG step (after all three restores so Pion/git-cache workers share one step lifetime;
       # non-pionc static gates and the 5 non-pionc script tests already started in `start-early`):
       # - marks pion-ui-cas-start synchronously before any pionc build/test runs (preserves pack-ci --used-since & find -newer)
@@ -1409,6 +1455,7 @@ jobs:
           USE_SEED: ${{ steps.pin.outputs.use_seed }}
           TC_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
           GIT_CACHE_HIT: ${{ steps.git-cache.outputs.cache-hit }}
+          CAS_CACHE_HIT: ${{ steps.cas-cache.outputs.cache-hit }}
           PY_SHARDED: ${{ needs.plan.outputs.py_sharded }}
           CORE_CALLS: ${{ needs.plan.outputs.core_calls }}
         run: |
@@ -1417,6 +1464,24 @@ jobs:
           : > "$RUNNER_TEMP/pion-ui-cas-start"
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           T0="$(date +%s)"
+          REACH_IN="$RUNNER_TEMP/ui-reach-in"
+          REACH_OUT="$RUNNER_TEMP/ui-reach-out"
+          rm -rf "$REACH_IN" "$REACH_OUT"
+          REACH_WRITE=0
+          REACH_USE_AFFECTED=0
+          if [ "${GITHUB_RUN_ATTEMPT:-1}" = "1" ]; then
+            REACH_WRITE=1
+            mkdir -p "$REACH_OUT/sf"
+            python3 -B pion/app/scripts/ci_core_reach.py heal-manifests "${PION_CACHE_DIR:-$HOME/.cache/pion/cas}" || true
+            if [ "${GITHUB_EVENT_NAME:-}" = "pull_request" ] || [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] || { [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/main" ] && [ "${CAS_CACHE_HIT:-}" = "true" ]; }; then
+              REACH_PICKED="$(python3 -B pion/app/scripts/ci_core_reach.py pick "$RUNNER_TEMP/ui-queue-reach" "$HOME/.cache/pion-reach/ui-check/bundle" || true)"
+              cat "$RUNNER_TEMP/ui-queue-reach.log" 2>/dev/null || true
+              if [ -n "$REACH_PICKED" ] && python3 -B pion/app/scripts/ci_core_reach.py ui-prepare "$REACH_PICKED" "$REACH_IN"; then
+                echo "Using ui-check reach baseline: $REACH_PICKED"
+                REACH_USE_AFFECTED=1
+              fi
+            fi
+          fi
           if [ -n "${PION_TOKEN:-}" ]; then
             auth_b64="$(printf 'x-access-token:%s' "$PION_TOKEN" | base64 | tr -d '\n\r')"
             git config --global http.https://github.com/.extraheader "AUTHORIZATION: basic $auth_b64"
@@ -1555,7 +1620,14 @@ jobs:
               (
                 set -euo pipefail
                 t="$(date +%s)"
-                nice -n 3 "$PIONC" test --release --json pion/ui \
+                ui_other_args=()
+                if [ "$REACH_USE_AFFECTED" -eq 1 ] && [ -s "$REACH_IN/ui_other4.json" ]; then
+                  ui_other_args+=(--affected-from "$REACH_IN/ui_other4.json")
+                fi
+                if [ "$REACH_WRITE" -eq 1 ]; then
+                  ui_other_args+=(--write-reach "$REACH_OUT/ui_other4.json")
+                fi
+                nice -n 3 "$PIONC" test --release --json "${ui_other_args[@]}" pion/ui \
                   -p sf_assets_data -p sf_assets_native -p sf_assets_web -p sf_test > "$RUNNER_TEMP/test_ui_other.json" 2>&1
                 echo "ui_other4: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_ui_other.txt"
               ) &
@@ -1826,8 +1898,15 @@ jobs:
                 (
                   set -euo pipefail
                   t="$(date +%s)"
+                  app_reach_args=()
+                  if [ "$REACH_USE_AFFECTED" -eq 1 ] && [ -s "$REACH_IN/app16.json" ]; then
+                    app_reach_args+=(--affected-from "$REACH_IN/app16.json")
+                  fi
+                  if [ "$REACH_WRITE" -eq 1 ]; then
+                    app_reach_args+=(--write-reach "$REACH_OUT/app16.json")
+                  fi
                   GLIBC_TUNABLES=glibc.malloc.top_pad=2097152:glibc.malloc.trim_threshold=8388608:glibc.malloc.mmap_threshold=8388608 \
-                    PION_CAS_TRACE=1 "$PIONC" test --release --json pion/app \
+                    PION_CAS_TRACE=1 "$PIONC" test --release --json "${app_reach_args[@]}" pion/app \
                     -p core -p sfscreens -p sfapp_assets_native -p sfcore -p sfbase \
                     -p app_state -p settings -p sfgraphic -p sfnoel -p sffixture -p sfreplay \
                     -p sfdesk -p sf_smoke -p sfkept -p sfnoel_threep -p sflink_native
@@ -1854,6 +1933,13 @@ jobs:
                 (
                   set -euo pipefail
                   t="$(date +%s)"
+                  sf_reach_args=()
+                  if [ "$REACH_USE_AFFECTED" -eq 1 ] && [ -d "$REACH_IN/sf" ]; then
+                    sf_reach_args+=(--affected-from-dir "$REACH_IN/sf")
+                  fi
+                  if [ "$REACH_WRITE" -eq 1 ]; then
+                    sf_reach_args+=(--write-reach-dir "$REACH_OUT/sf")
+                  fi
                   env -u STILLFAIL_APP_MOD python3 pion/app/scripts/ci_run_sharded_tests.py pion/ui/packages/sf \
                     --shard 1/1 \
                     --motion-fps 60,120 \
@@ -1865,7 +1951,7 @@ jobs:
                     --motion-include-file key_pad_bar_node_wbtest_test.pion \
                     --motion-include-file progress_node_wbtest_test.pion \
                     --motion-include-file-substr switch_node_wbtest \
-                    --chunk-size 32 --motion-chunk-size 4 --jobs 4 > "$RUNNER_TEMP/sf_and_motion.log" 2>&1
+                    --chunk-size 32 --motion-chunk-size 4 --jobs 4 "${sf_reach_args[@]}" > "$RUNNER_TEMP/sf_and_motion.log" 2>&1
                   echo "sf+motion: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/time_sf.txt"
                 ) &
                 PID_SF=$!
@@ -1944,6 +2030,19 @@ jobs:
           test "$RC_UI_OTHER" -eq 0
           test "$RC_WASM_UI" -eq 0
           test "$RC_WASM_CORE" -eq 0
+          if [ "$REACH_WRITE" -eq 1 ]; then
+            if python3 -B pion/app/scripts/ci_core_reach.py check --deps-untested "$REACH_OUT/app16.json" "$RUNNER_TEMP/test_app.json" &&
+              python3 -B pion/app/scripts/ci_core_reach.py check --deps-untested "$REACH_OUT/ui_other4.json" "$RUNNER_TEMP/test_ui_other.json" &&
+              python3 -B pion/app/scripts/ci_core_reach.py ui-meta "$REACH_OUT" &&
+              python3 -B pion/app/scripts/ci_core_reach.py ui-check-bundle "$REACH_OUT"; then
+              echo "reach_ready=true" >> "$GITHUB_OUTPUT"
+              if [ "${GITHUB_EVENT_NAME:-}" = "merge_group" ] && [ $((JOB_END - T2)) -ge 8 ]; then
+                echo "keep_reach=true" >> "$GITHUB_OUTPUT"
+              fi
+            else
+              echo "::warning title=ui-check reach bundle not kept::validation failed"
+            fi
+          fi
           node -e 'const fs=require("fs");const m=new WebAssembly.Module(fs.readFileSync(process.argv[1]));const bad=WebAssembly.Module.imports(m).filter(i=>i.name.startsWith("pion_mbc_"));if(bad.length){console.error("Unexpected native core imports in wasm32:",bad);process.exit(1);}console.log("OK: pion_core.wasm has 0 native pion_mbc_* imports");' "$RUNNER_TEMP/pion_core.wasm"
           ls -lh "$RUNNER_TEMP/pion_ui.wasm" "$RUNNER_TEMP/pion_core.wasm"
 
@@ -2013,6 +2112,49 @@ jobs:
       - name: CAS save skipped (budget)
         if: steps.save-budget.outputs.skipped_budget == 'true'
         run: echo "Too little time to save the CAS. The scheduled run can warm it."
+
+      - name: Upload ui-check reach bundle from the merge queue (1 day)
+        if: github.event_name == 'merge_group' && github.run_attempt == 1 && steps.git-prune.outcome == 'success' && steps.git-prune.outputs.keep_reach == 'true'
+        uses: actions/upload-artifact@v7
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          name: ui-check-reach-linux-x64-${{ steps.pin.outputs.pion_sha }}
+          path: ${{ runner.temp }}/ui-reach-out
+          retention-days: 1
+          overwrite: true
+
+      - name: Check ui-check reach save budget (main / workflow_dispatch / schedule)
+        id: reach-budget
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_attempt == 1 && steps.git-prune.outcome == 'success' && steps.git-prune.outputs.reach_ready == 'true' && steps.reach-key.outputs.prefix != ''
+        run: |
+          left=$(( JOB_END - $(date +%s) ))
+          if [ "$left" -lt 4 ]; then
+            echo "Skipping ui-check reach save (${left}s left, 4 s reserve required)"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          reach_out="$RUNNER_TEMP/ui-reach-out"
+          if ! python3 -B pion/app/scripts/ci_core_reach.py ui-check-bundle "$reach_out"; then
+            echo "::warning title=ui-check reach bundle invalid::skipping reach cache save"
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          reach_dir="$HOME/.cache/pion-reach/ui-check"
+          rm -rf "$reach_dir" && mkdir -p "$reach_dir"
+          mv "$reach_out" "$reach_dir/bundle"
+          printf '%s\n' "$GITHUB_SHA" > "$reach_dir/commit"
+          echo "ui-check reach bundle: $(du -sh "$reach_dir/bundle" | cut -f1) to save as ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }} (${left}s left)"
+          echo "ok=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save ui-check reach cache (main / workflow_dispatch / schedule)
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && github.run_attempt == 1 && steps.reach-budget.outputs.ok == 'true'
+        uses: actions/cache/save@v6
+        timeout-minutes: 1
+        continue-on-error: true
+        with:
+          path: ~/.cache/pion-reach/ui-check
+          key: ${{ steps.reach-key.outputs.prefix }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       - name: Save Pion CAS (main / workflow_dispatch / schedule)
         if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule') && steps.cas-cache.outputs.cache-hit != 'true' && steps.save-budget.outputs.ok == 'true'
@@ -2149,13 +2291,13 @@ jobs:
           export STILLFAIL_APP_MOD="$PWD/pion/app"
           time bash scripts/pion-fetch-retry.sh "$PIONC" pion/app >/dev/null
           T0="$(date +%s)"
-          "$PIONC" test --release --no-run --json -o "$RUNNER_TEMP/prewarm-plain.bin" pion/app/packages/sfapp >/dev/null
+          "$PIONC" test --release --no-run --json --write-reach "$RUNNER_TEMP/no-run-reach-plain.json" -o "$RUNNER_TEMP/prewarm-plain.bin" pion/app/packages/sfapp >/dev/null
           T1="$(date +%s)"
-          "$PIONC" test --release --no-run --json -D INVAR_TEST_FPS=60 -D INVAR_TEST_MOTION=judge -o "$RUNNER_TEMP/prewarm-60.bin" pion/app/packages/sfapp >/dev/null
+          "$PIONC" test --release --no-run --json --write-reach "$RUNNER_TEMP/no-run-reach-60.json" -D INVAR_TEST_FPS=60 -D INVAR_TEST_MOTION=judge -o "$RUNNER_TEMP/prewarm-60.bin" pion/app/packages/sfapp >/dev/null
           T2="$(date +%s)"
-          "$PIONC" test --release --no-run --json -D INVAR_TEST_FPS=120 -D INVAR_TEST_MOTION=judge -o "$RUNNER_TEMP/prewarm-120.bin" pion/app/packages/sfapp >/dev/null
+          "$PIONC" test --release --no-run --json --write-reach "$RUNNER_TEMP/no-run-reach-120.json" -D INVAR_TEST_FPS=120 -D INVAR_TEST_MOTION=judge -o "$RUNNER_TEMP/prewarm-120.bin" pion/app/packages/sfapp >/dev/null
           T3="$(date +%s)"
-          rm -f "$RUNNER_TEMP"/prewarm-*.bin
+          rm -f "$RUNNER_TEMP"/prewarm-*.bin "$RUNNER_TEMP"/no-run-reach-*.json
           echo "Prewarm sfapp CAS: plain=$((T1 - T0))s, 60fps-judge=$((T2 - T1))s, 120fps-judge=$((T3 - T2))s, total=$((T3 - T0))s"
           T4="$(date +%s)"
           "$PIONC" build --release --emit-staticlib "$RUNNER_TEMP/prewarm-stillfail.a" pion/app/packages/stillfail >/dev/null

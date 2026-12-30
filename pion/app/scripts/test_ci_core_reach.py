@@ -1047,5 +1047,182 @@ class InputsTest(unittest.TestCase):
         self.assertFalse(out.exists())
 
 
+class UiCheckBundleTests(unittest.TestCase):
+    def _snap(self, pkg: str, tests: list[str], *, verified: bool = True) -> bytes:
+        return json.dumps({
+            "format": "reach-snap-v1",
+            "hash_mode": "noline-v1",
+            "verified": verified,
+            "packages": [{
+                "package": pkg,
+                "stable_id": f"packages/{pkg}",
+                "env_fp": "e" * 64,
+                "tests": [{"name": n, "fp": "a" * 64} for n in tests],
+            }],
+        }).encode("utf-8")
+
+    def _app16_snap(self, *, verified: bool = True) -> bytes:
+        return json.dumps({
+            "format": "reach-snap-v1",
+            "hash_mode": "noline-v1",
+            "verified": verified,
+            "packages": [
+                {"package": "core", "stable_id": "packages/core", "env_fp": "1" * 64, "tests": [{"name": "c0", "fp": "b" * 64}]},
+                {"package": "sfreplay", "stable_id": "packages/sfreplay", "env_fp": "2" * 64, "tests": [{"name": "r0", "fp": "c" * 64}]},
+                {"package": "sf_smoke", "stable_id": "packages/sf_smoke", "env_fp": "3" * 64, "tests": [{"name": "m0", "fp": "d" * 64}]},
+                {"package": "sfscreens", "stable_id": "packages/sfscreens", "env_fp": "4" * 64, "tests": [{"name": "sc0", "fp": "f" * 64}]},
+            ],
+        }).encode("utf-8")
+
+    def _make_bundle(self, bundle_dir: Path, repo_root: Path, *, verified: bool = True) -> None:
+        (bundle_dir / "sf").mkdir(parents=True, exist_ok=True)
+        for rel in ci_core_reach.UI_CHECK_EXTERNAL:
+            p = repo_root / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(f"ext:{rel}\n")
+        (bundle_dir / "app16.json").write_bytes(self._app16_snap(verified=verified))
+        (bundle_dir / "ui_other4.json").write_bytes(self._snap("sf_test", ["t0"], verified=verified))
+        for sf_rel in ci_core_reach.UI_CHECK_SF_FILES:
+            (bundle_dir / sf_rel).write_bytes(self._snap("sf", ["s0"], verified=verified))
+        ci_core_reach.ui_check_write_meta(bundle_dir, repo_root)
+
+    def _zip_dir(self, src: Path, dst_zip: Path, extra: tuple[str, bytes] | None = None) -> str:
+        with zipfile.ZipFile(dst_zip, "w", zipfile.ZIP_DEFLATED) as z:
+            for rel in ci_core_reach.UI_CHECK_BUNDLE_FILES:
+                z.writestr(rel, (src / rel).read_bytes())
+            if extra is not None:
+                z.writestr(extra[0], extra[1])
+        return "sha256:" + hashlib.sha256(dst_zip.read_bytes()).hexdigest()
+
+    def test_bundle_roundtrip_and_trace_invalidation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            src = Path(tmp) / "src"
+            dst = Path(tmp) / "dst"
+            self._make_bundle(src, root)
+            notes = ci_core_reach.ui_check_prepare_baseline(src, dst, root)
+            self.assertEqual(notes, [])
+            app_pkgs = [p["package"] for p in json.loads((dst / "app16.json").read_bytes())["packages"]]
+            self.assertEqual(app_pkgs, ["core", "sfreplay", "sf_smoke", "sfscreens"])
+
+            # Mutating either external trace file must strip both sfreplay and its dependent sf_smoke.
+            (root / ci_core_reach.UI_CHECK_TRACES[0]).write_text("changed trace\n")
+            notes2 = ci_core_reach.ui_check_prepare_baseline(src, dst, root)
+            self.assertTrue(any("sfreplay" in n and "sf_smoke" in n for n in notes2))
+            app_pkgs2 = [p["package"] for p in json.loads((dst / "app16.json").read_bytes())["packages"]]
+            self.assertEqual(app_pkgs2, ["core", "sfscreens"])
+
+            # Mutating text-mac.textrec must strip sfscreens while keeping unrelated packages.
+            (root / ci_core_reach.UI_CHECK_TRACES[0]).write_text(f"ext:{ci_core_reach.UI_CHECK_TRACES[0]}\n")
+            (root / ci_core_reach.UI_CHECK_TEXTREC).write_text("changed textrec\n")
+            notes3 = ci_core_reach.ui_check_prepare_baseline(src, dst, root)
+            self.assertTrue(any("sfscreens" in n for n in notes3))
+            app_pkgs3 = [p["package"] for p in json.loads((dst / "app16.json").read_bytes())["packages"]]
+            self.assertEqual(app_pkgs3, ["core", "sfreplay", "sf_smoke"])
+
+            # Missing all external digests in meta.json strips sfreplay, sf_smoke, and sfscreens.
+            (root / ci_core_reach.UI_CHECK_TEXTREC).write_text(f"ext:{ci_core_reach.UI_CHECK_TEXTREC}\n")
+            (src / "meta.json").write_text(json.dumps({"format": "reach-bundle-v1", "external": {}}))
+            notes4 = ci_core_reach.ui_check_prepare_baseline(src, dst, root)
+            self.assertTrue(any("sfreplay" in n and "sf_smoke" in n for n in notes4))
+            self.assertTrue(any("sfscreens" in n for n in notes4))
+            app_pkgs4 = [p["package"] for p in json.loads((dst / "app16.json").read_bytes())["packages"]]
+            self.assertEqual(app_pkgs4, ["core"])
+
+    def test_bundle_rejects_unverified_missing_and_traversal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            src = Path(tmp) / "src"
+            self._make_bundle(src, root, verified=False)
+            with self.assertRaisesRegex(ValueError, "not verified"):
+                ci_core_reach.ui_check_bundle_check(src)
+
+            src_ok = Path(tmp) / "src_ok"
+            self._make_bundle(src_ok, root, verified=True)
+            bad_zip = Path(tmp) / "bad.zip"
+            digest = self._zip_dir(src_ok, bad_zip, extra=("../escape.json", b"{}"))
+            out = Path(tmp) / "out"
+            out.mkdir()
+            with self.assertRaisesRegex(ValueError, "unexpected bundle entry"):
+                ci_core_reach._unpack_bundle(bad_zip, digest, out)
+
+            good_zip = Path(tmp) / "good.zip"
+            good_digest = self._zip_dir(src_ok, good_zip)
+            out_ok = Path(tmp) / "out_ok"
+            out_ok.mkdir()
+            ci_core_reach._unpack_bundle(good_zip, good_digest, out_ok)
+            ci_core_reach.ui_check_bundle_check(out_ok)
+
+    def test_pick_works_on_bundle_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            q = Path(tmp) / "queue"
+            m = Path(tmp) / "main" / "bundle"
+            q.mkdir(parents=True)
+            m.mkdir(parents=True)
+            q.with_suffix(".commits").write_text("c3\nc2\nc1\n")
+            m.with_name("commit").write_text("c2\n")
+            self.assertEqual(ci_core_reach.pick(q, m), m)
+            m.with_name("commit").write_text("c0\n")
+            self.assertEqual(ci_core_reach.pick(q, m), q)
+
+
+class EvictReachlessManifestsTests(unittest.TestCase):
+    def _write_manifest(self, obj_dir: Path, unit_key: str, ckeys: list[str]) -> Path:
+        obj_dir.mkdir(parents=True, exist_ok=True)
+        body = "".join(f"{ck}\t128\t{'a' * 64}\n" for ck in ckeys)
+        hdr = f"objs-v2\t{unit_key}\t{'b' * 64}\n"
+        mf = obj_dir / f"{unit_key}.objs"
+        mf.write_text(hdr + body, encoding="utf-8")
+        return mf
+
+    def test_evicts_only_reachless_multi_chunk_manifests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            cas = Path(tmp) / "cas"
+            obj_dir = cas / "obj"
+            ssa_dir = cas / "ssa"
+            ssa_dir.mkdir(parents=True)
+
+            # Complete multi-chunk manifest (all .reach non-empty) -> kept.
+            m_ok = self._write_manifest(obj_dir, "p_ok", ["c_ok1", "c_ok2"])
+            (ssa_dir / "c_ok1.reach").write_text("reach-v1\n")
+            (ssa_dir / "c_ok2.reach").write_text("reach-v1\n")
+
+            # Missing one .reach -> evicted.
+            m_miss = self._write_manifest(obj_dir, "p_miss", ["c_m1", "c_m2"])
+            (ssa_dir / "c_m1.reach").write_text("reach-v1\n")
+
+            # Empty (0-byte) .reach -> evicted.
+            m_empty = self._write_manifest(obj_dir, "p_empty", ["c_e1", "c_e2"])
+            (ssa_dir / "c_e1.reach").write_text("reach-v1\n")
+            (ssa_dir / "c_e2.reach").write_bytes(b"")
+
+            # Single-chunk manifest missing .reach -> kept.
+            m_single = self._write_manifest(obj_dir, "p_single", ["c_s1"])
+
+            # Multi-chunk manifest with same-key fallback single .o -> kept.
+            m_fb = self._write_manifest(obj_dir, "p_fb", ["c_f1", "c_f2"])
+            (obj_dir / "p_fb.o").write_bytes(b"x" * 128)
+
+            # Malformed / wrong unit_key header -> ignored.
+            m_bad = obj_dir / "p_bad.objs"
+            m_bad.write_text(f"objs-v2\tother_key\t{'b' * 64}\nc1\t128\t{'a' * 64}\nc2\t128\t{'a' * 64}\n")
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = ci_core_reach.main(["heal-manifests", str(cas)])
+            self.assertEqual(rc, 0)
+            self.assertIn("[cas-heal] evicted 2 reach-less multi-chunk manifests", buf.getvalue())
+            self.assertTrue(m_ok.exists())
+            self.assertFalse(m_miss.exists())
+            self.assertFalse(m_empty.exists())
+            self.assertTrue(m_single.exists())
+            self.assertTrue(m_fb.exists())
+            self.assertTrue(m_bad.exists())
+
+    def test_missing_cas_dir_is_noop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(ci_core_reach.evict_reachless_manifests(Path(tmp) / "absent"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()
