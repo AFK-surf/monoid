@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "workspaceWays" || name == "chatRow" || name == "chatPeek" || name == "terminals"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "workspaceWays" || name == "chatRow" || name == "chatPeek" || name == "terminals" || name == "projects" || name == "project"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -115,6 +115,8 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::ChatRow(v) => ("chatRow", chat_item_to_json(v))
     TypedView::ChatPeek(v) => ("chatPeek", chat_item_to_json(v))
     TypedView::Terminals(v) => ("terminals", json::to_string(v))
+    TypedView::Projects(v) => ("projects", json::to_string(v))
+    TypedView::Project(v) => ("project", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -235,6 +237,8 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "chatRow" => read_as(text, fn(v : TypedChatItem) -> TypedView { TypedView::ChatRow(v) }, unread)
     "chatPeek" => read_as(text, fn(v : TypedChatItem) -> TypedView { TypedView::ChatPeek(v) }, unread)
     "terminals" => read_as(text, fn(v : TypedTerminalsView) -> TypedView { TypedView::Terminals(v) }, unread)
+    "projects" => read_as(text, fn(v : TypedProjectsView) -> TypedView { TypedView::Projects(v) }, unread)
+    "project" => read_as(text, fn(v : TypedProjectDetailView) -> TypedView { TypedView::Project(v) }, unread)
     _ => None
   }
 }

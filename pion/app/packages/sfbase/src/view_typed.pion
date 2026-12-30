@@ -410,3 +410,13 @@ pub fn terminals_typed_only(v : Option[codec::Json]) -> Option[core_bus::TypedTe
 pub fn terminals_view(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalsView] {
   match view_said("terminals", v) { Some(core_bus::TypedView::Terminals(x)) => Some(x); _ => Option::None }
 }
+
+/// A workspace's project summaries (`projects`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn projects_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedProjectsView] {
+  match view_said("projects", v) { Some(core_bus::TypedView::Projects(x)) => Some(x); _ => Option::None }
+}
+
+/// A single project's detail page (`project`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn project_detail_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedProjectDetailView] {
+  match view_said("project", v) { Some(core_bus::TypedView::Project(x)) => Some(x); _ => Option::None }
+}

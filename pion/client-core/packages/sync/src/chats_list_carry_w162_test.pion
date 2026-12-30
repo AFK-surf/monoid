@@ -199,7 +199,10 @@ test "chats_list_carry_w162 fleet and project summaries" {
     let pages = views::ProjectPages::new()
     let owner = Some((m, 1))
     let parts = [
-      base_codec::json_stringify(batch_ok(views::project_projects(c.db, stations, OPS_WS, pages, owner~))),
+      match views::project_projects(c.db, stations, OPS_WS, pages, owner~) {
+        sql::SqlResult::Ok(v) => core_bus::view_text(core_bus::TypedView::Projects(v)).1
+        sql::SqlResult::Err(e) => panic(e.message)
+      },
       match views::project_tags(c.db, stations, pages, owner~) {
         sql::SqlResult::Ok(v) => core_bus::view_text(core_bus::TypedView::Tags(v)).1
         sql::SqlResult::Err(e) => panic(e.message)

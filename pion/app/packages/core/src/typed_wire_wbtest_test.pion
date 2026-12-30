@@ -120,6 +120,8 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::WorkspaceWays(_)) => "workspaceWays;" + head.stringify()
     Some(core_bus::TypedView::ChatRow(_)) => "chatRow;" + head.stringify()
     Some(core_bus::TypedView::ChatPeek(_)) => "chatPeek;" + head.stringify()
+    Some(core_bus::TypedView::Projects(_)) => "projects;" + head.stringify()
+    Some(core_bus::TypedView::Project(_)) => "project;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1466,6 +1468,61 @@ test "chatRow and chatPeek typed views: native view_mark head round-trips throug
       }
     }
     _ => panic("chatRow/chatPeek not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "projects and project typed views: native view_mark heads round-trip through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let ps = client.subscribe("projects")
+  let p_raw = "{\"items\":[{\"name\":\"Alpha\",\"chatCount\":6,\"runningCount\":3,\"waitingCount\":2,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:folder:blue\"}],\"total\":1,\"unclassifiedCount\":4,\"crossCount\":0,\"nextCursor\":\"s:abc:1\"}"
+  guard core_bus::view_read("projects", p_raw) is Some(core_bus::TypedView::Projects(p_snap)) else { panic("bad projects view") }
+  let p_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ps.id.to_int64(), core_bus::TypedView::Projects(p_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(p_mark, Option::None) { panic("projects not taken") }
+  guard ps.value is Some(p_head) else { panic("no projects value") }
+  guard p_head is codec::Json::String(ptag) && ptag.starts_with("view ") else { panic("expected projects view_mark head") }
+  if tw_rows(ps.value) != "projects;" + p_head.stringify() { panic("tw_rows projects") }
+  match typed_of(p_head) {
+    Some(core_bus::TypedView::Projects(v)) => {
+      if !physical_equal(v, p_snap) || v.total != 1L || v.items.items[0].name != "Alpha" || v.items.items[0].waiting_count != Some(2L) {
+        panic("projects mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Projects(v))
+      if tname != "projects" || wire != p_raw { panic("projects wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("projects", wire), Some(core_bus::TypedView::Projects(v))) {
+        panic("projects wire round-trip")
+      }
+    }
+    _ => panic("projects not found by head")
+  }
+  let ds = client.subscribe("project")
+  let d_raw = "{\"name\":\"Alpha\",\"note\":\"hi\",\"refs\":[\"https://example.com/a\"],\"chatCount\":6,\"runningCount\":3,\"waitingCount\":2,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:box:teal\",\"infoRevision\":\"0123456789abcdef\"}"
+  guard core_bus::view_read("project", d_raw) is Some(core_bus::TypedView::Project(d_snap)) else { panic("bad project view") }
+  let d_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ds.id.to_int64(), core_bus::TypedView::Project(d_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(d_mark, Option::None) { panic("project not taken") }
+  guard ds.value is Some(d_head) else { panic("no project value") }
+  guard d_head is codec::Json::String(dtag) && dtag.starts_with("view ") else { panic("expected project view_mark head") }
+  if tw_rows(ds.value) != "project;" + d_head.stringify() { panic("tw_rows project") }
+  match typed_of(d_head) {
+    Some(core_bus::TypedView::Project(v)) => {
+      if !physical_equal(v, d_snap) || v.name != "Alpha" || v.refs.length() != 1 || v.info_revision != Some("0123456789abcdef") {
+        panic("project mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Project(v))
+      if tname != "project" || wire != d_raw { panic("project wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("project", wire), Some(core_bus::TypedView::Project(v))) {
+        panic("project wire round-trip")
+      }
+    }
+    _ => panic("project not found by head")
+  }
+  if core_bus::view_read("project", "{\"name\":\"A\",\"refs\":null,\"chatCount\":0,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}") is Some(_) {
+    panic("explicit null refs accepted")
   }
   tw_off()
   serve_end()
