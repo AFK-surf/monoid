@@ -713,9 +713,6 @@ fn api_env(runtime : RuntimeKind, key : String, model : Option[String], via : Vi
 /// Disable recommended_plugins (lists uninstalled plugins, KBs of prompt) and enable apps only for the allowlisted
 /// Sound and Video Understanding connectors so no other ChatGPT connector is exposed. Text-only threads still set
 /// `features.apps` to `false`.
-/// Disable tool_suggest: with apps on, Codex reads and parses the whole cached plugin catalog (up to 390 MB) before every
-/// model request, only to offer plugins to install (openai/codex#68694). The station answers no such offer. Installed
-/// plugins, skills and the allowlisted connectors do not need it.
 pub fn codex_overrides(kind : AccessKind, model : Option[String], via : Via, key_file_path~ : Option[String] = None, os~ : String = "linux") -> Array[(String, String)] {
   let out : Array[(String, String)] = [
     ("apps._default.enabled", "false"),
@@ -723,7 +720,6 @@ pub fn codex_overrides(kind : AccessKind, model : Option[String], via : Via, key
     ("apps.connector_openai_video_tool.enabled", "true"),
     ("features.apps", "true"),
     ("features.recommended_plugins", "false"),
-    ("features.tool_suggest", "false"),
   ]
   if access_kind_eq(kind, AccessKind::ApiProvider) {
     match api_source(via) {
