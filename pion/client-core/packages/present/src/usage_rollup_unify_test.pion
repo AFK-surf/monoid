@@ -1,0 +1,455 @@
+// Focused unit tests for `usage_rollup.pion` JSON boundary checks, coverage check, and sum accumulation.
+
+import "base_codec"
+
+fn uru_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("usage_rollup_unify_test: " + msg)
+  }
+}
+
+fn uru_with(fs : Array[(String, base_codec::Json)], key : String, v : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  let mut replaced = false
+  for p in fs {
+    if p.0 == key {
+      out.push((key, v))
+      replaced = true
+    } else {
+      out.push(p)
+    }
+  }
+  if !replaced { out.push((key, v)) }
+  out
+}
+
+fn uru_without(fs : Array[(String, base_codec::Json)], key : String) -> Array[(String, base_codec::Json)] {
+  let out : Array[(String, base_codec::Json)] = []
+  for p in fs {
+    if p.0 != key { out.push(p) }
+  }
+  out
+}
+
+fn uru_replace_at(xs : Array[base_codec::Json], idx : Int, v : base_codec::Json) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  for i in 0..<xs.length() {
+    if i == idx { out.push(v) } else { out.push(xs[i]) }
+  }
+  out
+}
+
+fn uru_sum7() -> base_codec::Json {
+  base_codec::json_arr([
+    base_codec::json_num(1.5),
+    base_codec::json_num(2.0),
+    base_codec::json_num(1.0),
+    base_codec::json_num(10.0),
+    base_codec::json_num(20.0),
+    base_codec::json_num(30.0),
+    base_codec::json_num(40.0),
+  ])
+}
+
+fn uru_sum8() -> base_codec::Json {
+  base_codec::json_arr([
+    base_codec::json_num(1.5),
+    base_codec::json_num(2.0),
+    base_codec::json_num(1.0),
+    base_codec::json_num(10.0),
+    base_codec::json_num(20.0),
+    base_codec::json_num(30.0),
+    base_codec::json_num(40.0),
+    base_codec::json_num(5.0),
+  ])
+}
+
+fn uru_row15() -> Array[base_codec::Json] {
+  [
+    base_codec::json_str("2026-12-29"),
+    base_codec::json_str("lin@example.com"),
+    base_codec::json_num(0.0),
+    base_codec::json_str("p1"),
+    base_codec::json_str("api"),
+    base_codec::json_str("claude"),
+    base_codec::json_str("claude-sonnet"),
+    base_codec::json_num(1.0),
+    base_codec::json_num(0.25),
+    base_codec::json_num(2.0),
+    base_codec::json_num(1.0),
+    base_codec::json_num(100.0),
+    base_codec::json_num(200.0),
+    base_codec::json_num(300.0),
+    base_codec::json_num(400.0),
+  ]
+}
+
+fn uru_row16() -> Array[base_codec::Json] {
+  let xs = uru_row15()
+  xs.push(base_codec::json_num(50.0))
+  xs
+}
+
+fn uru_who_entry() -> base_codec::Json {
+  base_codec::json_arr([
+    base_codec::json_str("lin@example.com"),
+    base_codec::json_str("Lin"),
+    base_codec::json_bool(false),
+    base_codec::json_num(1.5),
+  ])
+}
+
+fn uru_chat_day(sum : base_codec::Json, who : base_codec::Json, models : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  [("sum", sum), ("who", who), ("models", models)]
+}
+
+fn uru_chat_fields(thread : base_codec::Json, days : base_codec::Json) -> Array[(String, base_codec::Json)] {
+  [
+    ("thread", thread),
+    ("title", base_codec::json_str("Demo")),
+    ("surface", base_codec::json_str("chat")),
+    ("archived", base_codec::json_bool(false)),
+    ("managed", base_codec::json_bool(true)),
+    ("home", base_codec::json_str("s-1")),
+    ("days", days),
+  ]
+}
+
+fn uru_base_fields() -> Array[(String, base_codec::Json)] {
+  let cday = base_codec::json_obj(uru_chat_day(
+    uru_sum7(),
+    base_codec::json_arr([uru_who_entry()]),
+    base_codec::json_obj([("m1", base_codec::json_num(1.5))]),
+  ))
+  let chat = base_codec::json_obj(uru_chat_fields(
+    base_codec::json_str("t-1"),
+    base_codec::json_obj([("2026-12-29", cday)]),
+  ))
+  [
+    ("_rollup", base_codec::json_num(6.0)),
+    ("maxDay", base_codec::json_str("2026-12-29")),
+    ("dayTotals", base_codec::json_obj([("2026-12-29", uru_sum7())])),
+    ("deletedDays", base_codec::json_obj([("2026-12-28", uru_sum8())])),
+    ("chatMaxDayCounts", base_codec::json_obj([("2026-12-29", base_codec::json_num(1.0))])),
+    ("deletedMaxDayCounts", base_codec::json_obj([("2026-12-28", base_codec::json_num(0.0))])),
+    ("cmftDays", base_codec::json_obj([
+      ("2026-12-29", base_codec::json_obj([
+        ("sum", uru_sum8()),
+        ("models", base_codec::json_obj([("m1", base_codec::json_num(0.5))])),
+      ])),
+    ])),
+    ("people", base_codec::json_obj([("lin@example.com", base_codec::json_str("Lin"))])),
+    ("rows", base_codec::json_arr([base_codec::json_arr(uru_row15())])),
+    ("chats", base_codec::json_arr([chat])),
+  ]
+}
+
+fn uru_with_chat_fields(cfs : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  base_codec::json_obj(uru_with(uru_base_fields(), "chats", base_codec::json_arr([base_codec::json_obj(cfs)])))
+}
+
+fn uru_with_chat_day_fields(dfs : Array[(String, base_codec::Json)]) -> base_codec::Json {
+  let days = base_codec::json_obj([("2026-12-29", base_codec::json_obj(dfs))])
+  uru_with_chat_fields(uru_chat_fields(base_codec::json_str("t-1"), days))
+}
+
+fn uru_with_cmft_day(cd : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj(uru_with(uru_base_fields(), "cmftDays", base_codec::json_obj([("2026-12-29", cd)])))
+}
+
+test "is_usage_rollup_tag accepts 6/6.0 and rejects wrong tags, NaN, missing, and non-objects" {
+  let nan = 0.0 / 0.0
+  uru_must(is_usage_rollup_tag(base_codec::json_obj([("_rollup", base_codec::json_num(6.0))])), "6.0")
+  uru_must(is_usage_rollup_tag(base_codec::json_obj([("_rollup", base_codec::Json::Num(6.0, "6"))])), "6 int lexeme")
+  uru_must(!is_usage_rollup_tag(base_codec::json_obj([("_rollup", base_codec::json_num(5.0))])), "5")
+  uru_must(!is_usage_rollup_tag(base_codec::json_obj([("_rollup", base_codec::json_num(7.0))])), "7")
+  uru_must(!is_usage_rollup_tag(base_codec::json_obj([("_rollup", base_codec::json_str("6"))])), "string 6")
+  uru_must(!is_usage_rollup_tag(base_codec::json_obj([("_rollup", base_codec::json_num(nan))])), "NaN")
+  uru_must(!is_usage_rollup_tag(base_codec::json_obj([])), "missing _rollup")
+  uru_must(!is_usage_rollup_tag(base_codec::json_null()), "null")
+  uru_must(!is_usage_rollup_tag(base_codec::json_arr([base_codec::json_num(6.0)])), "array")
+  uru_must(!is_usage_rollup_tag(base_codec::json_num(6.0)), "number")
+  uru_must(!is_usage_rollup_tag(base_codec::json_str("6")), "string")
+  uru_must(!is_usage_rollup_tag(base_codec::json_bool(true)), "bool")
+}
+
+test "is_usage_rollup accepts valid 7/8 sums, 15/16/>16 rows, Str/Num thread, and Str/Null maxDay" {
+  let base = uru_base_fields()
+  uru_must(is_usage_rollup(base_codec::json_obj(base)), "baseline valid")
+  uru_must(is_usage_rollup(base_codec::json_obj(uru_with(base, "maxDay", base_codec::json_null()))), "null maxDay")
+  uru_must(is_usage_rollup(base_codec::json_obj(uru_with(base, "dayTotals", base_codec::json_obj([("2026-12-29", uru_sum8())])))), "8-item sum")
+  let r16 = uru_row16()
+  uru_must(is_usage_rollup(base_codec::json_obj(uru_with(base, "rows", base_codec::json_arr([base_codec::json_arr(r16)])))), "16-col row")
+  let r17 = uru_row16()
+  r17.push(base_codec::json_str("ignored-extra"))
+  uru_must(is_usage_rollup(base_codec::json_obj(uru_with(base, "rows", base_codec::json_arr([base_codec::json_arr(r17)])))), ">16-col row extra ignored")
+  let r_nulls = uru_row15()
+  let r_nulls2 = uru_replace_at(
+    uru_replace_at(
+      uru_replace_at(uru_replace_at(r_nulls, 1, base_codec::json_null()), 3, base_codec::json_null()),
+      5,
+      base_codec::json_null(),
+    ),
+    6,
+    base_codec::json_null(),
+  )
+  uru_must(is_usage_rollup(base_codec::json_obj(uru_with(base, "rows", base_codec::json_arr([base_codec::json_arr(r_nulls2)])))), "nullable row columns accept null")
+  let num_thread = uru_chat_fields(
+    base_codec::json_num(42.0),
+    base_codec::json_obj([
+      ("2026-12-29", base_codec::json_obj(uru_chat_day(
+        uru_sum8(),
+        base_codec::json_arr([
+          base_codec::json_arr([
+            base_codec::json_null(),
+            base_codec::json_null(),
+            base_codec::json_bool(true),
+            base_codec::json_num(2.0),
+            base_codec::json_str("extra"),
+          ]),
+        ]),
+        base_codec::json_obj([]),
+      ))),
+    ]),
+  )
+  uru_must(is_usage_rollup(uru_with_chat_fields(num_thread)), "numeric thread and nullable who entries")
+}
+
+test "is_usage_rollup rejects invalid top-level fields, sums, and rows" {
+  let base = uru_base_fields()
+  let nan = 0.0 / 0.0
+  uru_must(!is_usage_rollup(base_codec::json_null()), "non-obj root")
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "_rollup", base_codec::json_num(5.0)))), "wrong _rollup")
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "_rollup", base_codec::json_num(nan)))), "NaN _rollup")
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_without(base, "maxDay"))), "missing maxDay")
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "maxDay", base_codec::json_num(1.0)))), "num maxDay")
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "maxDay", base_codec::json_bool(false)))), "bool maxDay")
+
+  let obj_keys = ["dayTotals", "deletedDays", "chatMaxDayCounts", "deletedMaxDayCounts", "cmftDays", "people"]
+  for k in obj_keys {
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_without(base, k))), "missing " + k)
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, k, base_codec::json_arr([])))), "array " + k)
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, k, base_codec::json_null()))), "null " + k)
+  }
+  let arr_keys = ["rows", "chats"]
+  for k in arr_keys {
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_without(base, k))), "missing " + k)
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, k, base_codec::json_obj([])))), "object " + k)
+  }
+
+  // Invalid sum lengths / element type in dayTotals and deletedDays
+  let sum6 = base_codec::json_arr([
+    base_codec::json_num(0.0), base_codec::json_num(0.0), base_codec::json_num(0.0),
+    base_codec::json_num(0.0), base_codec::json_num(0.0), base_codec::json_num(0.0),
+  ])
+  let sum9 = base_codec::json_arr([
+    base_codec::json_num(0.0), base_codec::json_num(0.0), base_codec::json_num(0.0),
+    base_codec::json_num(0.0), base_codec::json_num(0.0), base_codec::json_num(0.0),
+    base_codec::json_num(0.0), base_codec::json_num(0.0), base_codec::json_num(0.0),
+  ])
+  let sum_bad = base_codec::json_arr([
+    base_codec::json_num(0.0), base_codec::json_num(0.0), base_codec::json_num(0.0),
+    base_codec::json_str("bad"), base_codec::json_num(0.0), base_codec::json_num(0.0),
+    base_codec::json_num(0.0),
+  ])
+  for bad_sum in [sum6, sum9, sum_bad, base_codec::json_null()] {
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "dayTotals", base_codec::json_obj([("d", bad_sum)])))), "bad dayTotals sum")
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "deletedDays", base_codec::json_obj([("d", bad_sum)])))), "bad deletedDays sum")
+  }
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "chatMaxDayCounts", base_codec::json_obj([("d", base_codec::json_str("1"))])))), "bad chatMaxDayCounts")
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "deletedMaxDayCounts", base_codec::json_obj([("d", base_codec::json_null())])))), "bad deletedMaxDayCounts")
+
+  // Row element validation: non-array, length 14, and wrong type at every column 0..15
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "rows", base_codec::json_arr([base_codec::json_obj([])])))), "non-array row")
+  let r14 : Array[base_codec::Json] = []
+  let r15 = uru_row15()
+  for i in 0..<14 { r14.push(r15[i]) }
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "rows", base_codec::json_arr([base_codec::json_arr(r14)])))), "14-col row")
+  let r16 = uru_row16()
+  for col in 0..<16 {
+    let bad_val = if col == 2 || col >= 7 { base_codec::json_str("not-num") } else { base_codec::json_num(99.0) }
+    let bad_row = uru_replace_at(r16, col, bad_val)
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "rows", base_codec::json_arr([base_codec::json_arr(bad_row)])))), "bad row col " + col.to_string())
+  }
+  // Nullable columns reject Bool too; non-nullable Str columns reject Null.
+  for col in [0, 4] {
+    let bad_row = uru_replace_at(r15, col, base_codec::json_null())
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "rows", base_codec::json_arr([base_codec::json_arr(bad_row)])))), "null required str col " + col.to_string())
+  }
+  for col in [1, 3, 5, 6] {
+    let bad_row = uru_replace_at(r15, col, base_codec::json_bool(true))
+    uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(base, "rows", base_codec::json_arr([base_codec::json_arr(bad_row)])))), "bool nullable str col " + col.to_string())
+  }
+}
+
+test "is_usage_rollup rejects invalid cmftDays, chats, and chat days" {
+  // cmftDays
+  uru_must(!is_usage_rollup(uru_with_cmft_day(base_codec::json_arr([]))), "cmftDays non-obj")
+  uru_must(!is_usage_rollup(uru_with_cmft_day(base_codec::json_obj([("models", base_codec::json_obj([]))]))), "cmftDays missing sum")
+  uru_must(!is_usage_rollup(uru_with_cmft_day(base_codec::json_obj([("sum", uru_sum7())]))), "cmftDays missing models")
+  uru_must(!is_usage_rollup(uru_with_cmft_day(base_codec::json_obj([
+    ("sum", base_codec::json_arr([])),
+    ("models", base_codec::json_obj([])),
+  ]))), "cmftDays bad sum")
+  uru_must(!is_usage_rollup(uru_with_cmft_day(base_codec::json_obj([
+    ("sum", uru_sum7()),
+    ("models", base_codec::json_obj([("m1", base_codec::json_str("bad"))])),
+  ]))), "cmftDays non-num model")
+
+  // chats element
+  uru_must(!is_usage_rollup(base_codec::json_obj(uru_with(uru_base_fields(), "chats", base_codec::json_arr([base_codec::json_null()])))), "chat non-obj")
+  let base_chat = uru_chat_fields(base_codec::json_str("t-1"), base_codec::json_obj([]))
+  uru_must(!is_usage_rollup(uru_with_chat_fields(uru_without(base_chat, "thread"))), "chat missing thread")
+  uru_must(!is_usage_rollup(uru_with_chat_fields(uru_with(base_chat, "thread", base_codec::json_null()))), "chat null thread")
+  uru_must(!is_usage_rollup(uru_with_chat_fields(uru_with(base_chat, "thread", base_codec::json_bool(true)))), "chat bool thread")
+  for k in ["title", "surface", "home"] {
+    uru_must(!is_usage_rollup(uru_with_chat_fields(uru_without(base_chat, k))), "chat missing " + k)
+    uru_must(!is_usage_rollup(uru_with_chat_fields(uru_with(base_chat, k, base_codec::json_num(1.0)))), "chat non-str " + k)
+  }
+  for k in ["archived", "managed"] {
+    uru_must(!is_usage_rollup(uru_with_chat_fields(uru_without(base_chat, k))), "chat missing " + k)
+    uru_must(!is_usage_rollup(uru_with_chat_fields(uru_with(base_chat, k, base_codec::json_str("true")))), "chat non-bool " + k)
+  }
+  uru_must(!is_usage_rollup(uru_with_chat_fields(uru_without(base_chat, "days"))), "chat missing days")
+  uru_must(!is_usage_rollup(uru_with_chat_fields(uru_with(base_chat, "days", base_codec::json_arr([])))), "chat non-obj days")
+
+  // chat days entry
+  uru_must(!is_usage_rollup(uru_with_chat_fields(uru_with(base_chat, "days", base_codec::json_obj([("d", base_codec::json_null())])))), "chat day non-obj")
+  let base_day = uru_chat_day(uru_sum7(), base_codec::json_arr([uru_who_entry()]), base_codec::json_obj([("m1", base_codec::json_num(1.0))]))
+  uru_must(!is_usage_rollup(uru_with_chat_day_fields(uru_without(base_day, "sum"))), "chat day missing sum")
+  uru_must(!is_usage_rollup(uru_with_chat_day_fields(uru_without(base_day, "who"))), "chat day missing who")
+  uru_must(!is_usage_rollup(uru_with_chat_day_fields(uru_without(base_day, "models"))), "chat day missing models")
+  uru_must(!is_usage_rollup(uru_with_chat_day_fields(uru_with(base_day, "who", base_codec::json_obj([])))), "chat day non-arr who")
+  uru_must(!is_usage_rollup(uru_with_chat_day_fields(uru_with(base_day, "models", base_codec::json_obj([("m", base_codec::json_bool(false))])))), "chat day bad model num")
+  uru_must(!is_usage_rollup(uru_with_chat_day_fields(uru_with(base_day, "who", base_codec::json_arr([base_codec::json_null()])))), "who non-arr")
+  uru_must(!is_usage_rollup(uru_with_chat_day_fields(uru_with(base_day, "who", base_codec::json_arr([
+    base_codec::json_arr([base_codec::json_str("a"), base_codec::json_str("b"), base_codec::json_bool(true)]),
+  ])))), "who len 3")
+  let bad_who_cases = [
+    base_codec::json_arr([base_codec::json_num(1.0), base_codec::json_str("b"), base_codec::json_bool(true), base_codec::json_num(1.0)]),
+    base_codec::json_arr([base_codec::json_str("a"), base_codec::json_bool(false), base_codec::json_bool(true), base_codec::json_num(1.0)]),
+    base_codec::json_arr([base_codec::json_str("a"), base_codec::json_str("b"), base_codec::json_str("true"), base_codec::json_num(1.0)]),
+    base_codec::json_arr([base_codec::json_str("a"), base_codec::json_str("b"), base_codec::json_bool(true), base_codec::json_str("1")]),
+  ]
+  for bw in bad_who_cases {
+    uru_must(!is_usage_rollup(uru_with_chat_day_fields(uru_with(base_day, "who", base_codec::json_arr([bw])))), "invalid who element")
+  }
+}
+
+test "rollup_covers_today checks non-empty maxDay strings and defaults true otherwise" {
+  uru_must(rollup_covers_today(base_codec::json_obj([("maxDay", base_codec::json_str("2026-12-28"))]), "2026-12-29"), "maxDay < today")
+  uru_must(rollup_covers_today(base_codec::json_obj([("maxDay", base_codec::json_str("2026-12-29"))]), "2026-12-29"), "maxDay == today")
+  uru_must(!rollup_covers_today(base_codec::json_obj([("maxDay", base_codec::json_str("2026-12-30"))]), "2026-12-29"), "maxDay > today")
+  uru_must(rollup_covers_today(base_codec::json_obj([("maxDay", base_codec::json_str(""))]), "2026-12-29"), "empty maxDay")
+  uru_must(rollup_covers_today(base_codec::json_obj([("maxDay", base_codec::json_null())]), "2026-12-29"), "null maxDay")
+  uru_must(rollup_covers_today(base_codec::json_obj([]), "2026-12-29"), "missing maxDay")
+  uru_must(rollup_covers_today(base_codec::json_obj([("maxDay", base_codec::json_num(20261230.0))]), "2026-12-29"), "num maxDay")
+  uru_must(rollup_covers_today(base_codec::json_null(), "2026-12-29"), "non-obj rollup")
+}
+
+test "uv_rollup_sum_at handles negative, out-of-bounds, non-array, non-number, and numeric slots" {
+  let arr = base_codec::json_arr([base_codec::json_num(2.5), base_codec::json_str("x"), base_codec::json_null(), base_codec::json_num(7.0)])
+  uru_must(uv_rollup_sum_at(arr, -1) == 0.0, "negative index")
+  uru_must(uv_rollup_sum_at(arr, 4) == 0.0, "len index")
+  uru_must(uv_rollup_sum_at(arr, 99) == 0.0, "far out-of-bounds index")
+  uru_must(uv_rollup_sum_at(arr, 0) == 2.5, "slot 0")
+  uru_must(uv_rollup_sum_at(arr, 1) == 0.0, "non-num slot str")
+  uru_must(uv_rollup_sum_at(arr, 2) == 0.0, "non-num slot null")
+  uru_must(uv_rollup_sum_at(arr, 3) == 7.0, "slot 3")
+  uru_must(uv_rollup_sum_at(base_codec::json_null(), 0) == 0.0, "null")
+  uru_must(uv_rollup_sum_at(base_codec::json_obj([]), 0) == 0.0, "object")
+  uru_must(uv_rollup_sum_at(base_codec::json_num(5.0), 0) == 0.0, "number")
+}
+
+test "uv_add_rollup_sum and uv_add_rollup_row_sum match 7/8 and 15/16 lengths and preserve prior totals" {
+  let dst = uv_new_sum()
+  dst.cost_nanos = usage_nano(1.0)
+  dst.calls = 10.0
+  dst.unpriced = 2.0
+  dst.input = 3.0
+  dst.cache_read = 4.0
+  dst.cache_write = 5.0
+  dst.output = 6.0
+  dst.unattributed = 7.0
+
+  // Non-array and length 6 are ignored.
+  uv_add_rollup_sum(dst, base_codec::json_null())
+  uv_add_rollup_sum(dst, base_codec::json_arr([
+    base_codec::json_num(9.0), base_codec::json_num(9.0), base_codec::json_num(9.0),
+    base_codec::json_num(9.0), base_codec::json_num(9.0), base_codec::json_num(9.0),
+  ]))
+  uru_must(dst.cost_nanos == usage_nano(1.0) && dst.calls == 10.0 && dst.unattributed == 7.0, "short sum skipped")
+
+  // 7-element sum updates 0..6 and preserves unattributed.
+  uv_add_rollup_sum(dst, uru_sum7())
+  uru_must(
+    dst.cost_nanos == usage_nano(2.5) &&
+    dst.calls == 12.0 &&
+    dst.unpriced == 3.0 &&
+    dst.input == 13.0 &&
+    dst.cache_read == 24.0 &&
+    dst.cache_write == 35.0 &&
+    dst.output == 46.0 &&
+    dst.unattributed == 7.0,
+    "7-element sum preserves unattributed",
+  )
+
+  // 8-element sum with non-numeric slot adds 0 for that slot and updates unattributed.
+  uv_add_rollup_sum(dst, base_codec::json_arr([
+    base_codec::json_str("bad"),
+    base_codec::json_num(1.0),
+    base_codec::json_null(),
+    base_codec::json_num(2.0),
+    base_codec::json_bool(true),
+    base_codec::json_num(3.0),
+    base_codec::json_num(4.0),
+    base_codec::json_num(5.0),
+  ]))
+  uru_must(
+    dst.cost_nanos == usage_nano(2.5) &&
+    dst.calls == 13.0 &&
+    dst.unpriced == 3.0 &&
+    dst.input == 15.0 &&
+    dst.cache_read == 24.0 &&
+    dst.cache_write == 38.0 &&
+    dst.output == 50.0 &&
+    dst.unattributed == 12.0,
+    "8-element sum with non-numeric slots",
+  )
+
+  // Row sum: length 14 skipped.
+  let r14 : Array[base_codec::Json] = []
+  let r15 = uru_row15()
+  for i in 0..<14 { r14.push(r15[i]) }
+  uv_add_rollup_row_sum(dst, r14)
+  uru_must(dst.calls == 13.0 && dst.unattributed == 12.0, "14-col row skipped")
+
+  // Row sum: 15 columns leaves unattributed untouched.
+  uv_add_rollup_row_sum(dst, r15)
+  uru_must(
+    dst.cost_nanos == usage_nano(2.75) &&
+    dst.calls == 15.0 &&
+    dst.unpriced == 4.0 &&
+    dst.input == 115.0 &&
+    dst.cache_read == 224.0 &&
+    dst.cache_write == 338.0 &&
+    dst.output == 450.0 &&
+    dst.unattributed == 12.0,
+    "15-col row preserves unattributed",
+  )
+
+  // Row sum: 16 columns adds unattributed and treats non-numeric slots as 0.
+  let r16_mixed = uru_replace_at(uru_replace_at(uru_row16(), 9, base_codec::json_str("x")), 15, base_codec::json_num(8.0))
+  uv_add_rollup_row_sum(dst, r16_mixed)
+  uru_must(
+    dst.cost_nanos == usage_nano(3.0) &&
+    dst.calls == 15.0 &&
+    dst.unpriced == 5.0 &&
+    dst.input == 215.0 &&
+    dst.cache_read == 424.0 &&
+    dst.cache_write == 638.0 &&
+    dst.output == 850.0 &&
+    dst.unattributed == 20.0,
+    "16-col row adds unattributed and treats non-num as 0",
+  )
+}
