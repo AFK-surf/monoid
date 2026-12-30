@@ -318,25 +318,13 @@ fn live_said(tool : String, said : String) -> (String, String) {
     "shell" => ("command", base_codec::json_str(typed_command(text)))
     "apply_patch" => ("path", base_codec::json_str(js_first_line(text)))
     "web_search" => ("search_query", base_codec::json_arr([base_codec::json_obj([("q", base_codec::json_str(text))])]))
-    "sleep" => match live_pause(text) {
-      Some(seconds) => ("seconds", base_codec::json_num(seconds))
+    "sleep" => match parse_sleep_ms_text(text) {
+      Some(ms) => ("duration_ms", base_codec::json_num(ms))
       None => ("description", base_codec::json_str(text))
     }
     _ => ("description", base_codec::json_str(text))
   }
   (if searches { "web__run" } else { tool }, base_codec::json_stringify(base_codec::json_obj([(key, value)])))
-}
-
-/// `5000ms` in seconds.
-fn live_pause(text : String) -> Option[Double] {
-  if !text.ends_with("ms") || text.length() == 2 || text.length() > 12 { return None }
-  let mut ms = 0.0
-  for i in 0..<(text.length() - 2) {
-    let c = text.code_unit_at(i)
-    if c < 48 || c > 57 { return None }
-    ms = ms * 10.0 + (c - 48).to_double()
-  }
-  Some(ms / 1000.0)
 }
 
 /// A command as a person types it, of the line its shell was given (`/bin/bash -lc 'ls -la'` is `ls -la`).
