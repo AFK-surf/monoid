@@ -245,23 +245,29 @@ fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
   rig_assert(rig.session_field(key, "runtime_session_id") == "after-" + runtime, "in the conversation asked for: " + rig.session_field(key, "runtime_session_id"))
 }
 
+// The store at `to` made what the one at `from` holds now.
+fn lta_copied(from : String, to : String) -> Unit {
+  let opened = fn(db : Result[sql_db::Db, sql_db::SqlError]) -> sql_db::Db {
+    match db { Ok(d) => d; Err(e) => panic("copy " + from + " to " + to + ": " + e.message) }
+  }
+  let src = opened(sql_db::Db::attach(from, 5000))
+  let dst = opened(sql_db::Db::create(to, 5000))
+  rig_assert(dst.set_synchronous_off().is_ok(), "copy sync off")
+  rig_assert(dst.backup_from(src).is_ok(), "the store as it stands")
+  dst.close()
+  src.close()
+}
+
 // The station of `rig` is gone all at once, and every process with it (`at_once`), or stops as it is told to; the one after it.
 fn lta_again(w : World, s : Scope, rig : HubTestRig, at_once~ : Bool, updated~ : Bool) -> HubTestRig {
-  if at_once {
-    let db = rig.db()
-    let cut = match sql_db::Db::create(rig.data + "/cut.db") {
-      Ok(d) => d
-      Err(e) => panic("create cut.db: " + e.message)
-    }
-    rig_assert(cut.set_synchronous_off().is_ok(), "cut sync off")
-    rig_assert(cut.backup_from(db).is_ok(), "the store as it stands")
-    cut.close()
-    db.close()
-  }
+  let (store, cut) = (rig.data + "/stillfail.db", rig.data + "/cut.db")
+  if at_once { lta_copied(store, cut) }
   rig.stop_keep_dir()
   if at_once {
-    for left in ["stillfail.db-wal", "stillfail.db-shm", "run/handover.json"] { let _ = (station_jobs::sys_fs().remove_file)(rig.data + "/" + left) }
-    rig_assert(station_sys::publish_replace_under_nofollow(rig.data, "cut.db", "stillfail.db").is_ok(), "as it stood then")
+    let _ = (station_jobs::sys_fs().remove_file)(rig.data + "/run/handover.json")
+    // As it stood then, written over what the stop wrote, never put in its place: a thread the stop left behind (the read
+    // indexes') may close the store later, and the last to close a replaced file removes the new one's log by its name.
+    lta_copied(cut, store)
   }
   HubTestRig::start_in_dir(w, s, rig.data, initial_wall_ms=1700000100000L, initial_mono_ms=500000L, launcher_handed_over=updated)
 }
