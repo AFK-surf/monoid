@@ -84,9 +84,10 @@ test "PR-F P1-2: dual-account identical /v1/me 200 callback enqueues 0 refreshes
   let dev = x.dev()
   let other = dev.slots.others[0]
 
-  let ws_keys = dev.slots.owners_seen.keys()
-  prf_must(ws_keys.length() > 0, "expected owned workspace in dual-account scene")
-  let ws_a = ws_keys[0]
+  // The first map key can belong to the other account. Check the subscriptions on the mounted account.
+  let ws_a = MC_WA1
+  let sub_a = dev.core.db_account_sub
+  prf_must(sub_a.is_some() && dev.slots.owners_seen.get(ws_a) == sub_a, "expected a workspace of the mounted account")
   let _ = x.subscribe("{\"topic\":\"workspaces\"}")
   let _ = x.subscribe("{\"topic\":\"joinable\",\"workspace\":\"" + ws_a + "\"}")
   let _ = x.subscribe("{\"topic\":\"lockPrompts\"}")
@@ -104,7 +105,6 @@ test "PR-F P1-2: dual-account identical /v1/me 200 callback enqueues 0 refreshes
   let _ = drain_and_emit(other)
   let _ = x.take_frames()
 
-  let sub_a = dev.core.db_account_sub.unwrap_or("")
   let me_a_raw = match store::get_account_doc(dev.db, "me") {
     sql::SqlResult::Ok(Some(raw)) => match base_codec::json_parse(raw) {
       base_codec::JsonParseResult::Ok(j) => j
@@ -115,7 +115,6 @@ test "PR-F P1-2: dual-account identical /v1/me 200 callback enqueues 0 refreshes
   let me_a = match sync::parse_cloud_me_strict(me_a_raw) { Ok(m) => m; Err(e) => panic(e) }
   let cs_a = match dev.cloud { Some(c) => c; None => panic("no cloud on dev") }
   let cb_a = match cs_a.on_me_fetched_res { Some(f) => f; None => panic("no on_me_fetched_res on dev") }
-  let _ = sub_a
 
   // 1st 200 establishes baseline and drains completely.
   let seq1 = dev.core.membership.cloud_commit_seq() + 1L
