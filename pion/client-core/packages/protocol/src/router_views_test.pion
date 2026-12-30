@@ -2016,3 +2016,185 @@ test "router views: lockDraft and lockLive normalize keyed and unkeyed without v
     _ => panic("native bus must receive TypedView::LockLive(true)")
   }
 }
+
+test "router views: workspaceMarks normalizes keyed and unkeyed without view tag and replays deltas" {
+  rv_must(wire_delta_view("workspaceMarks", false), "workspaceMarks must normalize unkeyed")
+  rv_must(wire_delta_view("workspaceMarks", true), "workspaceMarks must normalize keyed")
+  let make_marks = fn(alert : Int64, title : String) -> core_bus::TypedView {
+    let item = core_bus::TypedMarkItem::{
+      kind: "alert",
+      workspace: "ws1",
+      station: "ws1/st1",
+      station_name: "Willow",
+      session: Some("s1"),
+      thread: Some(1L),
+      title,
+      what: "Failed",
+      seq: Some(3L),
+      failure: Some("f1"),
+      login: None,
+      login_ends: None,
+      options: None,
+      option_details: None,
+      source: None,
+      dismiss_key: Some("fail:f1"),
+      snoozed_until: None,
+      target: None,
+      at: 1000L,
+      read: None,
+      last_seq: None,
+    }
+    let mark = core_bus::TypedWorkspaceMark::{
+      alert,
+      unread: 0L,
+      wait: None,
+      tone: Some("alert"),
+      label: Some("1 failed"),
+      chat: None,
+      badge: alert,
+      workspace_name: Some("Alpha"),
+      workspace_emoji: None,
+      workspace_icon: None,
+      items: core_bus::Rows::of([item]),
+      item_count: None,
+      item_tone: None,
+      action_count: None,
+      elsewhere: None,
+      mine_tone: Some("alert"),
+      watching_tone: None,
+      others: None,
+      others_label: None,
+      muted: None,
+      snoozed_count: None,
+      snoozed_items: None,
+    }
+    core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+      workspaces: core_bus::Fields::of([core_bus::TypedWorkspaceMarkEntry::{ key: "ws1", value: mark }]),
+      badge: alert,
+      badge_kinds: core_bus::TypedBadgeKinds::all_on(),
+    })
+  }
+  let make_marks_at = fn(alert : Int64, title : String, at : Int64) -> core_bus::TypedView {
+    let item = core_bus::TypedMarkItem::{
+      kind: "alert",
+      workspace: "ws1",
+      station: "ws1/st1",
+      station_name: "Willow",
+      session: Some("s1"),
+      thread: Some(1L),
+      title,
+      what: "Failed",
+      seq: Some(3L),
+      failure: Some("f1"),
+      login: None,
+      login_ends: None,
+      options: None,
+      option_details: None,
+      source: None,
+      dismiss_key: Some("fail:f1"),
+      snoozed_until: None,
+      target: None,
+      at,
+      read: None,
+      last_seq: None,
+    }
+    let mark = core_bus::TypedWorkspaceMark::{
+      alert,
+      unread: 0L,
+      wait: None,
+      tone: Some("alert"),
+      label: Some("1 failed"),
+      chat: None,
+      badge: alert,
+      workspace_name: Some("Alpha"),
+      workspace_emoji: None,
+      workspace_icon: None,
+      items: core_bus::Rows::of([item]),
+      item_count: None,
+      item_tone: None,
+      action_count: None,
+      elsewhere: None,
+      mine_tone: Some("alert"),
+      watching_tone: None,
+      others: None,
+      others_label: None,
+      muted: None,
+      snoozed_count: None,
+      snoozed_items: None,
+    }
+    core_bus::TypedView::WorkspaceMarks(core_bus::TypedWorkspaceMarksView::{
+      workspaces: core_bus::Fields::of([core_bus::TypedWorkspaceMarkEntry::{ key: "ws1", value: mark }]),
+      badge: alert,
+      badge_kinds: core_bus::TypedBadgeKinds::all_on(),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_marks_at(1L, "First", 9007199254740992L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, t : Topic) -> Option[CoreEvent] {
+    if t.name == "workspaceMarks" { Some(CoreEvent::View(id, cur[0])) } else { None }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "workspaceMarks" }, fn(_) { () })
+  let topic = Topic::{ name: "workspaceMarks", params: [] }
+  let apply_for = fn(keyed : Bool, base : base_codec::Json, ops : Array[base_codec::Json]) -> base_codec::Json {
+    if keyed { apply_keyed(base, ops) } else { apply(base, ops) }
+  }
+  let decode_delta_ops = fn(wire : String) -> Array[base_codec::Json] {
+    let parsed = rv_parse_json(wire)
+    match base_codec::json_get(parsed, "delta") {
+      Some(base_codec::Json::Arr(xs)) => xs
+      _ => panic("missing delta ops in wire: " + wire)
+    }
+  }
+  for keyed in [false, true] {
+    cur[0] = make_marks_at(1L, "First", 9007199254740992L)
+    let sid = if keyed { 2L } else { 1L }
+    let j0 = rv_parse_json(core_bus::view_text(cur[0]).1)
+    let s0 = base_codec::json_stringify(j0)
+    match r.handle(CoreRequest::Subscribe(sid, topic, keyed, None, None, SubGen::none())) {
+      Some(CoreEvent::Value(got_id, v, None)) => {
+        rv_must(got_id == sid && base_codec::json_stringify(v) == s0, "workspaceMarks off-bus Value mismatch")
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(sid, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), "workspaceMarks off-bus Value must omit view tag: " + wire)
+      }
+      _ => panic("workspaceMarks expected off-bus Value")
+    }
+    rv_must(r.refresh_sub(sid) is None, "workspaceMarks unchanged must be silent")
+    cur[0] = make_marks_at(2L, "Second", 9007199254740992L)
+    let j1 = rv_parse_json(core_bus::view_text(cur[0]).1)
+    let s1 = base_codec::json_stringify(j1)
+    let mut after_j1 = j0
+    match r.refresh_sub(sid) {
+      Some(CoreEvent::Delta(got_id, ops, None, false)) => {
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(got_id, ops, None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), "workspaceMarks off-bus Delta must omit view tag: " + wire)
+        after_j1 = apply_for(keyed, j0, decode_delta_ops(wire))
+        rv_must(got_id == sid && base_codec::json_stringify(after_j1) == s1, "workspaceMarks delta mismatch (keyed=" + keyed.to_string() + "): " + base_codec::json_stringify(after_j1))
+      }
+      _ => panic("workspaceMarks expected Delta")
+    }
+    // Exact Int64 precision past 2^53: 9007199254740992 -> 9007199254740993 must NOT be dropped as equal doubles.
+    cur[0] = make_marks_at(2L, "Second", 9007199254740993L)
+    let j2 = rv_parse_json(core_bus::view_text(cur[0]).1)
+    let s2 = base_codec::json_stringify(j2)
+    match r.refresh_sub(sid) {
+      Some(CoreEvent::Delta(got_id, ops, None, false)) => {
+        let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(got_id, ops, None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+        rv_must(!wire.contains("\"view\":"), "workspaceMarks big-int Delta must omit view tag: " + wire)
+        let after_j2 = apply_for(keyed, after_j1, decode_delta_ops(wire))
+        rv_must(got_id == sid && base_codec::json_stringify(after_j2) == s2 && wire.contains("9007199254740993"), "workspaceMarks big-int delta mismatch (keyed=" + keyed.to_string() + "): " + wire)
+      }
+      _ => panic("workspaceMarks expected Delta for 9007199254740992 -> 9007199254740993 (keyed=" + keyed.to_string() + ")")
+    }
+  }
+  whole_flag[0] = true
+  cur[0] = make_marks_at(2L, "Second", 9007199254740993L)
+  match r.handle(CoreRequest::Subscribe(3L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::WorkspaceMarks(v))) => {
+      rv_must(v.badge == 2L && v.get("ws1").is_some(), "native workspaceMarks mismatch")
+    }
+    _ => panic("native bus must receive TypedView::WorkspaceMarks")
+  }
+}

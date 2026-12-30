@@ -150,26 +150,37 @@ test "inbox drop: drop_workspace purges inbox caches, stops pending handled flus
   dc_same(core, [st1])
   // Populate `brought_of` / `brought`, `shown`, `handled_pending`, `handled_gone`, `removed_assigned`, `sys_seen`, `sys_settling`, `sys_until`, `marks`, `roots`.
   let _ = core.inbox_state_shown(OPS_WS)
-  let _ = core.apply_inbox_phase2_marks(
-    base_codec::json_obj([
-      ("workspaces", base_codec::json_obj([(OPS_WS, base_codec::json_obj([("items", base_codec::json_arr([]))]))])),
-      ("badge", base_codec::json_int(0)),
-    ]),
+  let _ = core.apply_inbox_phase2_marks_typed(
+    core_bus::TypedWorkspaceMarksView::{
+      workspaces: core_bus::Fields::of([core_bus::TypedWorkspaceMarkEntry::{
+        key: OPS_WS,
+        value: core_bus::TypedWorkspaceMark::{
+          alert: 0L, unread: 0L, wait: None, tone: None, label: None, chat: None, badge: 0L,
+          workspace_name: None, workspace_emoji: None, workspace_icon: None,
+          items: core_bus::Rows::of([]), item_count: None, item_tone: None, action_count: None,
+          elsewhere: None, mine_tone: None, watching_tone: None, others: None, others_label: None,
+          muted: None, snoozed_count: None, snoozed_items: None,
+        },
+      }]),
+      badge: 0L,
+      badge_kinds: core_bus::TypedBadgeKinds::all_on(),
+    },
     Some(base_codec::json_obj([("experimental", base_codec::json_obj([("inbox", base_codec::json_bool(true))]))])),
     false,
   )
-  let fake_sys = base_codec::json_obj([
-    ("dismissKey", base_codec::json_str("lock_pending:" + OPS_WS + ":req1")),
-    ("source", base_codec::json_str("lock_pending")),
-    ("title", base_codec::json_str("Secret approval")),
-    ("what", base_codec::json_str("Approve device")),
-    ("target", base_codec::json_obj([("id", base_codec::json_str("req1"))])),
-    ("at", base_codec::json_int64(500L)),
-  ])
+  let fake_sys = core_bus::TypedMarkItem::{
+    kind: "wait", workspace: OPS_WS, station: "", station_name: "", session: None, thread: None,
+    title: "Secret approval", what: "Approve device", seq: None, failure: None, login: None, login_ends: None,
+    options: None, option_details: None, source: Some("lock_pending"),
+    dismiss_key: Some("lock_pending:" + OPS_WS + ":req1"), snoozed_until: None,
+    target: Some(core_bus::TypedInboxTarget::{ route: "security", station: None, id: Some("req1") }),
+    at: 500L, read: None, last_seq: None,
+  }
+  let fake_sys_json = views::wm_item_to_json(fake_sys)
   core.inbox_sys_until_note("lock_pending:" + OPS_WS + ":req1", base_codec::json_obj([("expiresAt", base_codec::json_int64(9999999L))]))
   core.inbox_memo.sys_seen.set(OPS_WS, (core.db.id, [fake_sys]))
   core.inbox_memo.sys_settling.set("lock_pending\u{1}req1", (OPS_WS, fake_sys))
-  core.inbox_memo.handled_gone.set(OPS_WS + "\u{1}lock_pending:" + OPS_WS + ":req1", fake_sys)
+  core.inbox_memo.handled_gone.set(OPS_WS + "\u{1}lock_pending:" + OPS_WS + ":req1", fake_sys_json)
   core.inbox_memo.removed_assigned.set(OPS_WS + "\u{1}chat:" + OPS_WS + "/st1/c1", true)
   // Queue a pending handled flush fiber BEFORE dropping the workspace!
   core.inbox_sys_record_handled(OPS_WS, [fake_sys])
@@ -336,11 +347,21 @@ test "inbox drop: snooze wake timer and memo caches reset on account switch and 
 
   // Populate memo caches on ws2, then simulate account switch / sign-out.
   let _ = core.inbox_state_shown(ws2)
-  let _ = core.apply_inbox_phase2_marks(
-    base_codec::json_obj([
-      ("workspaces", base_codec::json_obj([(ws2, base_codec::json_obj([("items", base_codec::json_arr([]))]))])),
-      ("badge", base_codec::json_int(0)),
-    ]),
+  let _ = core.apply_inbox_phase2_marks_typed(
+    core_bus::TypedWorkspaceMarksView::{
+      workspaces: core_bus::Fields::of([core_bus::TypedWorkspaceMarkEntry::{
+        key: ws2,
+        value: core_bus::TypedWorkspaceMark::{
+          alert: 0L, unread: 0L, wait: None, tone: None, label: None, chat: None, badge: 0L,
+          workspace_name: None, workspace_emoji: None, workspace_icon: None,
+          items: core_bus::Rows::of([]), item_count: None, item_tone: None, action_count: None,
+          elsewhere: None, mine_tone: None, watching_tone: None, others: None, others_label: None,
+          muted: None, snoozed_count: None, snoozed_items: None,
+        },
+      }]),
+      badge: 0L,
+      badge_kinds: core_bus::TypedBadgeKinds::all_on(),
+    },
     Some(base_codec::json_obj([("experimental", base_codec::json_obj([("inbox", base_codec::json_bool(true))]))])),
     false,
   )

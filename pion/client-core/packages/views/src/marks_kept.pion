@@ -8,10 +8,10 @@ import "sql"
 import "store"
 
 /// The message covered by an inbox action on a failure or card, from the same row that made the mark.
-pub fn MarksMemo::inbox_last_seq(self : MarksMemo, station : String, id : String) -> Option[Int] {
+pub fn MarksMemo::inbox_last_seq(self : MarksMemo, station : String, id : String) -> Option[Int64] {
   match self.stations.get(station) {
     Some(st) => match st.rows.get(id) {
-      Some(row) => row.last_seq
+      Some(row) => row.item_last_seq
       None => None
     }
     None => None
@@ -121,6 +121,37 @@ pub fn marks_kept_chat_of(db : sql::Sql, key : String) -> String {
 /// What chat `key` kept read in workspace `ws` (`entry_at`, `entry_seq`: its kept entry) is listed as, read (`read:
 /// true`, its `dismissKey` the chat it is now), or `None` where it is no chat of `ws`'s stations listed now, or it is archived (or being archived from here),
 /// silenced or led by an agent. Fields in `MarkItem`'s order.
+/// Typed variant of `marks_kept_read_item` (zero JSON construction).
+pub fn marks_kept_read_item_typed(
+  db : sql::Sql,
+  memo : MarksMemo,
+  ws : String,
+  key : String,
+  entry_at : Int64,
+  entry_seq : Option[Int64],
+  lang : String,
+  me~ : base_codec::Json = base_codec::json_null(),
+  assigned~ : Bool = false,
+) -> sql::SqlResult[Option[core_bus::TypedMarkItem]] {
+  let head = "chat:" + ws + "/"
+  if !key.starts_with(head) { return sql::SqlResult::Ok(None) }
+  let rest = key.slice(head.length(), key.length())
+  let slash = rest.index_of("/")
+  if slash <= 0 || slash == rest.length() - 1 { return sql::SqlResult::Ok(None) }
+  let address = ws + "/" + rest.slice(0, slash)
+  let named = rest.slice(slash + 1, rest.length())
+  let thread_of = marks_kept_thread_of(named)
+  match marks_kept_row(db, address, named, thread_of) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(r)) => marks_kept_build_item_typed(db, memo, ws, address, r, entry_at, entry_seq, lang, me~, assigned~)
+    sql::SqlResult::Ok(None) => match marks_kept_moved(db, address, named, thread_of) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some((now, r))) => marks_kept_build_item_typed(db, memo, ws, now, r, entry_at, entry_seq, lang, me~, assigned~)
+      sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
+    }
+  }
+}
+
 pub fn marks_kept_read_item(
   db : sql::Sql,
   memo : MarksMemo,
@@ -132,22 +163,10 @@ pub fn marks_kept_read_item(
   me~ : base_codec::Json = base_codec::json_null(),
   assigned~ : Bool = false,
 ) -> sql::SqlResult[Option[base_codec::Json]] {
-  let head = "chat:" + ws + "/"
-  if !key.starts_with(head) { return sql::SqlResult::Ok(None) }
-  let rest = key.slice(head.length(), key.length())
-  let slash = rest.index_of("/")
-  if slash <= 0 || slash == rest.length() - 1 { return sql::SqlResult::Ok(None) }
-  let address = ws + "/" + rest.slice(0, slash)
-  let named = rest.slice(slash + 1, rest.length())
-  let thread_of = marks_kept_thread_of(named)
-  match marks_kept_row(db, address, named, thread_of) {
+  match marks_kept_read_item_typed(db, memo, ws, key, entry_at, entry_seq, lang, me~, assigned~) {
+    sql::SqlResult::Ok(Some(it)) => sql::SqlResult::Ok(Some(wm_item_to_json(it)))
+    sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(Some(r)) => marks_kept_build_item(db, memo, ws, address, r, entry_at, entry_seq, lang, me~, assigned~)
-    sql::SqlResult::Ok(None) => match marks_kept_moved(db, address, named, thread_of) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(Some((now, r))) => marks_kept_build_item(db, memo, ws, now, r, entry_at, entry_seq, lang, me~, assigned~)
-      sql::SqlResult::Ok(None) => sql::SqlResult::Ok(None)
-    }
   }
 }
 
@@ -171,7 +190,7 @@ fn marks_kept_moved(db : sql::Sql, address : String, named : String, thread_of :
 
 /// Chat `r` kept read on station `address` of workspace `ws` as 待处理 lists it (`marks_kept_read_item` and
 /// `marks_kept_read_items` alike, once its row is found), or `None` where it is not listed.
-fn marks_kept_build_item(
+fn marks_kept_build_item_typed(
   db : sql::Sql,
   memo : MarksMemo,
   ws : String,
@@ -182,9 +201,9 @@ fn marks_kept_build_item(
   lang : String,
   me~ : base_codec::Json = base_codec::json_null(),
   assigned~ : Bool = false,
-) -> sql::SqlResult[Option[base_codec::Json]] {
+) -> sql::SqlResult[Option[core_bus::TypedMarkItem]] {
   if memo.kept_station_name(ws, address) is None { return sql::SqlResult::Ok(None) }
-  marks_kept_item_of(db, memo, ws, address, r.id, marks_kept_state_of(r.id, r.json, r.unread, lang), entry_at, entry_seq, me~, assigned~)
+  marks_kept_item_typed_of(db, memo, ws, address, r.id, marks_kept_state_of(r.id, r.json, r.unread, lang), entry_at, entry_seq, me~, assigned~)
 }
 
 /// What `marks_kept_build_item` makes of a chat's record alone (its id, record and unread column, and the language),
@@ -198,7 +217,7 @@ struct MarksKeptState {
   deciders : Array[String]
   /// what a change asked from here names it by (`MarksChanging::being_archived`)
   session : String
-  thread : Option[Int]
+  thread : Option[Int64]
   change_thread : Option[Int]
   title : String
   what : String
@@ -232,6 +251,7 @@ fn marks_kept_state_of_parsed(id : String, raw : base_codec::Json, unread_col : 
     }
   }
   let thread = j_opt_int(raw, "thread")
+  let item_thread = j_opt_int64(raw, "thread")
   let unread = match unread_col {
     Some(v) => v != 0
     None => j_bool(raw, "unread")
@@ -247,7 +267,7 @@ fn marks_kept_state_of_parsed(id : String, raw : base_codec::Json, unread_col : 
     mine,
     deciders,
     session: j_opt_str(raw, "session").unwrap_or(id),
-    thread,
+    thread: item_thread,
     change_thread: marks_change_thread(raw, thread),
     title: given_title_of(raw).unwrap_or(""),
     what,
@@ -279,7 +299,7 @@ fn MarksKeptState::text(self : MarksKeptState, lang : String) -> String {
     return base_codec::json_stringify(base_codec::json_obj(head))
   }
   head.push(("s", base_codec::json_str(self.session)))
-  head.push(("th", mks_opt_int(self.thread)))
+  head.push(("th", mks_opt_int64(self.thread)))
   head.push(("ct", mks_opt_int(self.change_thread)))
   head.push(("t", base_codec::json_str(self.title)))
   head.push(("w", base_codec::json_str(self.what)))
@@ -353,7 +373,7 @@ fn marks_kept_state_read(text : String, lang : String) -> Option[MarksKeptState]
     }
   }
   let session = match mks_text(j, "s") { Some(s) => s; None => return None }
-  let thread = match mks_small(j, "th") { Some(t) => t; None => return None }
+  let thread = match mks_int(j, "th") { Some(t) => t; None => return None }
   let change_thread = match mks_small(j, "ct") { Some(t) => t; None => return None }
   let title = match mks_text(j, "t") { Some(t) => t; None => return None }
   let what = match mks_text(j, "w") { Some(w) => w; None => return None }
@@ -403,7 +423,7 @@ fn marks_kept_decider_matches_me(deciders : Array[String], me : base_codec::Json
 
 /// Chat `id` of station `address` of workspace `ws`, its record made `k`, as 待处理 lists it kept read (`entry_at`,
 /// `entry_seq`: its kept entry), or `None` where it is not listed. Fields in `MarkItem`'s order.
-fn marks_kept_item_of(
+fn marks_kept_item_typed_of(
   db : sql::Sql,
   memo : MarksMemo,
   ws : String,
@@ -414,7 +434,7 @@ fn marks_kept_item_of(
   entry_seq : Option[Int64],
   me~ : base_codec::Json = base_codec::json_null(),
   assigned~ : Bool = false,
-) -> sql::SqlResult[Option[base_codec::Json]] {
+) -> sql::SqlResult[Option[core_bus::TypedMarkItem]] {
   let station_name = match memo.kept_station_name(ws, address) {
     Some(n) => n
     None => return sql::SqlResult::Ok(None)
@@ -437,8 +457,6 @@ fn marks_kept_item_of(
     Some(s) => Some(s)
     None => entry_seq
   }
-  // (when it was last noticed or handled, as kept: never the chat's later quiet activity (a run watched, a wait told
-  // again), which would put a chat read over what is still unread; an entry of before that says none, its row's)
   let at = if entry_at > 0L {
     entry_at
   } else {
@@ -447,29 +465,33 @@ fn marks_kept_item_of(
       None => entry_at
     }
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("kind", base_codec::json_str("done")),
-    ("workspace", base_codec::json_str(ws)),
-    ("station", base_codec::json_str(address)),
-    ("stationName", base_codec::json_str(station_name)),
-    ("session", base_codec::json_str(id)),
-  ]
-  match k.thread {
-    Some(th) if th >= 0 => fields.push(("thread", base_codec::json_int(th)))
-    _ => ()
+  let thread_opt : Option[Int64] = match k.thread {
+    Some(th) if th >= 0L => Some(th)
+    _ => None
   }
-  fields.push(("title", base_codec::json_str(k.title)))
-  fields.push(("what", base_codec::json_str(k.what)))
-  match seq {
-    Some(s) => fields.push(("seq", base_codec::json_int64(s)))
-    None => ()
-  }
-  // (the chat it is now, whatever key kept it: where it went, its key there)
-  fields.push(("dismissKey", base_codec::json_str("chat:" + address + "/" + id)))
-  fields.push(("at", base_codec::json_int64(at)))
-  // (after `at`, as MarkItem says its fields: its last)
-  fields.push(("read", base_codec::json_bool(true)))
-  sql::SqlResult::Ok(Some(base_codec::json_obj(fields)))
+  sql::SqlResult::Ok(Some(core_bus::TypedMarkItem::{
+    kind: "done",
+    workspace: ws,
+    station: address,
+    station_name,
+    session: Some(id),
+    thread: thread_opt,
+    title: k.title,
+    what: k.what,
+    seq,
+    failure: None,
+    login: None,
+    login_ends: None,
+    options: None,
+    option_details: None,
+    source: None,
+    dismiss_key: Some("chat:" + address + "/" + id),
+    snoozed_until: None,
+    target: None,
+    at,
+    read: Some(true),
+    last_seq: None,
+  }))
 }
 
 struct MarksKeptAsk {
@@ -508,6 +530,14 @@ pub struct MarksKeptBatchMeta {
   pub archive_deps : Map[String, (String, String, String, Option[Int])]
 }
 
+/// Typed variant of `MarksKeptBatchMeta` (zero JSON construction).
+pub struct MarksKeptBatchTypedMeta {
+  pub items : Array[(String, core_bus::TypedMarkItem)]
+  pub any_moved : Option[Bool]
+  pub resolved_moves : Map[String, Option[(String, String, Option[Int])]]
+  pub archive_deps : Map[String, (String, String, String, Option[Int])]
+}
+
 pub fn marks_kept_read_items_with_meta(
   db : sql::Sql,
   memo : MarksMemo,
@@ -517,6 +547,30 @@ pub fn marks_kept_read_items_with_meta(
   me~ : base_codec::Json = base_codec::json_null(),
   assigned_keys~ : Option[Map[String, Bool]] = None,
 ) -> sql::SqlResult[MarksKeptBatchMeta] {
+  match marks_kept_read_items_with_meta_typed(db, memo, ws, entries, lang, me~, assigned_keys~) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(b) => {
+      let items : Array[(String, base_codec::Json)] = []
+      for p in b.items { items.push((p.0, wm_item_to_json(p.1))) }
+      sql::SqlResult::Ok(MarksKeptBatchMeta::{
+        items,
+        any_moved: b.any_moved,
+        resolved_moves: b.resolved_moves,
+        archive_deps: b.archive_deps,
+      })
+    }
+  }
+}
+
+pub fn marks_kept_read_items_with_meta_typed(
+  db : sql::Sql,
+  memo : MarksMemo,
+  ws : String,
+  entries : Array[(String, Int64, Option[Int64])],
+  lang : String,
+  me~ : base_codec::Json = base_codec::json_null(),
+  assigned_keys~ : Option[Map[String, Bool]] = None,
+) -> sql::SqlResult[MarksKeptBatchTypedMeta] {
   let head = "chat:" + ws + "/"
   let asks : Array[MarksKeptAsk] = []
   for e in entries {
@@ -528,7 +582,7 @@ pub fn marks_kept_read_items_with_meta(
     let named = rest.slice(slash + 1, rest.length())
     asks.push(MarksKeptAsk::{ key, address: ws + "/" + rest.slice(0, slash), named, thread_of: marks_kept_thread_of(named), at: e.1, seq: e.2 })
   }
-  let batch = MarksKeptBatchMeta::{ items: [], any_moved: None, resolved_moves: Map::new(), archive_deps: Map::new() }
+  let batch = MarksKeptBatchTypedMeta::{ items: [], any_moved: None, resolved_moves: Map::new(), archive_deps: Map::new() }
   let mut moved : Option[Bool] = None
   if asks.length() == 0 { return sql::SqlResult::Ok(batch) }
   let mut has_unlisted = false
@@ -552,7 +606,7 @@ pub fn marks_kept_read_items_with_meta(
         if memo.kept_station_name(ws, a.address).is_some() { listed.push(a) }
       }
       if listed.length() == 0 {
-        return sql::SqlResult::Ok(MarksKeptBatchMeta::{ ..batch, any_moved: Some(false) })
+        return sql::SqlResult::Ok(MarksKeptBatchTypedMeta::{ ..batch, any_moved: Some(false) })
       }
       listed
     }
@@ -618,7 +672,7 @@ pub fn marks_kept_read_items_with_meta(
           Some(m) => m.get(a.key).unwrap_or(false)
           None => false
         }
-        match marks_kept_item_of(db, memo, ws, f.address, f.id, f.state, a.at, a.seq, me~, assigned~) {
+        match marks_kept_item_typed_of(db, memo, ws, f.address, f.id, f.state, a.at, a.seq, me~, assigned~) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(Some(item)) => batch.items.push((a.key, item))
           sql::SqlResult::Ok(None) => ()
@@ -627,7 +681,7 @@ pub fn marks_kept_read_items_with_meta(
       None => ()
     }
   }
-  sql::SqlResult::Ok(MarksKeptBatchMeta::{ ..batch, any_moved: moved })
+  sql::SqlResult::Ok(MarksKeptBatchTypedMeta::{ ..batch, any_moved: moved })
 }
 
 /// A chat found for a kept key: its station, its id and what its record makes.

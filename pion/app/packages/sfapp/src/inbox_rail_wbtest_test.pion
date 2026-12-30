@@ -123,6 +123,7 @@ fn ir_item(kind : String, title : String, what : String, session : String, threa
     ("seq", codec::Json::Number(seq, Option::None)),
     ("title", codec::Json::String(title)),
     ("what", codec::Json::String(what)),
+    ("at", codec::Json::Number(0.0, Option::None)),
   ]
   match failure {
     Some(f) if f != "" => fields.push(("failure", codec::Json::String(f)))

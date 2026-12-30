@@ -15,12 +15,15 @@ struct MarkedRow {
   wait_at : Int64
   alert_at : Int64
   thread : Option[Int]
+  item_thread : Option[Int64]
   ask_key : Option[String]
   decision_seq : Option[Int]
+  item_decision_seq : Option[Int64]
   login : Option[String]
   /// Its card's answers where 待处理 answers it in its row (`decisions.ts` `quickOptions`).
   quick : Option[Quick]
   last_seq : Option[Int]
+  item_last_seq : Option[Int64]
   waits : Bool
   system : Bool
   mine : Bool
@@ -209,12 +212,14 @@ fn read_marked_row_parsed(station : String, id : String, last_active : Int64, ra
     }
   }
   let thread = j_opt_int(raw, "thread")
+  let item_thread = j_opt_int64(raw, "thread")
+  let decision_obj = decision.unwrap_or(base_codec::Json::Null)
   let at = j_opt_int64(raw, "lastActiveAt").unwrap_or(last_active)
   let failure_at = if failed { failure_at_of(agents) } else { 0L }
   Some(MarkedRow::{
     id, session: j_opt_str(raw, "session").unwrap_or(id), change_thread: marks_change_thread(raw, thread), title: chat_row_title_opt(raw, lang).unwrap_or(""),
     at, wait_at: if tone == Some("wait") { marks_later(at, wait_at_of(agents, decision)) } else { at },
-    alert_at: marks_later(at, failure_at), thread, decision_seq: j_opt_int(decision.unwrap_or(base_codec::Json::Null), "seq"), last_seq: j_opt_int(last, "seq"),
+    alert_at: marks_later(at, failure_at), thread, item_thread, decision_seq: j_opt_int(decision_obj, "seq"), item_decision_seq: j_opt_int64(decision_obj, "seq"), last_seq: j_opt_int(last, "seq"), item_last_seq: j_opt_int64(last, "seq"),
     ask_key, login, quick, waits, system, mine, watch: session_state::has_active_watch(agents), unread,
     by_person: unread && marks_said_by_person(raw), tone, fallback_tone,
     failure: if failed { Some(failure_key_at(station, raw, failure_at)) } else { None }, what, said_raw, said_parsed,
@@ -458,8 +463,8 @@ fn marks_row_inputs(
 }
 
 /// The seq a listed item of `tone` says (`MarkItem.seq`): its card's where it waits, its last message's where unread.
-fn marks_item_seq(tone : String, row : MarkedRow) -> Option[Int] {
-  if tone == "wait" { row.decision_seq } else if tone == "done" { row.last_seq } else { None }
+fn marks_item_seq(tone : String, row : MarkedRow) -> Option[Int64] {
+  if tone == "wait" { row.item_decision_seq } else if tone == "done" { row.item_last_seq } else { None }
 }
 
 /// A listed row's `MarkItem` as it was last made, and what it was made of: taken again by reference while each is the
@@ -472,14 +477,14 @@ struct MarksRowItemCache {
   login : Option[String]
   program : String
   login_ends : Option[Int64]
-  item : base_codec::Json
+  item : core_bus::TypedMarkItem
 }
 
 /// A chat's unsent-message item as it was last made, of its chat and message (`build_station_mark_slice`).
 struct MarksUnsentItemCache {
   chat : MarksUnsentChat
   message : base_codec::Json
-  item : base_codec::Json
+  item : core_bus::TypedMarkItem
 }
 
 struct MarksStation {
@@ -669,8 +674,8 @@ struct MarksStationSlice {
   item_count : Int
   item_tone : Option[String]
   has_items : Bool
-  marked_items : Array[(Int, Int64, base_codec::Json)]
-  unsent_items : Array[(Int, Int64, base_codec::Json)]
+  marked_items : Array[(Int, Int64, core_bus::TypedMarkItem)]
+  unsent_items : Array[(Int, Int64, core_bus::TypedMarkItem)]
   /// Each listed row's item by its id, and each unsent chat's by its thread, as made (none in a summary's slice).
   row_items : Map[String, MarksRowItemCache]
   unsent_item_cache : Map[Int, MarksUnsentItemCache]
@@ -696,13 +701,13 @@ struct MarksWorkspace {
   /// Turned off on this device's notifications page (`marks.ts` `marks`: `muted`, nothing on the badge).
   muted : Bool
   has_items : Bool
-  items : base_codec::Json
+  items : core_bus::Rows[core_bus::TypedMarkItem]
   /// The items listed without their answers (`withoutOptions`) as made, in order: those they were made of and those
-  /// made, each taken again while the first is the same object (`marks_reuse_at`).
-  bare_in : Array[base_codec::Json]
-  bare_out : Array[base_codec::Json]
-  mut cached_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
-  mut cached_summary_out : Option[(Int, Int, Int, Option[(String, String)], base_codec::Json)]
+  /// made, each taken again while the first is the same object (`wm_reuse_item_at`).
+  bare_in : Array[core_bus::TypedMarkItem]
+  bare_out : Array[core_bus::TypedMarkItem]
+  mut cached_out : Option[(Int, Int, Int, Option[(String, String)], core_bus::TypedWorkspaceMark)]
+  mut cached_summary_out : Option[(Int, Int, Int, Option[(String, String)], core_bus::TypedWorkspaceMark)]
 }
 
 /// Marks for the mounted database, updated by committed chat changes.
@@ -743,7 +748,8 @@ pub struct MarksMemo {
   empty_row_items : Map[String, MarksRowItemCache]
   empty_unsent_items : Map[Int, MarksUnsentItemCache]
   /// No item: shared, never written.
-  empty_jsons : Array[base_codec::Json]
+  empty_jsons : Array[core_bus::TypedMarkItem]
+  empty_items_rows : core_bus::Rows[core_bus::TypedMarkItem]
   outbox_summary_by_station : Map[String, MarksOutboxSummaryCache]
   /// Each workspace's stations as its marks were last made, by address: their names (`marks_kept.pion`).
   station_names : Map[String, Map[String, String]]
@@ -800,6 +806,7 @@ pub fn MarksMemo::new() -> MarksMemo {
     empty_row_items: Map::new(),
     empty_unsent_items: Map::new(),
     empty_jsons: [],
+    empty_items_rows: core_bus::Rows::of([]),
     outbox_summary_by_station: Map::new(),
     station_names: Map::new(),
     station_rank: Map::new(),

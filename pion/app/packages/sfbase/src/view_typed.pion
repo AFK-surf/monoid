@@ -503,3 +503,97 @@ pub fn settings_reply_suggest_seq(v : Option[codec::Json]) -> Option[Int64] {
 pub fn drive_browse_view(v : Option[codec::Json]) -> Option[core_bus::TypedDriveBrowseView] {
   match view_said("driveBrowse", v) { Some(core_bus::TypedView::DriveBrowse(x)) => Some(x); _ => Option::None }
 }
+
+/// What each workspace has waiting for its person (`workspaceMarks`), from the native bus, `last_said`, or JSON wire/fixture.
+pub fn workspace_marks_view(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceMarksView] {
+  match view_said("workspaceMarks", v) { Some(core_bus::TypedView::WorkspaceMarks(x)) => Some(x); _ => Option::None }
+}
+
+/// Exact decimal integer text from a JSON number (preserves raw `repr` past 2^53).
+pub fn exact_int_text(v : Option[codec::Json]) -> Option[String] {
+  match v {
+    Some(codec::Json::Number(_, Some(r))) if r != "" => Some(r)
+    Some(codec::Json::Number(d, Option::None)) => Some(d.to_int64().to_string())
+    _ => Option::None
+  }
+}
+
+/// Exact integer JSON number preserving raw decimal `repr` when present.
+pub fn exact_int_json(v : Option[codec::Json]) -> Option[codec::Json] {
+  match v {
+    Some(codec::Json::Number(d, r)) => Some(codec::Json::Number(d, r))
+    _ => Option::None
+  }
+}
+
+/// Bounded `Int64 -> Int` for UI badge/count display (never wraps negative).
+pub fn wm_display_count(n : Int64) -> Int {
+  if n <= 0L { 0 } else if n > 2147483647L { 2147483647 } else { n.to_int() }
+}
+
+/// Sum `alert + wait` across workspaces as `Int64` (used when legacy JSON omits top-level `badge`).
+pub fn wm_legacy_badge_sum(wm : core_bus::TypedWorkspaceMarksView) -> Int64 {
+  let mut total = 0L
+  for i in 0..<wm.workspaces.items.length() {
+    let m = wm.workspaces.items[i].value
+    if m.muted != Some(true) {
+      total += m.alert + m.wait.unwrap_or(0L)
+    }
+  }
+  total
+}
+
+/// Resolve the bounded app badge number from a `workspaceMarks` topic value (falls back to `alert + wait` only when legacy JSON omits top-level `badge`; preserves explicit `0`).
+pub fn workspace_marks_badge_of(v : Option[codec::Json]) -> Option[Int] {
+  match workspace_marks_view(v) {
+    Some(wm) => {
+      let use_fallback = match v {
+        Some(codec::Json::Object(_)) => settings::field(v, "badge") is Option::None
+        _ => false
+      }
+      Some(wm_display_count(if use_fallback { wm_legacy_badge_sum(wm) } else { wm.badge }))
+    }
+    Option::None => Option::None
+  }
+}
+
+/// Convert a single `core_bus::TypedMarkItem` into `codec::Json` for existing attention item row renderers.
+pub fn wm_item_json(it : core_bus::TypedMarkItem) -> codec::Json {
+  let pairs : Array[(String, codec::Json)] = [
+    ("kind", codec::Json::String(it.kind)),
+    ("workspace", codec::Json::String(it.workspace)),
+    ("station", codec::Json::String(it.station)),
+    ("stationName", codec::Json::String(it.station_name)),
+  ]
+  if it.session is Some(s) { pairs.push(("session", codec::Json::String(s))) }
+  if it.thread is Some(n) { pairs.push(("thread", codec::Json::Number(n.to_double(), Some(n.to_string())))) }
+  pairs.push(("title", codec::Json::String(it.title)))
+  pairs.push(("what", codec::Json::String(it.what)))
+  if it.seq is Some(n) { pairs.push(("seq", codec::Json::Number(n.to_double(), Some(n.to_string())))) }
+  if it.failure is Some(s) { pairs.push(("failure", codec::Json::String(s))) }
+  if it.login is Some(s) { pairs.push(("login", codec::Json::String(s))) }
+  if it.login_ends is Some(n) { pairs.push(("loginEnds", codec::Json::Number(n.to_double(), Some(n.to_string())))) }
+  if it.options is Some(xs) {
+    let arr : Array[codec::Json] = []
+    for i in 0..<xs.items.length() { arr.push(codec::Json::String(xs.items[i])) }
+    pairs.push(("options", codec::Json::Array(arr)))
+  }
+  if it.option_details is Some(xs) {
+    let arr : Array[codec::Json] = []
+    for i in 0..<xs.items.length() { arr.push(codec::Json::String(xs.items[i])) }
+    pairs.push(("optionDetails", codec::Json::Array(arr)))
+  }
+  if it.source is Some(s) { pairs.push(("source", codec::Json::String(s))) }
+  if it.dismiss_key is Some(s) { pairs.push(("dismissKey", codec::Json::String(s))) }
+  if it.snoozed_until is Some(n) { pairs.push(("snoozedUntil", codec::Json::Number(n.to_double(), Some(n.to_string())))) }
+  if it.target is Some(t) {
+    let tp : Array[(String, codec::Json)] = [("route", codec::Json::String(t.route))]
+    if t.station is Some(s) { tp.push(("station", codec::Json::String(s))) }
+    if t.id is Some(s) { tp.push(("id", codec::Json::String(s))) }
+    pairs.push(("target", codec::Json::Object(collections::ordered_map_from_array(tp))))
+  }
+  pairs.push(("at", codec::Json::Number(it.at.to_double(), Some(it.at.to_string()))))
+  if it.read is Some(b) { pairs.push(("read", if b { codec::Json::True } else { codec::Json::False })) }
+  if it.last_seq is Some(n) { pairs.push(("lastSeq", codec::Json::Number(n.to_double(), Some(n.to_string())))) }
+  codec::Json::Object(collections::ordered_map_from_array(pairs))
+}

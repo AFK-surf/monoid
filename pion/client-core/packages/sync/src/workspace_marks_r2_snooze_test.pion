@@ -33,7 +33,7 @@ fn wmr2_cold_oracle(core : ClientCore, st : String) -> String {
   // the real inbox phase-2 overlay against `core.workspace_marks`.
   core.workspace_marks.clear()
   core.inbox_memo.kept.clear()
-  let got = match views::project_workspace_marks(
+  let got = match views::project_workspace_marks_typed(
     core.db,
     core.viewer_marks.me,
     viewer_id=core.viewer_sub,
@@ -44,7 +44,7 @@ fn wmr2_cold_oracle(core : ClientCore, st : String) -> String {
     summary=true,
     muted=core.notify_muted,
   ) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(core.apply_inbox_phase2_marks(v, None, true, sparse=true))
+    sql::SqlResult::Ok(v) => core_bus::view_text(core_bus::TypedView::WorkspaceMarks(core.apply_inbox_phase2_marks_typed(v, None, true, sparse=true))).1
     sql::SqlResult::Err(e) => panic("wmr2 oracle: " + e.message)
   }
   core.workspace_marks.clear()

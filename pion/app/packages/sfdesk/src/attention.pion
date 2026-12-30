@@ -129,19 +129,18 @@ fn attention_page_shown(v : view::View, src : sfbase::Source, w : sfbase::Worksp
 /// what it read), so another account's marks are never on show; nothing once an answer fails or a boundary passed. A
 /// boundary passing while the core still says what it said before it (the marks' items name no workspace, so a
 /// boundary of one of theirs leaves the topic as it was) leaves that value unshown, held or not, till another comes.
-fn attention_marks_items_reader(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> () -> Option[codec::Json] {
+fn attention_marks_items_reader(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> () -> Option[core_bus::TypedWorkspaceMarksView] {
   // (what was read last, its version and the auth epochs of the workspaces in it as it was read)
-  let held : signals::Ref[Option[(Int, Array[(String, Int)], codec::Json)]] = signals::ref_new(Option::None)
+  let held : signals::Ref[Option[(Int, Array[(String, Int)], Option[codec::Json], core_bus::TypedWorkspaceMarksView)]] = signals::ref_new(Option::None)
   // (what was held as a boundary passed: the same said again is still from before it)
-  let stale : signals::Ref[Option[(Int, codec::Json)]] = signals::ref_new(Option::None)
+  let stale : signals::Ref[Option[(Int, Option[codec::Json], core_bus::TypedWorkspaceMarksView)]] = signals::ref_new(Option::None)
   v.owns(fn() {
     held.v = Option::None
     stale.v = Option::None
   }) |> ignore
   fn() {
     match held.v {
-      Some((hver, eps, hval)) => {
-        // (each epoch read, none skipped: a boundary of any of them comes back here)
+      Some((hver, eps, hraw, hval)) => {
         let mut same = true
         for e in eps {
           if sfbase::workspace_auth_epoch(e.0) != e.1 {
@@ -149,35 +148,35 @@ fn attention_marks_items_reader(v : view::View, src : sfbase::Source, w : sfbase
           }
         }
         if !same {
-          stale.v = Some((hver, hval))
+          stale.v = Some((hver, hraw, hval))
           held.v = Option::None
         }
       }
       Option::None => ()
     }
     let rd = src.topic("workspaceMarks", sfbase::marks_items_asked()).get()
-    match rd.value {
+    match sfbase::workspace_marks_view(rd.value) {
       Some(said) => {
         let eps : Array[(String, Int)] = [(w.id, sfbase::workspace_auth_epoch(w.id))]
-        match settings::field(Some(said), "workspaces") {
-          Some(codec::Json::Object(by)) => {
-            for ws in collections::ordered_map_keys_iter(by).to_array() {
-              if ws != w.id {
-                eps.push((ws, sfbase::workspace_auth_epoch(ws)))
-              }
-            }
+        for i in 0..<said.workspaces.items.length() {
+          let ws = said.workspaces.items[i].key
+          if ws != w.id {
+            eps.push((ws, sfbase::workspace_auth_epoch(ws)))
           }
-          _ => ()
         }
-        // (what was said before the boundary, said still: the value itself, at its version where the core counts them.
-        // Never its words alone: an answer after it may say the same anew, a later version of one subscription kept as
-        // the value before it, a subscription made anew counting its versions from 1 again)
         let before = match stale.v {
-          Some((sver, sval)) =>
-          if sver > 0 && rd.version > 0 {
-            rd.version == sver && physical_equal(said, sval)
-          } else {
-            physical_equal(said, sval)
+          Some((sver, sraw, sval)) => {
+            let same_raw = match (rd.value, sraw) {
+              (Some(a), Some(b)) => physical_equal(a, b)
+              _ => false
+            }
+            if !same_raw {
+              false
+            } else if sver > 0 && rd.version > 0 {
+              rd.version == sver && core_bus::wm_same(said, sval)
+            } else {
+              true
+            }
           }
           Option::None => false
         }
@@ -185,14 +184,13 @@ fn attention_marks_items_reader(v : view::View, src : sfbase::Source, w : sfbase
           return Option::None
         }
         stale.v = Option::None
-        held.v = Some((rd.version, eps, said))
+        held.v = Some((rd.version, eps, rd.value, said))
         Some(said)
       }
       Option::None => {
-        // (none said yet, nothing gone wrong: asked again, whether or not the client says it waits yet)
-        if rd.error is Option::None {
+        if rd.value is Option::None && rd.error is Option::None {
           match held.v {
-            Some((_, _, prev)) => return Some(prev)
+            Some((_, _, _, prev)) => return Some(prev)
             Option::None => ()
           }
         }
@@ -211,13 +209,14 @@ fn attention_let_go_settled(v : view::View, src : sfbase::Source) -> Unit {
   v.reacts(fn() { (attention_settled.get(), src.topic("workspaceMarks", sfbase::marks_items_asked()).get()) }, fn(now) {
     let topic = now.1
     if topic.waiting { return }
-    guard topic.error is Option::None && settings::field(topic.value, "workspaces") is Some(codec::Json::Object(by)) else { return }
-    if by.length() == 0 { return }
+    guard topic.error is Option::None && sfbase::workspace_marks_view(topic.value) is Some(wm) else { return }
+    if wm.workspaces.items.length() == 0 { return }
     if attention.gone.length() == attention_in_flight.length() { return }
     let listed : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
-    for ws in collections::ordered_map_keys_iter(by).to_array() {
-      for i in settings::items(collections::ordered_map_get_mapkey(by, ws), "items") {
-        listed.set(attention_key(i), true)
+    for i in 0..<wm.workspaces.items.length() {
+      let items = wm.workspaces.items[i].value.items.items
+      for j in 0..<items.length() {
+        listed.set(attention_key_typed(items[j]), true)
       }
     }
     attention.gone.retain(fn(k, _) { attention_in_flight.contains(k) || listed.contains(k) }, loc="src/sfdesk/attention.pion@stillfail")
@@ -225,14 +224,39 @@ fn attention_let_go_settled(v : view::View, src : sfbase::Source) -> Unit {
 }
 
 ///|
-fn attention_mark_count(mark : Option[codec::Json]) -> Int {
-  match settings::field(mark, "itemCount") {
-    Some(codec::Json::Number(n, _)) => n.to_int()
-    _ => {
+fn attention_key_typed(i : core_bus::TypedMarkItem) -> String {
+  let src = i.source.unwrap_or("")
+  let is_sys = src != "" && src != "chat"
+  let dk = i.dismiss_key.unwrap_or("")
+  if is_sys && dk != "" {
+    return dk
+  }
+  let f = i.failure.unwrap_or("")
+  if f != "" {
+    return f
+  }
+  let session = i.session.unwrap_or("")
+  let chat = i.station + "/" + (if session != "" { session } else { i.thread.unwrap_or(0L).to_string() })
+  match i.kind {
+    "done" => chat + "@" + i.seq.unwrap_or(0L).to_string()
+    "wait" => match i.seq {
+      Some(sq) => chat + "#" + sq.to_string()
+      Option::None => chat
+    }
+    _ => chat
+  }
+}
+
+///|
+fn attention_mark_count_typed(mark : core_bus::TypedWorkspaceMark) -> Int {
+  match mark.item_count {
+    Some(n) => sfbase::wm_display_count(n)
+    Option::None => {
       let mut n = 0
-      for i in settings::items(mark, "items") {
-        // (a chat read and kept in the inbox wants nothing: never counted)
-        if !attention_read_kept(i) && !attention.gone.contains(attention_key(i)) {
+      let xs = mark.items.items
+      for i in 0..<xs.length() {
+        let it = xs[i]
+        if it.read != Some(true) && !attention.gone.contains(attention_key_typed(it)) {
           n += 1
         }
       }
@@ -242,16 +266,18 @@ fn attention_mark_count(mark : Option[codec::Json]) -> Int {
 }
 
 ///|
-fn attention_mark_tone(mark : Option[codec::Json]) -> String {
-  match settings::field(mark, "itemCount") {
-    Some(codec::Json::Number(n, _)) => if n.to_int() <= 0 { "" } else { settings::text(mark, "itemTone") }
-    _ => {
+fn attention_mark_tone_typed(mark : core_bus::TypedWorkspaceMark) -> String {
+  match mark.item_count {
+    Some(n) => if n <= 0L { "" } else { mark.item_tone.unwrap_or("") }
+    Option::None => {
       let mut urgent = 3
-      for i in settings::items(mark, "items") {
-        if attention_read_kept(i) || attention.gone.contains(attention_key(i)) {
+      let xs = mark.items.items
+      for i in 0..<xs.length() {
+        let it = xs[i]
+        if it.read == Some(true) || attention.gone.contains(attention_key_typed(it)) {
           continue
         }
-        let u = match settings::text(Some(i), "kind") {
+        let u = match it.kind {
           "alert" => 0
           "wait" => 1
           _ => 2
@@ -376,15 +402,15 @@ pub fn bell_lit(src : sfbase::Source, w : sfbase::Workspace) -> Bool {
 ///|
 /// Whether a workspace's mark is heard of on this device (the core's `muted`: turned off on the notifications page):
 /// one not heard of lights no bell and is left out of 待处理 unless it is the one asked for (its space's pill).
-fn attention_heard(mark : Option[codec::Json]) -> Bool {
-  !settings::flag(mark, "muted")
+fn attention_heard_typed(mark : core_bus::TypedWorkspaceMark) -> Bool {
+  mark.muted != Some(true)
 }
 
 ///|
 /// Whether workspace `ws`'s `mark` counts in what is said of every workspace together (the bell, 待处理): heard of, and
 /// not one whose org keeps this device out, whose chats are named nowhere meanwhile.
-fn attention_counts(ws : String, mark : Option[codec::Json]) -> Bool {
-  attention_heard(mark) && !sfbase::workspace_device_out(ws)
+fn attention_counts_typed(ws : String, mark : core_bus::TypedWorkspaceMark) -> Bool {
+  attention_heard_typed(mark) && !sfbase::workspace_device_out(ws)
 }
 
 ///|
@@ -394,33 +420,28 @@ fn attention_counts(ws : String, mark : Option[codec::Json]) -> Bool {
 pub fn bell_count(src : sfbase::Source) -> Int {
   let open = attention.panels_open.get() > 0
   let marks = src.topic("workspaceMarks", if open { sfbase::marks_items_asked() } else { sfbase::marks_asked() }).get().value
-  guard settings::field(marks, "workspaces") is Some(codec::Json::Object(by)) else { return 0 }
-  let mut n = 0
-  let it = collections::ordered_map_iter_lazy(by)
-  while true {
-    match (it.next)() {
-      Some((ws, mark)) => {
-        let m = Some(mark)
-        if attention_counts(ws, m) {
-          if open {
-            for i in settings::items(m, "items") {
-              let kind = settings::text(Some(i), "kind")
-              if (kind == "alert" || kind == "wait") && !attention.gone.contains(attention_key(i)) {
-                n += 1
-              }
-            }
-          } else {
-            n += match settings::field(m, "actionCount") {
-              Some(codec::Json::Number(c, _)) => c.to_int()
-              _ => settings::number(m, "alert").to_int() + settings::number(m, "wait").to_int()
-            }
+  guard sfbase::workspace_marks_view(marks) is Some(wm) else { return 0 }
+  let mut n = 0L
+  for idx in 0..<wm.workspaces.items.length() {
+    let e = wm.workspaces.items[idx]
+    if attention_counts_typed(e.key, e.value) {
+      if open {
+        let xs = e.value.items.items
+        for j in 0..<xs.length() {
+          let it = xs[j]
+          if (it.kind == "alert" || it.kind == "wait") && !attention.gone.contains(attention_key_typed(it)) {
+            n += 1L
           }
         }
+      } else {
+        n += match e.value.action_count {
+          Some(c) => c
+          Option::None => e.value.alert + e.value.wait.unwrap_or(0L)
+        }
       }
-      Option::None => break
     }
   }
-  n
+  sfbase::wm_display_count(n)
 }
 
 ///|
@@ -452,29 +473,24 @@ pub fn bell_tone(src : sfbase::Source, w : sfbase::Workspace) -> String {
   }
   let mut urgent = 3
   if attention.panels_open.get() <= 0 {
-    let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
-    match settings::field(marks, "workspaces") {
-      Some(codec::Json::Object(by)) => {
-        let it = collections::ordered_map_iter_lazy(by)
-        while true {
-          match (it.next)() {
-            Some((ws, mark)) if attention_counts(ws, Some(mark)) => {
-              let u = match attention_mark_tone(Some(mark)) {
-                "alert" => 0
-                "wait" => 1
-                "done" => 2
-                _ => 3
-              }
-              if u < urgent {
-                urgent = u
-              }
+    match sfbase::workspace_marks_view(src.topic("workspaceMarks", sfbase::marks_asked()).get().value) {
+      Some(wm) => {
+        for idx in 0..<wm.workspaces.items.length() {
+          let e = wm.workspaces.items[idx]
+          if attention_counts_typed(e.key, e.value) {
+            let u = match attention_mark_tone_typed(e.value) {
+              "alert" => 0
+              "wait" => 1
+              "done" => 2
+              _ => 3
             }
-            Some(_) => ()
-            Option::None => break
+            if u < urgent {
+              urgent = u
+            }
           }
         }
       }
-      _ => ()
+      Option::None => ()
     }
   } else {
     for g in attention_groups(src, w, true) {
@@ -509,12 +525,16 @@ fn attention_key(i : codec::Json) -> String {
     return settings::text(v, "failure")
   }
   let session = settings::text(v, "session")
-  let chat = settings::text(v, "station") + "/" + (if session != "" { session } else { settings::number(v, "thread").to_int64().to_string() })
+  let th_text = sfbase::exact_int_text(settings::field(v, "thread")).unwrap_or("0")
+  let chat = settings::text(v, "station") + "/" + (if session != "" { session } else { th_text })
   // (read here: what is said in it after is listed anew; a card answered or let go here: the chat's next card is
   // another, listed at once)
   match settings::text(v, "kind") {
-    "done" => chat + "@" + settings::number(v, "seq").to_int64().to_string()
-    "wait" if settings::field(v, "seq") is Some(codec::Json::Number(_, _)) => chat + "#" + settings::number(v, "seq").to_int64().to_string()
+    "done" => chat + "@" + sfbase::exact_int_text(settings::field(v, "seq")).unwrap_or("0")
+    "wait" => match sfbase::exact_int_text(settings::field(v, "seq")) {
+      Some(sq) => chat + "#" + sq
+      Option::None => chat
+    }
     _ => chat
   }
 }
@@ -559,8 +579,11 @@ fn attention_keep(src : sfbase::Source, i : codec::Json, remove : Bool, ok? : ()
 
 ///|
 /// Workspace `ws`'s mark as the core says it (its name, its mark, its 待处理).
-fn attention_mark(src : sfbase::Source, ws : String) -> Option[codec::Json] {
-  settings::field(settings::field(src.topic("workspaceMarks", sfbase::marks_asked()).get().value, "workspaces"), ws)
+fn attention_mark(src : sfbase::Source, ws : String) -> Option[core_bus::TypedWorkspaceMark] {
+  match sfbase::workspace_marks_view(src.topic("workspaceMarks", sfbase::marks_asked()).get().value) {
+    Some(wm) => wm.get(ws)
+    Option::None => Option::None
+  }
 }
 
 ///|
@@ -587,38 +610,48 @@ fn attention_read_all(src : sfbase::Source, list : Array[codec::Json]) -> Unit {
 /// when `shown`: (workspace, its name, its chats). Of every workspace heard of, or of `only` alone (heard of or not:
 /// its space's pill asked for it). `marks`: what is read of the marks' items (a page's attention_marks_items_reader),
 /// else the core's as it says them now.
-fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool, only? : String, marks? : () -> Option[codec::Json]) -> Array[(String, String, Array[codec::Json])] {
+fn attention_groups(src : sfbase::Source, w : sfbase::Workspace, shown : Bool, only? : String, marks? : () -> Option[core_bus::TypedWorkspaceMarksView]) -> Array[(String, String, Array[codec::Json])] {
   let marks = match marks {
     Some(read) => read()
-    Option::None => src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
+    Option::None => sfbase::workspace_marks_view(src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value)
   }
   let groups : Array[(String, String, Array[codec::Json])] = []
-  match settings::field(marks, "workspaces") {
-    Some(codec::Json::Object(by)) => {
-      let order = collections::ordered_map_keys_iter(by).to_array()
-      collections::arr_sort_by(order, fn(a, b) { if a == w.id { -1 } else if b == w.id { 1 } else { 0 } })
-      for ws in order {
-        match only {
-          Some(o) if o != ws => continue
-          Some(_) => ()
-          Option::None => if !attention_heard(collections::ordered_map_get_mapkey(by, ws)) { continue }
-        }
-        // (its org keeps this device out: its chats are named nowhere)
-        if sfbase::workspace_device_out(ws) { continue }
-        let list = collections::arr_filter(settings::items(collections::ordered_map_get_mapkey(by, ws), "items"), fn(i) { !shown || !attention.gone.contains(attention_key(i)) })
-        if list.length() > 0 {
-          groups.push((ws, settings::text(collections::ordered_map_get_mapkey(by, ws), "workspaceName"), list))
+  match marks {
+    Some(wm) => {
+      for pass in 0..<2 {
+        for idx in 0..<wm.workspaces.items.length() {
+          let e = wm.workspaces.items[idx]
+          let ws = e.key
+          if (pass == 0) != (ws == w.id) { continue }
+          let mark = e.value
+          match only {
+            Some(o) if o != ws => continue
+            Some(_) => ()
+            Option::None => if !attention_heard_typed(mark) { continue }
+          }
+          if sfbase::workspace_device_out(ws) { continue }
+          let list : Array[codec::Json] = []
+          let xs = mark.items.items
+          for j in 0..<xs.length() {
+            let it = xs[j]
+            if !shown || !attention.gone.contains(attention_key_typed(it)) {
+              list.push(sfbase::wm_item_json(it))
+            }
+          }
+          if list.length() > 0 {
+            groups.push((ws, mark.workspace_name.unwrap_or(""), list))
+          }
         }
       }
     }
-    _ => ()
+    Option::None => ()
   }
   groups
 }
 
 ///|
 /// Workspace `ws`'s chats in 待处理 as it lists them now (those let go here left out; `marks`: attention_groups's).
-fn attention_items_of(src : sfbase::Source, w : sfbase::Workspace, ws : String, marks? : () -> Option[codec::Json]) -> Array[codec::Json] {
+fn attention_items_of(src : sfbase::Source, w : sfbase::Workspace, ws : String, marks? : () -> Option[core_bus::TypedWorkspaceMarksView]) -> Array[codec::Json] {
   for g in attention_groups(src, w, true, only=ws, marks?=marks) {
     if g.0 == ws {
       return g.2
@@ -654,37 +687,25 @@ pub fn attention_waits(src : sfbase::Source, w : sfbase::Workspace, r : sfbase::
 /// for all of it, so stopping early leaves no chat's being let go unread) as soon as any chat is listed.
 fn attention_any(src : sfbase::Source) -> Bool {
   if attention.panels_open.get() <= 0 {
-    let marks = src.topic("workspaceMarks", sfbase::marks_asked()).get().value
-    guard settings::field(marks, "workspaces") is Some(codec::Json::Object(by)) else { return false }
-    let it = collections::ordered_map_iter_lazy(by)
-    while true {
-      match (it.next)() {
-        Some((ws, mark)) => {
-          if attention_counts(ws, Some(mark)) && attention_mark_count(Some(mark)) > 0 {
-            return true
-          }
-        }
-        Option::None => break
+    guard sfbase::workspace_marks_view(src.topic("workspaceMarks", sfbase::marks_asked()).get().value) is Some(wm) else { return false }
+    for idx in 0..<wm.workspaces.items.length() {
+      let e = wm.workspaces.items[idx]
+      if attention_counts_typed(e.key, e.value) && attention_mark_count_typed(e.value) > 0 {
+        return true
       }
     }
     return false
   }
-  let marks = src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value
-  guard settings::field(marks, "workspaces") is Some(codec::Json::Object(by)) else { return false }
-  let it = collections::ordered_map_iter_lazy(by)
-  while true {
-    match (it.next)() {
-      Some((ws, mark)) => {
-        if !attention_counts(ws, Some(mark)) {
-          continue
-        }
-        for i in settings::items(Some(mark), "items") {
-          if !attention_read_kept(i) && !attention.gone.contains(attention_key(i)) {
-            return true
-          }
-        }
+  guard sfbase::workspace_marks_view(src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value) is Some(wm) else { return false }
+  for idx in 0..<wm.workspaces.items.length() {
+    let e = wm.workspaces.items[idx]
+    if !attention_counts_typed(e.key, e.value) { continue }
+    let xs = e.value.items.items
+    for j in 0..<xs.length() {
+      let it = xs[j]
+      if it.read != Some(true) && !attention.gone.contains(attention_key_typed(it)) {
+        return true
       }
-      Option::None => break
     }
   }
   false
@@ -697,8 +718,9 @@ fn attention_any(src : sfbase::Source) -> Bool {
 fn attention_dismiss(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit] {
   let v = Some(i)
   let key = attention_key(i)
+  let thread_json = sfbase::exact_int_json(settings::field(v, "thread"))
   let thread = settings::number(v, "thread")
-  let seq = settings::field(v, "seq")
+  let seq = sfbase::exact_int_json(settings::field(v, "seq"))
   let failure = settings::text(v, "failure")
   let ws = settings::text(v, "workspace")
   if attention_is_system(i) {
@@ -717,10 +739,10 @@ fn attention_dismiss(src : sfbase::Source, i : codec::Json) -> Option[() -> Unit
       attention_hide_in_flight(key)
       sfbase::dismiss_failure(src, ws, failure, ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
     })
-  } else if settings::text(v, "kind") == "wait" && thread > 0.0 && seq is Some(codec::Json::Number(_, _)) {
+  } else if settings::text(v, "kind") == "wait" && thread > 0.0 && thread_json is Some(tj) && seq is Some(sq) {
     Some(fn() {
       attention_hide_in_flight(key)
-      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", codec::Json::Number(thread, Option::None)), ("seq", collections::opt_unwrap(seq))])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
+      sfbase::act(src, sf::t("web-main.decisions.dismissWhat"), "", "decision.dismiss", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(settings::text(v, "station"))), ("thread", tj), ("seq", sq)])), ok=fn(_) { attention_hide_ok(key) }, failed=fn() { attention_hide_failed(key) })
     })
   } else {
     Option::None
@@ -896,7 +918,7 @@ fn attention_stops(items : Array[codec::Json]) -> Array[sfbase::ReviewStop] {
 ///|
 /// The unread 待处理 lists (what 全部标为已读 reads), as this window's filter shows them now: never another
 /// workspace's or tab's it does not show.
-fn attention_unread(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[codec::Json]) -> Array[codec::Json] {
+fn attention_unread(src : sfbase::Source, w : sfbase::Workspace, marks? : () -> Option[core_bus::TypedWorkspaceMarksView]) -> Array[codec::Json] {
   let out : Array[codec::Json] = []
   for g in attention_view(src, w, marks?=marks) {
     for i in g.2 {
@@ -1350,7 +1372,7 @@ fn attention_row_menu_in(holder : view::View, card : view::View, src : sfbase::S
 ///|
 /// 待处理's foot in node `v`: 全部已读 while it lists unread, 通知设置, small words, quiet, in ink
 /// under the hand; following what it lists as that changes.
-fn attention_foot_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit, style? : ui::Style, marks? : () -> Option[codec::Json]) -> Unit {
+fn attention_foot_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace, close : () -> Unit, style? : ui::Style, marks? : () -> Option[core_bus::TypedWorkspaceMarksView]) -> Unit {
   let style = match style { Some(x) => x, None => att_foot() }
 
   v.box(fn(f) {
@@ -1763,7 +1785,7 @@ fn attention_page_plan(tab : String, flat : Array[(String, String, codec::Json)]
 /// was made for): woken only as its own row comes out otherwise (`rows_by`), its line under it only where a row comes
 /// next in its section. A row of the inbox pressed opens its chat over the page (an unread kept there read first), the
 /// workspace's others gone through after it; a snoozed row woken; a notice of 记录 opens its chat at its post.
-fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionPageRow], kind : Int, key : () -> String, minute : () -> Double, marks : () -> Option[codec::Json]) -> Unit {
+fn attention_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionPageRow], kind : Int, key : () -> String, minute : () -> Double, marks : () -> Option[core_bus::TypedWorkspaceMarksView]) -> Unit {
   let last : signals::Ref[AttentionPageRow] = signals::ref_new(AttentionPageRow::{ key: "", ws_id: "", ws_name: "", item: codec::Json::Null, notice: Option::None, has_next: false })
   let row_c = signals::computed(fn(_) {
     match rows_by.get(key()) {

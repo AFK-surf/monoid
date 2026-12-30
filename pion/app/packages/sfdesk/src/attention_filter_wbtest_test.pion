@@ -35,9 +35,9 @@ fn aft_rows() -> Array[codec::Json] {
 /// turned off, nothing in it).
 fn aft_marks(keep : Array[String]) -> codec::Json {
   let all = [
-    ("ws1", apv_obj([("workspaceName", apv_s("家")), ("items", codec::Json::Array(aft_rows())), ("snoozedItems", codec::Json::Array([apv_item(6, "延后的")]))])),
-    ("ws2", apv_obj([("workspaceName", apv_s("公司")), ("items", codec::Json::Array([apv_item(5, "别处的")])), ("snoozedItems", codec::Json::Array([]))])),
-    ("ws3", apv_obj([("workspaceName", apv_s("实验")), ("muted", codec::Json::True), ("items", codec::Json::Array([])), ("snoozedItems", codec::Json::Array([]))])),
+    ("ws1", apv_obj([("alert", apv_n(0.0)), ("unread", apv_n(0.0)), ("workspaceName", apv_s("家")), ("items", codec::Json::Array(aft_rows())), ("snoozedItems", codec::Json::Array([apv_item(6, "延后的")]))])),
+    ("ws2", apv_obj([("alert", apv_n(0.0)), ("unread", apv_n(0.0)), ("workspaceName", apv_s("公司")), ("items", codec::Json::Array([apv_item(5, "别处的")])), ("snoozedItems", codec::Json::Array([]))])),
+    ("ws3", apv_obj([("alert", apv_n(0.0)), ("unread", apv_n(0.0)), ("workspaceName", apv_s("实验")), ("muted", codec::Json::True), ("items", codec::Json::Array([])), ("snoozedItems", codec::Json::Array([]))])),
   ]
   apv_obj([("workspaces", apv_obj(collections::arr_filter(all, fn(x) { collections::arr_iter(keep).any(fn(k) { k == x.0 }) })))])
 }

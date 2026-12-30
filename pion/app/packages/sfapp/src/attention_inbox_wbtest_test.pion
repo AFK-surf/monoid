@@ -328,6 +328,7 @@ test "attention_inbox: done-only inbox does not auto-land or send chat.read, sho
     ("thread", n(11.0)),
     ("session", codec::Json::String("s-c4")),
     ("seq", n(30.0)),
+    ("at", n(0.0)),
   ]))
   let marks = codec::Json::Object(collections::ordered_map_from_array([
     ("workspaces", codec::Json::Object(collections::ordered_map_from_array([
@@ -477,6 +478,7 @@ test "attention_inbox: done-only rail bell stays blue dot with no stale red dot 
     ("thread", n(11.0)),
     ("session", codec::Json::String("s-c4")),
     ("seq", n(30.0)),
+    ("at", n(0.0)),
   ]))
   let marks = codec::Json::Object(collections::ordered_map_from_array([
     ("workspaces", codec::Json::Object(collections::ordered_map_from_array([
@@ -763,7 +765,7 @@ fn ai_unread_after_system(titles : Array[String], first_read : signals::Signal[B
   let marks = fn() {
     let items : Array[codec::Json] = [
       codec::Json::Object(collections::ordered_map_from_array([
-        ("kind", s("wait")), ("source", s("lock_pair")), ("workspace", s("ws1")), ("title", s("新设备配对")), ("what", s("Code 1")),
+        ("kind", s("wait")), ("source", s("lock_pair")), ("workspace", s("ws1")), ("station", s("")), ("stationName", s("")), ("title", s("新设备配对")), ("what", s("Code 1")),
         ("dismissKey", s("pair:1")), ("at", n(-30000.0)),
       ])),
     ]
@@ -782,7 +784,7 @@ fn ai_unread_after_system(titles : Array[String], first_read : signals::Signal[B
     }
     codec::Json::Object(collections::ordered_map_from_array([
       ("workspaces", codec::Json::Object(collections::ordered_map_from_array([
-        ("ws1", codec::Json::Object(collections::ordered_map_from_array([("workspaceName", s("家里")), ("items", codec::Json::Array(items))]))),
+        ("ws1", codec::Json::Object(collections::ordered_map_from_array([("alert", n(0.0)), ("unread", n(0.0)), ("workspaceName", s("家里")), ("items", codec::Json::Array(items))]))),
       ]))),
     ]))
   }
@@ -979,16 +981,20 @@ test "attention_inbox: Comma rail bell count badge stays inside rail width and r
             ("kind", codec::Json::String("wait")),
             ("workspace", codec::Json::String("ws1")),
             ("station", codec::Json::String("ws1/st1")),
+            ("stationName", codec::Json::String("Willow")),
             ("title", codec::Json::String("审批 \{i}")),
             ("what", codec::Json::String("请确认")),
             ("thread", n((i + 1).to_double())),
             ("session", codec::Json::String("s-\{i}")),
             ("seq", n(1.0)),
+            ("at", n(0.0)),
           ])))
         }
         let marks = codec::Json::Object(collections::ordered_map_from_array([
           ("workspaces", codec::Json::Object(collections::ordered_map_from_array([
             ("ws1", codec::Json::Object(collections::ordered_map_from_array([
+              ("alert", n(0.0)),
+              ("unread", n(0.0)),
               ("workspaceName", codec::Json::String("家里")),
               ("wait", n(105.0)),
               ("items", codec::Json::Array(items)),

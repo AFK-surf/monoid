@@ -1,0 +1,185 @@
+// Typed `WorkspaceMarksView` helpers for `views` and `sync`: zero-JSON hot-path sorting/reuse/merging,
+// plus pure structural JSON conversion (`wm_view_to_json`, `wm_item_to_json`) for legacy JSON unit tests.
+
+import "base_codec"
+import "core_bus"
+
+fn wm_badge_kinds_typed(bk : MarksBadgeKinds) -> core_bus::TypedBadgeKinds {
+  core_bus::TypedBadgeKinds::{
+    on: bk.on,
+    wait: bk.wait,
+    failed: bk.failed,
+    done: bk.done,
+    message: bk.message,
+    services: bk.services,
+  }
+}
+
+pub fn wm_badge_kinds_to_json(bk : core_bus::TypedBadgeKinds) -> base_codec::Json {
+  base_codec::json_obj([
+    ("on", base_codec::json_bool(bk.on)),
+    ("wait", base_codec::json_bool(bk.wait)),
+    ("failed", base_codec::json_bool(bk.failed)),
+    ("done", base_codec::json_bool(bk.done)),
+    ("message", base_codec::json_bool(bk.message)),
+    ("services", base_codec::json_bool(bk.services)),
+  ])
+}
+
+/// Pure structural conversion of `core_bus::TypedMarkItem` to canonical `MarkItem` JSON (legacy tests only).
+pub fn wm_item_to_json(it : core_bus::TypedMarkItem) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("kind", base_codec::json_str(it.kind)),
+    ("workspace", base_codec::json_str(it.workspace)),
+    ("station", base_codec::json_str(it.station)),
+    ("stationName", base_codec::json_str(it.station_name)),
+  ]
+  match it.session { Some(s) => fs.push(("session", base_codec::json_str(s))); None => () }
+  match it.thread { Some(n) => fs.push(("thread", base_codec::json_int64(n))); None => () }
+  fs.push(("title", base_codec::json_str(it.title)))
+  fs.push(("what", base_codec::json_str(it.what)))
+  match it.seq { Some(n) => fs.push(("seq", base_codec::json_int64(n))); None => () }
+  match it.failure { Some(s) => fs.push(("failure", base_codec::json_str(s))); None => () }
+  match it.login { Some(s) => fs.push(("login", base_codec::json_str(s))); None => () }
+  match it.login_ends { Some(n) => fs.push(("loginEnds", base_codec::json_int64(n))); None => () }
+  match it.options {
+    Some(xs) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<xs.items.length() { arr.push(base_codec::json_str(xs.items[i])) }
+      fs.push(("options", base_codec::json_arr(arr)))
+    }
+    None => ()
+  }
+  match it.option_details {
+    Some(xs) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<xs.items.length() { arr.push(base_codec::json_str(xs.items[i])) }
+      fs.push(("optionDetails", base_codec::json_arr(arr)))
+    }
+    None => ()
+  }
+  match it.source { Some(s) => fs.push(("source", base_codec::json_str(s))); None => () }
+  match it.dismiss_key { Some(s) => fs.push(("dismissKey", base_codec::json_str(s))); None => () }
+  match it.snoozed_until { Some(n) => fs.push(("snoozedUntil", base_codec::json_int64(n))); None => () }
+  match it.target {
+    Some(t) => {
+      let tf : Array[(String, base_codec::Json)] = [("route", base_codec::json_str(t.route))]
+      match t.station { Some(s) => tf.push(("station", base_codec::json_str(s))); None => () }
+      match t.id { Some(s) => tf.push(("id", base_codec::json_str(s))); None => () }
+      fs.push(("target", base_codec::json_obj(tf)))
+    }
+    None => ()
+  }
+  fs.push(("at", base_codec::json_int64(it.at)))
+  match it.read { Some(b) => fs.push(("read", base_codec::json_bool(b))); None => () }
+  match it.last_seq { Some(n) => fs.push(("lastSeq", base_codec::json_int64(n))); None => () }
+  base_codec::json_obj(fs)
+}
+
+/// Pure structural conversion of `core_bus::TypedWorkspaceMark` to canonical `WorkspaceMark` JSON (legacy tests only).
+pub fn wm_mark_to_json(m : core_bus::TypedWorkspaceMark) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [
+    ("alert", base_codec::json_int64(m.alert)),
+    ("unread", base_codec::json_int64(m.unread)),
+  ]
+  match m.wait { Some(n) => fs.push(("wait", base_codec::json_int64(n))); None => () }
+  match m.tone { Some(s) => fs.push(("tone", base_codec::json_str(s))); None => () }
+  match m.label { Some(s) => fs.push(("label", base_codec::json_str(s))); None => () }
+  match m.chat {
+    Some(c) => fs.push(("chat", base_codec::json_obj([("station", base_codec::json_str(c.station)), ("key", base_codec::json_str(c.key))])))
+    None => ()
+  }
+  fs.push(("badge", base_codec::json_int64(m.badge)))
+  match m.workspace_name { Some(s) => fs.push(("workspaceName", base_codec::json_str(s))); None => () }
+  match m.workspace_emoji { Some(s) => fs.push(("workspaceEmoji", base_codec::json_str(s))); None => () }
+  match m.workspace_icon { Some(s) => fs.push(("workspaceIcon", base_codec::json_str(s))); None => () }
+  let items_arr : Array[base_codec::Json] = []
+  for i in 0..<m.items.items.length() { items_arr.push(wm_item_to_json(m.items.items[i])) }
+  fs.push(("items", base_codec::json_arr(items_arr)))
+  match m.item_count { Some(n) => fs.push(("itemCount", base_codec::json_int64(n))); None => () }
+  match m.item_tone { Some(s) => fs.push(("itemTone", base_codec::json_str(s))); None => () }
+  match m.action_count { Some(n) => fs.push(("actionCount", base_codec::json_int64(n))); None => () }
+  match m.elsewhere { Some(n) => fs.push(("elsewhere", base_codec::json_int64(n))); None => () }
+  match m.mine_tone { Some(s) => fs.push(("mineTone", base_codec::json_str(s))); None => () }
+  match m.watching_tone { Some(s) => fs.push(("watchingTone", base_codec::json_str(s))); None => () }
+  match m.others { Some(s) => fs.push(("others", base_codec::json_str(s))); None => () }
+  match m.others_label { Some(s) => fs.push(("othersLabel", base_codec::json_str(s))); None => () }
+  match m.muted { Some(b) => fs.push(("muted", base_codec::json_bool(b))); None => () }
+  match m.snoozed_count { Some(n) => fs.push(("snoozedCount", base_codec::json_int64(n))); None => () }
+  match m.snoozed_items {
+    Some(xs) => {
+      let arr : Array[base_codec::Json] = []
+      for i in 0..<xs.items.length() { arr.push(wm_item_to_json(xs.items[i])) }
+      fs.push(("snoozedItems", base_codec::json_arr(arr)))
+    }
+    None => ()
+  }
+  base_codec::json_obj(fs)
+}
+
+/// Pure structural conversion of `core_bus::TypedWorkspaceMarksView` to canonical `WorkspaceMarksView` JSON (legacy tests only).
+pub fn wm_view_to_json(v : core_bus::TypedWorkspaceMarksView) -> base_codec::Json {
+  let ws_entries : Array[(String, base_codec::Json)] = []
+  for i in 0..<v.workspaces.items.length() {
+    let e = v.workspaces.items[i]
+    ws_entries.push((e.key, wm_mark_to_json(e.value)))
+  }
+  base_codec::json_obj([
+    ("workspaces", base_codec::json_obj(ws_entries)),
+    ("badge", base_codec::json_int64(v.badge)),
+    ("badgeKinds", wm_badge_kinds_to_json(v.badge_kinds)),
+  ])
+}
+
+/// Bottom-up iterative stable merge sort for typed mark items: urgency ascending, then `at` descending (`O(N log N)`).
+pub fn sort_typed_marks_items(items : Array[(Int, Int64, core_bus::TypedMarkItem)]) -> Unit {
+  let n = items.length()
+  if n <= 1 { return }
+  let buf : Array[(Int, Int64, core_bus::TypedMarkItem)] = items.copy()
+  let mut width = 1
+  while width < n {
+    let mut left = 0
+    while left < n {
+      let mid = if left + width < n { left + width } else { n }
+      let right = if left + width * 2 < n { left + width * 2 } else { n }
+      let mut i = left
+      let mut j = mid
+      let mut k = left
+      while i < mid && j < right {
+        let a = items[i]
+        let b = items[j]
+        if a.0 < b.0 || (a.0 == b.0 && a.1 >= b.1) {
+          buf[k] = a
+          i += 1
+        } else {
+          buf[k] = b
+          j += 1
+        }
+        k += 1
+      }
+      while i < mid { buf[k] = items[i]; i += 1; k += 1 }
+      while j < right { buf[k] = items[j]; j += 1; k += 1 }
+      left += width * 2
+    }
+    for t in 0..<n { items[t] = buf[t] }
+    width *= 2
+  }
+}
+
+/// Look ahead at most five places to reuse a previously stripped `TypedMarkItem` by pointer identity.
+fn wm_reuse_item_at(
+  was_in : Array[core_bus::TypedMarkItem],
+  was_out : Array[core_bus::TypedMarkItem],
+  at : Int,
+  it : core_bus::TypedMarkItem,
+) -> Option[(Int, core_bus::TypedMarkItem)] {
+  if at < was_in.length() && physical_equal(was_in[at], it) {
+    return Some((at + 1, was_out[at]))
+  }
+  let mut j = at + 1
+  while j < was_in.length() && j < at + 6 {
+    if physical_equal(was_in[j], it) { return Some((j + 1, was_out[j])) }
+    j += 1
+  }
+  None
+}

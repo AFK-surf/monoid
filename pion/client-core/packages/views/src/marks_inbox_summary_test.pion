@@ -18,6 +18,17 @@ fn mist_items(db : sql::Sql, memo : MarksMemo) -> Array[base_codec::Json] {
   j_arr(base_codec::json_get(base_codec::json_get(v, "workspaces").unwrap_or(base_codec::Json::Null), "ws-main").unwrap_or(base_codec::Json::Null), "items")
 }
 
+fn mist_items_typed(db : sql::Sql, memo : MarksMemo) -> ImmArray[core_bus::TypedMarkItem] {
+  let v = match project_workspace_marks_typed(db, "alice@example.com", viewer_id="u-alice", lang="zh", memo=Some(memo)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  match v.get("ws-main") {
+    Some(w) => w.items.items
+    None => core_bus::Rows::of([]).items
+  }
+}
+
 fn mist_key(it : base_codec::Json) -> String {
   let failure = j_str(it, "failure")
   if failure.length() > 0 { "fail:" + failure } else { "chat:" + j_str(it, "station") + "/" + j_str(it, "session") }

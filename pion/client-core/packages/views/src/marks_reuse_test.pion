@@ -23,12 +23,12 @@ test "marks reuse keeps stripped options past the sixth card after a batch moves
   for n in 2..<6 {
     let (fake, db) = make_marked_chats_db(60)
     let memo = MarksMemo::new()
-    let before = mist_items(db, memo)
-    let mut tail = base_codec::Json::Null
+    let before = mist_items_typed(db, memo)
+    let mut tail_opt : Option[core_bus::TypedMarkItem] = None
     for it in before {
-      if j_str(it, "session") == "c-58" { tail = it }
+      if it.session == Some("c-58") { tail_opt = Some(it) }
     }
-    mist_must(j_str(tail, "session") == "c-58", "last card")
+    let tail = match tail_opt { Some(t) => t, None => panic("last card") }
     for step in 0..<3 {
       let ids : Array[String] = []
       for i in 0..<n {
@@ -42,15 +42,18 @@ test "marks reuse keeps stripped options past the sixth card after a batch moves
         fake.chats[pos] = FakeChatEntry::{ ..row, archived: if step == 0 { 1 } else { 0 }, json: text }
       }
       memo.changed("ws-main/st-1", ids)
-      let after = mist_items(db, memo)
+      let after = mist_items_typed(db, memo)
       mist_must(lw_marks(db, memo, false) == lw_marks(db, MarksMemo::new(), false), "same bytes as fresh marks")
       let mut cards = 0
       for it in after {
-        if j_str(it, "kind") == "wait" {
+        if it.kind == "wait" {
           cards += 1
-          mist_must(base_codec::json_get(it, "options").is_some() == (cards <= 6), "options boundary")
-          if step == 2 && cards <= n { mist_must(ids.contains(j_str(it, "session")), "moved to front") }
-          if j_str(it, "session") == "c-58" { mist_must(physical_equal(it, tail), "reused the tail") }
+          mist_must(it.options.is_some() == (cards <= 6), "options boundary")
+          if step == 2 && cards <= n {
+            let sid = it.session.unwrap_or("")
+            mist_must(ids.contains(sid), "moved to front")
+          }
+          if it.session == Some("c-58") { mist_must(physical_equal(it, tail), "reused the tail") }
         }
       }
       mist_must(cards == (if step == 0 { 20 - n } else { 20 }), "card count")

@@ -249,7 +249,7 @@ fn attention_rows_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
               }
             }
             sf::panel_group_node(row, ws_name, lead=fn(l) {
-              sf::workspace_badge_node(l, ws_name, fn() { settings::text(first_item(), "workspaceEmoji") }, fn() { settings::text(first_item(), "workspaceIcon") }, att_ws_mark, loc="src/sfdesk/attention_legacy.pion@stillfail")
+              sf::workspace_badge_node(l, ws_name, fn() { match first_item() { Some(m) => m.workspace_emoji.unwrap_or(""); Option::None => "" } }, fn() { match first_item() { Some(m) => m.workspace_icon.unwrap_or(""); Option::None => "" } }, att_ws_mark, loc="src/sfdesk/attention_legacy.pion@stillfail")
             }, fn(_) { }, loc="src/sfdesk/attention_legacy.pion@stillfail")
           }
           AttChatItem(ws_id, ik) => {
@@ -548,7 +548,7 @@ fn attention_legacy_page_row_kind(k : String) -> Option[Int] {
 /// and another comes: everything of it reads the key it shows now, never the one it was made for), what it was last
 /// while its row goes; woken only as its own row comes out otherwise (`rows_by`). Pressed, its chat opened over the
 /// page, the workspace's others gone through after it.
-fn attention_legacy_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionLegacyPageRow], key : () -> String, read_marks : () -> Option[codec::Json]) -> Unit {
+fn attention_legacy_page_row_node(b : view::View, src : sfbase::Source, w : sfbase::Workspace, rows_by : signals::KeyedList[String, AttentionLegacyPageRow], key : () -> String, read_marks : () -> Option[core_bus::TypedWorkspaceMarksView]) -> Unit {
   let last : signals::Ref[AttentionLegacyPageRow] = signals::ref_new(AttentionLegacyPageRow::{ key: "", ws_id: "", item: codec::Json::Object(collections::ordered_map_new()) })
   let row_c = signals::computed(fn(_) {
     match rows_by.get(key()) {

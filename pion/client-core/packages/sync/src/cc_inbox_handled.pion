@@ -41,6 +41,14 @@ fn inbox_sys_identity(item : base_codec::Json) -> String {
   im_str(item, "source") + "\u{1}" + target
 }
 
+fn inbox_sys_identity_typed(item : core_bus::TypedMarkItem) -> String {
+  let target = match item.target {
+    Some(t) => t.id.unwrap_or("")
+    None => ""
+  }
+  item.source.unwrap_or("") + "\u{1}" + target
+}
+
 /// What is held in memory of handled system items let go of where it is another account's database's: what is not
 /// written yet, taken out, seen, answering or running out (`handled_db`), so none of it reaches another account.
 fn ClientCore::inbox_handled_bind(self : ClientCore) -> Unit {
@@ -96,7 +104,7 @@ fn ClientCore::inbox_memo_drop_workspace(self : ClientCore, ws : String) -> Unit
   match m.sys_seen.get(ws) {
     Some((_, items)) => {
       for it in items {
-        let dk = im_str(it, "dismissKey")
+        let dk = it.dismiss_key.unwrap_or("")
         if dk.length() > 0 { m.sys_until.remove(dk) }
       }
       m.sys_seen.remove(ws)
@@ -106,7 +114,7 @@ fn ClientCore::inbox_memo_drop_workspace(self : ClientCore, ws : String) -> Unit
   for id in m.sys_settling.keys() {
     match m.sys_settling.get(id) {
       Some((w, it)) if w == ws => {
-        let dk = im_str(it, "dismissKey")
+        let dk = it.dismiss_key.unwrap_or("")
         if dk.length() > 0 { m.sys_until.remove(dk) }
         m.sys_settling.remove(id)
       }
@@ -219,19 +227,18 @@ fn inbox_handled_of(raw : Option[String], sub : String) -> Array[base_codec::Jso
   out
 }
 
-/// The handled system items of `ws` as 待处理 lists them (`done`, `read`, the newest first), but those waiting again
-/// (`sys`) and those let go of (`state`'s dismissed).
-fn ClientCore::inbox_handled_items(self : ClientCore, ws : String, sys : Array[base_codec::Json], state : InboxState) -> Array[base_codec::Json] {
+/// The handled system items of `ws` as typed `MarkItem`s (`done`, `read`, newest first), excluding live `sys` and dismissed.
+fn ClientCore::inbox_handled_items(self : ClientCore, ws : String, sys : Array[core_bus::TypedMarkItem], state : InboxState) -> Array[core_bus::TypedMarkItem] {
   let entries = self.inbox_handled_entries(ws)
   if entries.length() == 0 {
-    return INBOX_NO_ITEMS
+    return INBOX_NO_TYPED_ITEMS
   }
   let live : Map[String, Bool] = Map::new()
   for s in sys {
-    live.set(im_str(s, "dismissKey"), true)
-    live.set(inbox_sys_identity(s), true)
+    live.set(s.dismiss_key.unwrap_or(""), true)
+    live.set(inbox_sys_identity_typed(s), true)
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedMarkItem] = []
   let mut i = entries.length() - 1
   while i >= 0 {
     let e = entries[i]
@@ -240,28 +247,44 @@ fn ClientCore::inbox_handled_items(self : ClientCore, ws : String, sys : Array[b
     if live.contains(key) || live.contains(inbox_sys_identity(e)) || inbox_is_dismissed(state, key, "") {
       continue
     }
-    // (where it was listed while it waited: it keeps its place)
     let at = match base_codec::json_get(e, "at") {
       Some(base_codec::Json::Num(v, _)) if v > 0.0 => v.to_int64()
       _ => inbox_handled_resolved(e)
     }
-    let fields : Array[(String, base_codec::Json)] = [
-      ("kind", base_codec::json_str("done")),
-      ("source", base_codec::json_str(im_str(e, "source"))),
-      ("workspace", base_codec::json_str(ws)),
-      ("station", base_codec::json_str("")),
-      ("stationName", base_codec::json_str("")),
-      ("title", base_codec::json_str(im_str(e, "title"))),
-      ("what", base_codec::json_str(im_str(e, "what"))),
-      ("dismissKey", base_codec::json_str(key)),
-    ]
-    match base_codec::json_get(e, "target") {
-      Some(base_codec::Json::Obj(t)) => fields.push(("target", base_codec::json_obj(t)))
-      _ => ()
+    let target : Option[core_bus::TypedInboxTarget] = match base_codec::json_get(e, "target") {
+      Some(base_codec::Json::Obj(_)) => {
+        let t = match base_codec::json_get(e, "target") { Some(x) => x; None => base_codec::json_null() }
+        Some(core_bus::TypedInboxTarget::{
+          route: im_str(t, "route"),
+          station: present::cj_string(t, "station"),
+          id: present::cj_string(t, "id"),
+        })
+      }
+      _ => None
     }
-    fields.push(("at", base_codec::json_int64(at)))
-    fields.push(("read", base_codec::json_bool(true)))
-    out.push(base_codec::json_obj(fields))
+    out.push(core_bus::TypedMarkItem::{
+      kind: "done",
+      workspace: ws,
+      station: "",
+      station_name: "",
+      session: None,
+      thread: None,
+      title: im_str(e, "title"),
+      what: im_str(e, "what"),
+      seq: None,
+      failure: None,
+      login: None,
+      login_ends: None,
+      options: None,
+      option_details: None,
+      source: Some(im_str(e, "source")),
+      dismiss_key: Some(key),
+      snoozed_until: None,
+      target,
+      at,
+      read: Some(true),
+      last_seq: None,
+    })
   }
   out
 }
@@ -275,21 +298,23 @@ fn inbox_handled_resolved(e : base_codec::Json) -> Int64 {
 }
 
 /// System item `it` as kept handled at `now`: when it was listed at kept (`now` where it says none).
-fn inbox_handled_entry_of(it : base_codec::Json, now : Int64) -> base_codec::Json {
+fn inbox_handled_entry_of(it : core_bus::TypedMarkItem, now : Int64) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [
-    ("key", base_codec::json_str(im_str(it, "dismissKey"))),
-    ("source", base_codec::json_str(im_str(it, "source"))),
-    ("title", base_codec::json_str(im_str(it, "title"))),
-    ("what", base_codec::json_str(im_str(it, "what"))),
+    ("key", base_codec::json_str(it.dismiss_key.unwrap_or(""))),
+    ("source", base_codec::json_str(it.source.unwrap_or(""))),
+    ("title", base_codec::json_str(it.title)),
+    ("what", base_codec::json_str(it.what)),
   ]
-  match base_codec::json_get(it, "target") {
-    Some(t) => fields.push(("target", t))
+  match it.target {
+    Some(t) => {
+      let tf : Array[(String, base_codec::Json)] = [("route", base_codec::json_str(t.route))]
+      match t.station { Some(s) => tf.push(("station", base_codec::json_str(s))); None => () }
+      match t.id { Some(s) => tf.push(("id", base_codec::json_str(s))); None => () }
+      fields.push(("target", base_codec::json_obj(tf)))
+    }
     None => ()
   }
-  let at = match base_codec::json_get(it, "at") {
-    Some(base_codec::Json::Num(v, _)) if v > 0.0 => v.to_int64()
-    _ => now
-  }
+  let at = if it.at > 0L { it.at } else { now }
   fields.push(("at", base_codec::json_int64(at)))
   fields.push(("resolvedAt", base_codec::json_int64(now)))
   base_codec::json_obj(fields)
@@ -298,27 +323,27 @@ fn inbox_handled_entry_of(it : base_codec::Json, now : Int64) -> base_codec::Jso
 /// What the overlay lists of system items now (`lists`: each workspace's), against what it listed last: each gone
 /// (from every workspace), not let go of here and not past its time kept handled at once (`handled_pending`, so this
 /// view lists it), written in a turn of its own after this view.
-fn ClientCore::inbox_sys_note(self : ClientCore, lists : Array[(String, Array[base_codec::Json], InboxState)]) -> Unit {
+fn ClientCore::inbox_sys_note(self : ClientCore, lists : Array[(String, Array[core_bus::TypedMarkItem], InboxState)]) -> Unit {
   self.inbox_handled_bind()
   let db_id = self.db.id
   let now = self.choose_now()
   let now_ids : Map[String, Bool] = Map::new()
   for l in lists {
     for s in l.1 {
-      now_ids.set(inbox_sys_identity(s), true)
+      now_ids.set(inbox_sys_identity_typed(s), true)
     }
   }
-  let gone : Array[(String, Array[base_codec::Json])] = []
+  let gone : Array[(String, Array[core_bus::TypedMarkItem])] = []
   for l in lists {
     let (ws, sys, state) = l
     let was = self.inbox_memo.sys_seen.get(ws)
     self.inbox_memo.sys_seen.set(ws, (db_id, sys))
     match was {
       Some((d, w)) if d == db_id && !physical_equal(w, sys) => {
-        let left : Array[base_codec::Json] = []
+        let left : Array[core_bus::TypedMarkItem] = []
         for it in w {
-          let dk = im_str(it, "dismissKey")
-          if dk.length() == 0 || now_ids.contains(inbox_sys_identity(it)) || inbox_is_dismissed(state, dk, "") {
+          let dk = it.dismiss_key.unwrap_or("")
+          if dk.length() == 0 || now_ids.contains(inbox_sys_identity_typed(it)) || inbox_is_dismissed(state, dk, "") {
             continue
           }
           // (one that ran out of its time was handled by no one)
@@ -346,7 +371,7 @@ fn ClientCore::inbox_sys_note(self : ClientCore, lists : Array[(String, Array[ba
 
 /// System items `items` of `ws` handled now: listed so at once (`handled_pending`, at the time each waited at) and
 /// written in a turn of its own after (`inbox_handled_flush`).
-fn ClientCore::inbox_sys_record_handled(self : ClientCore, ws : String, items : Array[base_codec::Json]) -> Unit {
+fn ClientCore::inbox_sys_record_handled(self : ClientCore, ws : String, items : Array[core_bus::TypedMarkItem]) -> Unit {
   if items.length() == 0 {
     return
   }
@@ -355,7 +380,7 @@ fn ClientCore::inbox_sys_record_handled(self : ClientCore, ws : String, items : 
   let now = self.choose_now()
   let keys : Map[String, Bool] = Map::new()
   for it in items {
-    keys.set(im_str(it, "dismissKey"), true)
+    keys.set(it.dismiss_key.unwrap_or(""), true)
   }
   let next : Array[base_codec::Json] = []
   match self.inbox_memo.handled_pending.get(ws) {
@@ -380,7 +405,7 @@ fn ClientCore::inbox_sys_record_handled(self : ClientCore, ws : String, items : 
 }
 
 /// The system items listed now, each with its workspace, as the overlay last chose them (or every workspace known).
-fn ClientCore::inbox_sys_live(self : ClientCore) -> Array[(String, base_codec::Json)] {
+fn ClientCore::inbox_sys_live(self : ClientCore) -> Array[(String, core_bus::TypedMarkItem)] {
   let wss = if self.inbox_memo.sys_joined.length() > 0 { self.inbox_memo.sys_joined } else { self.membership.known_workspaces() }
   let primary = if self.inbox_memo.sys_primary.length() > 0 { self.inbox_memo.sys_primary } else { self.workspace }
   let joined : Map[String, Bool] = Map::new()
@@ -388,9 +413,9 @@ fn ClientCore::inbox_sys_live(self : ClientCore) -> Array[(String, base_codec::J
     joined.set(ws, true)
   }
   let now = self.choose_now()
-  let out : Array[(String, base_codec::Json)] = []
+  let out : Array[(String, core_bus::TypedMarkItem)] = []
   for ws in wss {
-    for it in self.inbox_system_items(ws, now, joined, ws == primary) {
+    for it in self.inbox_system_items_typed(ws, now, joined, ws == primary) {
       out.push((ws, it))
     }
   }
@@ -399,10 +424,10 @@ fn ClientCore::inbox_sys_live(self : ClientCore) -> Array[(String, base_codec::J
 
 /// Whether system item `it` is what call `name` (`params`) answers: an approval waiting by its id, a pairing by its
 /// device (denied, closed, or approved on this device: `pair_serve_approve`), a key asked by its vault and device.
-fn inbox_sys_answers(name : String, params : base_codec::Json, it : base_codec::Json) -> Bool {
-  let source = im_str(it, "source")
-  let target = match base_codec::json_get(it, "target") {
-    Some(t) => im_str(t, "id")
+fn inbox_sys_answers(name : String, params : base_codec::Json, it : core_bus::TypedMarkItem) -> Bool {
+  let source = it.source.unwrap_or("")
+  let target = match it.target {
+    Some(t) => t.id.unwrap_or("")
     None => ""
   }
   let p = fn(k : String) -> String { im_str(params, k) }
@@ -430,7 +455,7 @@ fn ClientCore::inbox_sys_prime(self : ClientCore, name : String, params : base_c
         let first = self.inbox_memo.sys_settling.keys()
         self.inbox_memo.sys_settling.remove(first[0])
       }
-      self.inbox_memo.sys_settling.set(inbox_sys_identity(it), (ws, it))
+      self.inbox_memo.sys_settling.set(inbox_sys_identity_typed(it), (ws, it))
     }
   }
 }
@@ -447,11 +472,11 @@ fn ClientCore::inbox_sys_settle(self : ClientCore) -> Unit {
   }
   let live : Map[String, Bool] = Map::new()
   for l in self.inbox_sys_live() {
-    live.set(inbox_sys_identity(l.1), true)
+    live.set(inbox_sys_identity_typed(l.1), true)
   }
   let now = self.choose_now()
   let done : Array[String] = []
-  let by_ws : Map[String, Array[base_codec::Json]] = Map::new()
+  let by_ws : Map[String, Array[core_bus::TypedMarkItem]] = Map::new()
   for id in self.inbox_memo.sys_settling.keys() {
     if live.contains(id) {
       continue
@@ -459,7 +484,7 @@ fn ClientCore::inbox_sys_settle(self : ClientCore) -> Unit {
     done.push(id)
     match self.inbox_memo.sys_settling.get(id) {
       Some((ws, it)) => {
-        match self.inbox_memo.sys_until.get(im_str(it, "dismissKey")) {
+        match self.inbox_memo.sys_until.get(it.dismiss_key.unwrap_or("")) {
           Some(until) if until > 0L && now >= until => continue
           _ => ()
         }
@@ -481,6 +506,8 @@ fn ClientCore::inbox_sys_settle(self : ClientCore) -> Unit {
 
 /// Nothing listed of system items is held any more (the inbox turned off, the account let go of).
 fn ClientCore::inbox_sys_forget(self : ClientCore) -> Unit {
+  self.inbox_memo.sys_joined = []
+  self.inbox_memo.sys_primary = ""
   if self.inbox_memo.sys_seen.length() > 0 {
     self.inbox_memo.sys_seen.clear()
   }

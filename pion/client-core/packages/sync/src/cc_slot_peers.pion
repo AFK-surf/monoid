@@ -88,7 +88,35 @@ pub fn ClientCore::answers_device(self : ClientCore) -> Bool {
 
 // ── `workspaceMarks` ──
 
-/// Every account's workspaces' marks (`marks`): each workspace's as its owner's core makes it, in the accounts' order.
+/// Every account's workspaces' marks (`marks`) as a typed view (zero JSON round-trip).
+fn ClientCore::marks_of_all_typed(self : ClientCore, own : core_bus::TypedWorkspaceMarksView, summary : Bool = false) -> core_bus::TypedWorkspaceMarksView {
+  let cores = match self.all_cores() {
+    Some(cs) => cs
+    None => return own
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let parts : Array[core_bus::TypedWorkspaceMarkEntry] = []
+  for c in cores {
+    let v = if physical_equal(c, self) {
+      own
+    } else {
+      match c.own_workspace_marks_typed(summary=summary) {
+        Ok(x) => x
+        Err(_) => continue
+      }
+    }
+    for i in 0..<v.workspaces.items.length() {
+      let f = v.workspaces.items[i]
+      if self.peer_takes(c, f.key, seen) {
+        seen.set(f.key, true)
+        parts.push(f)
+      }
+    }
+  }
+  views::merge_workspace_marks_typed(parts, own.badge_kinds, lang=self.lang)
+}
+
+/// Legacy JSON wrapper over `marks_of_all_typed` (if called by tests).
 fn ClientCore::marks_of_all(self : ClientCore, own : base_codec::Json, summary : Bool = false) -> base_codec::Json {
   let cores = match self.all_cores() {
     Some(cs) => cs

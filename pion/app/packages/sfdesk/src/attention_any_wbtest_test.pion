@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "sfbase"
 import "signals"
 
@@ -9,7 +10,7 @@ import "signals"
 
 ///|
 fn aa_item(station : String, session : String) -> codec::Json {
-  codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("wait")), ("station", codec::Json::String(station)), ("session", codec::Json::String(session)), ("thread", codec::Json::Number(1.0, Option::None)), ("seq", codec::Json::Number(1.0, Option::None))]))
+  codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("wait")), ("workspace", codec::Json::String("ws1")), ("station", codec::Json::String(station)), ("stationName", codec::Json::String("st1")), ("session", codec::Json::String(session)), ("thread", codec::Json::Number(1.0, Option::None)), ("title", codec::Json::String(session)), ("what", codec::Json::String("")), ("seq", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None))]))
 }
 
 ///|
@@ -17,7 +18,7 @@ fn aa_item(station : String, session : String) -> codec::Json {
 fn aa_marks(by : Array[(String, Array[codec::Json])]) -> codec::Json {
   let ws : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
   for p in by {
-    ws.set(p.0, codec::Json::Object(collections::ordered_map_from_array([("workspaceName", codec::Json::String(p.0)), ("items", codec::Json::Array(p.1))])))
+    ws.set(p.0, codec::Json::Object(collections::ordered_map_from_array([("alert", codec::Json::Number(0.0, Option::None)), ("unread", codec::Json::Number(0.0, Option::None)), ("workspaceName", codec::Json::String(p.0)), ("items", codec::Json::Array(p.1))])))
   }
   codec::Json::Object(collections::ordered_map_from_array([("workspaces", codec::Json::Object(ws))]))
 }
@@ -100,5 +101,58 @@ test "a chat of 待处理 waiting on them opens at what waits, an unread one whe
   attention_go(src, w, "ws1", item("alert", "sA", 60.0), fn() { })
   if !(goes("sA") == Option::None) {
     panic("gone wrong: where it was left")
+  }
+}
+
+///|
+test "attention_key matches attention_key_typed across big Int64, missing seq, and explicit zero" {
+  let mk = fn(kind : String, session : Option[String], thread : Option[Int64], seq : Option[Int64], last_seq : Option[Int64]) -> core_bus::TypedMarkItem {
+    core_bus::TypedMarkItem::{
+      kind,
+      workspace: "ws1",
+      station: "ws1/st1",
+      station_name: "st1",
+      session,
+      thread,
+      title: "T",
+      what: "W",
+      seq,
+      failure: Option::None,
+      login: Option::None,
+      login_ends: Option::None,
+      options: Option::None,
+      option_details: Option::None,
+      source: Option::None,
+      dismiss_key: Option::None,
+      snoozed_until: Option::None,
+      target: Option::None,
+      at: 9007199254740993L,
+      read: Option::None,
+      last_seq,
+    }
+  }
+  let big = 9007199254740993L
+  let cases = [
+    (mk("wait", Some("c1"), Some(big), Some(big), Some(big)), "ws1/st1/c1#9007199254740993"),
+    (mk("wait", Option::None, Some(big), Some(big), Option::None), "ws1/st1/9007199254740993#9007199254740993"),
+    (mk("wait", Some("c1"), Some(1L), Option::None, Option::None), "ws1/st1/c1"),
+    (mk("wait", Some("c1"), Some(1L), Some(0L), Option::None), "ws1/st1/c1#0"),
+    (mk("done", Some("c1"), Some(big), Some(big), Option::None), "ws1/st1/c1@9007199254740993"),
+    (mk("done", Some("c1"), Some(1L), Option::None, Option::None), "ws1/st1/c1@0"),
+    (mk("done", Some("c1"), Some(1L), Some(0L), Option::None), "ws1/st1/c1@0"),
+  ]
+  for pair in cases {
+    let (it, want) = pair
+    let kt = attention_key_typed(it)
+    let kj = attention_key(sfbase::wm_item_json(it))
+    if kt != want || kj != want {
+      panic("attention key mismatch: typed=" + kt + " json=" + kj + " want=" + want)
+    }
+  }
+  // Verify exact decimal text preserved in attention_read_seq for lastSeq > 2^53.
+  let it_big_last = sfbase::wm_item_json(mk("done", Some("c1"), Some(big), Some(1L), Some(big)))
+  match attention_read_seq(it_big_last) {
+    Some(codec::Json::Number(_, Some(r))) if r == "9007199254740993" => ()
+    _ => panic("attention_read_seq lost precision on lastSeq=9007199254740993")
   }
 }

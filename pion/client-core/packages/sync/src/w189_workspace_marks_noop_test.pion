@@ -133,7 +133,7 @@ fn w189_cold_summary(db : sql::Sql) -> String {
 
 fn w189_cold_marks_for_core(core : ClientCore, summary : Bool) -> String {
   let m = views::MarksMemo::new()
-  match views::project_workspace_marks(
+  match views::project_workspace_marks_typed(
     core.db,
     core.viewer_marks.me,
     viewer_id=core.viewer_sub,
@@ -145,7 +145,7 @@ fn w189_cold_marks_for_core(core : ClientCore, summary : Bool) -> String {
     summary=summary,
     muted=core.notify_muted,
   ) {
-    sql::SqlResult::Ok(v) => base_codec::json_stringify(core.apply_inbox_phase2_marks(v, None, summary, sparse=false))
+    sql::SqlResult::Ok(v) => core_bus::view_text(core_bus::TypedView::WorkspaceMarks(core.apply_inbox_phase2_marks_typed(v, None, summary, sparse=false))).1
     sql::SqlResult::Err(e) => panic("w189 cold marks: " + e.message)
   }
 }

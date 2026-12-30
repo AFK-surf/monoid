@@ -1042,14 +1042,15 @@ fn land_chat(src : sfbase::Source, w : sfbase::Workspace) -> Unit {
 /// the core's marks say was open last there, else a new chat; None till the marks, asked of `ask`, are read.
 fn land_page(ws : String, ask : (String, collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState) -> Option[sfbase::Page] {
   let marks = ask("workspaceMarks", sfbase::marks_asked())
-  guard marks.value is Some(_) else { return Option::None }
-  let chat = settings::field(settings::field(settings::field(marks.value, "workspaces"), ws), "chat")
-  let station = settings::text(chat, "station")
-  let key = settings::text(chat, "key")
-  if station != "" && key != "" {
-    Some(.Chat(sfbase::ChatRef::{ station: station, session: key, title: "", station_name: "" }))
-  } else {
-    Some(.NewChat)
+  match sfbase::workspace_marks_view(marks.value) {
+    Some(wm) => match wm.get(ws) {
+      Some(m) => match m.chat {
+        Some(c) if c.station != "" && c.key != "" => Some(.Chat(sfbase::ChatRef::{ station: c.station, session: c.key, title: "", station_name: "" }))
+        _ => Some(.NewChat)
+      }
+      Option::None => Some(.NewChat)
+    }
+    Option::None => if marks.value is Some(_) { Some(.NewChat) } else { Option::None }
   }
 }
 
@@ -1113,8 +1114,10 @@ pub fn frame_opens_on(src : sfbase::Source, ws : String, landed : Option[sfbase:
   let pane = match landed {
     Some(p) => pane_opens(src, ws, p, ask)
     // (the marks could not be read: nothing it lands on to wait for)
-    // (the marks could not be read: nothing it lands on to wait for)
-    Option::None => ask("workspaceMarks", sfbase::marks_asked()).error is Some(_)
+    Option::None => {
+      let m = ask("workspaceMarks", sfbase::marks_asked())
+      m.error is Some(_) || m.value is Some(_)
+    }
   }
   // (and what the wide frame round them reads as it is first built, asked with it and not waited for: sfbase's
   // shell_opens)

@@ -7,16 +7,14 @@ import "sql"
 import "store"
 import "views"
 
-/// The `workspaceMarks` topic: every account's workspaces' where more than one runs here (`marks_of_all`).
+/// The `workspaceMarks` topic: emits `TypedView::WorkspaceMarks` directly with zero JSON round-trip.
 fn ClientCore::evaluate_workspace_marks_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let summary = match topic.param("summary") {
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  match self.own_workspace_marks(summary=summary) {
-    // (`project_workspace_marks` and `merge_workspace_marks` emit canonical `WorkspaceMarksView` directly,
-    // preserving unchanged `WorkspaceMark` / `MarkItem` pointers for `delta.pion` `physical_equal`.)
-    Ok(j) => Some(protocol::CoreEvent::Value(id, self.marks_of_all(j, summary=summary), None))
+  match self.own_workspace_marks_typed(summary=summary) {
+    Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::WorkspaceMarks(self.marks_of_all_typed(v, summary=summary))))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
 }
@@ -65,16 +63,13 @@ fn ClientCore::marks_prefs_after_undo(self : ClientCore, prefs : Option[base_cod
   Some(present::cj_with(doc, "failsGone", base_codec::json_obj(changed)))
 }
 
-/// This core's own account's workspaces' marks (`marks`, of one account). A summary is made of each station's counts
-/// alone, its dismissed and snoozed items found by their keys (`views::MarksMemo::summary_inbox_items`); `dense` (and a
-/// read-only handle, whose marks keep nothing) makes a workspace that keeps any of them with its items, as `marks.ts`
-/// `needDetails` does, for the overlay to take them from.
-fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, dense~ : Bool = false) -> Result[base_codec::Json, String] {
+/// This core's own account's workspaces' marks as `core_bus::TypedWorkspaceMarksView` (zero JSON round-trip).
+fn ClientCore::own_workspace_marks_typed(self : ClientCore, summary : Bool = false, dense~ : Bool = false) -> Result[core_bus::TypedWorkspaceMarksView, String] {
   let sparse = summary && !dense && !self.db.is_read_only()
   let raw_prefs = self.effective_marks_prefs()
   let with_handled = !summary && inbox_feature_on(raw_prefs)
   let prefs_opt = self.marks_prefs_after_undo(raw_prefs, with_handled)
-  match views::project_workspace_marks(
+  match views::project_workspace_marks_typed(
     self.db,
     self.viewer_marks.me,
     viewer_id=self.viewer_sub,
@@ -96,8 +91,16 @@ fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, de
     summary_need_items=if summary && !sparse { Some(fn(w : String) -> Bool { self.inbox_state_nonempty_of(w) }) } else { None },
     before_workspaces=Some(fn(wss : Array[String]) -> Unit { self.preload_marks_inbox_prefs(wss, with_handled) }),
   ) {
-    sql::SqlResult::Ok(j) => Ok(self.apply_inbox_phase2_marks(j, prefs_opt, summary, sparse=sparse))
+    sql::SqlResult::Ok(v) => Ok(self.apply_inbox_phase2_marks_typed(v, prefs_opt, summary, sparse=sparse))
     sql::SqlResult::Err(e) => Err(e.to_string())
+  }
+}
+
+/// Legacy JSON wrapper over `own_workspace_marks_typed` (for existing unit tests).
+fn ClientCore::own_workspace_marks(self : ClientCore, summary : Bool = false, dense~ : Bool = false) -> Result[base_codec::Json, String] {
+  match self.own_workspace_marks_typed(summary=summary, dense=dense) {
+    Ok(v) => Ok(views::wm_view_to_json(v))
+    Err(e) => Err(e)
   }
 }
 

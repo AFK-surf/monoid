@@ -1,0 +1,641 @@
+// What each workspace has waiting for its person (`workspaceMarks`, `shared/shapes/prefs.ts` `WorkspaceMarksView`),
+// as the core makes it and the app reads it, whole (`view_pipe.pion`). Zero `base_codec::Json`.
+// - Field names and key order follow `shapes_gen.pion` 1:1.
+// - Reuses `TypedInboxTarget` from `typed_notices.pion` (decoded locally with a duplicate-key bitmask).
+// - Every struct with known fields rejects duplicate known keys (exact, `\uXXXX`-escaped, and `null`-then-key)
+//   with `r.duplicate_key()` using a dedicated `Int64` bitmask; unknown keys are skipped.
+// - Dynamic map `workspaces` preserves first-seen key order with last-value overwrite via `Map[String, Int]`.
+// - `u32` fields use `r.read_int_in(0L, 4294967295L, "u32")`; `thread`/`seq`/`lastSeq` are narrowed to non-negative
+//   signed `Int64` (`0..9223372036854775807`, matching the rest of `core_bus` since Pion `Int64` is signed);
+//   `i64`/`I54` fields use `read_exact_i64_key` (with `I54` bounds on `loginEnds`/`snoozedUntil`).
+
+import "json"
+
+let WM_U32_MAX : Int64 = 4294967295L
+let WM_NONNEG_I64_MAX : Int64 = 9223372036854775807L
+let WM_I54_MIN : Int64 = -9007199254740991L
+let WM_I54_MAX : Int64 = 9007199254740991L
+
+#derive(Eq)
+pub struct TypedBadgeKinds {
+  pub on : Bool
+  pub wait : Bool
+  pub failed : Bool
+  pub done : Bool
+  pub message : Bool
+  pub services : Bool
+}
+
+pub fn TypedBadgeKinds::default() -> TypedBadgeKinds {
+  TypedBadgeKinds::{ on: false, wait: false, failed: false, done: false, message: false, services: false }
+}
+
+pub fn TypedBadgeKinds::all_on() -> TypedBadgeKinds {
+  TypedBadgeKinds::{ on: true, wait: true, failed: true, done: true, message: true, services: true }
+}
+
+pub fn TypedBadgeKinds::field(self : TypedBadgeKinds, kind : String) -> Bool {
+  match kind {
+    "on" => self.on
+    "wait" => self.wait
+    "failed" => self.failed
+    "done" => self.done
+    "message" => self.message
+    "services" => self.services
+    _ => false
+  }
+}
+
+pub fn TypedBadgeKinds::counts_kind(self : TypedBadgeKinds, kind : String) -> Bool {
+  if !self.on { return false }
+  if kind == "alert" { self.failed } else if kind == "wait" { self.wait } else { self.done }
+}
+
+#derive(Eq)
+pub struct TypedOpenChat {
+  pub station : String
+  pub key : String
+}
+
+#derive(Eq)
+pub struct TypedMarkItem {
+  pub kind : String
+  pub workspace : String
+  pub station : String
+  pub station_name : String
+  pub session : Option[String]
+  pub thread : Option[Int64]
+  pub title : String
+  pub what : String
+  pub seq : Option[Int64]
+  pub failure : Option[String]
+  pub login : Option[String]
+  pub login_ends : Option[Int64]
+  pub options : Option[Rows[String]]
+  pub option_details : Option[Rows[String]]
+  pub source : Option[String]
+  pub dismiss_key : Option[String]
+  pub snoozed_until : Option[Int64]
+  pub target : Option[TypedInboxTarget]
+  pub at : Int64
+  pub read : Option[Bool]
+  pub last_seq : Option[Int64]
+}
+
+#derive(Eq)
+pub struct TypedWorkspaceMark {
+  pub alert : Int64
+  pub unread : Int64
+  pub wait : Option[Int64]
+  pub tone : Option[String]
+  pub label : Option[String]
+  pub chat : Option[TypedOpenChat]
+  pub badge : Int64
+  pub workspace_name : Option[String]
+  pub workspace_emoji : Option[String]
+  pub workspace_icon : Option[String]
+  pub items : Rows[TypedMarkItem]
+  pub item_count : Option[Int64]
+  pub item_tone : Option[String]
+  pub action_count : Option[Int64]
+  pub elsewhere : Option[Int64]
+  pub mine_tone : Option[String]
+  pub watching_tone : Option[String]
+  pub others : Option[String]
+  pub others_label : Option[String]
+  pub muted : Option[Bool]
+  pub snoozed_count : Option[Int64]
+  pub snoozed_items : Option[Rows[TypedMarkItem]]
+}
+
+#derive(Eq)
+pub struct TypedWorkspaceMarkEntry {
+  pub key : String
+  pub value : TypedWorkspaceMark
+}
+
+#derive(Eq)
+pub struct TypedWorkspaceMarksView {
+  pub workspaces : Fields[TypedWorkspaceMarkEntry]
+  pub badge : Int64
+  pub badge_kinds : TypedBadgeKinds
+}
+
+pub fn TypedWorkspaceMarksView::get(self : TypedWorkspaceMarksView, ws : String) -> Option[TypedWorkspaceMark] {
+  let mut found : Option[TypedWorkspaceMark] = None
+  for i in 0..<self.workspaces.items.length() {
+    if self.workspaces.items[i].key == ws {
+      found = Some(self.workspaces.items[i].value)
+    }
+  }
+  found
+}
+
+pub fn TypedWorkspaceMarksView::length(self : TypedWorkspaceMarksView) -> Int {
+  self.workspaces.items.length()
+}
+
+pub fn TypedWorkspaceMarksView::is_empty(self : TypedWorkspaceMarksView) -> Bool {
+  self.workspaces.items.length() == 0
+}
+
+pub fn TypedWorkspaceMarksView::empty() -> TypedWorkspaceMarksView {
+  TypedWorkspaceMarksView::{
+    workspaces: Fields::of([]),
+    badge: 0L,
+    badge_kinds: TypedBadgeKinds::all_on(),
+  }
+}
+
+pub fn wm_same(a : TypedWorkspaceMarksView, b : TypedWorkspaceMarksView) -> Bool {
+  if physical_equal(a, b) { return true }
+  if a.badge != b.badge || a.badge_kinds != b.badge_kinds { return false }
+  let xs = a.workspaces.items
+  let ys = b.workspaces.items
+  if xs.length() != ys.length() { return false }
+  for i in 0..<xs.length() {
+    if xs[i].key != ys[i].key { return false }
+    if !physical_equal(xs[i].value, ys[i].value) && xs[i].value != ys[i].value { return false }
+  }
+  true
+}
+
+fn wm_write_bool(sb : StringBuilder, b : Bool) -> Unit {
+  sb.write_string(if b { "true" } else { "false" })
+}
+
+fn wm_write_opt_str(sb : StringBuilder, k : String, v : Option[String]) -> Unit {
+  match v {
+    Some(s) => {
+      sb.write_string(",\"")
+      sb.write_string(k)
+      sb.write_string("\":")
+      json::write_json_string(sb, s)
+    }
+    None => ()
+  }
+}
+
+fn wm_write_opt_i64(sb : StringBuilder, k : String, v : Option[Int64]) -> Unit {
+  match v {
+    Some(n) => {
+      sb.write_string(",\"")
+      sb.write_string(k)
+      sb.write_string("\":")
+      n.write_json(sb)
+    }
+    None => ()
+  }
+}
+
+fn wm_write_opt_bool(sb : StringBuilder, k : String, v : Option[Bool]) -> Unit {
+  match v {
+    Some(b) => {
+      sb.write_string(",\"")
+      sb.write_string(k)
+      sb.write_string("\":")
+      wm_write_bool(sb, b)
+    }
+    None => ()
+  }
+}
+
+fn wm_write_opt_str_rows(sb : StringBuilder, k : String, v : Option[Rows[String]]) -> Unit {
+  match v {
+    Some(rows) => {
+      sb.write_string(",\"")
+      sb.write_string(k)
+      sb.write_string("\":")
+      rows.write_json(sb)
+    }
+    None => ()
+  }
+}
+
+fn wm_write_inbox_target(sb : StringBuilder, t : TypedInboxTarget) -> Unit {
+  sb.write_string("{\"route\":")
+  json::write_json_string(sb, t.route)
+  wm_write_opt_str(sb, "station", t.station)
+  wm_write_opt_str(sb, "id", t.id)
+  sb.write_char('}')
+}
+
+fn wm_seen(seen : Int64, bit : Int64, r : json::Reader) -> Result[Int64, json::DecodeError] {
+  if (seen & bit) != 0L {
+    return Err(r.duplicate_key())
+  }
+  Ok(seen | bit)
+}
+
+fn wm_read_u32_key(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
+  json::at_key(r.read_int_in(0L, WM_U32_MAX, "u32"), k)
+}
+
+fn wm_read_opt_u32_key(r : json::Reader, k : String) -> Result[Option[Int64], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(wm_read_u32_key(r, k)?)) }
+}
+
+fn wm_read_opt_nonneg_i64_key(r : json::Reader, k : String) -> Result[Option[Int64], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(r.read_int_in(0L, WM_NONNEG_I64_MAX, "Int64"), k)?)) }
+}
+
+fn wm_read_opt_i54_key(r : json::Reader, k : String) -> Result[Option[Int64], json::DecodeError] {
+  if r.take_null() {
+    Ok(None)
+  } else {
+    let n = read_exact_i64_key(r, k)?
+    if n < WM_I54_MIN || n > WM_I54_MAX {
+      return Err(json::key_error(r.type_error("I54"), k))
+    }
+    Ok(Some(n))
+  }
+}
+
+fn wm_read_opt_str_rows(r : json::Reader, k : String) -> Result[Option[Rows[String]], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(Rows::read_json(r), k)?)) }
+}
+
+fn wm_read_inbox_target(r : json::Reader) -> Result[TypedInboxTarget, json::DecodeError] {
+  r.begin_object()?
+  let mut seen = 0L
+  let mut route : Option[String] = None
+  let mut station : Option[String] = None
+  let mut id : Option[String] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "route" => {
+        seen = wm_seen(seen, 1L, r)?
+        route = Some(json::at_key(r.read_string(), k)?)
+      }
+      "station" => {
+        seen = wm_seen(seen, 2L, r)?
+        station = read_opt_str(r, k)?
+      }
+      "id" => {
+        seen = wm_seen(seen, 4L, r)?
+        id = read_opt_str(r, k)?
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let route = match route { Some(v) => v; None => return Err(r.missing_key("route")) }
+  Ok(TypedInboxTarget::{ route, station, id })
+}
+
+pub impl json::WriteJson for TypedBadgeKinds {
+  fn write_json(self : TypedBadgeKinds, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"on\":")
+    wm_write_bool(sb, self.on)
+    sb.write_string(",\"wait\":")
+    wm_write_bool(sb, self.wait)
+    sb.write_string(",\"failed\":")
+    wm_write_bool(sb, self.failed)
+    sb.write_string(",\"done\":")
+    wm_write_bool(sb, self.done)
+    sb.write_string(",\"message\":")
+    wm_write_bool(sb, self.message)
+    sb.write_string(",\"services\":")
+    wm_write_bool(sb, self.services)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedBadgeKinds {
+  fn read_json(r : json::Reader) -> Result[TypedBadgeKinds, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0L
+    let mut on = false
+    let mut wait = false
+    let mut failed = false
+    let mut done = false
+    let mut message = false
+    let mut services = false
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "on" => { seen = wm_seen(seen, 1L, r)?; on = json::at_key(r.read_bool(), k)? }
+        "wait" => { seen = wm_seen(seen, 2L, r)?; wait = json::at_key(r.read_bool(), k)? }
+        "failed" => { seen = wm_seen(seen, 4L, r)?; failed = json::at_key(r.read_bool(), k)? }
+        "done" => { seen = wm_seen(seen, 8L, r)?; done = json::at_key(r.read_bool(), k)? }
+        "message" => { seen = wm_seen(seen, 16L, r)?; message = json::at_key(r.read_bool(), k)? }
+        "services" => { seen = wm_seen(seen, 32L, r)?; services = json::at_key(r.read_bool(), k)? }
+        _ => r.skip_value()?
+      }
+    }
+    Ok(TypedBadgeKinds::{ on, wait, failed, done, message, services })
+  }
+}
+
+pub impl json::WriteJson for TypedOpenChat {
+  fn write_json(self : TypedOpenChat, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"station\":")
+    json::write_json_string(sb, self.station)
+    sb.write_string(",\"key\":")
+    json::write_json_string(sb, self.key)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedOpenChat {
+  fn read_json(r : json::Reader) -> Result[TypedOpenChat, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0L
+    let mut station : Option[String] = None
+    let mut key : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "station" => { seen = wm_seen(seen, 1L, r)?; station = Some(json::at_key(r.read_string(), k)?) }
+        "key" => { seen = wm_seen(seen, 2L, r)?; key = Some(json::at_key(r.read_string(), k)?) }
+        _ => r.skip_value()?
+      }
+    }
+    let station = match station { Some(v) => v; None => return Err(r.missing_key("station")) }
+    let key = match key { Some(v) => v; None => return Err(r.missing_key("key")) }
+    Ok(TypedOpenChat::{ station, key })
+  }
+}
+
+pub impl json::WriteJson for TypedMarkItem {
+  fn write_json(self : TypedMarkItem, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"kind\":")
+    json::write_json_string(sb, self.kind)
+    sb.write_string(",\"workspace\":")
+    json::write_json_string(sb, self.workspace)
+    sb.write_string(",\"station\":")
+    json::write_json_string(sb, self.station)
+    sb.write_string(",\"stationName\":")
+    json::write_json_string(sb, self.station_name)
+    wm_write_opt_str(sb, "session", self.session)
+    wm_write_opt_i64(sb, "thread", self.thread)
+    sb.write_string(",\"title\":")
+    json::write_json_string(sb, self.title)
+    sb.write_string(",\"what\":")
+    json::write_json_string(sb, self.what)
+    wm_write_opt_i64(sb, "seq", self.seq)
+    wm_write_opt_str(sb, "failure", self.failure)
+    wm_write_opt_str(sb, "login", self.login)
+    wm_write_opt_i64(sb, "loginEnds", self.login_ends)
+    wm_write_opt_str_rows(sb, "options", self.options)
+    wm_write_opt_str_rows(sb, "optionDetails", self.option_details)
+    wm_write_opt_str(sb, "source", self.source)
+    wm_write_opt_str(sb, "dismissKey", self.dismiss_key)
+    wm_write_opt_i64(sb, "snoozedUntil", self.snoozed_until)
+    match self.target {
+      Some(t) => {
+        sb.write_string(",\"target\":")
+        wm_write_inbox_target(sb, t)
+      }
+      None => ()
+    }
+    sb.write_string(",\"at\":")
+    self.at.write_json(sb)
+    wm_write_opt_bool(sb, "read", self.read)
+    wm_write_opt_i64(sb, "lastSeq", self.last_seq)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedMarkItem {
+  fn read_json(r : json::Reader) -> Result[TypedMarkItem, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0L
+    let mut kind : Option[String] = None
+    let mut workspace : Option[String] = None
+    let mut station : Option[String] = None
+    let mut station_name : Option[String] = None
+    let mut session : Option[String] = None
+    let mut thread : Option[Int64] = None
+    let mut title : Option[String] = None
+    let mut what : Option[String] = None
+    let mut seq : Option[Int64] = None
+    let mut failure : Option[String] = None
+    let mut login : Option[String] = None
+    let mut login_ends : Option[Int64] = None
+    let mut options : Option[Rows[String]] = None
+    let mut option_details : Option[Rows[String]] = None
+    let mut source : Option[String] = None
+    let mut dismiss_key : Option[String] = None
+    let mut snoozed_until : Option[Int64] = None
+    let mut target : Option[TypedInboxTarget] = None
+    let mut at : Option[Int64] = None
+    let mut read : Option[Bool] = None
+    let mut last_seq : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "kind" => { seen = wm_seen(seen, 1L, r)?; kind = Some(json::at_key(r.read_string(), k)?) }
+        "workspace" => { seen = wm_seen(seen, 2L, r)?; workspace = Some(json::at_key(r.read_string(), k)?) }
+        "station" => { seen = wm_seen(seen, 4L, r)?; station = Some(json::at_key(r.read_string(), k)?) }
+        "stationName" => { seen = wm_seen(seen, 8L, r)?; station_name = Some(json::at_key(r.read_string(), k)?) }
+        "session" => { seen = wm_seen(seen, 16L, r)?; session = read_opt_str(r, k)? }
+        "thread" => { seen = wm_seen(seen, 32L, r)?; thread = wm_read_opt_nonneg_i64_key(r, k)? }
+        "title" => { seen = wm_seen(seen, 64L, r)?; title = Some(json::at_key(r.read_string(), k)?) }
+        "what" => { seen = wm_seen(seen, 128L, r)?; what = Some(json::at_key(r.read_string(), k)?) }
+        "seq" => { seen = wm_seen(seen, 256L, r)?; seq = wm_read_opt_nonneg_i64_key(r, k)? }
+        "failure" => { seen = wm_seen(seen, 512L, r)?; failure = read_opt_str(r, k)? }
+        "login" => { seen = wm_seen(seen, 1024L, r)?; login = read_opt_str(r, k)? }
+        "loginEnds" => { seen = wm_seen(seen, 2048L, r)?; login_ends = wm_read_opt_i54_key(r, k)? }
+        "options" => { seen = wm_seen(seen, 4096L, r)?; options = wm_read_opt_str_rows(r, k)? }
+        "optionDetails" => { seen = wm_seen(seen, 8192L, r)?; option_details = wm_read_opt_str_rows(r, k)? }
+        "source" => { seen = wm_seen(seen, 16384L, r)?; source = read_opt_str(r, k)? }
+        "dismissKey" => { seen = wm_seen(seen, 32768L, r)?; dismiss_key = read_opt_str(r, k)? }
+        "snoozedUntil" => { seen = wm_seen(seen, 65536L, r)?; snoozed_until = wm_read_opt_i54_key(r, k)? }
+        "target" => {
+          seen = wm_seen(seen, 131072L, r)?
+          target = if r.take_null() { None } else { Some(json::at_key(wm_read_inbox_target(r), k)?) }
+        }
+        "at" => { seen = wm_seen(seen, 262144L, r)?; at = Some(read_exact_i64_key(r, k)?) }
+        "read" => { seen = wm_seen(seen, 524288L, r)?; read = read_opt_bool(r, k)? }
+        "lastSeq" => { seen = wm_seen(seen, 1048576L, r)?; last_seq = wm_read_opt_nonneg_i64_key(r, k)? }
+        _ => r.skip_value()?
+      }
+    }
+    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
+    let workspace = match workspace { Some(v) => v; None => return Err(r.missing_key("workspace")) }
+    let station = match station { Some(v) => v; None => return Err(r.missing_key("station")) }
+    let station_name = match station_name { Some(v) => v; None => return Err(r.missing_key("stationName")) }
+    let title = match title { Some(v) => v; None => return Err(r.missing_key("title")) }
+    let what = match what { Some(v) => v; None => return Err(r.missing_key("what")) }
+    let at = match at { Some(v) => v; None => return Err(r.missing_key("at")) }
+    Ok(TypedMarkItem::{
+      kind, workspace, station, station_name, session, thread, title, what, seq, failure, login, login_ends,
+      options, option_details, source, dismiss_key, snoozed_until, target, at, read, last_seq,
+    })
+  }
+}
+
+pub impl json::WriteJson for TypedWorkspaceMark {
+  fn write_json(self : TypedWorkspaceMark, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"alert\":")
+    self.alert.write_json(sb)
+    sb.write_string(",\"unread\":")
+    self.unread.write_json(sb)
+    wm_write_opt_i64(sb, "wait", self.wait)
+    wm_write_opt_str(sb, "tone", self.tone)
+    wm_write_opt_str(sb, "label", self.label)
+    match self.chat {
+      Some(c) => {
+        sb.write_string(",\"chat\":")
+        c.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_string(",\"badge\":")
+    self.badge.write_json(sb)
+    wm_write_opt_str(sb, "workspaceName", self.workspace_name)
+    wm_write_opt_str(sb, "workspaceEmoji", self.workspace_emoji)
+    wm_write_opt_str(sb, "workspaceIcon", self.workspace_icon)
+    sb.write_string(",\"items\":")
+    self.items.write_json(sb)
+    wm_write_opt_i64(sb, "itemCount", self.item_count)
+    wm_write_opt_str(sb, "itemTone", self.item_tone)
+    wm_write_opt_i64(sb, "actionCount", self.action_count)
+    wm_write_opt_i64(sb, "elsewhere", self.elsewhere)
+    wm_write_opt_str(sb, "mineTone", self.mine_tone)
+    wm_write_opt_str(sb, "watchingTone", self.watching_tone)
+    wm_write_opt_str(sb, "others", self.others)
+    wm_write_opt_str(sb, "othersLabel", self.others_label)
+    wm_write_opt_bool(sb, "muted", self.muted)
+    wm_write_opt_i64(sb, "snoozedCount", self.snoozed_count)
+    match self.snoozed_items {
+      Some(xs) => {
+        sb.write_string(",\"snoozedItems\":")
+        xs.write_json(sb)
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedWorkspaceMark {
+  fn read_json(r : json::Reader) -> Result[TypedWorkspaceMark, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0L
+    let mut alert : Option[Int64] = None
+    let mut unread : Option[Int64] = None
+    let mut wait : Option[Int64] = None
+    let mut tone : Option[String] = None
+    let mut label : Option[String] = None
+    let mut chat : Option[TypedOpenChat] = None
+    let mut badge = 0L
+    let mut workspace_name : Option[String] = None
+    let mut workspace_emoji : Option[String] = None
+    let mut workspace_icon : Option[String] = None
+    let mut items : Rows[TypedMarkItem] = Rows::of([])
+    let mut item_count : Option[Int64] = None
+    let mut item_tone : Option[String] = None
+    let mut action_count : Option[Int64] = None
+    let mut elsewhere : Option[Int64] = None
+    let mut mine_tone : Option[String] = None
+    let mut watching_tone : Option[String] = None
+    let mut others : Option[String] = None
+    let mut others_label : Option[String] = None
+    let mut muted : Option[Bool] = None
+    let mut snoozed_count : Option[Int64] = None
+    let mut snoozed_items : Option[Rows[TypedMarkItem]] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "alert" => { seen = wm_seen(seen, 1L, r)?; alert = Some(wm_read_u32_key(r, k)?) }
+        "unread" => { seen = wm_seen(seen, 2L, r)?; unread = Some(wm_read_u32_key(r, k)?) }
+        "wait" => { seen = wm_seen(seen, 4L, r)?; wait = wm_read_opt_u32_key(r, k)? }
+        "tone" => { seen = wm_seen(seen, 8L, r)?; tone = read_opt_str(r, k)? }
+        "label" => { seen = wm_seen(seen, 16L, r)?; label = read_opt_str(r, k)? }
+        "chat" => {
+          seen = wm_seen(seen, 32L, r)?
+          chat = if r.take_null() { None } else { Some(json::at_key(TypedOpenChat::read_json(r), k)?) }
+        }
+        "badge" => { seen = wm_seen(seen, 64L, r)?; badge = wm_read_u32_key(r, k)? }
+        "workspaceName" => { seen = wm_seen(seen, 128L, r)?; workspace_name = read_opt_str(r, k)? }
+        "workspaceEmoji" => { seen = wm_seen(seen, 256L, r)?; workspace_emoji = read_opt_str(r, k)? }
+        "workspaceIcon" => { seen = wm_seen(seen, 512L, r)?; workspace_icon = read_opt_str(r, k)? }
+        "items" => { seen = wm_seen(seen, 1024L, r)?; items = json::at_key(Rows::read_json(r), k)? }
+        "itemCount" => { seen = wm_seen(seen, 2048L, r)?; item_count = wm_read_opt_u32_key(r, k)? }
+        "itemTone" => { seen = wm_seen(seen, 4096L, r)?; item_tone = read_opt_str(r, k)? }
+        "actionCount" => { seen = wm_seen(seen, 8192L, r)?; action_count = wm_read_opt_u32_key(r, k)? }
+        "elsewhere" => { seen = wm_seen(seen, 16384L, r)?; elsewhere = wm_read_opt_u32_key(r, k)? }
+        "mineTone" => { seen = wm_seen(seen, 32768L, r)?; mine_tone = read_opt_str(r, k)? }
+        "watchingTone" => { seen = wm_seen(seen, 65536L, r)?; watching_tone = read_opt_str(r, k)? }
+        "others" => { seen = wm_seen(seen, 131072L, r)?; others = read_opt_str(r, k)? }
+        "othersLabel" => { seen = wm_seen(seen, 262144L, r)?; others_label = read_opt_str(r, k)? }
+        "muted" => { seen = wm_seen(seen, 524288L, r)?; muted = read_opt_bool(r, k)? }
+        "snoozedCount" => { seen = wm_seen(seen, 1048576L, r)?; snoozed_count = wm_read_opt_u32_key(r, k)? }
+        "snoozedItems" => {
+          seen = wm_seen(seen, 2097152L, r)?
+          snoozed_items = if r.take_null() { None } else { Some(json::at_key(Rows::read_json(r), k)?) }
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let alert = match alert { Some(v) => v; None => return Err(r.missing_key("alert")) }
+    let unread = match unread { Some(v) => v; None => return Err(r.missing_key("unread")) }
+    Ok(TypedWorkspaceMark::{
+      alert, unread, wait, tone, label, chat, badge, workspace_name, workspace_emoji, workspace_icon,
+      items, item_count, item_tone, action_count, elsewhere, mine_tone, watching_tone, others, others_label,
+      muted, snoozed_count, snoozed_items,
+    })
+  }
+}
+
+pub impl Field for TypedWorkspaceMarkEntry {
+  fn name(self : TypedWorkspaceMarkEntry) -> String { self.key }
+  fn write_value(self : TypedWorkspaceMarkEntry, sb : StringBuilder) -> Unit { self.value.write_json(sb) }
+  fn read_value(name : String, r : json::Reader) -> Result[TypedWorkspaceMarkEntry, json::DecodeError] {
+    Ok(TypedWorkspaceMarkEntry::{ key: name, value: TypedWorkspaceMark::read_json(r)? })
+  }
+}
+
+fn wm_read_workspaces_map(r : json::Reader) -> Result[Fields[TypedWorkspaceMarkEntry], json::DecodeError] {
+  r.begin_object()?
+  let out : Array[TypedWorkspaceMarkEntry] = []
+  let idx : Map[String, Int] = Map::new()
+  while r.next_key()? {
+    let name = r.key()
+    let mark_v = json::at_key(TypedWorkspaceMark::read_json(r), name)?
+    let entry = TypedWorkspaceMarkEntry::{ key: name, value: mark_v }
+    match idx.get(name) {
+      Some(i) => out[i] = entry
+      None => {
+        idx.set(name, out.length())
+        out.push(entry)
+      }
+    }
+  }
+  Ok(Fields::of(out))
+}
+
+pub impl json::WriteJson for TypedWorkspaceMarksView {
+  fn write_json(self : TypedWorkspaceMarksView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"workspaces\":")
+    self.workspaces.write_json(sb)
+    sb.write_string(",\"badge\":")
+    self.badge.write_json(sb)
+    sb.write_string(",\"badgeKinds\":")
+    self.badge_kinds.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedWorkspaceMarksView {
+  fn read_json(r : json::Reader) -> Result[TypedWorkspaceMarksView, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0L
+    let mut workspaces : Option[Fields[TypedWorkspaceMarkEntry]] = None
+    let mut badge = 0L
+    let mut badge_kinds = TypedBadgeKinds::default()
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "workspaces" => { seen = wm_seen(seen, 1L, r)?; workspaces = Some(json::at_key(wm_read_workspaces_map(r), k)?) }
+        "badge" => { seen = wm_seen(seen, 2L, r)?; badge = wm_read_u32_key(r, k)? }
+        "badgeKinds" => { seen = wm_seen(seen, 4L, r)?; badge_kinds = json::at_key(TypedBadgeKinds::read_json(r), k)? }
+        _ => r.skip_value()?
+      }
+    }
+    let workspaces = match workspaces { Some(v) => v; None => return Err(r.missing_key("workspaces")) }
+    Ok(TypedWorkspaceMarksView::{ workspaces, badge, badge_kinds })
+  }
+}

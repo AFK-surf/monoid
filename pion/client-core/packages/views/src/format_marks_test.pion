@@ -798,22 +798,32 @@ test "project_workspace_marks: per-station slice memo, outbox cache, led=1 exclu
   assert_eq(j_str(items1[1], "session"), "f0")
   assert_eq(j_str(items1[2], "session"), "u1")
   assert_eq(j_str(items1[3], "session"), "u3")
-  let st1_item_before = items1[2]
-  let st1_unsent_before = items1[0]
-  let st3_no_outbox_item_before = items1[3]
-  let f0_key = j_str(items1[1], "failure")
-  assert_eq(f0_key, "ws-a/st-0/f0@100")
-
-  // Dismiss f0 via failsGone: both st-1 (has outbox) AND st-3 (no outbox) must reuse exact Json pointers (physical_equal)!
-  let prefs_dismiss = base_codec::json_obj([
-    ("failsGone", base_codec::json_obj([("ws-a", base_codec::json_arr([base_codec::json_str(f0_key)]))])),
-  ])
-  let m2 = match project_workspace_marks(db, "lin@example.com", viewer_id="u-lin", lang="zh", prefs=Some(prefs_dismiss), memo=Some(memo)) {
+  let m1_typed = match project_workspace_marks_typed(db, "lin@example.com", viewer_id="u-lin", lang="zh", memo=Some(memo)) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let wsa2 = base_codec::json_get(base_codec::json_get(m2, "workspaces").unwrap_or(base_codec::Json::Null), "ws-a").unwrap_or(base_codec::Json::Null)
-  let items2 = j_arr(wsa2, "items")
+  let items1_typed = match m1_typed.get("ws-a") {
+    Some(w) => w.items.items
+    None => panic("missing ws-a")
+  }
+  let st1_unsent_before = items1_typed[0]
+  let st1_item_before = items1_typed[2]
+  let st3_no_outbox_item_before = items1_typed[3]
+  let f0_key = j_str(items1[1], "failure")
+  assert_eq(f0_key, "ws-a/st-0/f0@100")
+
+  // Dismiss f0 via failsGone: both st-1 (has outbox) AND st-3 (no outbox) must reuse exact typed pointers (physical_equal)!
+  let prefs_dismiss = base_codec::json_obj([
+    ("failsGone", base_codec::json_obj([("ws-a", base_codec::json_arr([base_codec::json_str(f0_key)]))])),
+  ])
+  let m2_typed = match project_workspace_marks_typed(db, "lin@example.com", viewer_id="u-lin", lang="zh", prefs=Some(prefs_dismiss), memo=Some(memo)) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let items2 = match m2_typed.get("ws-a") {
+    Some(w) => w.items.items
+    None => panic("missing ws-a")
+  }
   assert_eq(items2.length(), 3)
   assert(physical_equal(items2[0], st1_unsent_before))
   assert(physical_equal(items2[1], st1_item_before))

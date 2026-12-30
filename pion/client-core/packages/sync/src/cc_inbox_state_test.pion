@@ -184,13 +184,13 @@ test "a chat kept read is listed in full with the inbox on, read and counted now
   bp_must(full.contains("\"unread\":0") && full.contains("\"badge\":0") && !full.contains("\"tone\""), "counted nowhere: " + full)
   bp_must(!marks(true).contains("\"read\":true"), "never in a summary: " + marks(true))
   // (the same mark while nothing moved; one muted since, made again without it)
-  let a = core.own_workspace_marks(summary=false)
-  let b = core.own_workspace_marks(summary=false)
-  let ws_mark = fn(j : base_codec::Json) -> base_codec::Json {
-    base_codec::json_get(base_codec::json_get(j, "workspaces").unwrap_or(base_codec::Json::Null), OPS_WS).unwrap_or(base_codec::Json::Null)
-  }
+  let a = core.own_workspace_marks_typed(summary=false)
+  let b = core.own_workspace_marks_typed(summary=false)
   match (a, b) {
-    (Ok(x), Ok(y)) => bp_must(physical_equal(ws_mark(x), ws_mark(y)), "held while nothing moved")
+    (Ok(x), Ok(y)) => match (x.get(OPS_WS), y.get(OPS_WS)) {
+      (Some(mx), Some(my)) => bp_must(physical_equal(mx, my), "held while nothing moved")
+      _ => bp_must(false, "missing workspace mark")
+    }
     _ => bp_must(false, "marks failed")
   }
   put("{\"id\":\"c1\",\"thread\":7,\"title\":\"Fix login\",\"mine\":true,\"lastActiveAt\":5000,\"last\":{\"seq\":12},\"muted\":true}")

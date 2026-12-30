@@ -133,6 +133,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::DriveBrowse(_)) => "driveBrowse;" + head.stringify()
     Some(core_bus::TypedView::LockDraft(_)) => "lockDraft;" + head.stringify()
     Some(core_bus::TypedView::LockLive(_)) => "lockLive;" + head.stringify()
+    Some(core_bus::TypedView::WorkspaceMarks(_)) => "workspaceMarks;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1876,6 +1877,37 @@ test "driveBrowse typed view: native view_mark head round-trips through typed_of
       }
     }
     _ => panic("driveBrowse not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "workspaceMarks typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let ms = client.subscribe("workspaceMarks")
+  let wm_raw = "{\"workspaces\":{\"ws1\":{\"alert\":1,\"unread\":2,\"wait\":3,\"tone\":\"alert\",\"label\":\"1 failed · 3 waiting · 2 unread\",\"chat\":{\"station\":\"ws1/st1\",\"key\":\"s1\"},\"badge\":6,\"workspaceName\":\"Alpha\",\"items\":[{\"kind\":\"alert\",\"workspace\":\"ws1\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"session\":\"s1\",\"thread\":7,\"title\":\"Fix\",\"what\":\"Boom\",\"at\":1000}],\"itemCount\":1,\"itemTone\":\"alert\",\"actionCount\":4,\"others\":\"wait\",\"othersLabel\":\"Other: 1 waiting\"}},\"badge\":6,\"badgeKinds\":{\"on\":true,\"wait\":true,\"failed\":true,\"done\":true,\"message\":true,\"services\":true}}"
+  guard core_bus::view_read("workspaceMarks", wm_raw) is Some(core_bus::TypedView::WorkspaceMarks(wm_snap)) else { panic("bad workspaceMarks view") }
+  let wm_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(ms.id.to_int64(), core_bus::TypedView::WorkspaceMarks(wm_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(wm_mark, Option::None) { panic("workspaceMarks not taken") }
+  guard ms.value is Some(wm_head) else { panic("no workspaceMarks value") }
+  guard wm_head is codec::Json::String(wm_tag) && wm_tag.starts_with("view ") else { panic("expected workspaceMarks view_mark head") }
+  if tw_rows(ms.value) != "workspaceMarks;" + wm_head.stringify() { panic("tw_rows workspaceMarks") }
+  match typed_of(wm_head) {
+    Some(core_bus::TypedView::WorkspaceMarks(v)) => {
+      if !physical_equal(v, wm_snap) || v.badge != 6L || v.get("ws1").is_none() {
+        panic("workspaceMarks mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::WorkspaceMarks(v))
+      if tname != "workspaceMarks" || wire != wm_raw { panic("workspaceMarks wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("workspaceMarks", wire), Some(core_bus::TypedView::WorkspaceMarks(v))) {
+        panic("workspaceMarks wire round-trip")
+      }
+    }
+    _ => panic("workspaceMarks not found by head")
   }
   tw_off()
   serve_end()

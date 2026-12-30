@@ -34,9 +34,9 @@ fn quick_same(a : Option[Quick], b : Option[Quick]) -> Bool {
 fn _marked_row_fields_checked(r : MarkedRow) -> MarkedRow {
   MarkedRow::{
     id: r.id, session: r.session, change_thread: r.change_thread, title: r.title,
-    at: r.at, wait_at: r.wait_at, alert_at: r.alert_at, thread: r.thread,
-    ask_key: r.ask_key, decision_seq: r.decision_seq, login: r.login, quick: r.quick,
-    last_seq: r.last_seq, waits: r.waits, system: r.system, mine: r.mine, watch: r.watch,
+    at: r.at, wait_at: r.wait_at, alert_at: r.alert_at, thread: r.thread, item_thread: r.item_thread,
+    ask_key: r.ask_key, decision_seq: r.decision_seq, item_decision_seq: r.item_decision_seq, login: r.login, quick: r.quick,
+    last_seq: r.last_seq, item_last_seq: r.item_last_seq, waits: r.waits, system: r.system, mine: r.mine, watch: r.watch,
     unread: r.unread, by_person: r.by_person, tone: r.tone, fallback_tone: r.fallback_tone,
     failure: r.failure, what: r.what, said_raw: r.said_raw, said_parsed: r.said_parsed,
     block: r.block, muted: r.muted,
@@ -47,8 +47,9 @@ fn _marked_row_fields_checked(r : MarkedRow) -> MarkedRow {
 fn marked_row_same(old : MarkedRow, next : MarkedRow, lang : String) -> Bool {
   if old.id != next.id || old.session != next.session || old.change_thread != next.change_thread ||
   old.title != next.title || old.at != next.at || old.wait_at != next.wait_at || old.alert_at != next.alert_at ||
-  old.thread != next.thread || old.ask_key != next.ask_key || old.decision_seq != next.decision_seq ||
-  old.login != next.login || old.last_seq != next.last_seq || old.waits != next.waits || old.system != next.system ||
+  old.thread != next.thread || old.item_thread != next.item_thread || old.ask_key != next.ask_key ||
+  old.decision_seq != next.decision_seq || old.item_decision_seq != next.item_decision_seq ||
+  old.login != next.login || old.last_seq != next.last_seq || old.item_last_seq != next.item_last_seq || old.waits != next.waits || old.system != next.system ||
   old.mine != next.mine || old.watch != next.watch || old.unread != next.unread || old.by_person != next.by_person ||
   old.tone != next.tone || old.fallback_tone != next.fallback_tone || old.failure != next.failure ||
   old.block != next.block || old.muted != next.muted || !quick_same(old.quick, next.quick) {

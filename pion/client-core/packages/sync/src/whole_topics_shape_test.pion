@@ -2439,3 +2439,129 @@ test "lockDraft and lockLive as sent match LockDraftView and bool shapes" {
     _ => panic("lockLive must emit CoreEvent::View(TypedView::LockLive(true))")
   }
 }
+
+test "workspaceMarks as sent matches WorkspaceMarksView shape byte-for-byte" {
+  let item = core_bus::TypedMarkItem::{
+    kind: "wait",
+    workspace: "ws1",
+    station: "ws1/st1",
+    station_name: "Willow",
+    session: Some("s1"),
+    thread: Some(7L),
+    title: "Approve deploy",
+    what: "Waiting for approval",
+    seq: Some(12L),
+    failure: None,
+    login: None,
+    login_ends: None,
+    options: Some(core_bus::Rows::of(["Yes", "No"])),
+    option_details: Some(core_bus::Rows::of(["Ship it", ""])),
+    source: None,
+    dismiss_key: Some("chat:ws1/st1/s1"),
+    snoozed_until: None,
+    target: None,
+    at: 1791278100000L,
+    read: None,
+    last_seq: Some(15L),
+  }
+  let mark = core_bus::TypedWorkspaceMark::{
+    alert: 0L,
+    unread: 1L,
+    wait: Some(1L),
+    tone: Some("wait"),
+    label: Some("1 waiting · 1 unread"),
+    chat: Some(core_bus::TypedOpenChat::{ station: "ws1/st1", key: "s1" }),
+    badge: 2L,
+    workspace_name: Some("Alpha"),
+    workspace_emoji: None,
+    workspace_icon: Some("glyph:star:blue"),
+    items: core_bus::Rows::of([item]),
+    item_count: None,
+    item_tone: None,
+    action_count: None,
+    elsewhere: None,
+    mine_tone: Some("wait"),
+    watching_tone: None,
+    others: None,
+    others_label: None,
+    muted: None,
+    snoozed_count: None,
+    snoozed_items: None,
+  }
+  let full = core_bus::TypedWorkspaceMarksView::{
+    workspaces: core_bus::Fields::of([core_bus::TypedWorkspaceMarkEntry::{ key: "ws1", value: mark }]),
+    badge: 2L,
+    badge_kinds: core_bus::TypedBadgeKinds::all_on(),
+  }
+  ans_is("WorkspaceMarksView", "workspaceMarks", core_bus::TypedView::WorkspaceMarks(full), "full workspaceMarks", full=true)
+  let expected_json = "{\"workspaces\":{\"ws1\":{\"alert\":0,\"unread\":1,\"wait\":1,\"tone\":\"wait\",\"label\":\"1 waiting · 1 unread\",\"chat\":{\"station\":\"ws1/st1\",\"key\":\"s1\"},\"badge\":2,\"workspaceName\":\"Alpha\",\"workspaceIcon\":\"glyph:star:blue\",\"items\":[{\"kind\":\"wait\",\"workspace\":\"ws1\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"session\":\"s1\",\"thread\":7,\"title\":\"Approve deploy\",\"what\":\"Waiting for approval\",\"seq\":12,\"options\":[\"Yes\",\"No\"],\"optionDetails\":[\"Ship it\",\"\"],\"dismissKey\":\"chat:ws1/st1/s1\",\"at\":1791278100000,\"lastSeq\":15}],\"mineTone\":\"wait\"}},\"badge\":2,\"badgeKinds\":{\"on\":true,\"wait\":true,\"failed\":true,\"done\":true,\"message\":true,\"services\":true}}"
+  let (tname, got_json) = core_bus::view_text(core_bus::TypedView::WorkspaceMarks(full))
+  if tname != "workspaceMarks" || got_json != expected_json {
+    panic("workspaceMarks byte-for-byte mismatch:\ngot:  " + got_json + "\nwant: " + expected_json)
+  }
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  dt_put_workspace(core)
+  let st = OPS_WS + "/st1"
+  let row_wait = "{\"id\":\"wm-w1\",\"session\":\"wm-w1\",\"thread\":7,\"title\":\"Wait Card\",\"mine\":true,\"unread\":false,\"lastActiveAt\":1791278100000,\"card\":{\"seq\":12,\"card\":{\"type\":\"options\",\"assignee\":\"alice@example.com\",\"options\":[{\"label\":\"Yes\"}]}},\"last\":{\"seq\":12,\"authorKind\":\"agent\",\"preview\":\"Choose\"}}"
+  let row_done = "{\"id\":\"wm-d1\",\"session\":\"wm-d1\",\"thread\":8,\"title\":\"Unread Done\",\"mine\":true,\"unread\":true,\"lastActiveAt\":1791278200000,\"last\":{\"seq\":15,\"authorKind\":\"agent\",\"preview\":\"Finished\"}}"
+  match sql::Burst::new(core.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[String] {
+    for raw_s in [row_wait, row_done] {
+      let row = match base_codec::json_parse(raw_s) {
+        base_codec::JsonParseResult::Ok(j) => j
+        _ => panic("invalid row json")
+      }
+      match upsert_chat_in_burst(b, st, row, core.station_searches) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok("")
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("upsert_chat_in_burst failed: " + e.to_string())
+  }
+  let _ = ch_call(core, 1, "prefs.set", "{\"experimental\":{\"inbox\":true}}")
+  core.set_viewer("alice@example.com", sub="u-alice", role="owner")
+  match core.evaluate_workspace_marks_topic(12L, protocol::Topic::{ name: "workspaceMarks", params: [] }) {
+    Some(protocol::CoreEvent::View(12L, core_bus::TypedView::WorkspaceMarks(v))) => {
+      ans_is("WorkspaceMarksView", "workspaceMarks", core_bus::TypedView::WorkspaceMarks(v), "evaluate_workspace_marks_topic")
+      let (_, full_txt) = core_bus::view_text(core_bus::TypedView::WorkspaceMarks(v))
+      // Independent byte-for-byte expected JSON (canonical field ordering places dismissKey before at on TypedMarkItem).
+      let want_full = "{\"workspaces\":{\"" + OPS_WS + "\":{\"alert\":0,\"unread\":1,\"wait\":1,\"tone\":\"wait\",\"label\":\"1 个待你处理 · 1 个有新消息\",\"badge\":2,\"workspaceName\":\"W\",\"items\":[{\"kind\":\"wait\",\"workspace\":\"" + OPS_WS + "\",\"station\":\"" + st + "\",\"stationName\":\"Maple\",\"session\":\"wm-w1\",\"thread\":7,\"title\":\"Wait Card\",\"what\":\"待处理\",\"seq\":12,\"options\":[\"Yes\"],\"dismissKey\":\"chat:" + st + "/wm-w1\",\"at\":1791278100000,\"lastSeq\":12},{\"kind\":\"done\",\"workspace\":\"" + OPS_WS + "\",\"station\":\"" + st + "\",\"stationName\":\"Maple\",\"session\":\"wm-d1\",\"thread\":8,\"title\":\"Unread Done\",\"what\":\"\",\"seq\":15,\"dismissKey\":\"chat:" + st + "/wm-d1\",\"at\":1791278200000}],\"mineTone\":\"wait\"}},\"badge\":2,\"badgeKinds\":{\"on\":true,\"wait\":true,\"failed\":true,\"done\":true,\"message\":true,\"services\":true}}"
+      if full_txt != want_full {
+        panic("full workspaceMarks byte-for-byte mismatch:\ngot:  " + full_txt + "\nwant: " + want_full)
+      }
+      // Normalized content equality against independent legacy JSON wrapper.
+      match core.own_workspace_marks(summary=false) {
+        Ok(leg_j) => {
+          let leg_s = base_codec::json_stringify(leg_j)
+          if leg_s != full_txt {
+            panic("full workspaceMarks typed vs legacy mismatch:\ngot: " + full_txt + "\nleg: " + leg_s)
+          }
+        }
+        Err(e) => panic("own_workspace_marks failed: " + e)
+      }
+    }
+    _ => panic("evaluate_workspace_marks_topic must emit CoreEvent::View(TypedView::WorkspaceMarks)")
+  }
+  match core.evaluate_workspace_marks_topic(13L, protocol::Topic::{ name: "workspaceMarks", params: [("summary", base_codec::json_bool(true))] }) {
+    Some(protocol::CoreEvent::View(13L, core_bus::TypedView::WorkspaceMarks(v))) => {
+      ans_is("WorkspaceMarksView", "workspaceMarks", core_bus::TypedView::WorkspaceMarks(v), "evaluate_workspace_marks_topic summary=true")
+      let (_, sum_txt) = core_bus::view_text(core_bus::TypedView::WorkspaceMarks(v))
+      let want_sum = "{\"workspaces\":{\"" + OPS_WS + "\":{\"alert\":0,\"unread\":1,\"wait\":1,\"tone\":\"wait\",\"label\":\"1 个待你处理 · 1 个有新消息\",\"badge\":2,\"workspaceName\":\"W\",\"items\":[],\"itemCount\":2,\"itemTone\":\"wait\",\"actionCount\":1,\"mineTone\":\"wait\"}},\"badge\":2,\"badgeKinds\":{\"on\":true,\"wait\":true,\"failed\":true,\"done\":true,\"message\":true,\"services\":true}}"
+      if sum_txt != want_sum {
+        panic("summary workspaceMarks byte-for-byte mismatch:\ngot:  " + sum_txt + "\nwant: " + want_sum)
+      }
+      match core.own_workspace_marks(summary=true) {
+        Ok(leg_j) => {
+          if base_codec::json_stringify(leg_j) != sum_txt {
+            panic("summary workspaceMarks typed vs legacy mismatch: " + sum_txt)
+          }
+        }
+        Err(e) => panic("own_workspace_marks summary failed: " + e)
+      }
+    }
+    _ => panic("evaluate_workspace_marks_topic summary=true must emit CoreEvent::View(TypedView::WorkspaceMarks)")
+  }
+}

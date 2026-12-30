@@ -511,7 +511,7 @@ fn linear_review_phone(two : Bool) -> ui::Tester {
     if k != 3 && k != 5 { fields.push(("read", codec::Json::True)) }
     items.push(codec::Json::Object(collections::ordered_map_from_array(fields)))
   }
-  let mark = codec::Json::Object(collections::ordered_map_from_array([("items", codec::Json::Array(items)), ("unread", n(if two { 2 } else { 1 }))]))
+  let mark = codec::Json::Object(collections::ordered_map_from_array([("alert", n(0)), ("items", codec::Json::Array(items)), ("unread", n(if two { 2 } else { 1 }))]))
   let spaces = codec::Json::Object(collections::ordered_map_from_array([("ws1", mark)]))
   let marks = codec::Json::Object(collections::ordered_map_from_array([("workspaces", spaces)]))
   let src = sfbase::Source::{ ..base, topic_read: fn(name, params) {

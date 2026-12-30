@@ -49,12 +49,12 @@ test "inbox_kept w161 tracked changes include hidden aliases and explicit restor
   ikb_chat(c, 1, "live", "alias", 42, 1.0)
   ikb_chat(c, 1, "other", "other", 43, 2.0)
   let state = ikb_state([ikb_key(1, "live"), ikb_key(1, "other")])
-  let warm = c.inbox_kept_items(OPS_WS, state)
+  let warm = c.inbox_kept_items_typed(OPS_WS, state)
   ikb_must(warm.length() == 2, "initial pair")
   for raw in ["{\"kind\":\"rename\",\"id\":\"live\",\"title\":\"new\"}", ""] {
     w161_change(c, 11, raw)
     let start = s.ran.length()
-    ikb_must(physical_equal(warm, c.inbox_kept_items(OPS_WS, state)) && s.ran.length() == start, "rename does no reads")
+    ikb_must(physical_equal(warm, c.inbox_kept_items_typed(OPS_WS, state)) && s.ran.length() == start, "rename does no reads")
   }
   let check = fn(op : Int, raw : String, count : Int) -> Unit {
     w161_change(c, op, raw)
@@ -101,11 +101,11 @@ test "inbox_kept w161 archive pages keep live rows and counts only on commit" {
   let m = c.workspace_marks
   let summary = cms_project(c.db, m)
   let state = ikb_state([ikb_key(1, "k1000")])
-  let items = c.inbox_kept_items(OPS_WS, state)
+  let items = c.inbox_kept_items_typed(OPS_WS, state)
   let before = opened_chat_gen(c.db)
   ikb_must(w161_page(c, 1).current && opened_chat_gen(c.db) > before, "page committed")
   let start = s.ran.length()
-  ikb_must(physical_equal(items, c.inbox_kept_items(OPS_WS, state)), "same kept items")
+  ikb_must(physical_equal(items, c.inbox_kept_items_typed(OPS_WS, state)), "same kept items")
   ikb_must(cms_project(c.db, m) == summary, "unchanged summary")
   ikb_must(ikb_count_by(s, start, "keys") + ikb_count_by(s, start, "threads") + ikb_count_by(s, start, "sessions") == 0 &&
     ikb_count(s, start, views::MARKS_ONE) + ikb_count(s, start, views::MARKS_MANY) == 0, "no live reads")
@@ -121,12 +121,20 @@ test "inbox_kept w161 archive pages keep live rows and counts only on commit" {
 test "inbox_kept w161 winner compares ordered dots and optional sequences" {
   let a = InboxKept::{ at: 1L, seq: None, dots: [] }
   let dot = KeptDot::{ actor: "x", counter: 1L, at: 1L, seq: Some(2L), assigned: false }
-  let first = base_codec::json_obj([("session", base_codec::json_str("same")), ("title", base_codec::json_str("a"))])
-  let last = base_codec::json_obj([("session", base_codec::json_str("same")), ("title", base_codec::json_str("b"))])
+  let mk = fn(title : String) -> core_bus::TypedMarkItem {
+    core_bus::TypedMarkItem::{
+      kind: "done", workspace: "ws", station: "ws/s1", station_name: "S1", session: Some("same"),
+      thread: None, title, what: "", seq: None, failure: None, login: None, login_ends: None,
+      options: None, option_details: None, source: None, dismiss_key: None, snoozed_until: None,
+      target: None, at: 0L, read: Some(true), last_seq: None,
+    }
+  }
+  let first = mk("a")
+  let last = mk("b")
   for b in [a, InboxKept::{ ..a, at: 2L }, InboxKept::{ ..a, seq: Some(0L) }, InboxKept::{ ..a, dots: [dot] }] {
     let n = inbox_newer_kept(a, b)
     let same = base_codec::json_stringify(inbox_kept_json(n)) == base_codec::json_stringify(inbox_kept_json(a))
-    let got = inbox_kept_won([("id", a, first), ("alias", b, last)])
-    ikb_must(got.length() == 1 && j_str(got[0], "title") == (if same { "a" } else { "b" }), "winner")
+    let got = inbox_kept_won_typed([("id", a, first), ("alias", b, last)])
+    ikb_must(got.length() == 1 && got[0].title == (if same { "a" } else { "b" }), "winner")
   }
 }

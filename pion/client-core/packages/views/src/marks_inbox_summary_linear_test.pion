@@ -152,7 +152,7 @@ fn MislRefProbe::ref_row(self : MislRefProbe, st_addr : String, row : MarkedRow)
     "chat:" + st_addr + "/thread:" + (match row.thread { Some(th) if th >= 0 => th.to_string(); _ => "" })
   }
   let seq : Option[Int64] = match marks_item_seq(tone, row) {
-    Some(sq) if sq >= 0 => Some(sq.to_int64())
+    Some(sq) if sq >= 0L => Some(sq)
     _ => None
   }
   self.out.push(MarksSummaryItem::{ kind: tone, dismiss_key, failure, seq })
@@ -243,11 +243,14 @@ fn misl_row(
     wait_at: 1000L,
     alert_at: 1000L,
     thread,
+    item_thread: match thread { Some(t) => Some(t.to_int64()); None => None },
     ask_key: None,
     decision_seq,
+    item_decision_seq: match decision_seq { Some(s) => Some(s.to_int64()); None => None },
     login: None,
     quick: None,
     last_seq,
+    item_last_seq: match last_seq { Some(s) => Some(s.to_int64()); None => None },
     waits,
     system: false,
     mine: true,

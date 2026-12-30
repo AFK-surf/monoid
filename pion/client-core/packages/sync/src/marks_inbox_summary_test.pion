@@ -129,14 +129,22 @@ fn mis_view(core : ClientCore, summary : Bool, dense~ : Bool = false) -> base_co
   }
 }
 
+fn mis_view_typed(core : ClientCore, summary : Bool, dense~ : Bool = false) -> core_bus::TypedWorkspaceMarksView {
+  match core.own_workspace_marks_typed(summary=summary, dense=dense) {
+    Ok(v) => v
+    Err(e) => panic(e)
+  }
+}
+
 /// The summary made sparse and the one made of every item, byte for byte, with the same next snooze's end; the sparse
 /// one putting no station's rows in order. Its mark.
 fn mis_same(core : ClientCore, label : String) -> base_codec::Json {
   let rebuilds = core.workspace_marks.ordered_rebuilds
-  let sparse = mis_view(core, true)
+  let sparse_t = mis_view_typed(core, true)
   let sparse_until = mis_next_until(core)
   mis_must(core.workspace_marks.ordered_rebuilds == rebuilds, label + ": the sparse summary put rows in order")
-  mis_must(physical_equal(sparse, mis_view(core, true)), label + ": the sparse summary asked again is the same object")
+  mis_must(physical_equal(sparse_t, mis_view_typed(core, true)), label + ": the sparse summary asked again is the same object")
+  let sparse = views::wm_view_to_json(sparse_t)
   let dense = mis_view(core, true, dense=true)
   let dense_until = mis_next_until(core)
   let a = base_codec::json_stringify(sparse)
@@ -296,18 +304,22 @@ test "workspaceMarks full list with things dismissed: one chat moved hands every
   mis_put(core, st2, rows2)
   imt_cards(core, st2, 400, 20)
   mis_state(core, [("chat:" + st1 + "/a0", false)], [("chat:" + st2 + "/nobody", 9999999999999L, None)])
-  let before = imt_items(mis_view(core, false), CH_WS)
+  let before = match mis_view_typed(core, false).get(CH_WS) { Some(m) => m.items.items; None => panic("missing ws") }
   mis_must(before.length() == 100, "101 listed less the dismissed one: " + before.length().to_string())
   mis_put(core, st1, [mis_done("a7", 107, 8, title="Moved")])
   core.workspace_marks_changed(st1, ["a7"])
-  let after = imt_items(mis_view(core, false), CH_WS)
+  let after = match mis_view_typed(core, false).get(CH_WS) { Some(m) => m.items.items; None => panic("missing ws") }
   mis_must(after.length() == 100, "still 100: " + after.length().to_string())
-  let was : Map[String, base_codec::Json] = Map::new()
-  for it in before { was.set(ch_s(it, "station") + "/" + ch_s(it, "session"), it) }
+  let was : Map[String, core_bus::TypedMarkItem] = Map::new()
+  for i in 0..<before.length() {
+    let it = before[i]
+    was.set(it.station + "/" + it.session.unwrap_or(""), it)
+  }
   let mut same = 0
   let mut moved = ""
-  for it in after {
-    let k = ch_s(it, "station") + "/" + ch_s(it, "session")
+  for i in 0..<after.length() {
+    let it = after[i]
+    let k = it.station + "/" + it.session.unwrap_or("")
     match was.get(k) {
       Some(w) if physical_equal(w, it) => same += 1
       _ => moved = moved + k + " "

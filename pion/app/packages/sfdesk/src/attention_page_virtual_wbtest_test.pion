@@ -64,7 +64,7 @@ fn apv_item(i : Int, title : String, ends? : Double) -> codec::Json {
     ("at", apv_n(-((i + 1).to_double() * 60000.0))),
   ]
   match ends {
-    Some(e) if e > 0.0 => fields.push(("loginEnds", apv_n(e)))
+    Some(e) if e > 0.0 => fields.push(("loginEnds", apv_n(e.floor())))
     _ => ()
   }
   apv_obj(fields)
@@ -75,7 +75,7 @@ fn apv_item(i : Int, title : String, ends? : Double) -> codec::Json {
 fn apv_marks(items : Array[codec::Json], snoozed? : Array[codec::Json]) -> codec::Json {
   let snoozed = snoozed.unwrap_or([])
   // (copies: a test changing its array after leaves what was said as it was, as the core's values are)
-  apv_obj([("workspaces", apv_obj([("ws1", apv_obj([("workspaceName", apv_s("家")), ("items", codec::Json::Array(items.copy())), ("snoozedItems", codec::Json::Array(snoozed.copy()))]))]))])
+  apv_obj([("workspaces", apv_obj([("ws1", apv_obj([("alert", apv_n(0.0)), ("unread", apv_n(0.0)), ("workspaceName", apv_s("家")), ("items", codec::Json::Array(items.copy())), ("snoozedItems", codec::Json::Array(snoozed.copy()))]))]))])
 }
 
 ///|
@@ -1055,8 +1055,8 @@ test "attention inbox: hovering desktop row keeps subtitle, icon, and next row s
   ])
   let marks = signals::signal(apv_obj([
     ("workspaces", apv_obj([
-      ("ws1", apv_obj([("workspaceName", apv_s("家")), ("items", codec::Json::Array([apv_item(1, "对话 002")])), ("snoozedItems", codec::Json::Array([]))])),
-      ("ws2", apv_obj([("workspaceName", apv_s("公司")), ("items", codec::Json::Array([ws2_item])), ("snoozedItems", codec::Json::Array([]))])),
+      ("ws1", apv_obj([("alert", apv_n(0.0)), ("unread", apv_n(0.0)), ("workspaceName", apv_s("家")), ("items", codec::Json::Array([apv_item(1, "对话 002")])), ("snoozedItems", codec::Json::Array([]))])),
+      ("ws2", apv_obj([("alert", apv_n(0.0)), ("unread", apv_n(0.0)), ("workspaceName", apv_s("公司")), ("items", codec::Json::Array([ws2_item])), ("snoozedItems", codec::Json::Array([]))])),
     ])),
   ]))
   let notices = signals::signal(apv_obj([("items", codec::Json::Array([]))]))

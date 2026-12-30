@@ -719,7 +719,7 @@ fn MarksSummaryProbe::row(
     "chat:" + st_addr + "/thread:" + (match row.thread { Some(th) if th >= 0 => th.to_string(); _ => "" })
   }
   let seq : Option[Int64] = match marks_item_seq(tone, row) {
-    Some(sq) if sq >= 0 => Some(sq.to_int64())
+    Some(sq) if sq >= 0L => Some(sq)
     _ => None
   }
   self.out.push(MarksSummaryItem::{ kind: tone, dismiss_key, failure, seq })

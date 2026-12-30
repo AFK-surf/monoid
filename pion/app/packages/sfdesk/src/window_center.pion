@@ -147,11 +147,15 @@ fn center_inbox(src : sfbase::Source, w : sfbase::Workspace) -> CenterInbox {
     out
   }
   let off : Array[CenterRow] = []
-  if settings::field(src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value, "workspaces") is Some(codec::Json::Object(by)) {
-    for ws in collections::ordered_map_keys_iter(by).to_array() {
-      let mark = collections::ordered_map_get_mapkey(by, ws)
-      if !attention_counts(ws, mark) { continue }
-      for i in settings::items(mark, "snoozedItems") { off.push(row(ws, i, .Later)) }
+  if sfbase::workspace_marks_view(src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value) is Some(wm) {
+    for idx in 0..<wm.workspaces.items.length() {
+      let e = wm.workspaces.items[idx]
+      if !attention_counts_typed(e.key, e.value) { continue }
+      if e.value.snoozed_items is Some(xs) {
+        for j in 0..<xs.items.length() {
+          off.push(row(e.key, sfbase::wm_item_json(xs.items[j]), .Later))
+        }
+      }
     }
   }
   CenterInbox::{ listed: rows(true), kept: rows(false), off }
@@ -525,7 +529,7 @@ pub fn window_center_frame(v : view::View, src : sfbase::Source, wid : Int, page
   v.reacts(fn() {
     let on = center_on(src)
     let inbox = match sfbase::workspace_in_view(src).0 {
-      Some(w) if on && src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value is Some(_) => Some(center_inbox(src, w))
+      Some(w) if on && sfbase::workspace_marks_view(src.topic("workspaceMarks", sfbase::marks_items_asked()).get().value) is Some(_) => Some(center_inbox(src, w))
       _ => None
     }
     (on, inbox, if at.ended.get() { "" } else { center_now(wid) })

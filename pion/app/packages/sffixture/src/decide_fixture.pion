@@ -727,7 +727,7 @@ pub fn fix_attention_marks(login? : Bool) -> codec::Json {
   let login = match login { Some(v) => v, None => false }
 
   let item = fn(kind : String, title : String, what : String, station : String, name : String, thread : Double) {
-    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("title", codec::Json::String(title)), ("what", codec::Json::String(what)), ("station", codec::Json::String(station)), ("stationName", codec::Json::String(name)), ("thread", codec::Json::Number(thread, Option::None))])
+    let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("kind", codec::Json::String(kind)), ("workspace", codec::Json::String("ws1")), ("title", codec::Json::String(title)), ("what", codec::Json::String(what)), ("station", codec::Json::String(station)), ("stationName", codec::Json::String(name)), ("thread", codec::Json::Number(thread, Option::None)), ("at", codec::Json::Number(0.0, Option::None))])
     m
   }
   let wait = item("wait", "整理发布清单", "选一个发布的时间", "ws1/st1", "Willow", 7.0)

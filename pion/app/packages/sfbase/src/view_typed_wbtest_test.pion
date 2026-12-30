@@ -1072,3 +1072,35 @@ test "lock_draft_view and lock_live_view decode typed values and enforce sensiti
   }
   if core_bus::view_is_sensitive(core_bus::TypedView::LockLive(true)) { panic("lockLive must not be sensitive") }
 }
+
+test "workspace_marks_view decodes typed values, converts items, and is non-sensitive" {
+  let raw = "{\"workspaces\":{\"ws1\":{\"alert\":1,\"unread\":2,\"wait\":3,\"tone\":\"alert\",\"label\":\"1 failed\",\"chat\":{\"station\":\"ws1/st1\",\"key\":\"s1\"},\"badge\":6,\"workspaceName\":\"Alpha\",\"items\":[{\"kind\":\"alert\",\"workspace\":\"ws1\",\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"session\":\"s1\",\"thread\":7,\"title\":\"Fix\",\"what\":\"Boom\",\"at\":1000}],\"itemCount\":1,\"itemTone\":\"alert\",\"actionCount\":4,\"others\":\"wait\",\"othersLabel\":\"Other: 1 waiting\"}},\"badge\":6,\"badgeKinds\":{\"on\":true,\"wait\":true,\"failed\":true,\"done\":true,\"message\":true,\"services\":true}}"
+  guard workspace_marks_view(Some(tt_codec(raw))) is Some(v) else { panic("workspace_marks_view failed") }
+  if v.badge != 6L || !v.badge_kinds.on || core_bus::view_is_sensitive(core_bus::TypedView::WorkspaceMarks(v)) {
+    panic("workspace_marks_view mismatch")
+  }
+  guard v.get("ws1") is Some(m) else { panic("missing ws1") }
+  if m.alert != 1L || m.unread != 2L || m.wait != Some(3L) || m.items.items.length() != 1 {
+    panic("workspace_marks_view mark mismatch")
+  }
+  let item_j = wm_item_json(m.items.items[0])
+  if settings::text(Some(item_j), "title") != "Fix" || settings::text(Some(item_j), "kind") != "alert" {
+    panic("wm_item_json mismatch")
+  }
+  if workspace_marks_view(Option::None).is_some() || workspace_marks_view(Some(codec::Json::Null)).is_some() {
+    panic("empty workspaceMarks accepted")
+  }
+  // Legacy JSON missing top-level badge falls back to alert+wait sum; explicit 0 is preserved.
+  let no_badge = "{\"workspaces\":{\"ws1\":{\"alert\":2,\"wait\":3,\"unread\":4}}}"
+  guard workspace_marks_view(Some(tt_codec(no_badge))) is Some(nb) else { panic("no_badge decode failed") }
+  if wm_legacy_badge_sum(nb) != 5L || workspace_marks_badge_of(Some(tt_codec(no_badge))) != Some(5) { panic("wm_legacy_badge_sum mismatch") }
+  let explicit_zero = "{\"workspaces\":{\"ws1\":{\"alert\":2,\"wait\":3,\"unread\":4}},\"badge\":0}"
+  guard workspace_marks_view(Some(tt_codec(explicit_zero))) is Some(ez) else { panic("explicit_zero decode failed") }
+  if ez.badge != 0L || workspace_marks_badge_of(Some(tt_codec(explicit_zero))) != Some(0) { panic("explicit badge=0 must be preserved") }
+  if wm_display_count(4294967295L) != 2147483647 || wm_display_count(-1L) != 0 {
+    panic("wm_display_count clamp mismatch")
+  }
+  if exact_int_text(Some(codec::Json::Number(9007199254740992.0, Some("9007199254740993")))) != Some("9007199254740993") {
+    panic("exact_int_text lost precision")
+  }
+}

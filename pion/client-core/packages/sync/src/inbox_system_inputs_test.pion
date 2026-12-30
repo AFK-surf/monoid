@@ -4,10 +4,13 @@ import "effect"
 test "inbox phase two routes shared prompts to joined workspaces and defaults to the first unmuted one" {
   let (core, _) = pcs_open(effect::Runtime::new(), 1)
   let prefs = Some(nr_json("{\"experimental\":{\"inbox\":true}}"))
-  let view = nr_json("{\"workspaces\":{\"a\":{\"muted\":true},\"b\":{},\"c\":{}}}")
+  let view_raw = "{\"workspaces\":{\"a\":{\"alert\":0,\"unread\":0,\"muted\":true},\"b\":{\"alert\":0,\"unread\":0},\"c\":{\"alert\":0,\"unread\":0}}}"
+  guard core_bus::view_read("workspaceMarks", view_raw) is Some(core_bus::TypedView::WorkspaceMarks(view)) else {
+    panic("bad workspaceMarks fixture")
+  }
   core.lock_pairing_prompts.push(ig_pairing("pair"))
-  let shown = core.apply_inbox_phase2_marks(view, prefs, false)
-  bp_must(base_codec::json_stringify(shown).contains("lock_pair:b:pair"), "primary pairing")
+  let shown = core.apply_inbox_phase2_marks_typed(view, prefs, false)
+  bp_must(core_bus::view_text(core_bus::TypedView::WorkspaceMarks(shown)).1.contains("lock_pair:b:pair"), "primary pairing")
   bp_must(core.inbox_memo.sys_until.get("lock_pair:b:pair") == Some(9999999999999L), "pairing deadline")
   let inputs = InboxSystemInputs::{
     pairing: [nr_json("{\"device\":\"pair\",\"workspaces\":[\"c\"],\"until\":1700000001}")],

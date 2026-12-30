@@ -66,14 +66,14 @@ fn apr_marks(of : Array[(String, String, String, Int)]) -> codec::Json {
   for x in of {
     let (ws, name, head, n) = x
     let items = collections::arr_makei(n, fn(i) { apr_item(ws, i, apr_title(head, i)) })
-    by.push((ws, apv_obj([("workspaceName", apv_s(name)), ("items", codec::Json::Array(items)), ("snoozedItems", codec::Json::Array([]))])))
+    by.push((ws, apv_obj([("alert", apv_n(0.0)), ("unread", apv_n(0.0)), ("workspaceName", apv_s(name)), ("items", codec::Json::Array(items)), ("snoozedItems", codec::Json::Array([]))])))
   }
   apv_obj([("workspaces", apv_obj(by))])
 }
 
 ///|
 fn apr_source(inbox : Bool, marks : codec::Json) -> AprSource {
-  let marks = signals::signal(marks)
+  let marks = signals::signal(marks, same=fn(a, b) { physical_equal(a, b) })
   let version = signals::signal(1)
   let waiting = signals::signal(false)
   let failing = signals::signal(false)
@@ -260,9 +260,77 @@ fn apr_two(inbox : Bool) -> Unit {
   apr_say(s, apr_marks([("ws1", "家", "丙", 2), ("ws2", "公司", "戊", 2)]))
   t.run_for(ui::move_most_ms)
   if !apr_shows(t, apr_title("戊", 0)) || !apr_shows(t, apr_title("丙", 0)) { panic("\{tag}: said anew after the boundary, its rows not drawn") }
+  // (same content and same version=1: old object stays suppressed; brand-new subscription object MUST show!)
+  let same_content_old = apr_marks([("ws1", "家", "庚", 2), ("ws2", "公司", "辛", 2)])
+  s.marks.set(same_content_old)
+  s.version.set(1)
+  t.run_for(ui::move_most_ms)
+  if !apr_shows(t, apr_title("辛", 0)) { panic("\{tag}: setup before same-content boundary failed") }
+  sfbase::invalidate_auth_scope(s.src, fn(name, params) {
+    name == "chat" && collections::ordered_map_get_mapkey(params, "station") == Some(codec::Json::String("ws2/"))
+  })
+  t.run_for(ui::move_most_ms)
+  if apr_shows(t, apr_title("辛", 0)) { panic("\{tag}: old object still shown past boundary") }
+  // (re-delivering the very same old object at version=1 stays suppressed)
+  apr_rest(t, shown)
+  s.waiting.set(true)
+  shown.set(true)
+  t.frame()
+  s.waiting.set(false)
+  t.run_for(ui::move_most_ms)
+  if apr_shows(t, apr_title("辛", 0)) { panic("\{tag}: same old object re-delivered at version=1 must stay suppressed") }
+  // (brand-new subscription object with identical content and version=1 MUST show)
+  let same_content_new = apr_marks([("ws1", "家", "庚", 2), ("ws2", "公司", "辛", 2)])
+  apr_rest(t, shown)
+  s.waiting.set(true)
+  shown.set(true)
+  t.frame()
+  s.marks.set(same_content_new)
+  s.version.set(1)
+  s.waiting.set(false)
+  t.run_for(ui::move_most_ms)
+  if !apr_shows(t, apr_title("辛", 0)) || !apr_shows(t, apr_title("庚", 0)) { panic("\{tag}: new subscription object with same content and version=1 was suppressed") }
+  // (answered but unreadable value clears held rows instead of keeping stale items on screen)
+  s.marks.set(apv_obj([("workspaces", apv_obj([("ws1", apv_obj([]))]))]))
+  s.version.set(2)
+  t.run_for(ui::move_most_ms)
+  if apr_shows(t, apr_title("庚", 0)) || apr_shows(t, apr_title("辛", 0)) { panic("\{tag}: unreadable workspaceMarks kept showing stale rows") }
   apr_rest(t, shown)
   ui::run_let_go()
   apv_done()
+}
+
+///|
+test "land_page and frame_opens_on do not hang on answered unreadable workspaceMarks" {
+  let bad = apv_obj([("workspaces", apv_obj([("ws1", apv_obj([]))]))])
+  let ask_bad = fn(name : String, _params : collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState {
+    if name == "workspaceMarks" {
+      sfbase::TopicState::{ value: Some(bad), error: Option::None, version: 1, waiting: false }
+    } else {
+      sfbase::TopicState::{ value: Some(apv_obj([])), error: Option::None, version: 1, waiting: false }
+    }
+  }
+  match land_page("ws1", ask_bad) {
+    Some(.NewChat) => ()
+    _ => panic("unreadable workspaceMarks must land on NewChat instead of hanging")
+  }
+  let src = sfbase::made_source()
+  if !frame_opens_on(src, "ws1", Option::None, ask_bad) {
+    panic("frame_opens_on must not hang when workspaceMarks is answered but unreadable")
+  }
+  let ask_pending = fn(name : String, _params : collections::OrderedMap[String, codec::Json]) -> sfbase::TopicState {
+    if name == "workspaceMarks" {
+      sfbase::TopicState::{ value: Option::None, error: Option::None, version: 0, waiting: true }
+    } else {
+      sfbase::TopicState::{ value: Some(apv_obj([])), error: Option::None, version: 1, waiting: false }
+    }
+  }
+  if land_page("ws1", ask_pending) is Some(_) {
+    panic("unanswered workspaceMarks must stay pending")
+  }
+  if frame_opens_on(src, "ws1", Option::None, ask_pending) {
+    panic("frame_opens_on must still wait for unanswered workspaceMarks")
+  }
 }
 
 ///|

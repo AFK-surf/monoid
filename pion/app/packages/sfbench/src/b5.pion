@@ -93,7 +93,37 @@ fn b5_values(n : Int, mode : String, chat : Int64, marks : Int64) -> Array[core_
     values.push(core_bus::CoreFrameKind::Typed(chat,core_bus::TypedView::Chat(snap)))
     if mode == "marks" {
       for i in 0..<21 {
-        values.push(core_bus::CoreFrameKind::Value(marks,core_bus::from_base(base_codec::json_obj([("badge",base_codec::json_int(i)),("unread",base_codec::json_int(i))]))))
+        let n = i.to_int64()
+        let mark = core_bus::TypedWorkspaceMark::{
+          alert: 0L,
+          unread: n,
+          wait: None,
+          tone: if n > 0L { Some("done") } else { None },
+          label: None,
+          chat: None,
+          badge: n,
+          workspace_name: Some("Alpha"),
+          workspace_emoji: None,
+          workspace_icon: None,
+          items: core_bus::Rows::of([]),
+          item_count: Some(n),
+          item_tone: if n > 0L { Some("done") } else { None },
+          action_count: Some(0L),
+          elsewhere: None,
+          mine_tone: None,
+          watching_tone: None,
+          others: None,
+          others_label: None,
+          muted: None,
+          snoozed_count: None,
+          snoozed_items: None,
+        }
+        let wm = core_bus::TypedWorkspaceMarksView::{
+          workspaces: core_bus::Fields::of([core_bus::TypedWorkspaceMarkEntry::{ key: "ws1", value: mark }]),
+          badge: n,
+          badge_kinds: core_bus::TypedBadgeKinds::all_on(),
+        }
+        values.push(core_bus::CoreFrameKind::Typed(marks, core_bus::TypedView::WorkspaceMarks(wm)))
       }
       break
     }
@@ -159,7 +189,15 @@ fn b5_run(name : String, opts : RunOptions, n : Int, width : Int, mode : String)
     let values = b5_values(n,mode,sub.id.to_int64(),marks.id.to_int64())
     feed = Some((sub, marks, values))
     b5_receive(b5_send(values[0]))
-    if mode=="marks" { b5_receive(b5_send(values[1])) }
+    if mode=="marks" {
+      b5_receive(b5_send(values[1]))
+      match sfbase::workspace_marks_view(marks.followed().value) {
+        Some(wm) => {
+          if wm.badge != 0L { panic("B5 marks expected initial badge 0, got " + wm.badge.to_string()) }
+        }
+        Option::None => panic("B5 marks initial value failed to decode")
+      }
+    }
     ui::set_prefetch_budget_ms(0.0)
     ui::set_work_clock(Some(fn(){clock.v}))
     ui::on_message("core",core::receive)
@@ -203,6 +241,15 @@ fn b5_run(name : String, opts : RunOptions, n : Int, width : Int, mode : String)
   let updates : Array[FrameSample] = []
   for pair in drawn {
     if applied.contains(pair.0) { updates.push(pair.1) }
+  }
+  if mode == "marks" {
+    let cur_wm = sfbase::workspace_marks_view(marks.followed().value)
+    match cur_wm {
+      Some(wm) => {
+        if wm.badge != 20L { panic("B5 marks expected final badge 20, got " + wm.badge.to_string()) }
+      }
+      Option::None => panic("B5 marks final value failed to decode")
+    }
   }
   recorder_close(rec)
   core::set_drag_flush_scheduler(None)

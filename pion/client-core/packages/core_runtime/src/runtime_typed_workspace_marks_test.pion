@@ -1,0 +1,199 @@
+// Native typed-bus regression test for `workspaceMarks` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+import "views"
+
+fn rtwm_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtwm_take_strict(errs : Array[String], id : Int64) -> (Array[core_bus::TypedWorkspaceMarksView], String) {
+  let out : Array[core_bus::TypedWorkspaceMarksView] = []
+  let other = StringBuilder::new()
+  for full in emitted_text().split("\n") {
+    if full.length() == 0 { continue }
+    if full.code_unit_at(0) == 1 {
+      let tab = full.index_of("\t")
+      let line = full.slice(0, if tab >= 0 { tab } else { full.length() })
+      match core_bus::parse_marker(line) {
+        Some((g, s, _, _)) => match core_bus::take(g, s) {
+          Some(f) => {
+            if core_bus::frame_id(f) != id { continue }
+            match f.kind {
+              core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WorkspaceMarks(v)) => out.push(v)
+              core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+              core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+              core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+              core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+              core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+              _ => other.write_string("?")
+            }
+          }
+          None => errs.push("bus marker take failed: " + line)
+        }
+        None => errs.push("bus marker decode failed: " + line)
+      }
+      continue
+    }
+    match base_codec::json_parse(full) {
+      base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+        Some(base_codec::Json::Num(n, _)) if n.to_int64() == id => {
+          errs.push("unexpected raw JSON emitted for id " + id.to_string() + ": " + full)
+        }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  (out, other.to_string())
+}
+
+fn rtwm_run_case(incremental_only : Bool) -> Unit {
+  let errs : Array[String] = []
+  let snap_dir = "/it".to_bytes()
+  let prev_st = unsafe { pion_core_accounts_read(bytes_data_ptr(snap_dir), snap_dir.length().to_int64()) }
+  let prev_raw : Option[Bytes] = if prev_st == 1 {
+    Some(unsafe { bytes_from_ptr(pion_core_accounts_data(), pion_core_accounts_len().to_int()) })
+  } else {
+    if prev_st < 0 {
+      errs.push("accounts snapshot read failed with rc=" + prev_st.to_string())
+    }
+    None
+  }
+  let _ = snap_dir.length()
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  if prev_st >= 0 {
+    read_me(h, sess)
+    answer_me(h, [IT_WS1])
+    answer_workspace(h, IT_WS1, [IT_ST1])
+    sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+    let show_unread = [false]
+    let st_addr = IT_WS1 + "/" + IT_ST1
+    let row_json = "{\"id\":\"wm-c1\",\"session\":\"wm-c1\",\"thread\":5,\"title\":\"Unread Ping\",\"mine\":true,\"unread\":true,\"lastActiveAt\":1791278100000,\"last\":{\"seq\":5,\"authorKind\":\"agent\",\"preview\":\"Done\"}}"
+    h.extra_sql.push(fn(stmt : String, _p : Array[base_codec::Json]) -> Option[Array[base_codec::Json]] {
+      if stmt == "SELECT id, last_active, json, unread FROM chat WHERE station = ? AND archived = 0 AND coalesce(led, 0) = 0 AND (tone IS NOT NULL OR asks = 1)" || stmt == "SELECT c.id, c.last_active, c.json, c.unread FROM json_each(?) j CROSS JOIN chat c ON c.id = j.value WHERE c.station = ? AND c.archived = 0 AND coalesce(c.led, 0) = 0 AND (c.tone IS NOT NULL OR c.asks = 1)" || stmt == views::MARKS_ONE {
+        if show_unread[0] {
+          return Some([
+            base_codec::json_arr([
+              base_codec::json_str("wm-c1"),
+              base_codec::json_int64(1791278100000L),
+              base_codec::json_str(row_json),
+              base_codec::json_int(1),
+            ]),
+          ])
+        }
+        return Some([])
+      }
+      if stmt == views::MARKS_MANY {
+        if show_unread[0] {
+          return Some([
+            base_codec::json_arr([
+              base_codec::json_str(st_addr),
+              base_codec::json_str("wm-c1"),
+              base_codec::json_int64(1791278100000L),
+              base_codec::json_str(row_json),
+              base_codec::json_int(1),
+            ]),
+          ])
+        }
+        return Some([])
+      }
+      if stmt == views::MARKS_MISSES || stmt == views::MARKS_POINTS_MISS || stmt == views::MARKS_POINTS_ROW {
+        if show_unread[0] {
+          return Some([
+            base_codec::json_arr([
+              base_codec::json_int(0),
+              base_codec::json_int64(1791278100000L),
+              base_codec::json_str(row_json),
+              base_codec::json_int(1),
+            ]),
+          ])
+        }
+        return Some([])
+      }
+      None
+    })
+    let _ = core_bus::enable(typed=true)
+
+    // 1) Initial subscribe delivers exactly 1 native TypedView::WorkspaceMarks frame (zero raw JSON, zero Ok).
+    unsafe { pion_rt_test_emitted_clear() }
+    send(h, sess, "{\"id\":141,\"subscribe\":{\"topic\":\"workspaceMarks\"}}")
+    let _ = drain_and_emit(sess)
+    let (v1s, o1) = rtwm_take_strict(errs, 141L)
+    rtwm_check(errs, v1s.length() == 1 && o1 == "", "initial workspaceMarks must emit one Typed frame: len=" + v1s.length().to_string() + " other=" + o1)
+    if v1s.length() == 1 {
+      match v1s[0].get(IT_WS1) {
+        Some(m) => rtwm_check(errs, m.unread == 0L && m.alert == 0L, "initial ws1 mark must start empty")
+        None => rtwm_check(errs, false, "initial workspaceMarks missing IT_WS1")
+      }
+    }
+
+    // 2) Refresh with no changes stays completely quiet (0 frames).
+    unsafe { pion_rt_test_emitted_clear() }
+    emit_topic_refresh(sess, "workspaceMarks")
+    let _ = drain_and_emit(sess)
+    let (v2s, o2) = rtwm_take_strict(errs, 141L)
+    rtwm_check(errs, v2s.length() == 0 && o2 == "", "unchanged workspaceMarks must stay quiet: len=" + v2s.length().to_string() + " other=" + o2)
+
+    // 3) Flip extra_sql and notify change (with or without clearing workspace_marks cache).
+    show_unread[0] = true
+    if !incremental_only {
+      sess.core.workspace_marks.clear()
+    }
+    sess.core.workspace_marks_changed(st_addr, ["wm-c1"])
+    unsafe { pion_rt_test_emitted_clear() }
+    emit_topic_refresh(sess, "workspaceMarks")
+    let _ = drain_and_emit(sess)
+    let (v3s, o3) = rtwm_take_strict(errs, 141L)
+    rtwm_check(errs, v3s.length() == 1 && o3 == "", "updated workspaceMarks must emit one Typed frame (incremental=" + incremental_only.to_string() + "): len=" + v3s.length().to_string() + " other=" + o3)
+    if v3s.length() == 1 {
+      match v3s[0].get(IT_WS1) {
+        Some(m) => {
+          rtwm_check(errs, m.unread == 1L && m.items.items.length() == 1, "updated ws1 mark must show 1 unread item (incremental=" + incremental_only.to_string() + ")")
+          if m.items.items.length() == 1 {
+            rtwm_check(errs, m.items.items[0].title == "Unread Ping", "updated mark item title mismatch")
+          }
+        }
+        None => rtwm_check(errs, false, "updated workspaceMarks missing IT_WS1")
+      }
+    }
+  }
+
+  // Unconditionally stop session and restore global typed-bus, session, accounts, and emitted state before any panic.
+  stop_runtime_session(sess)
+  core_bus::disable()
+  set_current_session(None)
+  let rdir = "/it".to_bytes()
+  match prev_raw {
+    Some(bs) => {
+      let rc = unsafe { pion_core_accounts_write_atomic(bytes_data_ptr(rdir), rdir.length().to_int64(), bytes_data_ptr(bs), bs.length().to_int64()) }
+      if rc != 0 {
+        errs.push("accounts restore write failed with rc=" + rc.to_string())
+      }
+      let _ = bs.length()
+    }
+    None => if prev_st == 0 {
+      let rc = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(rdir), rdir.length().to_int64()) }
+      if rc != 0 {
+        errs.push("accounts restore remove failed with rc=" + rc.to_string())
+      }
+    }
+  }
+  let _ = rdir.length()
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}
+
+test "runtime: workspaceMarks goes typed on the native bus, stays quiet when unchanged, and updates" {
+  rtwm_run_case(false)
+}
+
+test "runtime: workspaceMarks incremental update emits one typed frame without clearing cache" {
+  rtwm_run_case(true)
+}

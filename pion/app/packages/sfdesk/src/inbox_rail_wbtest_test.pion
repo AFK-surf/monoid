@@ -48,8 +48,8 @@ fn ir_prefs(items : Array[String], inbox : Bool) -> codec::Json {
 /// A source of those prefs, a chat list whose stations have one down, and one chat waiting in 待处理.
 fn ir_src(items : Array[String], inbox : Bool) -> sfbase::Source {
   let trouble = ir_obj([("kind", ir_str("offline")), ("text", ir_str("Maple 离线"))])
-  let item = ir_obj([("kind", ir_str("wait")), ("station", ir_str("ws1/st1")), ("session", ir_str("s1")), ("thread", codec::Json::Number(1.0, Option::None)), ("seq", codec::Json::Number(1.0, Option::None))])
-  let marks = ir_obj([("workspaces", ir_obj([("ws1", ir_obj([("workspaceName", ir_str("ws1")), ("items", codec::Json::Array([item]))]))]))])
+  let item = ir_obj([("kind", ir_str("wait")), ("workspace", ir_str("ws1")), ("station", ir_str("ws1/st1")), ("stationName", ir_str("Maple")), ("session", ir_str("s1")), ("thread", codec::Json::Number(1.0, Option::None)), ("title", ir_str("s1")), ("what", ir_str("")), ("seq", codec::Json::Number(1.0, Option::None)), ("at", codec::Json::Number(0.0, Option::None))])
+  let marks = ir_obj([("workspaces", ir_obj([("ws1", ir_obj([("alert", codec::Json::Number(0.0, Option::None)), ("unread", codec::Json::Number(0.0, Option::None)), ("workspaceName", ir_str("ws1")), ("items", codec::Json::Array([item]))]))]))])
   sfbase::made_source(topic=fn(name, _) {
     match name {
       "prefs" => Some(ir_prefs(items, inbox))

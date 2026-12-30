@@ -245,21 +245,21 @@ test "inbox_kept_items: held with no statement while nothing moved, read again a
   // (as the per-item reads list them, merged the same way)
   let each = core.inbox_kept_items_each(OPS_WS, state, { let ks = state.kept.keys(); ks.sort(); ks })
   ikb_must(ikb_items_text(first) == ikb_items_text(each), "the same as each read alone")
-  let warm = fn(what : String) -> Array[base_codec::Json] {
-    let before = core.inbox_kept_items(OPS_WS, state)
+  let warm = fn(what : String) -> Array[core_bus::TypedMarkItem] {
+    let before = core.inbox_kept_items_typed(OPS_WS, state)
     let from = s.ran.length()
-    let again = core.inbox_kept_items(OPS_WS, state)
+    let again = core.inbox_kept_items_typed(OPS_WS, state)
     ikb_must(s.ran.length() == from, what + ": no statement while nothing moved: " + (s.ran.length() - from).to_string())
     ikb_must(physical_equal(before, again), what + ": the same array")
     again
   }
   let held = warm("first")
-  ikb_must(physical_equal(held, core.inbox_kept_items(OPS_WS, state)), "held")
+  ikb_must(physical_equal(held, core.inbox_kept_items_typed(OPS_WS, state)), "held")
   // (a write of none of what it reads, and the marks made again of the same stations: still held)
   ikb_run(core, "INSERT OR REPLACE INTO workspace_pref (workspace, key, json) VALUES (?, 'other', '1')", [base_codec::json_str(OPS_WS)])
-  match core.own_workspace_marks(summary=false) { Ok(_) => (); Err(e) => panic(e) }
+  match core.own_workspace_marks_typed(summary=false) { Ok(_) => (); Err(e) => panic(e) }
   let from_unrelated = s.ran.length()
-  ikb_must(physical_equal(held, core.inbox_kept_items(OPS_WS, state)), "an unrelated write or marks made again of the same names keep it")
+  ikb_must(physical_equal(held, core.inbox_kept_items_typed(OPS_WS, state)), "an unrelated write or marks made again of the same names keep it")
   ikb_must(ikb_count_by(s, from_unrelated, "keys") == 0, "nothing read again")
   let moves : Array[(String, () -> Unit, String)] = [
     ("a chat renamed", fn() { ikb_chat(core, 1, "c1", "c1", 11, 1.0, extra=",\"title\":\"Renamed\"") }, "Renamed"),
@@ -272,18 +272,18 @@ test "inbox_kept_items: held with no statement while nothing moved, read again a
   ]
   for m in moves {
     let (what, act, needle) = m
-    let before = core.inbox_kept_items(OPS_WS, state)
+    let before = core.inbox_kept_items_typed(OPS_WS, state)
     act()
-    let after = core.inbox_kept_items(OPS_WS, state)
+    let after = core.inbox_kept_items_typed(OPS_WS, state)
     ikb_must(!physical_equal(before, after), what + ": read again")
-    let text = ikb_items_text(after)
+    let text = ikb_items_text(core.inbox_kept_items(OPS_WS, state))
     if needle.starts_with("-") {
       ikb_must(!text.contains("\"session\":\"" + needle.slice(1, needle.length()) + "\""), what + ": no longer listed: " + text)
     } else {
       ikb_must(text.contains(needle), what + ": shown at once: " + text)
     }
     let each_now = core.inbox_kept_items_each(OPS_WS, state, { let ks = state.kept.keys(); ks.sort(); ks })
-    ikb_must(ikb_items_text(after) == ikb_items_text(each_now), what + ": as each read alone")
+    ikb_must(text == ikb_items_text(each_now), what + ": as each read alone")
     let _ = warm(what)
   }
   // (a write rolled back: read again, and as it was)
@@ -292,12 +292,13 @@ test "inbox_kept_items: held with no statement while nothing moved, read again a
   ikb_chat(core, 1, "c1", "c1", 11, 1.0, extra=",\"title\":\"Inside\"")
   ikb_must(ikb_items_text(core.inbox_kept_items(OPS_WS, state)).contains("Inside"), "inside the transaction its write is read")
   let _ = core.db.exec("ROLLBACK")
+  let rolled_t = core.inbox_kept_items_typed(OPS_WS, state)
   let rolled = core.inbox_kept_items(OPS_WS, state)
   ikb_must(!ikb_items_text(rolled).contains("Inside") && ikb_items_text(rolled) == ikb_items_text(before_rb), "rolled back: as before")
   // (the language)
   let lang_was = core.lang
   core.set_row_language(if lang_was == "en" { "zh" } else { "en" })
-  ikb_must(!physical_equal(rolled, core.inbox_kept_items(OPS_WS, state)), "another language: read again")
+  ikb_must(!physical_equal(rolled_t, core.inbox_kept_items_typed(OPS_WS, state)), "another language: read again")
   let _ = warm("language")
   core.set_row_language(lang_was)
   // (the stations' names: a station renamed is named at once)
@@ -309,14 +310,15 @@ test "inbox_kept_items: held with no statement while nothing moved, read again a
     ])),
   ])
   let _ = store::upsert_workspace(core.db, OPS_WS, base_codec::json_stringify(ws2), confirmed=Some(2000L))
-  let before_names = core.inbox_kept_items(OPS_WS, state)
-  match core.own_workspace_marks(summary=false) { Ok(_) => (); Err(e) => panic(e) }
+  let before_names = core.inbox_kept_items_typed(OPS_WS, state)
+  match core.own_workspace_marks_typed(summary=false) { Ok(_) => (); Err(e) => panic(e) }
+  let renamed_t = core.inbox_kept_items_typed(OPS_WS, state)
   let renamed = core.inbox_kept_items(OPS_WS, state)
   ikb_must(core.workspace_marks.kept_station_name(OPS_WS, pcs_address(1)) == Some("Renamed One"), "the marks name it anew")
-  ikb_must(!physical_equal(before_names, renamed) && ikb_items_text(renamed).contains("Renamed One"), "named anew at once: " + ikb_items_text(renamed))
+  ikb_must(!physical_equal(before_names, renamed_t) && ikb_items_text(renamed).contains("Renamed One"), "named anew at once: " + ikb_items_text(renamed))
   // (another state object: read again)
   let state2 = ikb_state(keys)
-  ikb_must(!physical_equal(renamed, core.inbox_kept_items(OPS_WS, state2)), "another state: read again")
+  ikb_must(!physical_equal(renamed_t, core.inbox_kept_items_typed(OPS_WS, state2)), "another state: read again")
   // (a read-only handle holds nothing)
   core.db.set_read_only(true)
   let from_ro = s.ran.length()
