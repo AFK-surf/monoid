@@ -213,20 +213,28 @@ fn HotSessionRows::mark_rows(self : HotSessionRows, db : sql::Sql) -> Unit {
     return
   }
   if keep_list && prev_list >= 0L {
-    self.guard_.gens[1] = prev_list
+    self.guard_.revert_gen(1, prev_list)
   }
   self.db = Some(db)
 }
 
 fn HotSessionRows::set_list_known(self : HotSessionRows, db : sql::Sql, v : Bool) -> Unit {
-  if !self.same_handle(db) || !self.guard_.same_epoch(db) { self.mark_rows(db) }
+  if !self.same_handle(db) || !self.guard_.same_epoch(db) {
+    self.clear()
+    self.mark_rows(db)
+  }
   let g = hot_session_guard(db)
   if !g.is_valid() || !self.same_handle(db) {
     self.clear()
     return
   }
-  self.list_known = Some(v)
-  self.guard_.gens[1] = g.gen_at(1)
+  let cur = self.guard_.gen_at(1)
+  let next = g.gen_at(1)
+  if next >= cur && self.guard_.carry(db, 1, cur, next) {
+    self.list_known = Some(v)
+  } else {
+    self.clear()
+  }
 }
 
 /// Only a write confined to one station can carry the other stations' session rows.

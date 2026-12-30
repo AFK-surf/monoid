@@ -293,7 +293,7 @@ const STATION_ROW_WRITERS = {
   "packages/sync/src/station_events_sse.pion": 1,
   // (what that write says)
   "packages/sync/src/station_events.pion": 1,
-  // (2 `store::sql_station_page_clean_put()` calls: `keep_overview_fit_value_in_burst` writes `OVERVIEW_FIT_KEY` alongside `OverviewChanged`, and `keep_overview_fit_checked` bumps `station_fit_row_written` using `table_generation("station_fit")`)
+  // (2 `store::sql_station_page_clean_put()` calls: `keep_overview_fit_value_in_burst` writes `OVERVIEW_FIT_KEY` alongside `OverviewChanged`, and `keep_overview_fit_checked` bumps `station_fit_row_written` using `DbGuard`)
   "packages/sync/src/overview_fit.pion": 2,
   // (1 batched `station_fit` upsert writing `OVERVIEW_FIT_KEY`/`PAGE_CLEAN_KEY` rows under `DbGuard` + `data_version`; relies on `station_fit` table gen)
   "packages/sync/src/overview_fit_backfill.pion": 1,
@@ -413,18 +413,14 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_read_asked.pion": 3,
   "packages/sync/src/cc_station_hooks.pion": 1,
   "packages/sync/src/cc_thread_list.pion": 9,
-  "packages/sync/src/cc_vault_lock.pion": 1,
   "packages/sync/src/local_outbox_pending.pion": 5,
   "packages/sync/src/local_outbox_writes.pion": 2,
   "packages/sync/src/outbox_kept.pion": 3,
-  "packages/sync/src/overview_fit.pion": 1,
   "packages/sync/src/station_chat_hot.pion": 19,
   "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,
-  "packages/sync/src/station_events_heard.pion": 4,
   "packages/sync/src/station_events_snapshot.pion": 6,
   "packages/sync/src/station_events_sse.pion": 2,
-  "packages/sync/src/station_opened_write.pion": 1,
   "packages/sync/src/station_shared_row.pion": 8,
   "packages/views/src/chats_view.pion": 3,
   "packages/views/src/group_focus.pion": 3,

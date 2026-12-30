@@ -329,14 +329,31 @@ test "history guards: read-only long thread scans at most 512 rows per turn with
   let p2 = HoleProbes::new()
   p2.push(7)
   hg_must(core.history_probe_step(HG_ST, p2).is_none() && p2.ro_cursors.length() == 1, "seed ro probe cursor")
+  // Switch to a second read-only handle; ro_cursors must clear.
+  let ro_sh2 = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(ro_sh2, "hg-ro-long-b2")
+  let ro_db2 = hg_ok(store::open_account_db(ro_sh2.sh, "hg-ro-long-b2"), "open ro-long-b2").db
+  ro_db2.set_read_only(true)
+  core.db = ro_db2
+  p2.ro_sync(ro_db2)
+  hg_must(p2.ro_cursors.length() == 0, "second read-only handle switch clears probes.ro_cursors")
+  // Re-seed on ro_db, then switch to writable handle.
+  core.db = ro_db
+  if p2.length() == 0 { p2.push(7) }
+  hg_must(core.history_probe_step(HG_ST, p2).is_none() && p2.ro_cursors.length() == 1, "re-seed ro probe cursor before writable switch")
   core.db = db
   p2.ro_sync(core.db)
   hg_must(p2.ro_cursors.length() == 0, "handle switch/writable clears probes.ro_cursors")
+  // Re-seed on ro_db, then close ro_db and verify ro_sync clears probes.ro_cursors.
   core.db = ro_db
+  if p2.length() == 0 { p2.push(7) }
+  hg_must(core.history_probe_step(HG_ST, p2).is_none() && p2.ro_cursors.length() == 1, "re-seed ro probe cursor before close")
   ro_db.close()
   p2.ro_sync(ro_db)
   hg_must(p2.ro_cursors.length() == 0, "closed handle clears probes.ro_cursors")
 
+  ro_db2.close()
+  ro_sh2.dispose()
   core.stop()
   db.close()
   sh.dispose()

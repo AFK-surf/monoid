@@ -209,15 +209,17 @@ test "list marks: hit, missing losses sentinel, ROLLBACK bypasses stale chats ca
   db.row_caches.set(LIST_MARKS_ARCHIVED, (g_snap.gen_at(0), no_loss))
   lmh_must(list_mark_held(db, "archived", s1).is_none(), "missing losses key fails closed")
 
-  // 3. Station literally named "l" never clobbers the losses sentinel or hits cache.
+  // 3. Station literally named "l" is now cached normally; sentinel key "\u{1}l" never clobbers or hits cache.
   lmh_exec_one(db, "INSERT INTO list (station, list) VALUES ('l', 'archived')", what="seed station l")
+  lmh_exec_one(db, "INSERT INTO list (station, list) VALUES ('\u{1}l', 'archived')", what="seed sentinel station")
   let g_l = list_marks_before(db)
-  list_marks_put(db, "archived", g_l, [("l", false), (s1, true)])
-  lmh_must(list_mark_held(db, "archived", "l").is_none(), "station l never held")
-  lmh_must(list_marked(db, "archived", "l"), "station l reads SQL true")
-  lmh_must(list_mark_held(db, "archived", s1) == Some(true), "station l did not clobber losses sentinel")
+  list_marks_put(db, "archived", g_l, [("l", true), (LIST_MARKS_LOSSES_KEY, false), (s1, true)])
+  lmh_must(list_mark_held(db, "archived", "l") == Some(true), "station l held normally")
+  lmh_must(list_mark_held(db, "archived", LIST_MARKS_LOSSES_KEY).is_none(), "sentinel key never held")
+  lmh_must(list_marked(db, "archived", LIST_MARKS_LOSSES_KEY), "sentinel key reads SQL true")
+  lmh_must(list_mark_held(db, "archived", s1) == Some(true), "sentinel key did not clobber losses sentinel")
 
-  // 4. Cap LIST_MARKS_MOST accounts for the "l" sentinel key.
+  // 4. Cap LIST_MARKS_MOST accounts for the sentinel key.
   let bulk : Array[(String, Bool)] = []
   for i in 0..<(LIST_MARKS_MOST + 10) {
     bulk.push(("cap-" + i.to_string(), true))
@@ -226,7 +228,7 @@ test "list marks: hit, missing losses sentinel, ROLLBACK bypasses stale chats ca
   db.row_caches.remove(LIST_MARKS_ARCHIVED)
   list_marks_put(db, "archived", g_cap, bulk)
   match db.row_caches.get(LIST_MARKS_ARCHIVED) {
-    Some((_, m)) => lmh_must(m.length() == LIST_MARKS_MOST + 1 && m.contains("l"), "cap holds LIST_MARKS_MOST stations plus l sentinel")
+    Some((_, m)) => lmh_must(m.length() == LIST_MARKS_MOST + 1 && m.contains(LIST_MARKS_LOSSES_KEY), "cap holds LIST_MARKS_MOST stations plus sentinel")
     None => panic("lmh_r23_test: expected LIST_MARKS_ARCHIVED map")
   }
 

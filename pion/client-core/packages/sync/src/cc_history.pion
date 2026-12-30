@@ -782,7 +782,17 @@ fn ClientCore::history_apply_entries_group(
     }
   }
   let (db0, pre_entry) = self.entry_write_guard()
-  if !self.entry_write_handle_ok(db0, ev) { return follow }
+  if !self.entry_write_handle_ok(db0, ev) {
+    let mut changed = false
+    for g in group {
+      if self.history_caught_up_mark(st, g.0, true) { changed = true }
+    }
+    if changed {
+      self.fresh_link(st)
+      self.history_told(station=st)
+    }
+    return follow
+  }
   let before = db0.write_generation()
   let entry_writes = [0]
   let committed_entries : Array[(Int, TRead, Array[base_codec::Json], Int)] = []
@@ -871,7 +881,10 @@ fn ClientCore::history_apply(self : ClientCore, st : String, read : HistoryRead,
       }
       if ev.revisions.stale(id, cut) { return Some(self.history_superseded(st, read)) }
       let (db0, pre_entry) = self.entry_write_guard()
-      if !self.entry_write_handle_ok(db0, ev) { return None }
+      if !self.entry_write_handle_ok(db0, ev) {
+        self.history_caught_up(st, id, true)
+        return None
+      }
       let before = db0.write_generation()
       let res = self.history_in_tx(fn(b : sql::Burst) -> sql::SqlResult[(Array[base_codec::Json], Int)] {
         match ev.apply_thread_entries_in_burst(b, id, body, quiet=true) {

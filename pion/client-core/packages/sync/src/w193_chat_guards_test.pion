@@ -197,7 +197,7 @@ test "w193: keep_sess n==0 no-op keeps session key alive in OpenedNamedLog and o
   }
   w193_must(w_noop.rows.length() == 1 && w_noop.rows[0].0 == "sess-k" && w_noop.kept_sess == Some("sess-k"), "n==0 keep_sess keeps sess-k in rows")
   let log = OpenedNamedLog::new()
-  log.note_write("c1", OpenedWrites::{ before: w_noop.before - 1L, statements: 1, rows: w_noop.rows, kept_id: false, kept_sess: Some("sess-k") })
+  log.note_write("c1", OpenedWrites::{ before: w_noop.before - 1L, statements: 1, rows: w_noop.rows, kept_id: false, kept_sess: Some("sess-k"), db: w_noop.db, pre: w_noop.pre, valid: true })
   log.note_write("c1", w_noop)
   let kept = log.finish([], ArchivedTold::{ touched: false, keys: [], all: false }).2
   w193_must(kept.length() == 1 && kept[0].0 == "sess-k", "OpenedNamedLog keeps sess-k across n==0 no-op")

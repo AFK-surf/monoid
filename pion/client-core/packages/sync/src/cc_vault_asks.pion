@@ -535,14 +535,14 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
     Ok((st, eff)) => (true, st, eff)
     Err(_) => (false, None, None)
   }
-  let safe = if reopened {
-    true
+  let (safe, ws_locked_cacheable) = if reopened {
+    (true, true)
   } else if !slot_ok {
-    true
+    (true, true)
   } else {
     match (slot_state, slot_eff) {
-      (None, None) => self.vault_ws_locked(ws)
-      _ => lock_safe_in(slot_state, slot_eff)
+      (None, None) => self.vault_ws_locked_checked(ws)
+      _ => (lock_safe_in(slot_state, slot_eff), true)
     }
   }
   let personal_loaded = self.lock_writes.personal.loaded
@@ -614,17 +614,17 @@ fn ClientCore::vault_ask_memo_for(self : ClientCore, ws : String) -> VaultAskMem
       Err(_) => None
     }
   }
-  let lock : Result[vault::LockView, protocol::CoreError] = if !able || h.is_none() {
-    Err(vault_err("vault_unavailable", ""))
+  let (lock, lock_cacheable) : (Result[vault::LockView, protocol::CoreError], Bool) = if !able || h.is_none() {
+    (Err(vault_err("vault_unavailable", "")), false)
   } else {
-    self.vault_lock_of(ws, shown=true)
+    self.vault_lock_of_checked(ws, shown=true)
   }
   let me = match lock {
     Ok(l) => self.vault_me_shown(ws, l)
     Err(_) => None
   }
   let untrusted = lock is Err(_) || (me.is_none() && known == "known")
-  let ok_to_cache = !ro && ws_settled && physical_equal(db, self.db) && ws_guard.is_current(self.db) && able && h.is_some()
+  let ok_to_cache = !ro && ws_settled && ws_locked_cacheable && lock_cacheable && physical_equal(db, self.db) && ws_guard.is_current(self.db) && able && h.is_some()
   let final_guard = if ok_to_cache { ws_guard } else { store::DbGuard::new(["workspace"], require_trusted=false) }
   let memo = VaultAskMemo::{
     db,

@@ -478,14 +478,18 @@ fn ClientCore::chat_station_parts(self : ClientCore, stations : Array[views::Sta
     let ov_before = store::station_overview_gen_sync(db)
     let batch_guard = store::DbGuard::new(["station_part"], require_trusted=false)
     let batch_ok = !(batch_guard.settle(db) is store::DbSettle::Unusable)
-    match store::station_part_batch(db, missing, "part") {
-      sql::SqlResult::Ok(m) =>
-      if batch_ok && batch_guard.is_current(db) && store::station_overview_gen_sync(db) == ov_before {
-        Some(m)
-      } else {
-        None
+    if !batch_ok {
+      None
+    } else {
+      match store::station_part_batch(db, missing, "part") {
+        sql::SqlResult::Ok(m) =>
+        if batch_guard.is_current(db) && store::station_overview_gen_sync(db) == ov_before {
+          Some(m)
+        } else {
+          None
+        }
+        sql::SqlResult::Err(_) => None
       }
-      sql::SqlResult::Err(_) => None
     }
   } else {
     None
