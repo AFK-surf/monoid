@@ -689,3 +689,41 @@ test "project_detail_view_of reads native mark, last_said, and wire JSON, defaul
   }
   if project_detail_view_of(Option::None) is Some(_) || project_detail_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "live_view_of reads native mark, last_said, and wire JSON, handles empty/null optionals, validates i64, and rejects invalid shapes" {
+  let raw = "{\"activity\":{\"now\":{\"key\":\"bash\",\"text\":\"npm test\",\"mono\":true,\"important\":false,\"since\":1791000000000,\"lastProgressAt\":1791000040000,\"lastProgressClock\":\"14:20\"}}}"
+  guard live_view_of(Some(tt_codec(raw))) is Some(lv) else { panic("wire live not decoded") }
+  guard lv.activity is Some(act) else { panic("missing activity") }
+  let n = act.now
+  if n.key != "bash" || n.text != "npm test" || n.mono != Some(true) || n.important != Some(false) ||
+  n.since != Some(1791000000000L) || n.last_progress_at != Some(1791000040000L) || n.last_progress_clock != Some("14:20") {
+    panic("live fields mismatch")
+  }
+  let mark = codec::Json::String("live mark 1")
+  guard core_bus::view_read("live", raw) is Some(view) else { panic("live view_read") }
+  if core_bus::view_is_sensitive(view) { panic("live must not be sensitive") }
+  guard dl_marked(mark, view, fn() { live_view_of(Some(mark)) }) == Some(lv) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "live", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = live_view_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(lv) else { panic("last_said mismatch") }
+  guard live_view_of(Some(tt_codec("{}"))) is Some(empty) && empty.activity is None else { panic("empty live rejected") }
+  guard live_view_of(Some(tt_codec("{\"activity\":null,\"rate\":5}"))) is Some(nul) && nul.activity is None else { panic("null activity with extra rejected") }
+  guard live_view_of(Some(tt_codec("{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1e2,\"lastProgressAt\":-0.0}}}"))) is Some(ex) && ex.activity is Some(ea) && ea.now.since == Some(100L) && ea.now.last_progress_at == Some(0L) else {
+    panic("exact integer live rejected")
+  }
+  for s in [
+    "{\"activity\":{}}",
+    "{\"activity\":{\"now\":{}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\"}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1.5}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":9223372036854775808}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"lastProgressAt\":\"10\"}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"mono\":1}}}",
+  ] {
+    if live_view_of(Some(tt_codec(s))) is Some(_) { panic("invalid live accepted: " + s) }
+  }
+  if live_view_of(Option::None) is Some(_) || live_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

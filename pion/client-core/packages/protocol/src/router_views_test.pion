@@ -1325,3 +1325,73 @@ test "router views: project normalizes unkeyed to Value without view tag then De
     _ => rv_must(false, "native bus must receive TypedView::Project")
   }
 }
+
+test "router views: live goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let empty = core_bus::TypedView::Live(core_bus::TypedLiveView::{ activity: None })
+  let running = fn(text : String, lp_at : Int64, lp_clock : String) -> core_bus::TypedView {
+    core_bus::TypedView::Live(core_bus::TypedLiveView::{
+      activity: Some(core_bus::TypedActivity::{
+        now: core_bus::TypedActivityNow::{
+          key: "bash",
+          text,
+          mono: Some(true),
+          important: None,
+          since: Some(1791000000000L),
+          last_progress_at: Some(lp_at),
+          last_progress_clock: Some(lp_clock),
+        },
+      }),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [empty]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "live" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"live\",\"station\":\"ws1/st1\",\"key\":\"s-c1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let want_empty = "{}"
+  let want_before = "{\"activity\":{\"now\":{\"key\":\"bash\",\"text\":\"npm test\",\"mono\":true,\"important\":null,\"since\":1791000000000,\"lastProgressAt\":1791000000000,\"lastProgressClock\":\"14:20\"}}}"
+  let want_after = "{\"activity\":{\"now\":{\"key\":\"bash\",\"text\":\"npm test\",\"mono\":true,\"important\":null,\"since\":1791000000000,\"lastProgressAt\":1791000060000,\"lastProgressClock\":\"14:21\"}}}"
+  // Empty initial value emits Value without view tag.
+  let wire0 = sub_wire(1, false)
+  rv_must(!wire0.contains("\"view\":"), "keyed=false empty live first frame must not include view tag: " + wire0)
+  rv_must(json_equal(rv_parse_json(wire0), rv_parse_json("{\"id\":1,\"value\":" + want_empty + "}")), "keyed=false empty live first frame mismatch: " + wire0)
+  // keyed=false: running -> tick emits Delta matching fixed expectation.
+  cur[0] = running("npm test", 1791000000000L, "14:20")
+  let wire1 = sub_wire(2, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false live first frame must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "keyed=false live first frame mismatch: " + wire1)
+  cur[0] = running("npm test", 1791000060000L, "14:21")
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=false live delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false live expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed=true: running -> tick emits Value (no view tag) then Delta matching fixed expectation.
+  cur[0] = running("npm test", 1791000000000L, "14:20")
+  let wire2 = sub_wire(3, true)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true live first frame must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":3,\"value\":" + want_before + "}")), "keyed=true live first frame mismatch: " + wire2)
+  cur[0] = running("npm test", 1791000060000L, "14:21")
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::Delta(3L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=true live delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true live expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(4L, Topic::{ name: "live", params: [("station", base_codec::json_str("ws1/st1")), ("key", base_codec::json_str("s-c1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(4L, core_bus::TypedView::Live(v))) => rv_must(v.activity is Some(act) && act.now.key == "bash" && act.now.text == "npm test", "native live mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::Live")
+  }
+}

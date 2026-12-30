@@ -1240,38 +1240,157 @@ fn select_activity(timeline : Array[base_codec::Json], turn : Int, has_turn_call
   going.selection()
 }
 
-pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, lang : String, offset_min : Int = 0) -> base_codec::Json {
-  let call = base.call
-  let replying = base.replying
-  let (live_steps, phase) = history_pushed(live, "", lang)
+fn act_opt_i64(t : Double) -> Option[Int64] {
+  if t.is_finite() && t == t.floor() && t >= -9223372036854775808.0 && t < 9223372036854775808.0 {
+    Some(t.to_int64())
+  } else {
+    None
+  }
+}
+
+fn act_opt_double_i64(t : Option[Double]) -> Option[Int64] {
+  match t {
+    Some(v) => act_opt_i64(v)
+    None => None
+  }
+}
+
+fn act_later_i64(a : Option[Int64], b : Option[Int64]) -> Option[Int64] {
+  match (a, b) {
+    (Some(x), Some(y)) => Some(if y > x { y } else { x })
+    (None, y) => y
+    (x, None) => x
+  }
+}
+
+/// Floor `t` to a whole minute purely in `Int64`, handling negative timestamps without `Int64::MIN` underflow.
+fn act_minute_i64(t : Int64) -> Option[Int64] {
+  if t >= 0L {
+    Some(t - (t % 60000L))
+  } else {
+    let r = t % 60000L
+    if r == 0L {
+      Some(t)
+    } else {
+      let step = -60000L - r
+      if t < -9223372036854775808L - step { None } else { Some(t + step) }
+    }
+  }
+}
+
+/// Format local `HH:MM` purely in `Int64` with double modulo by `86400000L` so extreme timestamps + timezone offsets never overflow or round through `Double`.
+fn act_clock_i64(ms : Int64, offset_min : Int) -> String {
+  let day = 86400000L
+  let mut tod = ms % day
+  if tod < 0L { tod += day }
+  let mut off = (offset_min.to_int64() * 60000L) % day
+  if off < 0L { off += day }
+  let local_ms = (tod + off) % day
+  let total_min = (local_ms / 60000L).to_int()
+  hp_two(total_min / 60) + ":" + hp_two(total_min % 60)
+}
+
+fn history_activity_parts(steps : Array[base_codec::Json], phase_in : base_codec::Json, rate_in : Option[Double], base : ActivityTimeline, lang : String) -> (String, String, Option[Bool], Option[Bool], Option[Double], Option[Double], Option[Int64], Bool) {
+  let mut has_flight = false
+  let mut flight_step = ""
+  let mut i = steps.length()
+  while i > 0 {
+    i -= 1
+    let st = steps[i]
+    if hw_flag(st, "subagent") || hw_s(st, "step") == "tool" { continue }
+    has_flight = true
+    flight_step = hw_s(st, "step")
+    break
+  }
   // (when the last step in flight began, and the latest any step or the turn's place began: what moved last)
   let mut flight_since : Option[Double] = None
   let mut moved = base.last_at
-  for st in hw_arr(live, "steps") {
+  let mut moved_i64 = act_opt_double_i64(base.last_at)
+  for st in steps {
     if hw_is(st, "subagent", true) || hw_s(st, "step") == "tool" { continue }
     flight_since = hw_num(st, "startedAt")
     moved = act_later(moved, flight_since)
+    moved_i64 = act_later_i64(moved_i64, act_opt_double_i64(flight_since))
   }
-  let phase_since = match phase { base_codec::Json::Obj(_) => hw_num(phase, "since"); _ => None }
+  let (phase_name, phase_since) = match phase_in {
+    base_codec::Json::Obj(_) => (hw_s(phase_in, "phase"), hw_num(phase_in, "since"))
+    _ => ("", None)
+  }
   moved = act_later(moved, phase_since)
-  let rate = match hw_num(live, "rate") {
+  moved_i64 = act_later_i64(moved_i64, act_opt_double_i64(phase_since))
+  let rate = match rate_in {
     Some(r) => if r == r.floor() && r > 0.0 { r } else { 0.0 }
     None => 0.0
   }
-  let said = fn(key : String, word : String) -> Array[(String, base_codec::Json)] {
+  let text_of = fn(word : String) -> String {
     let w = i18n::tr(lang, word)
-    [("key", base_codec::json_str(key)), ("text", base_codec::json_str(if rate > 0.0 { w + " · ≈ " + hw_int(rate) + " token/s" } else { w }))]
+    if rate > 0.0 { w + " · ≈ " + hw_int(rate) + " token/s" } else { w }
   }
+  match base.call {
+    Some((key, text, important, at)) =>
+    if !base.replying || important {
+      return (key, text, Some(true), if important { Some(true) } else { None }, at, moved, moved_i64, false)
+    }
+    None => ()
+  }
+  if base.replying {
+    return ("reply", text_of("core-logic.activity.replying"), None, Some(true), base.reply_since, moved, moved_i64, false)
+  }
+  if has_flight {
+    return if flight_step == "text" {
+      ("write", text_of("core-logic.activity.writing"), None, None, flight_since, moved, moved_i64, rate > 0.0)
+    } else {
+      ("think", text_of("core-logic.activity.thinking"), None, None, flight_since, moved, moved_i64, rate > 0.0)
+    }
+  }
+  if phase_name == "starting" {
+    return ("starting", text_of("core-logic.activity.starting"), None, None, phase_since, moved, moved_i64, false)
+  }
+  if phase_name == "requesting" {
+    return ("requesting", text_of("core-logic.activity.requesting"), None, None, phase_since, moved, moved_i64, false)
+  }
+  if phase_name == "thinking" {
+    return ("think", text_of("core-logic.activity.thinking"), None, None, phase_since, moved, moved_i64, false)
+  }
+  if phase_name == "responding" {
+    return ("write", text_of("core-logic.activity.writing"), None, None, phase_since, moved, moved_i64, false)
+  }
+  ("busy", text_of("core-logic.activity.busy"), None, None, phase_since, moved, moved_i64, false)
+}
+
+pub fn history_activity_typed_parts(steps : Array[base_codec::Json], phase_in : base_codec::Json, rate_in : Option[Double], base : ActivityTimeline, lang : String, offset_min : Int = 0) -> core_bus::TypedActivity {
+  let (key, text, mono, important, since, _moved, moved_i64, streaming) = history_activity_parts(steps, phase_in, rate_in, base, lang)
+  if streaming {
+    return core_bus::TypedActivity::{
+      now: core_bus::TypedActivityNow::{ key, text, mono, important, since: None, last_progress_at: None, last_progress_clock: None },
+    }
+  }
+  let since_i64 = act_opt_double_i64(since)
+  let (last_progress_at, last_progress_clock) = match act_later_i64(moved_i64, since_i64) {
+    Some(t) => match act_minute_i64(t) {
+      Some(ms) => (Some(ms), Some(act_clock_i64(ms, offset_min)))
+      None => (None, None)
+    }
+    None => (None, None)
+  }
+  core_bus::TypedActivity::{
+    now: core_bus::TypedActivityNow::{ key, text, mono, important, since: since_i64, last_progress_at, last_progress_clock },
+  }
+}
+
+pub fn history_activity_typed(live : base_codec::Json, base : ActivityTimeline, lang : String, offset_min : Int = 0) -> core_bus::TypedActivity {
+  history_activity_typed_parts(hw_arr(live, "steps"), hw_at(live, "phase"), hw_num(live, "rate"), base, lang, offset_min=offset_min)
+}
+
+pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, lang : String, offset_min : Int = 0) -> base_codec::Json {
+  let (key, text, mono, important, since, moved, _moved_i64, streaming) = history_activity_parts(hw_arr(live, "steps"), hw_at(live, "phase"), hw_num(live, "rate"), base, lang)
+  let fields : Array[(String, base_codec::Json)] = [("key", base_codec::json_str(key)), ("text", base_codec::json_str(text))]
+  match mono { Some(b) => fields.push(("mono", base_codec::json_bool(b))); None => () }
+  match important { Some(b) => fields.push(("important", base_codec::json_bool(b))); None => () }
   // (`since`: when what it does now began; `lastProgressAt`: when the turn last moved on, to the minute, so a line
   // that says the same sends nothing more than once a minute)
-  let now = fn(fields : Array[(String, base_codec::Json)], since : Option[Double], streaming : Bool) -> base_codec::Json {
-    if streaming {
-      return base_codec::json_obj([("now", base_codec::json_obj(fields))])
-    }
-    match since {
-      Some(t) => fields.push(("since", base_codec::json_num(t)))
-      None => ()
-    }
+  if !streaming {
+    match since { Some(t) => fields.push(("since", base_codec::json_num(t))); None => () }
     match act_later(moved, since) {
       Some(t) => {
         fields.push(("lastProgressAt", base_codec::json_num(act_minute(t))))
@@ -1279,42 +1398,8 @@ pub fn history_activity_with(live : base_codec::Json, base : ActivityTimeline, l
       }
       None => ()
     }
-    base_codec::json_obj([("now", base_codec::json_obj(fields))])
   }
-  match call {
-    Some((key, text, important, at)) =>
-    if !replying || important {
-      let f : Array[(String, base_codec::Json)] = [("key", base_codec::json_str(key)), ("text", base_codec::json_str(text)), ("mono", base_codec::json_bool(true))]
-      if important {
-        f.push(("important", base_codec::json_bool(true)))
-      }
-      return now(f, at, false)
-    }
-    None => ()
-  }
-  if replying {
-    let f = said("reply", "core-logic.activity.replying")
-    f.push(("important", base_codec::json_bool(true)))
-    return now(f, base.reply_since, false)
-  }
-  if live_steps.length() > 0 {
-    let flight = live_steps[live_steps.length() - 1]
-    return now(if flight.1 == "text" { said("write", "core-logic.activity.writing") } else { said("think", "core-logic.activity.thinking") }, flight_since, rate > 0.0)
-  }
-  let at = match phase { base_codec::Json::Obj(_) => hw_s(phase, "phase"); _ => "" }
-  if at == "starting" {
-    return now(said("starting", "core-logic.activity.starting"), phase_since, false)
-  }
-  if at == "requesting" {
-    return now(said("requesting", "core-logic.activity.requesting"), phase_since, false)
-  }
-  if at == "thinking" {
-    return now(said("think", "core-logic.activity.thinking"), phase_since, false)
-  }
-  if at == "responding" {
-    return now(said("write", "core-logic.activity.writing"), phase_since, false)
-  }
-  now(said("busy", "core-logic.activity.busy"), phase_since, false)
+  base_codec::json_obj([("now", base_codec::json_obj(fields))])
 }
 
 /// The later of two moments, either unknown (`history.ts` `later`).

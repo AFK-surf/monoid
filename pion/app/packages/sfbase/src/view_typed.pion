@@ -420,3 +420,8 @@ pub fn projects_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedProjec
 pub fn project_detail_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedProjectDetailView] {
   match view_said("project", v) { Some(core_bus::TypedView::Project(x)) => Some(x); _ => Option::None }
 }
+
+/// A chat's streaming activity (`live`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn live_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedLiveView] {
+  match view_said("live", v) { Some(core_bus::TypedView::Live(x)) => Some(x); _ => Option::None }
+}
