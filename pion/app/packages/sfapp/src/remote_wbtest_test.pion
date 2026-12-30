@@ -71,7 +71,7 @@ fn remote_band_new_seen(t : ui::Tester) -> Bool {
 
 ///|
 /// A desktop under the floating list on an iPad mini. Record what the remote computer receives.
-fn remote_touch_preview(direct : Bool, peek? : Bool, hold_menu? : Bool, moves? : Array[(Double, Double)]) -> (ui::Tester, Array[String]) {
+fn remote_touch_preview(direct : Bool, peek? : Bool, hold_menu? : Bool, points? : Array[(Double, Double)]) -> (ui::Tester, Array[String]) {
   let base = fixture_app("place-remote-folders")
   let inputs : Array[String] = []
   let menu = hold_menu.unwrap_or(false)
@@ -86,8 +86,8 @@ fn remote_touch_preview(direct : Bool, peek? : Bool, hold_menu? : Bool, moves? :
     if name == "screen.input" {
       let input = settings::field(Some(params), "input")
       let kind = settings::text(input, "kind")
-      if kind == "move" && moves is Some(points) {
-        points.push((settings::number(input, "x"), settings::number(input, "y")))
+      if settings::text(input, "t") == "pointer" && points is Some(ps) {
+        ps.push((settings::number(input, "x"), settings::number(input, "y")))
       }
       inputs.push(match settings::text(input, "t") {
         "key" => settings::text(input, "key") + " " + kind
@@ -157,6 +157,43 @@ test "touch sidebar: a second tap while the desktop slides into place is still a
 }
 
 ///|
+/// A fresh tap gives the target under the finger at release, independent of any earlier gesture.
+fn remote_direct_target(first : String) -> (Double, Double) {
+  let points : Array[(Double, Double)] = []
+  let (t, inputs) = remote_touch_preview(true, points=points)
+  remote_during_collapse(t, inputs)
+  if first == "tap" {
+    t.touch(0, 816.0, 372.0)
+    t.touch(2, 816.0, 372.0)
+  } else if first == "drag" {
+    t.touch(0, 744.0, 372.0)
+    t.touch(1, 816.0, 372.0)
+  }
+  t.run_for(140.0)
+  if first != "drag" { t.touch(0, 816.0, 372.0) }
+  t.touch(2, 816.0, 372.0)
+  let want = match first {
+    "tap" => ["down", "up", "down", "up"]
+    "drag" => ["down", "move", "move", "up"]
+    _ => ["down", "up"]
+  }
+  if inputs != want { panic("direct \{first}: \{inputs.join(",")}") }
+  let last = points.length() - 1
+  if points[last - 1] != points[last] { panic("release missed the last point") }
+  points[last]
+}
+
+///|
+test "touch sidebar: a second direct click hits the picture now under the finger" {
+  if remote_direct_target("tap") != remote_direct_target("none") { panic("clicked the earlier target") }
+}
+
+///|
+test "touch sidebar: a direct drag drops where the moving picture meets the resting finger" {
+  if remote_direct_target("drag") != remote_direct_target("none") { panic("dropped at the last move") }
+}
+
+///|
 test "touch sidebar: a still hold during collapse does not drag or choose a menu item" {
   for menu in [true, false] {
     for duration in [520.0, 950.0] {
@@ -176,7 +213,7 @@ test "touch sidebar: the pointer follows a left or vertical swipe during collaps
   for delta in [(-8.0, 0.0), (0.0, 8.0)] {
     let (dx, dy) = delta
     let moves : Array[(Double, Double)] = []
-    let (t, inputs) = remote_touch_preview(false, moves=moves)
+    let (t, inputs) = remote_touch_preview(false, points=moves)
     remote_during_collapse(t, inputs)
     t.touch(0, 816.0, 372.0)
     t.run_for(20.0)
@@ -308,6 +345,28 @@ test "touch sidebar: opening the list ends a locked press or drag exactly once" 
       if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("lost dismissal after unlock") }
       t.tap(816.0, 372.0)
       if inputs != ["down", "up"] { panic("lost click after unlock") }
+    }
+  }
+}
+
+///|
+test "touch sidebar: another finger cannot click through a newly opened list during a locked press" {
+  for direct in [true, false] {
+    for first_up in [false, true] {
+      let (t, inputs) = remote_touch_preview(direct, peek=false)
+      remote_lock_left(t)
+      t.touch_raw(0, 17, 816.0, 372.0, t.time())
+      inputs.clear()
+      t.act(.Button, .Activate, label="远程")
+      t.touch_raw(0, 31, 890.0, 372.0, t.time())
+      if first_up { t.touch_raw(2, 17, 816.0, 372.0, t.time()) }
+      t.run_for(75.0)
+      t.touch_raw(2, 31, 890.0, 372.0, t.time())
+      if !first_up { t.touch_raw(2, 17, 816.0, 372.0, t.time()) }
+      if inputs != ["up"] || !sfdesk::wide.peeking.get() { panic("second finger: \{inputs.join(",")}") }
+      inputs.clear()
+      t.tap(816.0, 372.0)
+      if sfdesk::wide.peeking.get() || !inputs.is_empty() { panic("lost the next dismissal") }
     }
   }
 }
