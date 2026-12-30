@@ -3,6 +3,7 @@ import "host_mesh"
 import "host_runtime"
 import "host_upkeep"
 import "sql_db"
+import "station_common"
 import "station_replica"
 
 // Wires `station_replica::MoveScheduler` directly into `MoveHandle`'s `Go` branch
@@ -176,13 +177,39 @@ fn MoveHandle::move_chat_group_with(
   peer_accounts_err~ : String = "",
   here~ : String = "",
   w_opt~ : Option[World] = None,
+  promised_root_members~ : Option[Map[String, Array[String]]] = None,
 ) -> Result[Unit, String] {
   movable(data, home, ws, item_id)?
-  match chat_group_precheck(data, home, ws, lang, item_id, peer_accounts, peer_accounts_err, here=here, w=w_opt) {
+  match chat_group_precheck(data, home, ws, lang, item_id, peer_accounts, peer_accounts_err, here=here, w=w_opt, already_moved=Some(moved_state)) {
     ChatGroupPrecheck::Allowed => ()
     ChatGroupPrecheck::Refused(why, _) | ChatGroupPrecheck::NotMovable(why) | ChatGroupPrecheck::DbError(why) => return Err(why)
   }
-  let keys = together_keys(data, item_id)
+  let raw_keys = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(db) => {
+      let r = handover_component_strict(db, item_id)
+      db.close()
+      r?
+    }
+    Err(e) => return Err(e.message)
+  }
+  let keys : Array[String] = []
+  for k in raw_keys {
+    if k != item_id && moved_state.get("chats " + k) == Some(true) { continue }
+    keys.push(k)
+  }
+  match promised_root_members {
+    Some(pm_map) => match pm_map.get(item_id) {
+      Some(promised) => {
+        for pm in promised {
+          if !keys.contains(pm) && moved_state.get("chats " + pm) != Some(true) {
+            return Err("chat group changed after connect moved: missing " + pm)
+          }
+        }
+      }
+      None => ()
+    }
+    None => ()
+  }
   for k in keys { movable(data, home, ws, k)? }
   match host_upkeep::history_asked(self.sizes, data + "/stillfail.db", home, ws, keys, item_id, history_most, ask_history, history, lang, fresh=true, cancelled=self.told_stop()) {
     Some(msg) => return Err(msg)
@@ -300,6 +327,76 @@ fn precheck_covered_fallback(w : Option[World], data : String, here : String, pe
   true
 }
 
+// Computes the full bidirectional handover connected component for `seed`:
+// forward via `handover_together_strict` (or conversation members when `threads`/`thread_sessions`
+// are absent in minimal schemas), and backward from `thread_sessions` to native `threads.home`
+// so receiver `handover_rows_guard` always sees every native thread's `home` inside `keys`.
+fn handover_component_strict(db : sql_db::Db, seed : String) -> Result[Array[String], String] {
+  let has_threads = match db.has_schema("table", "threads") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  let has_ts = match db.has_schema("table", "thread_sessions") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  let has_conv = match db.has_column("sessions", "conv") {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let queue : Array[String] = []
+  let out : Array[String] = []
+  let push_node = fn(k : String) -> Unit {
+    if k != "" && !seen.contains(k) {
+      seen.set(k, true)
+      queue.push(k)
+      out.push(k)
+    }
+  }
+  push_node(seed)
+  let mut head = 0
+  while head < queue.length() {
+    let u = queue[head]
+    head = head + 1
+    let fwd = if has_threads && has_ts && has_conv {
+      host_upkeep::handover_together_strict(db, u)?
+    } else if has_conv {
+      let xs : Array[String] = [u]
+      let anchor = match sql_db::conversation_of(db, u) {
+        Ok(a) => a
+        Err(e) => return Err(e.message)
+      }
+      let ms = match sql_db::members_of(db, anchor) {
+        Ok(r) => r
+        Err(e) => return Err(e.message)
+      }
+      for m in ms {
+        if m != "" && !xs.contains(m) { xs.push(m) }
+      }
+      xs
+    } else {
+      [u]
+    }
+    for m in fwd { push_node(m) }
+    if has_threads && has_ts {
+      match db.all(
+        "SELECT DISTINCT t.home AS h FROM threads t JOIN thread_sessions ts ON ts.thread=t.id WHERE ts.session=?1 AND t.surface IN ('chat','stillfail','ember') AND COALESCE(t.home,'') != ''",
+        [base_codec::json_str(u)],
+      ) {
+        Ok(rows) => {
+          for r in rows {
+            push_node(text_column(r, "h"))
+          }
+        }
+        Err(e) => return Err(e.message)
+      }
+    }
+  }
+  out.sort()
+  Ok(out)
+}
+
 fn chat_group_precheck_on_db(
   db : sql_db::Db,
   data : String,
@@ -311,6 +408,7 @@ fn chat_group_precheck_on_db(
   peer_accounts_err : String,
   here~ : String = "",
   w~ : Option[World] = None,
+  already_moved~ : Option[Map[String, Bool]] = None,
 ) -> ChatGroupPrecheck {
   if !precheck_needed(peer_accounts, peer_accounts_err) { return ChatGroupPrecheck::Allowed }
   if ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
@@ -332,9 +430,16 @@ fn chat_group_precheck_on_db(
     Err(e) => return ChatGroupPrecheck::DbError(e.message)
     Ok(Some(r)) => collect_row(r)
   }
-  let keys = host_upkeep::handover_together(db, chat_key)
+  let keys = match handover_component_strict(db, chat_key) {
+    Ok(ks) => ks
+    Err(e) => return ChatGroupPrecheck::DbError(e)
+  }
   for k in keys {
     if k == chat_key { continue }
+    match already_moved {
+      Some(am) if am.get("chats " + k) == Some(true) => continue
+      _ => ()
+    }
     match db.first(sql, [base_codec::json_str(k), base_codec::json_str(home), base_codec::json_str(ws)]) {
       Ok(None) => return ChatGroupPrecheck::NotMovable("no chat " + k + " of this workspace here to move")
       Err(e) => return ChatGroupPrecheck::DbError(e.message)
@@ -358,13 +463,14 @@ fn chat_group_precheck(
   peer_accounts_err : String,
   here~ : String = "",
   w~ : Option[World] = None,
+  already_moved~ : Option[Map[String, Bool]] = None,
 ) -> ChatGroupPrecheck {
   if !precheck_needed(peer_accounts, peer_accounts_err) { return ChatGroupPrecheck::Allowed }
   let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
     Ok(d) => d
     Err(e) => return ChatGroupPrecheck::DbError(e.message)
   }
-  let res = chat_group_precheck_on_db(db, data, home, ws, lang, chat_key, peer_accounts, peer_accounts_err, here=here, w=w)
+  let res = chat_group_precheck_on_db(db, data, home, ws, lang, chat_key, peer_accounts, peer_accounts_err, here=here, w=w, already_moved=already_moved)
   db.close()
   res
 }
@@ -449,6 +555,356 @@ fn build_job_move_items(
   res
 }
 
+fn connect_item_id(cid : String, here_id : String) -> String {
+  if cid.contains("@") { cid } else { cid + "@" + here_id }
+}
+
+fn connect_raw_id_of_item(item_id : String, here_id : String) -> String {
+  let suffix = "@" + here_id
+  if here_id != "" && item_id.ends_with(suffix) && item_id.length() > suffix.length() {
+    item_id.slice(0, item_id.length() - suffix.length())
+  } else {
+    item_id
+  }
+}
+
+fn single_connect_cannot(
+  is_bound : Bool,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  lang : host_upkeep::Words,
+) -> (Option[String], Bool) {
+  if !move_rest_should_move_accounts(peer_accounts, peer_accounts_err) && is_bound {
+    (Some(connect_refusal_words(peer_accounts_err, lang)), peer_accounts_err != "")
+  } else {
+    (None, false)
+  }
+}
+
+struct SingleNonRoutedConnectItem {
+  cid : String
+  full_id : String
+  is_bound : Bool
+  shared_other_key : String
+}
+
+struct SingleChatConnectDeps {
+  by_chat : Map[String, Array[String]]
+  connects : Array[SingleNonRoutedConnectItem]
+  eligible_chats : Array[String]
+}
+
+// Active movable chat keys of `connect_id` in workspace `ws`, sharing exact semantics with
+// `move_tool_plan.pion` `connect_session_keys` (`sessions`, `bindings`, and `thread_sessions`,
+// excluding archived, out-of-workspace, and `handed_over` sessions). Unlike whole-station
+// `move_station.pion` `connect_has_unmoved_chats`, which only scans `sessions.connect` and
+// includes archived rows, single-item planning matches runtime `awaiting` / catch-up consumers.
+fn connect_unmoved_chat_keys_on_db(
+  db : sql_db::Db,
+  home : String,
+  ws : String,
+  connect_id : String,
+  has_ts : Bool,
+  has_bindings : Bool,
+) -> Result[Array[String], String] {
+  if connect_id == "" || ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Ok([])
+  }
+  connect_session_keys_on_db(db, home, ws, connect_id, has_ts, has_bindings)
+}
+
+// Folds candidate chat keys into one representative per connected handover component
+// (smallest lexicographic candidate key in each `handover_component_strict` equivalence class).
+fn fold_handover_groups(db : sql_db::Db, keys : Array[String]) -> Result[Array[String], String] {
+  let uniq : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for k in keys {
+    if k != "" && !seen.contains(k) {
+      seen.set(k, true)
+      uniq.push(k)
+    }
+  }
+  uniq.sort()
+  let covered : Map[String, Bool] = Map::new()
+  let out : Array[String] = []
+  for k in uniq {
+    if covered.contains(k) { continue }
+    let comp = handover_component_strict(db, k)?
+    out.push(k)
+    for m in comp { covered.set(m, true) }
+  }
+  Ok(out)
+}
+
+fn single_routed_connect_unmoved_keys(
+  w : World,
+  data : String,
+  home : String,
+  ws : String,
+  here_id : String,
+  item : String,
+) -> Result[Array[String], String] {
+  if item == "" { return Ok([]) }
+  let cs = host_upkeep::connects_in(w, data, home, ws)?
+  let qualified = item.contains("@")
+  let mut matched_cid = ""
+  for c in cs {
+    let cid = field(c, "id")
+    let full = connect_item_id(cid, here_id)
+    if (qualified && full == item) || (!qualified && cid == item) {
+      if prop(c, "routed") is Bool(true) {
+        matched_cid = cid
+      }
+      break
+    }
+  }
+  if matched_cid == "" { return Ok([]) }
+  if ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Ok([])
+  }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  match db.exec("BEGIN") {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let abort = fn(e : String) -> Result[Array[String], String] {
+    let _ = db.exec("ROLLBACK")
+    db.close()
+    Err(e)
+  }
+  let has_ts = match db.has_schema("table", "thread_sessions") {
+    Ok(b) => b
+    Err(e) => return abort(e.message)
+  }
+  let has_bindings = match db.has_schema("table", "bindings") {
+    Ok(b) => b
+    Err(e) => return abort(e.message)
+  }
+  let raw = match connect_unmoved_chat_keys_on_db(db, home, ws, matched_cid, has_ts, has_bindings) {
+    Ok(xs) => xs
+    Err(e) => return abort(e)
+  }
+  let out = if raw.length() == 0 {
+    []
+  } else {
+    match fold_handover_groups(db, raw) {
+      Ok(xs) => xs
+      Err(e) => return abort(e)
+    }
+  }
+  match db.exec("COMMIT") {
+    Ok(_) => db.close()
+    Err(e) => return abort(e.message)
+  }
+  Ok(out)
+}
+
+// Single SQLite read-transaction snapshot of local non-routed connects still on this station
+// in `ws` referenced by movable active sessions in `eff_chat_keys` (and their `handover_together_strict`
+// members). Uses the same 3-table (`sessions`, `bindings`, `thread_sessions`) + `archived_at IS NULL`
+// + `handed_over` filter as `move_tool_plan.pion` `connect_session_keys`. Any root whose group
+// contains an unmovable session (e.g. a `handed_over` `threads.home` root) gets no connect deps so
+// `chats.move_fn` fails before pausing or moving any connect.
+fn build_single_chat_connect_deps(
+  w : World,
+  data : String,
+  home : String,
+  ws : String,
+  here_id : String,
+  eff_chat_keys : Array[String],
+) -> Result[SingleChatConnectDeps, String] {
+  let empty = SingleChatConnectDeps::{ by_chat: Map::new(), connects: [], eligible_chats: [] }
+  if eff_chat_keys.length() == 0 || ws == "" || ws.starts_with("handed:") || ws.starts_with("coming:") || ws.starts_with("retired:") {
+    return Ok(empty)
+  }
+  let cs = host_upkeep::connects_in(w, data, home, ws)?
+  if cs.length() == 0 { return Ok(empty) }
+  let local_by_id : Map[String, String] = Map::new()
+  for c in cs {
+    let cid = field(c, "id")
+    if cid == "" { continue }
+    if prop(c, "routed") is Bool(true) { continue }
+    if prop(c, "there") is Bool(true) { continue }
+    local_by_id.set(cid, connect_item_id(cid, here_id))
+  }
+  if local_by_id.length() == 0 { return Ok(empty) }
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err(e.message)
+  }
+  match db.exec("BEGIN") {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let abort = fn(e : String) -> Result[SingleChatConnectDeps, String] {
+    let _ = db.exec("ROLLBACK")
+    db.close()
+    Err(e)
+  }
+  let has_ts = match db.has_schema("table", "thread_sessions") {
+    Ok(b) => b
+    Err(e) => return abort(e.message)
+  }
+  let has_bindings = match db.has_schema("table", "bindings") {
+    Ok(b) => b
+    Err(e) => return abort(e.message)
+  }
+  let moving_set : Map[String, Bool] = Map::new()
+  let group_by_chat : Map[String, Array[String]] = Map::new()
+  let eligible_chats : Array[String] = []
+  for ck in eff_chat_keys {
+    let ck_ok = match chat_movable_bool(db, home, ws, ck) {
+      Ok(b) => b
+      Err(e) => return abort(e)
+    }
+    if !ck_ok { continue }
+    let tg = match handover_component_strict(db, ck) {
+      Ok(xs) => xs
+      Err(e) => return abort(e)
+    }
+    let mut all_movable = true
+    for m in tg {
+      let m_ok = match chat_movable_bool(db, home, ws, m) {
+        Ok(b) => b
+        Err(e) => return abort(e)
+      }
+      if !m_ok {
+        all_movable = false
+        break
+      }
+    }
+    if !all_movable { continue }
+    group_by_chat.set(ck, tg)
+    eligible_chats.push(ck)
+    for k in tg {
+      moving_set.set(k, true)
+    }
+  }
+  if eligible_chats.length() == 0 {
+    match db.exec("COMMIT") {
+      Ok(_) => db.close()
+      Err(e) => return abort(e.message)
+    }
+    return Ok(empty)
+  }
+  let mut parts = "SELECT s.connect AS connect FROM sessions s WHERE s.key IN (SELECT value FROM json_each(?1)) AND s.key != '' AND s.archived_at IS NULL AND (CASE WHEN s.ws IS NULL OR s.ws = '' THEN ?2 ELSE s.ws END) = ?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND COALESCE(s.connect,'') != ''"
+  if has_bindings {
+    parts = parts + " UNION SELECT b.connect AS connect FROM bindings b JOIN sessions s ON s.key=b.session_key WHERE b.session_key IN (SELECT value FROM json_each(?1)) AND s.key != '' AND s.archived_at IS NULL AND (CASE WHEN s.ws IS NULL OR s.ws = '' THEN ?2 ELSE s.ws END) = ?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND COALESCE(b.connect,'') != ''"
+  }
+  if has_ts {
+    parts = parts + " UNION SELECT ts.connect AS connect FROM thread_sessions ts JOIN sessions s ON s.key=ts.session WHERE ts.session IN (SELECT value FROM json_each(?1)) AND s.key != '' AND s.archived_at IS NULL AND (CASE WHEN s.ws IS NULL OR s.ws = '' THEN ?2 ELSE s.ws END) = ?3 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key) AND COALESCE(ts.connect,'') != ''"
+  }
+  let sql = "SELECT DISTINCT c.connect AS connect FROM (" + parts + ") c ORDER BY c.connect"
+  let by_chat : Map[String, Array[String]] = Map::new()
+  let ordered_cids : Array[String] = []
+  let seen_cids : Map[String, Bool] = Map::new()
+  for ck in eligible_chats {
+    let keys = group_by_chat.get(ck).unwrap_or([ck])
+    let keys_json = base_codec::json_stringify(station_common::json_str_arr(keys))
+    let rows = match db.all(sql, [base_codec::json_str(keys_json), base_codec::json_str(home), base_codec::json_str(ws)]) {
+      Ok(xs) => xs
+      Err(e) => return abort(e.message)
+    }
+    let chat_full_ids : Array[String] = []
+    let seen_chat_cids : Map[String, Bool] = Map::new()
+    for r in rows {
+      let cid = text_column(r, "connect")
+      if cid == "" || cid == "chat" || cid == "ember" || cid == "stillfail" { continue }
+      if !local_by_id.contains(cid) || seen_chat_cids.contains(cid) { continue }
+      seen_chat_cids.set(cid, true)
+      let full = local_by_id.get(cid).unwrap_or(cid)
+      chat_full_ids.push(full)
+      if !seen_cids.contains(cid) {
+        seen_cids.set(cid, true)
+        ordered_cids.push(cid)
+      }
+    }
+    if chat_full_ids.length() > 0 {
+      by_chat.set(ck, chat_full_ids)
+    }
+  }
+  let connects : Array[SingleNonRoutedConnectItem] = []
+  for cid in ordered_cids {
+    let unmoved = match connect_unmoved_chat_keys_on_db(db, home, ws, cid, has_ts, has_bindings) {
+      Ok(xs) => xs
+      Err(e) => return abort(e)
+    }
+    let mut shared_other = ""
+    for uk in unmoved {
+      if !moving_set.contains(uk) {
+        shared_other = uk
+        break
+      }
+    }
+    let full = local_by_id.get(cid).unwrap_or(cid)
+    let is_bound = match raw_connect_entry(w, data, cid) {
+      None => true
+      Some(e) => host_upkeep::connect_has_binding(e)
+    }
+    connects.push(SingleNonRoutedConnectItem::{
+      cid: cid,
+      full_id: full,
+      is_bound: is_bound,
+      shared_other_key: shared_other,
+    })
+  }
+  match db.exec("COMMIT") {
+    Ok(_) => db.close()
+    Err(e) => return abort(e.message)
+  }
+  Ok(SingleChatConnectDeps::{ by_chat: by_chat, connects: connects, eligible_chats: eligible_chats })
+}
+
+fn attach_single_chat_connect_needs(
+  items : Array[station_replica::MoveItem],
+  snap : SingleChatConnectDeps,
+) -> Array[station_replica::MoveItem] {
+  if items.length() == 0 || snap.connects.length() == 0 { return items }
+  let out : Array[station_replica::MoveItem] = []
+  for it in items {
+    let full_ids = snap.by_chat.get(it.id).unwrap_or([])
+    if full_ids.length() == 0 {
+      out.push(it)
+      continue
+    }
+    let needs : Array[station_replica::MoveNeed] = []
+    let seen : Map[String, Bool] = Map::new()
+    for n in it.needs {
+      let nk = n.module_id + " " + n.id
+      if !seen.contains(nk) {
+        seen.set(nk, true)
+        needs.push(n)
+      }
+    }
+    for full_id in full_ids {
+      let nk = "connects " + full_id
+      if !seen.contains(nk) {
+        seen.set(nk, true)
+        needs.push(station_replica::MoveNeed::{ module_id: "connects", id: full_id })
+      }
+    }
+    out.push(station_replica::MoveItem::{ ..it, needs: needs })
+  }
+  out
+}
+
+fn single_non_routed_connect_cannot(
+  entry : SingleNonRoutedConnectItem,
+  peer_accounts : Option[base_codec::Json],
+  peer_accounts_err : String,
+  lang : host_upkeep::Words,
+) -> (Option[String], Bool) {
+  let (c_opt, ag) = single_connect_cannot(entry.is_bound, peer_accounts, peer_accounts_err, lang)
+  if c_opt is Some(_) { return (c_opt, ag) }
+  if entry.shared_other_key != "" {
+    return (Some("connect still has another unmoved chat: chats " + entry.shared_other_key), false)
+  }
+  (None, false)
+}
+
 fn MoveHandle::resolve_scheduled_chat_keys(
   self : MoveHandle,
   w : World,
@@ -464,7 +920,18 @@ fn MoveHandle::resolve_scheduled_chat_keys(
   paused_connects : Map[String, String],
   lent : Array[String],
   wait_done : Option[host_runtime::WaitChan[String]],
+  here_id~ : String = "",
 ) -> Option[Array[String]] {
+  if !whole && eff_mod == "connects" {
+    match single_routed_connect_unmoved_keys(w, data, home, ws, here_id, item) {
+      Ok(ks) => return Some(ks)
+      Err(e) => {
+        if paused_connects.length() > 0 && box.send(Request::ConnectsResume) { wake() }
+        self.ended(w, data, ws, "move", to, by, item, [], failed_item("connects", item, e), lent, wait_done=wait_done, asked_module="connects")
+        return None
+      }
+    }
+  }
   if !whole && eff_mod != "chats" { return Some([]) }
   if item != "" { return Some([item]) }
   match chats_here(data, home, ws) {
@@ -803,6 +1270,8 @@ fn MoveHandle::build_scheduled_move_modules(
   whole_vaults~ : Array[station_replica::MoveItem] = [],
   whole_settings~ : Array[station_replica::MoveItem] = [],
   repo_have_map~ : Option[Map[String, Bool]] = None,
+  routed_connect_needs~ : Option[Array[String]] = None,
+  catchup_done~ : Array[String] = [],
 ) -> Array[station_replica::MoveModule] {
   let state_of = fn(it : station_replica::MoveItem) -> station_replica::MoveItemStateKind {
     if moved_state.get(it.module_id + " " + it.id) == Some(true) { station_replica::MoveItemStateKind::There } else { station_replica::MoveItemStateKind::Here }
@@ -818,9 +1287,74 @@ fn MoveHandle::build_scheduled_move_modules(
     }
   }
 
+  let routed_unmoved_cache : Array[Array[String]] = []
+  let get_routed_unmoved = fn() -> Result[Array[String], String] {
+    if routed_unmoved_cache.length() > 0 { return Ok(routed_unmoved_cache[0]) }
+    let ks = match routed_connect_needs {
+      Some(xs) => xs
+      None => if chat_keys.length() > 0 { chat_keys } else { single_routed_connect_unmoved_keys(w, data, home, ws, here_id, item)? }
+    }
+    routed_unmoved_cache.push(ks)
+    Ok(ks)
+  }
+  let nr_deps_cache : Array[SingleChatConnectDeps] = []
+  let promised_root_members : Map[String, Array[String]] = Map::new()
+  let get_nr_deps = fn() -> Result[SingleChatConnectDeps, String] {
+    if nr_deps_cache.length() > 0 { return Ok(nr_deps_cache[0]) }
+    let eff_keys = if eff_mod == "connects" { get_routed_unmoved()? } else { chat_keys }
+    let snap = build_single_chat_connect_deps(w, data, home, ws, here_id, eff_keys)?
+    nr_deps_cache.push(snap)
+    Ok(snap)
+  }
+
+  let move_one_chat = fn(chat_id : String, dst : String, wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+    self.move_chat_group_with(
+      data, home, ws, chat_id, lang, ask_history, history, host_upkeep::HISTORY_ASK_BYTES, eff_with_needs && !skip_accounts, moved_state, lent,
+      fn(k : String) -> Result[Unit, String] {
+        if !whole { self.ensure_chat_repos(w, data, plane, dst, ws, k, eff_with_needs, extra_done)? }
+        self.ensure_chat_vaults(w, data, plane, dst, ws, k, eff_with_needs && !skip_vault, extra_done)
+      },
+      fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, dst, k, defer_unshared=whole && !skip_accounts) },
+      fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
+      fn(k : String) -> Result[String, String] { self.waits_there(w, data, plane, home, ws, dst, k, arrive_stopped || whole) },
+      fn(ks : Array[String], sf : String, no_hist : Bool) -> Result[Unit, String] {
+        let eff_sf = if sf != "" {
+          sf
+        } else {
+          match wf {
+            Some(mw) if mw.module_id == "connects" => base_codec::json_stringify(base_codec::json_obj([
+              ("module", base_codec::json_str("connects")),
+              ("id", base_codec::json_str(mw.id)),
+              ("label", base_codec::json_str(mw.label.unwrap_or(mw.id))),
+            ]))
+            _ => ""
+          }
+        }
+        self.hand(w, data, plane, box, dst, name, ws, chat_id, stopped_for=eff_sf, no_history=no_hist, keys_override=Some(ks), wait_turn=wait_busy, moved_connects=moved_connects, on_left=fn(why : String) -> Unit { extra_notes.push(move_note("chats", chat_id, why)) })
+      },
+      fn(k : String) -> host_upkeep::HandEnd { self.hand_end(data, k, dst) },
+      fn(e : String) -> Unit { io_eprintln(w, "move: " + chat_id + " went, not all of it answered yet: " + e) },
+      fn(k : String) -> Unit { self.told_unused(w, data, plane, ws, k) },
+      fn(ks : Array[String]) -> Unit { if !skip_jobs { self.follow_jobs_out(w, data, plane, box, dst, name, ws, ks, extra_done, lent, extra_failures) } },
+      peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here_id, w_opt=Some(w),
+      promised_root_members=Some(promised_root_members),
+    )
+  }
+
   let undo = fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
     self.back_one(w, data, lang, plane, box, here_id, home, ws, src, it, ask_history, history, extra_notes, [], undo=true, repo_dir=repo_dirs.get(it.id).unwrap_or(""))?
     let _ = moved_state.remove(it.module_id + " " + it.id)
+    if it.module_id == "connects" {
+      let bare = connect_raw_id_of_item(it.id, here_id)
+      if bare != "" && moved_connects.contains(bare) {
+        let kept : Array[String] = []
+        for mc in moved_connects {
+          if mc != bare { kept.push(mc) }
+        }
+        moved_connects.clear()
+        for mc in kept { moved_connects.push(mc) }
+      }
+    }
     Ok(())
   }
 
@@ -880,10 +1414,22 @@ fn MoveHandle::build_scheduled_move_modules(
       },
       undo,
       state_of),
-    noop_move_module("chats", ["accounts", "repos", "vault"],
+    noop_move_module("chats", ["accounts", "connects", "repos", "vault"],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
-        let base_items = build_chat_move_items(data, home, ws, lang, chat_keys, peer_accounts, peer_accounts_err, here=here_id, w=Some(w))?
-        let items = if whole { attach_whole_chat_needs(data, ws, base_items, whole_repos, whole_vaults, skip_repos, skip_vault)? } else { base_items }
+        let eff_chat_keys = if !whole && eff_mod == "connects" {
+          get_routed_unmoved()?
+        } else {
+          chat_keys
+        }
+        let base_items = build_chat_move_items(data, home, ws, lang, eff_chat_keys, peer_accounts, peer_accounts_err, here=here_id, w=Some(w))?
+        let items = if whole {
+          attach_whole_chat_needs(data, ws, base_items, whole_repos, whole_vaults, skip_repos, skip_vault)?
+        } else if eff_mod == "chats" || eff_mod == "connects" {
+          let snap = get_nr_deps()?
+          attach_single_chat_connect_needs(base_items, snap)
+        } else {
+          base_items
+        }
         if whole && (skip_accounts || skip_connects || skip_repos || skip_vault) {
           let out : Array[station_replica::MoveItem] = []
           let moved_repos = if skip_repos { host_upkeep::move_repos_moved_load(data) } else { [] }
@@ -935,25 +1481,8 @@ fn MoveHandle::build_scheduled_move_modules(
           Ok(items)
         }
       },
-      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        self.move_chat_group_with(
-          data, home, ws, it.id, lang, ask_history, history, host_upkeep::HISTORY_ASK_BYTES, eff_with_needs && !skip_accounts, moved_state, lent,
-          fn(k : String) -> Result[Unit, String] {
-            if !whole { self.ensure_chat_repos(w, data, plane, dst, ws, k, eff_with_needs, extra_done)? }
-            self.ensure_chat_vaults(w, data, plane, dst, ws, k, eff_with_needs && !skip_vault, extra_done)
-          },
-          fn(k : String) -> Result[host_upkeep::ChatLend, String] { self.lend_needs(w, data, plane, home, ws, dst, k, defer_unshared=whole && !skip_accounts) },
-          fn(k : String, l : host_upkeep::ChatLend) -> Unit { self.lent_undo(w, data, plane, ws, k, l) },
-          fn(k : String) -> Result[String, String] { self.waits_there(w, data, plane, home, ws, dst, k, arrive_stopped || whole) },
-          fn(ks : Array[String], sf : String, no_hist : Bool) -> Result[Unit, String] {
-            self.hand(w, data, plane, box, dst, name, ws, it.id, stopped_for=sf, no_history=no_hist, keys_override=Some(ks), wait_turn=wait_busy, moved_connects=moved_connects, on_left=fn(why : String) -> Unit { extra_notes.push(move_note("chats", it.id, why)) })
-          },
-          fn(k : String) -> host_upkeep::HandEnd { self.hand_end(data, k, dst) },
-          fn(e : String) -> Unit { io_eprintln(w, "move: " + it.id + " went, not all of it answered yet: " + e) },
-          fn(k : String) -> Unit { self.told_unused(w, data, plane, ws, k) },
-          fn(ks : Array[String]) -> Unit { if !skip_jobs { self.follow_jobs_out(w, data, plane, box, dst, name, ws, ks, extra_done, lent, extra_failures) } },
-          peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here_id, w_opt=Some(w),
-        )
+      fn(it : station_replica::MoveItem, dst : String, wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        move_one_chat(it.id, dst, wf)
       },
       undo,
       state_of, has_stop=true),
@@ -962,35 +1491,153 @@ fn MoveHandle::build_scheduled_move_modules(
         if !whole && eff_mod == "connects" {
           let mut cannot : Option[String] = None
           let mut again = false
-          if !move_rest_should_move_accounts(peer_accounts, peer_accounts_err) {
-            if host_upkeep::connects_in(w, data, home, ws) is Ok(cs) {
-              let qualified = item.contains("@")
-              for c in cs {
-                let cid = field(c, "id")
-                let full = if cid.contains("@") { cid } else { cid + "@" + here_id }
-                if (qualified && full == item) || (!qualified && cid == item) {
+          let mut target_cid = connect_raw_id_of_item(item, here_id)
+          let qualified = item.contains("@")
+          if host_upkeep::connects_in(w, data, home, ws) is Ok(cs) {
+            for c in cs {
+              let cid = field(c, "id")
+              let full = connect_item_id(cid, here_id)
+              if (qualified && full == item) || (!qualified && cid == item) {
+                target_cid = cid
+                if !move_rest_should_move_accounts(peer_accounts, peer_accounts_err) {
                   let is_bound = match raw_connect_entry(w, data, cid) {
                     None => true
                     Some(e) => host_upkeep::connect_has_binding(e)
                   }
-                  if is_bound {
-                    cannot = Some(connect_refusal_words(peer_accounts_err, lang))
-                    again = peer_accounts_err != ""
-                  }
-                  break
+                  let (c_opt, ag) = single_connect_cannot(is_bound, peer_accounts, peer_accounts_err, lang)
+                  cannot = c_opt
+                  again = ag
                 }
+                break
               }
             }
           }
-          Ok([station_replica::MoveItem::{ module_id: "connects", id: item, label: item, needs: [], cannot, again, size: None, leaves: None }])
+          let unmoved = get_routed_unmoved()?
+          let needs : Array[station_replica::MoveNeed] = []
+          for ck in unmoved {
+            needs.push(station_replica::MoveNeed::{ module_id: "chats", id: ck })
+          }
+          let out : Array[station_replica::MoveItem] = [
+            station_replica::MoveItem::{ module_id: "connects", id: item, label: item, needs, cannot, again, size: None, leaves: None },
+          ]
+          let snap = get_nr_deps()?
+          for entry in snap.connects {
+            if entry.full_id == item || entry.cid == target_cid { continue }
+            let (c_opt, ag) = single_non_routed_connect_cannot(entry, peer_accounts, peer_accounts_err, lang)
+            out.push(station_replica::MoveItem::{ module_id: "connects", id: entry.full_id, label: entry.full_id, needs: [], cannot: c_opt, again: ag, size: None, leaves: None })
+          }
+          Ok(out)
+        } else if !whole && eff_mod == "chats" {
+          let out : Array[station_replica::MoveItem] = []
+          let snap = get_nr_deps()?
+          for entry in snap.connects {
+            let (cannot, again) = single_non_routed_connect_cannot(entry, peer_accounts, peer_accounts_err, lang)
+            out.push(station_replica::MoveItem::{ module_id: "connects", id: entry.full_id, label: entry.full_id, needs: [], cannot, again, size: None, leaves: None })
+          }
+          Ok(out)
         } else {
           Ok([])
         }
       },
-      fn(it : station_replica::MoveItem, dst : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        match self.move_single_connect(w, data, plane, box, dst, ws, it.id, extra_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err) {
-          Null => { moved_state.set("connects " + it.id, true); Ok(()) }
-          f => Err(field(f, "error"))
+      fn(it : station_replica::MoveItem, dst : String, wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+        match wf {
+          Some(mw) => return Err(lang.tr("station.move.sched.needsFirst", [("need", mw.module_id + " " + mw.id)]))
+          None => ()
+        }
+        let is_non_routed_dep = !whole && (eff_mod == "chats" || (eff_mod == "connects" && it.id != item))
+        let planned_chat_roots : Option[Array[String]] = if is_non_routed_dep {
+          let snap = get_nr_deps()?
+          Some(snap.eligible_chats)
+        } else {
+          None
+        }
+        let caught_up_chats : Array[String] = []
+        let rollback_caught_up = fn() -> Unit {
+          let mut ci = caught_up_chats.length() - 1
+          while ci >= 0 {
+            let ck = caught_up_chats[ci]
+            let cit = station_replica::MoveItem::{ module_id: "chats", id: ck, label: ck, needs: [], cannot: None, again: false, size: None, leaves: None }
+            match undo(cit, dst, None) {
+              Ok(()) => {
+                let comp_keys = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+                  Ok(db) => {
+                    let r = handover_component_strict(db, ck)
+                    db.close()
+                    match r { Ok(xs) => xs; Err(_) => [ck] }
+                  }
+                  Err(_) => [ck]
+                }
+                for mk in comp_keys {
+                  let _ = moved_state.remove("chats " + mk)
+                }
+                let needle = "chats " + ck
+                let kept_cd : Array[String] = []
+                for x in catchup_done {
+                  if x != needle { kept_cd.push(x) }
+                }
+                catchup_done.clear()
+                for x in kept_cd { catchup_done.push(x) }
+              }
+              Err(ue) => extra_failures.push(failed_item("chats", ck, "not brought back: " + ue))
+            }
+            ci = ci - 1
+          }
+        }
+        let drain_routed_chats : Option[(Array[String]) -> Result[Unit, String]] = if !whole && eff_mod == "connects" && eff_with_needs && it.id == item {
+          Some(fn(remaining : Array[String]) -> Result[Unit, String] {
+            let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+              Ok(d) => d
+              Err(e) => return Err(e.message)
+            }
+            match db.exec("BEGIN") {
+              Ok(_) => ()
+              Err(e) => { db.close(); return Err(e.message) }
+            }
+            let folded = match fold_handover_groups(db, remaining) {
+              Ok(xs) => xs
+              Err(e) => { let _ = db.exec("ROLLBACK"); db.close(); return Err(e) }
+            }
+            match db.exec("COMMIT") {
+              Ok(_) => db.close()
+              Err(e) => { let _ = db.exec("ROLLBACK"); db.close(); return Err(e.message) }
+            }
+            if folded.length() == 0 { return Ok(()) }
+            let nr = build_single_chat_connect_deps(w, data, home, ws, here_id, folded)?
+            for entry in nr.connects {
+              let bare = connect_raw_id_of_item(entry.full_id, here_id)
+              if !moved_connects.contains(bare) {
+                return Err("connect still depends on unmoved non-routed connect: connects " + entry.full_id)
+              }
+            }
+            for ck in folded {
+              move_one_chat(ck, dst, None)?
+              caught_up_chats.push(ck)
+              let needle = "chats " + ck
+              if !catchup_done.contains(needle) { catchup_done.push(needle) }
+            }
+            Ok(())
+          })
+        } else {
+          None
+        }
+        let ignored_done : Array[base_codec::Json] = []
+        match self.move_single_connect(w, data, plane, box, dst, ws, it.id, ignored_done, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, planned_chat_roots=planned_chat_roots, drain_routed_chats=drain_routed_chats, promised_root_members_out=if is_non_routed_dep { Some(promised_root_members) } else { None }) {
+          Null => {
+            moved_state.set("connects " + it.id, true)
+            let bare = connect_raw_id_of_item(it.id, here_id)
+            if bare != "" && !moved_connects.contains(bare) {
+              moved_connects.push(bare)
+            }
+            Ok(())
+          }
+          f => {
+            let bare = connect_raw_id_of_item(it.id, here_id)
+            let safe_to_rollback = !host_upkeep::connect_busy(w, data, bare) && raw_connect_entry(w, data, bare).is_some()
+            if safe_to_rollback {
+              rollback_caught_up()
+            }
+            Err(field(f, "error"))
+          }
         }
       },
       undo,
@@ -1082,7 +1729,7 @@ fn MoveHandle::run_scheduled_go(
   let chat_keys = if whole && skip_chats {
     []
   } else {
-    match self.resolve_scheduled_chat_keys(w, data, box, home, ws, to, by, whole, eff_mod, item, paused_connects, lent, wait_done) {
+    match self.resolve_scheduled_chat_keys(w, data, box, home, ws, to, by, whole, eff_mod, item, paused_connects, lent, wait_done, here_id=here_id) {
       Some(ks) => ks
       None => return
     }
@@ -1143,6 +1790,7 @@ fn MoveHandle::run_scheduled_go(
     build_whole_settings_items(w, data, lang, peer_settings, peer_settings_err, moved_state)
   } else { [] }
 
+  let catchup_done : Array[String] = []
   let mods = self.build_scheduled_move_modules(
     w, data, lang, plane, box, to, name, ws, here_id, home, whole, eff_mod, item,
     eff_with_needs, arrive_stopped, ask_history, history, wait_busy,
@@ -1157,6 +1805,8 @@ fn MoveHandle::run_scheduled_go(
     whole_vaults=whole_vaults,
     whole_settings=whole_settings,
     repo_have_map=repo_have_map,
+    routed_connect_needs=if !whole && eff_mod == "connects" { Some(chat_keys) } else { None },
+    catchup_done=catchup_done,
   )
 
   let (done, refused, stopped, resumed, failures, failed0) = if whole && chat_keys.length() == 0 && whole_repos.length() == 0 && whole_vaults.length() == 0 && whole_settings.length() == 0 {
@@ -1191,6 +1841,34 @@ fn MoveHandle::run_scheduled_go(
     sched_outcome_to_json_lists(outcome)
   }
   let mut failed = failed0
+  if catchup_done.length() > 0 && !whole && eff_mod == "connects" {
+    let target_entry = "connects " + item
+    let merged : Array[base_codec::Json] = []
+    let seen : Map[String, Bool] = Map::new()
+    let push_unique = fn(v : base_codec::Json) -> Unit {
+      let k = base_codec::json_stringify(v)
+      if !seen.contains(k) {
+        seen.set(k, true)
+        merged.push(v)
+      }
+    }
+    let mut inserted = false
+    for d in done {
+      match d {
+        Str(s) if !inserted && s == target_entry => {
+          for cd in catchup_done { push_unique(base_codec::json_str(cd)) }
+          inserted = true
+        }
+        _ => ()
+      }
+      push_unique(d)
+    }
+    if !inserted {
+      for cd in catchup_done { push_unique(base_codec::json_str(cd)) }
+    }
+    done.clear()
+    for m in merged { done.push(m) }
+  }
   merge_extra_done(done, extra_done)
   for r in extra_refused { refused.push(r) }
   for s in extra_stopped { stopped.push(s) }
