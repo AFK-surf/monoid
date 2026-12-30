@@ -486,7 +486,7 @@ pub fn dirsync_sync_begin_ex_k(
   mirror_root : String,
   syncing : String,
   handoff : Bool,
-  k : (effect::Exit[Double]) -> Unit,
+  async k : (effect::Exit[Double]) -> Unit,
 ) -> Unit {
   dirsync_read_manifest_k(host, manifest_path, fn(mex) {
     bind_k(mex, k, fn(manifest) {
@@ -1250,7 +1250,7 @@ pub fn dirsync_sync_commit_ex_k(
   handoff : Bool,
   allowed_uploads : Map[String, Bool],
   before_mutate_k : ((effect::Exit[Unit]) -> Unit) -> Unit,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
   final_plan : Option[base_codec::Json] = None,
   publish_task_k : Option[(Double, (effect::Exit[Unit]) -> Unit) -> Unit] = None,
   restore_task_k : ((effect::Exit[Unit]) -> Unit) -> Unit = fn(rk) { rk(effect::Exit::Succeeded(())) },

@@ -385,7 +385,7 @@ pub fn RemoteCtx::rnode_k(
   self : RemoteCtx,
   f : String,
   args : Array[base_codec::Json],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   self.gen.rpc_k(self.host, remote_key, "node." + f, args, k)
 }
@@ -395,7 +395,7 @@ pub fn RemoteCtx::rstore_k(
   self : RemoteCtx,
   f : String,
   args : Array[base_codec::Json],
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   self.gen.rpc_k(self.host, remote_key, "store." + f, args, k)
 }
@@ -546,7 +546,7 @@ pub fn RemoteCtx::handle_due(self : RemoteCtx, id : Int) -> Bool {
 /// Now on `#remote`'s clock (`remote.mbt:434-436`).
 pub fn RemoteCtx::remote_now_k(
   self : RemoteCtx,
-  k : (effect::Exit[Double]) -> Unit,
+  async k : (effect::Exit[Double]) -> Unit,
 ) -> Unit {
   let fallback = self.gen.counters.now
   self.rstore_k("now", [], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
@@ -763,7 +763,7 @@ pub fn RemoteCtx::for_each_bounded_k[T](
   items : Array[T],
   limit : Int,
   body_k : (Int, T, (effect::Exit[Unit]) -> Unit) -> Unit,
-  k : (effect::Exit[Unit]) -> Unit,
+  async k : (effect::Exit[Unit]) -> Unit,
   stop~ : () -> Bool = fn() { false },
 ) -> Unit {
   let n = items.length()
@@ -888,7 +888,7 @@ pub fn RemoteCtx::in_lane_k[X](
   self : RemoteCtx,
   lane : String,
   work_k : ((effect::Exit[X]) -> Unit) -> Unit,
-  k : (effect::Exit[X]) -> Unit,
+  async k : (effect::Exit[X]) -> Unit,
 ) -> Unit {
   let state = self.state
   let lock = match state.lanes.get(lane) {
@@ -970,7 +970,7 @@ pub fn RemoteCtx::seen_k(
   workspace : String,
   peer : String,
   session : String,
-  k : (effect::Exit[String]) -> Unit,
+  async k : (effect::Exit[String]) -> Unit,
 ) -> Unit {
   self.rnode_k(
     "seen",
@@ -1028,7 +1028,7 @@ pub fn RemoteCtx::job_of_task(self : RemoteCtx, dir : String) -> String {
 pub fn RemoteCtx::task_running_k(
   self : RemoteCtx,
   dir : String,
-  k : (effect::Exit[Bool]) -> Unit,
+  async k : (effect::Exit[Bool]) -> Unit,
 ) -> Unit {
   self.rstore_k("getJob", [sessions_core::jstr(self.job_of_task(dir))], fn(ex : effect::Exit[base_codec::Json]) -> Unit {
     match ex {
