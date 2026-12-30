@@ -751,7 +751,7 @@ pub fn directory_yields(w : World, data : String, here : String, home : String, 
 
 // Connect `id` of this station's yields to `winner` (workspace.ts `#yieldTo`): gone from config.json, its threads and
 // its move kept here let go; not while a move of it to that very station settles it. True: it was let go.
-pub fn connect_yield(w : World, data : String, id : String, winner : base_codec::Json, wait_ms~ : Int = 5000) -> Result[Bool,String] {
+pub fn connect_yield(w : World, data : String, id : String, winner : base_codec::Json, wait_ms~ : Int = 5000, keep_moving~ : Bool = false) -> Result[Bool,String] {
   match entry_of(w,data,id)? { None => return Ok(false); Some(_) => () }
   for m in moves_kept(w,data,"") { if m.id == id && m.to == jstr(winner,"holder") && !jtrue(winner,"removed") { return Ok(false) } }
   match sql_db::Db::attach(data + "/stillfail.db",wait_ms=wait_ms) {
@@ -771,7 +771,7 @@ pub fn connect_yield(w : World, data : String, id : String, winner : base_codec:
     Ok(db) => { let r = db.run("DELETE FROM connect_threads WHERE connect=?1",[base_codec::json_str(id)]); db.close(); match r { Err(e) => io_eprintln(w,"connects: post-yield connect_threads cleanup skipped for " + id + ": " + e.message); Ok(_) => () } }
     Err(e) => io_eprintln(w,"connects: post-yield connect_threads cleanup skipped for " + id + ": " + e.message)
   }
-  done_moving(w,data,id)
+  if !keep_moving { done_moving(w,data,id) }
   Ok(true)
 }
 
