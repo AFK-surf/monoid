@@ -115,6 +115,34 @@ fn opened_caption_text_style() -> ui::TextStyle {
 }
 
 ///|
+/// Live display state `(kind, label)` for an `openedChat` row from its `TypedLinkedChat`.
+/// Reuses existing carried 5-language catalog keys; returns `("", "")` when absent or idle.
+fn opened_chat_status_of(linked : Option[core_bus::TypedLinkedChat]) -> (String, String) {
+  let l = match linked { Some(x) => x, Option::None => return ("", "") }
+  if l.archived == Some(true) {
+    let note = match l.note { Some(n) if n != "" => n, _ => sf::t("android-chat.search.archived") }
+    return ("archived", note)
+  }
+  match l.status {
+    Some("alert") => ("alert", sf::t("web-main.jobs.outcome.failed"))
+    Some("wait") => ("wait", sf::t("web-main.chatMark.wait"))
+    Some("busy") => ("busy", sf::t("web-main.chatMark.busy"))
+    Some("waiting") => ("waiting", sf::t("web-main.status.waiting"))
+    Some("done") => ("done", sf::t("web-main.status.done"))
+    _ => ("", "")
+  }
+}
+
+fn opened_chat_status_ink(kind : String) -> Int64 {
+  match kind {
+    "alert" => sf::theme().p.red
+    "wait" => sf::theme().p.text
+    "busy" | "waiting" => sf::theme().p.muted
+    _ => sf::theme().p.subtle
+  }
+}
+
+///|
 fn opened_for_person_in(words : String) -> Bool {
   for p in [
     "已为你创建对话：", // non-ui: input matcher for station-emitted openedForPerson prefix
@@ -273,8 +301,8 @@ fn notice_group_range_of(g : () -> sfbase::NoticeGroupInfo, loader : () -> Optio
 }
 
 ///|
-/// Shared row for both single and grouped `openedChat` notices: maker mark (or chat icon), neutral wrapping title,
-/// optional first-line-baseline-aligned trailing caption (single row), and subtle right chevron cue.
+/// Single and grouped `openedChat` notices share this row. The maker, status and chevron follow the first
+/// line of the title. Only the optional caption can move below it when the row runs out of room.
 fn opened_chat_row_node(
   v : view::View,
   src : sfbase::Source,
@@ -290,7 +318,10 @@ fn opened_chat_row_node(
   let href = fn() { target.get().0 }
   let title = fn() { target.get().1 }
   let agents = fn() { target.get().3 }
-  let trail = match trailing { Some(t) => t, None => Option::None }
+  let status_info = signals::computed(fn(_) { opened_chat_status_of(target.get().2) }, same=fn(a, b) { a == b }, loc=loc)
+  let status_kind = fn() { status_info.get().0 }
+  let status_label = fn() { status_info.get().1 }
+  let trail = match trailing { Some(Some(label)) => label, _ => fn() { "" } }
   let flash_fn = match flash_at { Some(f) => f, None => fn() { -1.0 } }
   let flash_way = match flash_at {
     Some(_) => Some(motion::flash_way_keyed(v, fn() { m().ts }, fn() { (m().ts, flash_fn()) }, in_ms=sfbase::flash_in_ms, held_ms=sfbase::flash_held_ms, total_ms=sfbase::flash_ms, hold=fn() { sfbase::flash_held.v }, loc=loc))
@@ -315,70 +346,93 @@ fn opened_chat_row_node(
     }
   }
   let title_runs = fn() -> Array[text::Run] { [text::span(title())] }
-  let title_node = fn(parent : view::View, grow : Bool) {
+  let title_node = fn(parent : view::View) {
     parent.box(fn(w) {
       let style = opened_title_text_style()
-      w.shrink(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
-      if grow { w.grow(.Is(1.0), loc=loc) |> ignore }
+      // Start at five em so long titles and long captions can both give up space.
+      // A content-sized title would push the status off a narrow row.
       w
+      .basis(.By(fn() { Some(5.0 * sf::node_sp(w, ui::style_words(style).size)) }), loc=loc)
+      .grow(.Is(1.0), loc=loc)
+      .shrink(.Is(1.0), loc=loc)
+      .min_width(.Is(Some(0.0)), loc=loc)
       .words_runs(.By(title_runs), loc=loc)
       .runs_marks(.By(fn() { sf::found_marks(title_runs(), row_found(), row_found_at()) }), loc=loc)
       .words_look(.By(fn() { ui::style_words(style) }), loc=loc)
       .runs_look(.Is(view::runs_plain), loc=loc)
-      .ink(.By(fn() { ui::style_ink(style) }), loc=loc)
+      .ink(.By(fn() { if status_kind() == "archived" { sf::theme().p.muted } else { ui::style_ink(style) } }), loc=loc)
       |> ignore
     }, loc=loc)
     |> ignore
   }
   let row_content = fn(inner : view::View, lit : () -> Bool, interactive : Bool) {
-    sf::style_node(inner, fn() { ui::css("row w=Full gap=S1_5 align=AStart justify=JStart") }, loc=loc)
-    sf::first_line_node(inner, .Meta, leading=.L5, fn(ic) {
-      ic.shrink(.Is(0.0), loc=loc) |> ignore
-      ic.pick(agents, fn(slot, list) {
-        if list.length() > 0 {
-          sf::maker_mark_node(slot, list[0].0, list[0].1, 14.0, loc=loc) |> ignore
-        } else {
-          pb_invar_icon_node(slot, "message-square", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
-        }
-      }, loc=loc)
+    sf::style_node(inner, fn() { ui::css("row w=Full gap=S1_5 align=AFirstLine justify=JStart") }, loc=loc)
+    inner.pick(agents, fn(slot, list) {
+      slot.shrink(.Is(0.0), loc=loc) |> ignore
+      if list.length() > 0 {
+        sf::maker_mark_node(slot, list[0].0, list[0].1, 14.0, loc=loc) |> ignore
+      } else {
+        pb_invar_icon_node(slot, "message-square", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+      }
     }, loc=loc)
-    |> ignore
-    match trail {
-      Some(label) => {
-        inner.box(fn(mid) {
-          mid.shrink(.Is(1.0), loc=loc).grow(.Is(1.0), loc=loc).min_width(.Is(Some(0.0)), loc=loc) |> ignore
-          mid.pick(fn() { label() != "" }, fn(ms, has_label) {
-            if !has_label {
-              sf::style_node(ms, fn() { ui::css("row w=Full align=AStart") }, loc=loc)
-              title_node(ms, true)
-              return
-            }
-            sf::style_node(ms, fn() { ui::css("row w=Full gap=S2 align=AStart justify=JBetween") }, loc=loc)
-            ms.wraps(.Is(Some(2.0)), loc=loc).lies_along(.Is(.Between), loc=loc) |> ignore
-            title_node(ms, false)
-            ms.box(fn(cap) {
-              let style = opened_caption_text_style()
-              cap.shrink(.Is(0.0), loc=loc) |> ignore
-              sf::on_baseline(cap, .Meta, .Caption, leading=.L5, loc=loc) |> ignore
-              cap
-              .words(.By(label), loc=loc)
-              .words_look(.By(fn() { ui::style_words(style) }), loc=loc)
-              .ink(.By(fn() { ui::style_ink(style) }), loc=loc)
-              |> ignore
-            }, loc=loc)
-            |> ignore
-          }, loc=loc)
+    let status_node = fn(parent : view::View) {
+      parent.pick(status_kind, fn(slot, kind) {
+        if kind == "" {
+          slot.laid_nowhere(.Is(true), loc=loc) |> ignore
+          return
+        }
+        sf::style_node(slot, fn() { ui::css("row gap=S1 align=ACenter") }, in_row=true, loc=loc)
+        slot.shrink(.Is(0.0), loc=loc) |> ignore
+        match kind {
+          "archived" =>
+          pb_invar_icon_node(slot, "archive", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+          "done" =>
+          task_status_or_legacy(slot, "done", 14.0, fn(dk) {
+            pb_invar_icon_node(dk, "check", 14.0, .By(fn() { sf::theme().p.subtle })) |> ignore
+          })
+          "alert" | "wait" | "busy" | "waiting" =>
+          chat_mark_node(slot, fn() { kind }, key=href, comma_side=14.0)
+          _ => ()
+        }
+        slot.box(fn(cap) {
+          let style = opened_caption_text_style()
+          cap
+          .shrink(.Is(0.0), loc=loc)
+          .words(.By(status_label), loc=loc)
+          .words_look(.By(fn() { ui::style_words(style) }), loc=loc)
+          .words_optical_ink(.Is(true), loc=loc)
+          .ink(.By(fn() { opened_chat_status_ink(kind) }), loc=loc)
+          |> ignore
         }, loc=loc)
         |> ignore
-      }
-      Option::None => title_node(inner, true)
+      }, loc=loc)
     }
-    if interactive {
-      sf::first_line_node(inner, .Meta, leading=.L5, fn(c) {
-        c.shrink(.Is(0.0), loc=loc) |> ignore
-        pb_invar_icon_node(c, "chevron-right", notice_chevron, .By(fn() { if lit() { sf::theme().p.muted } else { sf::theme().p.subtle } })) |> ignore
+    title_node(inner)
+    inner.pick(fn() { trail() != "" }, contents=true, fn(parts, has_trail) {
+      if !has_trail {
+        status_node(parts)
+        return
+      }
+      parts.box(fn(right) {
+        sf::style_node(right, fn() { ui::css("row gap=S2 align=AFirstLine justify=JEnd") }, in_row=true, loc=loc)
+        right.wraps(.Is(Some(2.0)), loc=loc).shrink(.Is(1.0), loc=loc) |> ignore
+        status_node(right)
+        right.box(fn(tc) {
+          let style = opened_caption_text_style()
+          tc
+          .shrink(.Is(0.0), loc=loc)
+          .words(.By(trail), loc=loc)
+          .words_look(.By(fn() { ui::style_words(style) }), loc=loc)
+          .words_optical_ink(.Is(true), loc=loc)
+          .ink(.By(fn() { ui::style_ink(style) }), loc=loc)
+          |> ignore
+        }, loc=loc)
+        |> ignore
       }, loc=loc)
       |> ignore
+    }, loc=loc)
+    if interactive {
+      pb_invar_icon_node(inner, "chevron-right", 14.0, .By(fn() { if lit() { sf::theme().p.muted } else { sf::theme().p.subtle } })) |> ignore
     }
   }
   let outer = v.box(fn(holder) {
@@ -402,13 +456,10 @@ fn opened_chat_row_node(
         return
       }
       let btn = sf::action_box_node(slot, fn() {
-        match trail {
-          Some(label) => {
-            let l = label()
-            if l != "" { l + " " + title() } else { title() }
-          }
-          Option::None => title()
-        }
+        let st = status_label()
+        let caption = trail()
+        let base = if caption != "" { caption + " " + title() } else { title() }
+        if st != "" { base + " " + st } else { base }
       }, fn(_) {
         let h = signals::untracked(href)
         if h != "" {

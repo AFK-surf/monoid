@@ -283,6 +283,7 @@ test "typed_msg_json: minimal and all 36 fields match typed_to_json byte-for-byt
         agents: Some(core_bus::Rows::of([
           core_bus::TypedLinkedAgent::{ runtime: "claude", maker: Some("anthropic") },
         ])),
+        status: None,
       },
     ])),
     notice: Some(notice_full),

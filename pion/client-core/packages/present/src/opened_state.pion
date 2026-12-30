@@ -969,6 +969,38 @@ pub fn opened_since(row : base_codec::Json) -> Option[Double] {
   since
 }
 
+/// Shared active-state tone for a listed child chat, matching `opened_tone` and `opened_row_summary_tone`:
+/// "fail", "need", "run", "waiting", or "" when none.
+fn opened_active_tone_of(
+  agents : Array[base_codec::Json],
+  raw : Array[session_state::RawSession],
+  stood : Array[OpStood],
+  asks : (Option[base_codec::Json], Bool),
+) -> String {
+  let state = op_row_state(stood)
+  if state == Some("failed") { return "fail" }
+  if state == Some("block") || asks.0.is_some() { return "need" }
+  if state == Some("run") {
+    for s in stood { if op_at_work(s) { return "run" } }
+    for i in 0..<stood.length() {
+      let s = stood[i]
+      if s.status == "failed" || s.status == "unexpected" || s.status == "aborted" {
+        return if hw_str(agents[i], "statusLead") == Some("wait") { "waiting" } else { "run" }
+      }
+    }
+    for i in 0..<stood.length() {
+      if stood[i].waiting { return if session_state::is_session_watching(raw[i]) { "run" } else { "waiting" } }
+    }
+    return "run"
+  }
+  for i in 0..<stood.length() {
+    if stood[i].status == "aborted" {
+      return if hw_str(agents[i], "statusLead") == Some("need") { "need" } else { "" }
+    }
+  }
+  ""
+}
+
 /// The tone of a listed child in its leader's opened summary, without shaping a display item.
 /// Keep this in sync with op_row_state_line, op_row_tone and opened_item_tone.
 pub fn opened_row_summary_tone(row : base_codec::Json) -> Option[String] {
@@ -982,26 +1014,23 @@ pub fn opened_row_summary_tone(row : base_codec::Json) -> Option[String] {
   if opened_since(row) is Some(t) && !sh_kind_fits(base_codec::json_num(t), SH_KIND_I64) { return None }
   let raw = session_state::raw_sessions(agents)
   let stood = op_stood(raw)
-  let state = op_row_state(stood)
-  if state == Some("failed") { return Some("fail") }
-  if state == Some("block") || op_asks(row).0.is_some() { return Some("need") }
-  if state == Some("run") {
-    for s in stood { if op_at_work(s) { return Some("run") } }
-    for i in 0..<stood.length() {
-      let s = stood[i]
-      if s.status == "failed" || s.status == "unexpected" || s.status == "aborted" {
-        return Some(if hw_str(agents[i], "statusLead") == Some("wait") { "waiting" } else { "run" })
-      }
-    }
-    for i in 0..<stood.length() {
-      if stood[i].waiting { return Some(if session_state::is_session_watching(raw[i]) { "run" } else { "waiting" }) }
-    }
-    return Some("run")
+  Some(opened_active_tone_of(agents, raw, stood, op_asks(row)))
+}
+
+/// Live status of a listed linked chat, parsed from its record JSON object:
+/// "alert", "wait", "busy", "waiting", "done", or None when idle/unknown.
+/// Shares `opened_active_tone_of` with `opened_row_summary_tone`.
+fn linked_chat_status_of(record : base_codec::Json) -> Option[String] {
+  if !op_obj(record) { return None }
+  let agents = hw_arr(record, "agents")
+  let raw = session_state::raw_sessions(agents)
+  let stood = op_stood(raw)
+  let asks = op_asks(record)
+  match opened_active_tone_of(agents, raw, stood, asks) {
+    "fail" => Some("alert")
+    "need" => Some("wait")
+    "run" => Some("busy")
+    "waiting" => Some("waiting")
+    _ => if op_settled(record, asks.0, stood, true) { Some("done") } else { None }
   }
-  for i in 0..<stood.length() {
-    if stood[i].status == "aborted" {
-      return Some(if hw_str(agents[i], "statusLead") == Some("need") { "need" } else { "" })
-    }
-  }
-  Some("")
 }

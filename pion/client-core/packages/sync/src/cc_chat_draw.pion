@@ -165,6 +165,7 @@ struct DrawnLink {
   key : String
   chat : store::ChatNamed
   agents : Array[base_codec::Json]
+  status : Option[String]
 }
 
 struct DrawnMsgCache {
@@ -195,9 +196,9 @@ pub struct DrawReads {
   mut linked_chat_gen : Int64
   // (whether `linked` holds the records of the listed ones it names, as the opened list does: `with_records`)
   mut linked_records : Bool
-  // (what a linked chat's mention says of its agents, by its key in `linked`: the record and language it was made of,
-  // and it; let go of with its key)
-  mut linked_agents : Map[String, (String, String, Array[base_codec::Json])]
+  // (what a linked chat's mention says of its agents and live status, by its key in `linked`: the record and language
+  // it was made of, and them; let go of with its key)
+  mut linked_agents : Map[String, (String, String, Array[base_codec::Json], Option[String])]
   // (what `chat_linked_meta` keeps of the links no `chat` row names, by their key in `linked`, guarded by
   // `linked_meta_db` and `linked_meta_guard`: none where it keeps nothing of one)
   linked_meta : Map[String, Option[store::ChatLinkedMeta]]
@@ -298,17 +299,22 @@ fn DrawReads::named(
   out
 }
 
-/// What the mention of linked chat `k` (its key in `linked`) says of its agents, of its record `json` in `lang`
-/// (present::linked_chat_agents): made again only as its record or the language moved, none for one with no record.
-fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> Array[base_codec::Json] {
-  let raw = match json { Some(j) => j; None => return [] }
+/// What the mention of linked chat `k` (its key in `linked`) says of its agents and live status, of its record
+/// `json` in `lang` (present::linked_chat_meta_parts): made again only as its record or the language moved, none for one
+/// with no record.
+fn DrawReads::meta_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> (Array[base_codec::Json], Option[String]) {
+  let raw = match json { Some(j) => j; None => return ([], None) }
   match self.linked_agents.get(k) {
-    Some((was, in_lang, agents)) if was == raw && in_lang == lang => return agents
+    Some((was, in_lang, agents, status)) if was == raw && in_lang == lang => return (agents, status)
     _ => ()
   }
-  let agents = match shared { Some(cache) => cache.read(raw, lang); None => present::linked_chat_agents(Some(raw), lang) }
-  self.linked_agents.set(k, (raw, lang, agents))
-  agents
+  let (agents, status) = match shared { Some(cache) => cache.read_meta(raw, lang); None => present::linked_chat_meta_parts(Some(raw), lang) }
+  self.linked_agents.set(k, (raw, lang, agents, status))
+  (agents, status)
+}
+
+fn DrawReads::agents_of(self : DrawReads, k : String, json : Option[String], lang : String, shared : Option[LinkedAgentsCache] = None) -> Array[base_codec::Json] {
+  self.meta_of(k, json, lang, shared).0
 }
 
 /// What the other list of a page's reads holds of `k` that the one asked (`links`) would read the same: for the
@@ -745,7 +751,7 @@ fn DrawnMsgCache::same_inputs(self : DrawnMsgCache, files : Array[DrawnFile], li
   for i in 0..<links.length() {
     let a = self.links[i]
     let b = links[i]
-    if a.href != b.href || a.key != b.key || a.chat.title != b.chat.title || a.chat.thread != b.chat.thread || a.chat.archived != b.chat.archived || a.chat.marked != b.chat.marked { return false }
+    if a.href != b.href || a.key != b.key || a.chat.title != b.chat.title || a.chat.thread != b.chat.thread || a.chat.archived != b.chat.archived || a.chat.marked != b.chat.marked || a.status != b.status { return false }
     if !physical_equal(a.agents, b.agents) && (a.agents.length() != 0 || b.agents.length() != 0) { return false }
   }
   true
@@ -789,6 +795,7 @@ fn draw_message_fields(m : core_bus::TypedChatMessage, lang : String, patches : 
         note: if c.archived { Some(i18n::tr(lang, "core-views.search.archived")) } else { None },
         thread: match c.thread { Some(t) => Some(t.to_int64()); None => None },
         agents,
+        status: if c.archived { None } else { link.status },
       })
     }
     Some(core_bus::Rows::of(arr))
@@ -935,8 +942,8 @@ fn ClientCore::draw_files_and_links(self : ClientCore, view : core_bus::TypedCha
       let k = match linked.get(href) { Some(s) => s; None => continue }
       let c = match found.get(k) { Some(c) => c; None => continue }
       if c.archived && !c.marked { continue }
-      let agents = memo.agents_of(k, c.json, lang, Some(self.linked_agents_cache))
-      links.push(DrawnLink::{ href, key: k, chat: c, agents })
+      let (agents, status) = memo.meta_of(k, c.json, lang, Some(self.linked_agents_cache))
+      links.push(DrawnLink::{ href, key: k, chat: c, agents, status: if c.archived { None } else { status } })
     }
     if patches.length() == 0 && links.length() == 0 { continue }
     let n = m.seq.to_int()
@@ -995,10 +1002,10 @@ fn ClientCore::station_now_cached(self : ClientCore, origin : String) -> sql::Sq
   self.station_now_cache.get_or_try(self.db, origin, fn() { views::read_station_now(self.db, origin) })
 }
 
-// A record and the language determine the agent list. Pages keep their own references
+// A record and the language determine the agent list and live status. Pages keep their own references
 // when the next insertion replaces the oldest entry in this ring.
 struct LinkedAgentsCache {
-  entries : Map[String, Array[base_codec::Json]]
+  entries : Map[String, (Array[base_codec::Json], Option[String])]
   mut keys : Array[String]
   mut next : Int
 }
@@ -1013,13 +1020,13 @@ fn LinkedAgentsCache::clear(self : LinkedAgentsCache) -> Unit {
   self.next = 0
 }
 
-fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String) -> Array[base_codec::Json] {
+fn LinkedAgentsCache::read_meta(self : LinkedAgentsCache, raw : String, lang : String) -> (Array[base_codec::Json], Option[String]) {
   let key = raw + "\u{1}" + lang
   match self.entries.get(key) {
-    Some(agents) => return agents
+    Some(meta) => return meta
     None => ()
   }
-  let agents = present::linked_chat_agents(Some(raw), lang)
+  let meta = present::linked_chat_meta_parts(Some(raw), lang)
   if self.keys.length() < 512 {
     self.keys.push(key)
   } else {
@@ -1027,6 +1034,10 @@ fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String
     self.keys[self.next] = key
     self.next = (self.next + 1) % 512
   }
-  self.entries.set(key, agents)
-  agents
+  self.entries.set(key, meta)
+  meta
+}
+
+fn LinkedAgentsCache::read(self : LinkedAgentsCache, raw : String, lang : String) -> Array[base_codec::Json] {
+  self.read_meta(raw, lang).0
 }

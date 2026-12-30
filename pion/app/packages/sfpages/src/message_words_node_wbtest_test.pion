@@ -1743,7 +1743,7 @@ test "comma look: a chat's mention in the primary bubble one 20 pt capsule of it
       ])),
       codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(" 请核对这一步"))])),
     ]))
-    let chats = [core_bus::TypedLinkedChat::{ href: page, title, untitled: Option::None, archived: Some(false), note: Option::None, thread: Option::None, agents: Some(core_bus::Rows::of(agents)) }]
+    let chats = [core_bus::TypedLinkedChat::{ href: page, title, untitled: Option::None, archived: Some(false), note: Option::None, thread: Option::None, agents: Some(core_bus::Rows::of(agents)), status: Option::None }]
     let msg = sfbase::Message::{ ..said_msg(mine=true), text: "[\{title}](\{page}) 请核对这一步", words: words, chats: chats }
     let t = said_new(390.0, platform=2, fn(v, src, here) {
       sf::set_comma_look(true)

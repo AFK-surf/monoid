@@ -549,17 +549,21 @@ test "facts that follow each other are one run of the list; an agent's row, a ch
 }
 
 ///|
-fn nt_opened_item(i : Int, title~ : String = "", maker~ : String = "anthropic", runtime~ : String = "claude", for_person~ : Bool = false, with_chats~ : Bool = true, href~ : String = "\u{0}", empty_chat_href~ : Bool = false) -> sfbase::Message {
+fn nt_opened_item(i : Int, title~ : String = "", maker~ : String = "anthropic", runtime~ : String = "claude", for_person~ : Bool = false, with_chats~ : Bool = true, href~ : String = "\u{0}", empty_chat_href~ : Bool = false, status~ : String = "", archived~ : Bool = false, note~ : String = "") -> sfbase::Message {
   let t = if title != "" { title } else { "子任务 " + i.to_string() + "：排查构建与测试" }
   let link = if href == "\u{0}" { "https://app.still.fail/o/ws1/st1/sub-" + i.to_string() } else { href }
   let prefix = if for_person { "已为你创建对话：" } else { "已创建对话：" }
   let words = if link != "" { prefix + "[" + t + "](" + link + ")" } else { prefix + t }
   let chats : codec::Json = if with_chats && (link != "" || empty_chat_href) {
-    codec::Json::Array([settings::obj([
+    let fs : Array[(String, codec::Json)] = [
       ("href", settings::str(if empty_chat_href { "" } else { link })),
       ("title", settings::str(t)),
       ("agents", codec::Json::Array([settings::obj([("runtime", settings::str(runtime)), ("maker", settings::str(maker))])])),
-    ])])
+    ]
+    if archived { fs.push(("archived", codec::Json::True)) }
+    if note != "" { fs.push(("note", settings::str(note))) }
+    if status != "" { fs.push(("status", settings::str(status))) }
+    codec::Json::Array([settings::obj(fs)])
   } else {
     codec::Json::Array([])
   }
@@ -978,8 +982,8 @@ test "opened_chat_target and chat_link_title_of prefer link text over untitled f
   let href = "https://app.still.fail/o/ws1/st1/s-sub"
   let with_label = "已创建对话：[真实标题](\{href})"
   let bare_notice = "已创建对话：\{href}"
-  let untitled_lc = core_bus::TypedLinkedChat::{ href, title: "新对话", untitled: Some(true), archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None }
-  let named_new_lc = core_bus::TypedLinkedChat::{ href, title: "新对话", untitled: Option::None, archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None }
+  let untitled_lc = core_bus::TypedLinkedChat::{ href, title: "新对话", untitled: Some(true), archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None, status: Option::None }
+  let named_new_lc = core_bus::TypedLinkedChat::{ href, title: "新对话", untitled: Option::None, archived: Some(true), note: Some("已归档"), thread: Option::None, agents: Option::None, status: Option::None }
 
   let m_untitled_label = sfbase::Message::{ ..nt_msg(words=with_label), text: with_label, chats: [untitled_lc] }
   let m_untitled_bare = sfbase::Message::{ ..nt_msg(words=bare_notice), text: bare_notice, chats: [untitled_lc] }
@@ -992,6 +996,221 @@ test "opened_chat_target and chat_link_title_of prefer link text over untitled f
   if chat_link_title_of(m_untitled_label, href) != "真实标题" { panic("chat_link_title_of untitled should prefer link label, got: " + chat_link_title_of(m_untitled_label, href)) }
   if chat_link_title_of(m_untitled_bare, href) != "新对话" { panic("chat_link_title_of bare untitled should fall back to 新对话, got: " + chat_link_title_of(m_untitled_bare, href)) }
   if chat_link_title_of(m_named_new, href) != "新对话" { panic("chat_link_title_of explicit 新对话 must be kept, got: " + chat_link_title_of(m_named_new, href)) }
+}
+
+///|
+test "openedChat keeps the maker, status and chevron on the title's first line with web and native line metrics" {
+  let was = ui::web_lines_on()
+  let wrong : Array[String] = []
+  for web in [true, false] {
+    for state in [("alert", "失败", "openai", "codex"), ("done", "已完成", "anthropic", "claude")] {
+      let (kind, label, maker, runtime) = state
+      for grouped in [false, true] {
+        for wrapped in [false, true] {
+          let title = if wrapped { "排查跨端消息流卡片在窄屏与大字号下折行时的基线对齐与状态展示问题" } else { "核对缓存" }
+          let m = nt_opened_item(1, title=title, maker=maker, runtime=runtime, status=kind)
+          let platform = if web { 0 } else { 2 }
+          let t = if grouped {
+            let g = sfbase::NoticeGroupInfo::{ ..nt_opened_group(1), items: [m] }
+            nt_run(390.0, fn() { g }, platform=platform, comma=true)
+          } else {
+            nt_new(390.0, nt_src(), fn() { m }, platform=platform, comma=true)
+          }
+          // A new Tester resets web_lines, so set it on the window we actually measure.
+          ui::set_web_lines(web)
+          t.draw()
+          let at = "\{kind} web=\{web} grouped=\{grouped} wrapped=\{wrapped}"
+          let lines = collections::arr_filter(t.text_runs(), fn(r) { title.contains(r.text) })
+          if lines.is_empty() || (lines.length() > 1) != wrapped || collections::arr_map(lines, fn(r) { r.text }).join("") != title {
+            wrong.push(at + ": unexpected title lines: " + nt_drawn(t))
+            continue
+          }
+          // Read the first drawn line, since the title node's box includes all its lines.
+          let first = (lines[0].top + lines[0].bottom) / 2.0
+          let tree = collections::opt_unwrap(ui::view_tree())
+          let nodes = collections::arr_filter(tree.drawn(), fn(d) { d.alpha > 0.5 })
+          let marks = collections::arr_filter(nodes, fn(d) { d.x + d.w <= lines[0].x0 && (!d.shapes.is_empty() || d.picture is Some(_)) })
+          let icons = collections::arr_filter(nodes, fn(d) { tree.drawn_name(d.id) == "/icon/state-" + kind + "/" })
+          let arrows = collections::arr_filter(nodes, fn(d) { tree.drawn_name(d.id) == "/icon/chevron-right/" })
+          let labels = collections::arr_filter(nodes, fn(d) { d.words == label })
+          let trails = collections::arr_filter(nodes, fn(d) { d.words == "已创建对话" })
+          if marks.length() != 1 || icons.length() != 1 || arrows.length() != 1 || labels.length() != 1 || trails.length() != (if grouped { 0 } else { 1 }) {
+            wrong.push(at + ": maker=\{marks.length()} status=\{icons.length()} chevron=\{arrows.length()} label=\{labels.length()} trail=\{trails.length()}")
+            continue
+          }
+          let mid = fn(d : view::Drawn) { d.y + d.h / 2.0 }
+          for part in [("maker", marks[0]), ("status", icons[0]), ("label", labels[0]), ("chevron", arrows[0])] {
+            let y = mid(part.1)
+            if (y - first).abs() > 1.0 { wrong.push(at + ": " + part.0 + " at \{y}, first line at \{first}") }
+          }
+          let icon = mid(icons[0])
+          if (mid(labels[0]) - icon).abs() > 1.0 || !labels[0].words_optical_ink {
+            wrong.push(at + ": status at \{icon}, caption at \{mid(labels[0])}")
+          }
+          if !grouped && (!trails[0].words_optical_ink || (!wrapped && (mid(trails[0]) - icon).abs() > 1.0)) {
+            wrong.push(at + ": status at \{icon}, trailing caption at \{mid(trails[0])}")
+          }
+        }
+      }
+    }
+  }
+  ui::set_web_lines(was)
+  if !wrong.is_empty() { panic(wrong.join("\n")) }
+}
+
+///|
+test "openedChat renders all 6 live statuses in single and grouped cards across widths, font scale, dark, and Comma/Classic with zero faults" {
+  let states = [
+    ("busy", "工作中", false, ""),
+    ("waiting", "等待", false, ""),
+    ("wait", "等待你处理", false, ""),
+    ("alert", "失败", false, ""),
+    ("done", "已完成", false, ""),
+    ("", "已归档", true, "已归档"),
+  ]
+  let items : Array[sfbase::Message] = []
+  for i in 0..<states.length() {
+    let s = states[i]
+    items.push(nt_opened_item(i + 1, title="子任务 " + (i + 1).to_string() + "：核对构建缓存与测试", status=s.0, archived=s.2, note=s.3))
+  }
+  let last = items[items.length() - 1]
+  let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: last.seq, last_notice_seq: last.notice_last_seq, total: items.length(), count: items.length(), failed: false, last_said: false, opened_chats: true, items }
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  opened.put(notice_group_state_key("ws1/st1\u{1}s1", "op1", true), true)
+  let wrong : Array[String] = []
+  for look in [true, false] {
+    for dark in [false, true] {
+      for vp in [(320.0, 1.0), (390.0, 1.0), (390.0, 1.3), (760.0, 1.0)] {
+        let (w, scale) = vp
+        let t = nt_run(w, fn() { g }, opened=opened, platform=if w < 500.0 { 2 } else { 0 }, comma=look, h=1200.0)
+        sf::set_dark(Some(dark))
+        if scale != 1.0 {
+          t.set_font_scale(scale)
+        }
+        t.run_for(ui::move_most_ms)
+        if sf::theme().dark != dark { wrong.push("dark mode did not apply: want=" + dark.to_string() + " at w=" + w.to_string()) }
+        for s in states {
+          if !nt_says(t, s.1) { wrong.push("missing status label " + s.1 + " at w=" + w.to_string() + " scale=" + scale.to_string() + " comma=" + look.to_string() + " dark=" + dark.to_string()) }
+        }
+        let fs = nt_faults(t, w)
+        if !fs.is_empty() { wrong.push("openedChat statuses w=" + w.to_string() + " scale=" + scale.to_string() + " comma=" + look.to_string() + " dark=" + dark.to_string() + ": " + fs.join(" | ")) }
+      }
+    }
+  }
+  sf::set_dark(Option::None)
+  if !wrong.is_empty() { panic(wrong.join("\n")) }
+  // Single row status transitions dynamically
+  let cur = signals::signal(nt_opened_item(1, title="动态状态子任务", status="busy"))
+  let ts = nt_new(390.0, nt_src(), fn() { cur.get() }, platform=2, comma=true)
+  if !nt_says(ts, "工作中") { panic("initial busy label missing") }
+  for next in [("waiting", "等待"), ("wait", "等待你处理"), ("alert", "失败"), ("done", "已完成")] {
+    cur.set(nt_opened_item(1, title="动态状态子任务", status=next.0))
+    ts.run_for(ui::frame_period_default)
+    if !nt_says(ts, next.1) { panic("missing dynamic status " + next.1) }
+    let fs = nt_faults(ts, 390.0)
+    if !fs.is_empty() { panic("openedChat dynamic " + next.0 + ": " + fs.join(" | ")) }
+  }
+  cur.set(nt_opened_item(1, title="动态状态子任务", archived=true, note="已归档"))
+  ts.run_for(ui::frame_period_default)
+  if !nt_says(ts, "已归档") { panic("missing dynamic archived") }
+  let fs_arch = nt_faults(ts, 390.0)
+  if !fs_arch.is_empty() { panic("openedChat dynamic archived: " + fs_arch.join(" | ")) }
+}
+
+///|
+test "openedChat ja/en 320x1.3 openedForPerson single and grouped cards pass audit with zero faults" {
+  let prev_lang = sf::language()
+  for lang in ["ja", "en"] {
+    let single = nt_opened_item(1, title="Subtask 1: verify cache", for_person=true, status="wait")
+    let ts = nt_new(320.0, nt_src(), fn() { single }, platform=2, comma=true)
+    sf::set_language(Some(lang))
+    let wait_label = sf::t("web-main.chatMark.wait")
+    let for_person_label = sf::t("common.notices.opened_for_you")
+    ts.set_font_scale(1.3)
+    ts.run_for(ui::move_most_ms)
+    if !nt_says(ts, wait_label) || !nt_says(ts, for_person_label) {
+      let got = nt_drawn(ts)
+      sf::set_language(Some(prev_lang))
+      panic("missing labels in " + lang + " single card: want=[" + wait_label + ", " + for_person_label + "] got=" + got)
+    }
+    let fs_s = nt_faults(ts, 320.0)
+    if !fs_s.is_empty() {
+      sf::set_language(Some(prev_lang))
+      panic("openedForPerson single " + lang + " 320x1.3: " + fs_s.join(" | "))
+    }
+    let items = [
+      nt_opened_item(1, title="Subtask 1: verify cache", for_person=true, status="wait"),
+      nt_opened_item(2, title="Subtask 2: idle row", for_person=true, status=""),
+      nt_opened_item(3, title="Subtask 3: done row", for_person=true, status="done"),
+    ]
+    let g = sfbase::NoticeGroupInfo::{ first_ts: items[0].ts, first_seq: 1.0, last_seq: 3.0, last_notice_seq: 3.0, total: 3, count: 3, failed: false, last_said: false, opened_chats: true, items }
+    let tg = nt_run(320.0, fn() { g }, platform=2, comma=true, h=800.0)
+    sf::set_language(Some(lang))
+    tg.set_font_scale(1.3)
+    tg.run_for(ui::move_most_ms)
+    if !nt_says(tg, wait_label) || !nt_says(tg, for_person_label) {
+      let got = nt_drawn(tg)
+      sf::set_language(Some(prev_lang))
+      panic("missing labels in " + lang + " grouped card: want=[" + wait_label + ", " + for_person_label + "] got=" + got)
+    }
+    let fs_g = nt_faults(tg, 320.0)
+    if !fs_g.is_empty() {
+      sf::set_language(Some(prev_lang))
+      panic("openedForPerson group " + lang + " 320x1.3: " + fs_g.join(" | "))
+    }
+  }
+  sf::set_language(Some(prev_lang))
+}
+
+///|
+test "openedChat group updates row status dynamically via NoticeGroupLoader" {
+  let state_sig = signals::signal("busy")
+  let info = sfbase::NoticeGroupInfo::{
+    first_ts: "op1",
+    first_seq: 1.0,
+    last_seq: 2.0,
+    last_notice_seq: 2.0,
+    total: 2,
+    count: 2,
+    failed: false,
+    last_said: false,
+    opened_chats: true,
+    items: [],
+  }
+  let loader = NoticeGroupLoader::{
+    load_range: fn(lo, hi) {
+      let cur = state_sig.get()
+      let all = [
+        nt_opened_item(1, title="Loader 子任务 1", status=cur),
+        nt_opened_item(2, title="Loader 子任务 2", status="done"),
+      ]
+      collections::array_slice_clamp(all, lo, hi)
+    },
+    load_seqs: fn(_) { [] },
+    find_target: fn(_) { Option::None },
+  }
+  let copied : sf::LiveMap[String, Double] = sf::LiveMap::new()
+  let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
+  let t = nt_frame(390.0, fn(f, here) {
+    notice_group_said_node(f, nt_src(), here, fn() { "ng:op1" }, fn() { row_side(390.0) }, fn() { 0.0 }, fn() { info }, fn() { Some(loader) }, opened, copied) |> ignore
+  }, platform=2, comma=true, h=600.0)
+  t.run_for(ui::move_most_ms)
+  let check_row1 = fn(want_label : String) {
+    let want = "Loader 子任务 1 " + want_label
+    let hit = collections::arr_filter(t.all(.Button), fn(b) { b.label.starts_with("Loader 子任务 1") })
+    if hit.length() != 1 || hit[0].label != want {
+      let got = if hit.length() > 0 { hit[0].label } else { "<missing>" }
+      panic("expected row 1 button label '" + want + "', got '" + got + "'")
+    }
+  }
+  check_row1("工作中")
+  for next in [("waiting", "等待"), ("wait", "等待你处理"), ("alert", "失败"), ("done", "已完成")] {
+    state_sig.set(next.0)
+    t.run_for(ui::frame_period_default)
+    check_row1(next.1)
+    let fs = nt_faults(t, 390.0)
+    if !fs.is_empty() { panic("loader dynamic " + next.0 + ": " + fs.join(" | ")) }
+  }
 }
 
 ///|
