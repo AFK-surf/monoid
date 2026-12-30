@@ -376,7 +376,7 @@ test "s3_wave10g: miss:ttl clears proven so deleted object is rechecked on S3" (
   let plan1 = match live_ok(live_build_plan(
     plain_level, head, true, Map::new(), Map::new(), false, fn(_) {}, open_l,
     None, "", proven, 1, init1, LiveCarry::new(), Some(vp), 60000L, fn() { false },
-    fn() { t0 + LIVE_VERIFIED_PACKS_TTL_MS }, step_stats=Some(ss1), allow_inv_yield=false,
+    fn() { t0 + LIVE_STEP_REUSE_TTL_MS }, step_stats=Some(ss1), allow_inv_yield=false,
   )) {
     Planned(p) => p
     PlanRetry(_) => panic("pass 1 unexpected PlanRetry")

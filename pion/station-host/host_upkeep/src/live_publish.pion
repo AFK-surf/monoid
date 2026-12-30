@@ -562,6 +562,7 @@ fn live_publish(
     pass += 1; let pass_t0 = now_mono_ms()
     if let Some(ss) = step_stats { ss.remaining_known = false; ss.remaining_chunks = 0; ss.remaining_bytes = 0L }
     // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
+    if let Some(vp) = verified_packs { if vp.pending_clear { vp.clear_disk_unlocked() } }
     let t_plan0 = clock_monotonic_us() / 1000L
     let note_plan = fn() -> Unit { if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_plan0; ss.plan_ms += if dt > 0L { dt } else { 0L } } }
     let init = match live_open_init(level,ws,head.origin,open_catalog,open_plan) { Ok(v) => v; Err(e) => { note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) } }
@@ -569,7 +570,7 @@ fn live_publish(
       if let Err(e) = init.cat.drain_unconfirmed_previous_unlocked() { init.cat.release_caches(); note_plan(); return Err(live_clear_step_on_err(verified_packs, e)) }
     }
     if let Some(vp) = verified_packs {
-      if init.cat.replayed { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "replayed" } } else { vp.prepare(init.sweep_seq) }
+      if init.cat.replayed { vp.clear(); vp.clear_disk_unlocked(); if let Some(ss) = step_stats { ss.vp_clear_reason = "replayed" } } else { vp.prepare(init.sweep_seq) }
     }
     // Phase 1B: unlocked head inspection, inventory (LIST/HEAD/verify_small), and in-place refresh on 404.
     let planned_res = live_build_plan(level,head,originals,light,tf,retire,seen,open_catalog,prior,stamp,proven,pass,init,carry,verified_packs,step_ms,has_newer_head,now_mono_ms,hot_chunks=hot_chunks,step_stats=step_stats,allow_inv_yield=allow_inv_yield,open_plan=open_plan,cached_heads=Some(cached_heads))
@@ -577,7 +578,7 @@ fn live_publish(
     let planned = match planned_res { Ok(v) => v; Err(e) => return Err(live_clear_step_on_err(verified_packs, e)) }
     let passed = match planned {
       PlanRetry(clear_proven) => {
-        if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "plan_retry" } } }
+        if clear_proven { proven.clear(); if let Some(vp) = verified_packs { vp.clear(); vp.clear_disk_unlocked(); if let Some(ss) = step_stats { ss.vp_clear_reason = "plan_retry" } } }
         if let Some(ss) = step_stats { ss.commit_retries += 1 }
         retries += 1
         if retries > LIVE_MAX_COMMIT_RETRIES { return Err(live_clear_step_on_err(verified_packs, "S3 catalog changed repeatedly during upload")) }
@@ -626,7 +627,7 @@ fn live_publish(
             match live_verify_legacy_reuse_unlocked(level, head, open_catalog, plan, stager, verified_packs=verified_packs) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
-                note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "legacy_retry" } }
+                note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear(); vp.clear_disk_unlocked(); if let Some(ss) = step_stats { ss.vp_clear_reason = "legacy_retry" } }
                 if let Some(ss) = step_stats { ss.commit_retries += 1 }
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
                 retries += 1
@@ -693,6 +694,7 @@ fn live_publish(
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
           let pw_committed = match outcome { Ok(Retry(_)) | Ok(RetryKeepPacks) | Err(_) => false; Ok(_) => true }
+          if outcome is Ok(Retry(true)) { if let Some(vp) = verified_packs { vp.clear(); vp.clear_disk_unlocked(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
           live_finish_prewrite(level, prewrite, pw_committed, cstats.cat); note_commit()
           let ok_outcome = match outcome {
             Ok(o) => o
@@ -724,9 +726,8 @@ fn live_publish(
               None
             }
             Retry(_) | RetryKeepPacks => {
-              let (clear_proven, clear_vp) = match ok_outcome { Retry(c) => (c, c); _ => (true, false) }
+              let clear_proven = match ok_outcome { Retry(c) => c; _ => true }
               if clear_proven { proven.clear() }
-              if clear_vp { if let Some(vp) = verified_packs { vp.clear(); if let Some(ss) = step_stats { ss.vp_clear_reason = "commit_retry" } } }
               if let Some(ss) = step_stats { ss.commit_retries += 1 }
               if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
               let is_z_defer = !z_defer_once && retries == LIVE_MAX_COMMIT_RETRIES && match ok_outcome { Retry(false) => true; _ => false } && carry.verify_paths.length() > vp_before
