@@ -272,66 +272,103 @@ fn lta_again(w : World, s : Scope, rig : HubTestRig, at_once~ : Bool, updated~ :
   HubTestRig::start_in_dir(w, s, rig.data, initial_wall_ms=1700000100000L, initial_mono_ms=500000L, launcher_handed_over=updated)
 }
 
-// A turn that asked goes on in a new conversation from the next station, once: `how` its own was left.
-fn lta_left(w : World, runtime : String, how : String) -> Unit {
+// Turns that asked (or not) go on in a new conversation from the next station, once: grouped by restart mode so each
+// group shares one actor startup/teardown (and crash SQLite backup) while keeping independent chats and identical assertions.
+fn lta_left_group(w : World, runtime : String, hows : Array[String], at_once~ : Bool, updated~ : Bool) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
-    let updated = how == "updated"
     let rig = lta_rig(w, s, updated~)
-    let (key, tid, t) = lta_opens(rig, runtime, "left")
-    lta_grows(rig, t, "old-" + runtime)
-    lta_taken(rig, t)
-    match how {
-      "gone, with a word unread" => rig_assert(rig.send_message(tid, "one more thing").status == 200, "send")
-      // (its process goes as the station stops)
-      "updated" => {
-        host_runtime::cancel(rig.shutdown)
-        host_sessions::wake()
-        t.fail_typed(host_sessions::TurnFailKind::Exited, runtime + " exited (code 143) during the turn")
-        rig.list_barrier()
-      }
-      "over" => lta_over(rig, t)
-      "refused" => {
-        lta_put(rig, "CREATE TRIGGER lta_kept BEFORE UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END")
-        lta_over(rig, t)
-        rig.advance_ms(1_000L)
-        rig.assert_no_turn("nothing begun")
-        lta_put(rig, "DROP TRIGGER lta_kept")
-      }
-      _ => ()
+    let items : Array[(String, String, String)] = []
+    let active : Array[(String, FakeTurn)] = []
+    for how in hows {
+      let (key, tid, t) = lta_opens(rig, runtime, "left-" + how)
+      lta_grows(rig, t, "old-" + runtime + "-" + how)
+      lta_taken(rig, t)
+      items.push((how, key, tid))
+      active.push((how, t))
     }
-    let next = lta_again(w, s, rig, at_once=how.starts_with("gone"), updated~)
+    for i in 0..<items.length() {
+      let (how, _key, tid) = items[i]
+      let (_, t) = active[i]
+      match how {
+        "gone, with a word unread" => rig_assert(rig.send_message(tid, "one more thing").status == 200, "send")
+        // (its process goes as the station stops)
+        "updated" => {
+          host_runtime::cancel(rig.shutdown)
+          host_sessions::wake()
+          t.fail_typed(host_sessions::TurnFailKind::Exited, runtime + " exited (code 143) during the turn")
+          rig.list_barrier()
+        }
+        "over" => lta_over(rig, t)
+        "refused" => {
+          lta_put(rig, "CREATE TRIGGER lta_kept BEFORE UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END")
+          lta_over(rig, t)
+          rig.advance_ms(1_000L)
+          rig.assert_no_turn("nothing begun")
+          lta_put(rig, "DROP TRIGGER lta_kept")
+        }
+        _ => ()
+      }
+    }
+    let next = lta_again(w, s, rig, at_once~, updated~)
     next.advance_ms(60_000L)
-    // (one that was cut off is taken up as every other. One whose process went as its station stopped had said its state: over as it said.)
-    let on = lta_anew(next, key, if how.starts_with("gone") { station_drivers::RESUME_AFTER_RESTART } else { LTA_GOES_ON })
-    rig_assert(on.prompt.contains("one more thing") == (how == "gone, with a word unread"), "what was said meanwhile: " + on.prompt)
-    rig_assert(lta_count(next, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1", [base_codec::json_str(key)]) == 2L, "once")
-    lta_done(next, on)
+    let got_turns : Map[String, FakeTurn] = Map::new()
+    for _ in 0..<items.length() {
+      let on = next.wait_turn()
+      rig_assert(!got_turns.contains(on.key), "each resumed once: " + on.key)
+      got_turns.set(on.key, on)
+    }
+    for item in items {
+      let (how, key, _tid) = item
+      let on = match got_turns.get(key) { Some(t) => t; None => panic("missing resumed turn for " + how) }
+      let words = if how.starts_with("gone") { station_drivers::RESUME_AFTER_RESTART } else { LTA_GOES_ON }
+      rig_assert(on.key == key && on.resume == "" && next.session_field(key, "compactions") == "", "a new conversation, counted from none: " + on.resume + " " + next.session_field(key, "compactions"))
+      rig_assert(on.prompt.contains("This is a new conversation") && on.prompt.contains("session_history with chat " + key) && on.prompt.contains(LTA_ASKED), "to read the old one back: " + on.prompt)
+      rig_assert(on.prompt.contains(words) && on.prompt.contains(LTA_GOES_ON) == (words == LTA_GOES_ON), "to " + words + ", that alone: " + on.prompt)
+      // (one that was cut off is taken up as every other. One whose process went as its station stopped had said its state: over as it said.)
+      rig_assert(on.prompt.contains("one more thing") == (how == "gone, with a word unread"), "what was said meanwhile: " + on.prompt)
+      rig_assert(lta_count(next, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1", [base_codec::json_str(key)]) == 2L, "once")
+      on.mark_written()
+      let _ = next.mcp_ok(on.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
+      on.complete()
+      next.wait_idle(on.key)
+    }
+    next.advance_ms(60_000L)
+    next.assert_no_turn("nothing left to go on with")
     next.close()
   })
 }
 
-// A person stops the turn, and its station is gone all at once before its agent has stopped (`asks`: which had asked by then). The next
-// one ends it as stopped, says so once, and goes on with nothing, however it is set. What they say next is no word to go on.
-fn lta_stopped(w : World, runtime : String, asks : Bool, resumes : Bool) -> Unit {
+// A person stops each turn, and its station is gone all at once before its agent has stopped (`asks`: which had asked by then). The next
+// one ends them as stopped, says so once each, and goes on with nothing, however it is set. What they say next is no word to go on.
+fn lta_stopped_group(w : World, resumes : Bool) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     let rig = lta_rig(w, s)
     if !resumes {
       let cfg = match station_sys::read_file_strict(rig.data + "/config.json") { Ok(b) => b.to_string().trim(); Err(_) => panic("no config") }
       rig.write_config("{\"resumeAfterCrash\":false," + cfg.slice(1, cfg.length()))
     }
-    let (key, tid, t) = lta_opens(rig, runtime, "stopped")
-    lta_grows(rig, t, "old-" + runtime)
-    if asks { lta_taken(rig, t) }
-    let stopped = rig.member_post("/sessions/" + key + "/stop", "{}")
-    rig_assert(stopped.0 == 200 && t.is_stopped() && rig.is_running(key), "told to stop, and not over yet: " + stopped.1)
+    let items : Array[(String, String)] = []
+    for runtime in ["claude", "codex"] {
+      for asks in [true, false] {
+        let (key, tid, t) = lta_opens(rig, runtime, "stopped-" + (if asks { "asks" } else { "plain" }))
+        lta_grows(rig, t, "old-" + runtime + "-" + (if asks { "asks" } else { "plain" }))
+        if asks { lta_taken(rig, t) }
+        let stopped = rig.member_post("/sessions/" + key + "/stop", "{}")
+        rig_assert(stopped.0 == 200 && t.is_stopped() && rig.is_running(key), "told to stop, and not over yet: " + stopped.1)
+        items.push((key, tid))
+      }
+    }
     let next = lta_again(w, s, rig, at_once=true, updated=false)
     next.advance_ms(60_000L)
     next.assert_no_turn("nothing goes on by itself")
-    let told = fn(word : String) -> Int64 { lta_count(next, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE '%\"station.notice." + word + "%'", [base_codec::json_str(tid)]) }
-    rig_assert(told("stopped") == 1L && told("cutOff") == 0L, "told that it was stopped: " + told("stopped").to_string() + ", " + told("cutOff").to_string())
-    rig_assert(lta_count(next, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1 AND outcome='aborted' AND detail='other: stopped' AND need IS NULL", [base_codec::json_str(key)]) == 1L, "it ended so")
-    rig_assert(next.send_message(tid, "a question").status == 200, "send")
-    lta_done(next, lta_anew(next, key, "a question", asked=false))
+    for item in items {
+      let (key, tid) = item
+      let told = fn(word : String) -> Int64 { lta_count(next, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE '%\"station.notice." + word + "%'", [base_codec::json_str(tid)]) }
+      rig_assert(told("stopped") == 1L && told("cutOff") == 0L, "told that it was stopped: " + told("stopped").to_string() + ", " + told("cutOff").to_string())
+      rig_assert(lta_count(next, "SELECT COUNT(*) AS n FROM turns WHERE session_key=?1 AND outcome='aborted' AND detail='other: stopped' AND need IS NULL", [base_codec::json_str(key)]) == 1L, "it ended so")
+      rig_assert(next.send_message(tid, "a question").status == 200, "send")
+      lta_done(next, lta_anew(next, key, "a question", asked=false))
+    }
     next.close()
   })
 }
@@ -382,13 +419,18 @@ fn suite_long_turn_afresh_core(w : World) -> Unit {
 }
 
 fn suite_long_turn_afresh_left_claude(w : World) -> Unit {
-  for how in ["gone", "gone, with a word unread", "updated", "over", "refused"] { lta_left(w, "claude", how) }
+  lta_left_group(w, "claude", ["gone", "gone, with a word unread"], at_once=true, updated=false)
+  // Run "refused" before "over" so "refused"'s 1s advance occurs while "over" is still active.
+  lta_left_group(w, "claude", ["refused", "over"], at_once=false, updated=false)
+  lta_left_group(w, "claude", ["updated"], at_once=false, updated=true)
 }
 
 fn suite_long_turn_afresh_left_codex(w : World) -> Unit {
-  for how in ["gone", "gone, with a word unread", "updated", "over", "refused"] { lta_left(w, "codex", how) }
+  lta_left_group(w, "codex", ["gone", "gone, with a word unread"], at_once=true, updated=false)
+  lta_left_group(w, "codex", ["refused", "over"], at_once=false, updated=false)
+  lta_left_group(w, "codex", ["updated"], at_once=false, updated=true)
 }
 
 fn suite_long_turn_afresh_stopped(w : World) -> Unit {
-  for runtime in ["claude", "codex"] { for asks in [true, false] { for resumes in [true, false] { lta_stopped(w, runtime, asks, resumes) } } }
+  for resumes in [true, false] { lta_stopped_group(w, resumes) }
 }
