@@ -238,9 +238,8 @@ export async function visits(browser, dir, plain, variant, out, mode, record, gr
   }
 }
 
-// The first cold call can start as the profile is read. Its module is then on the
-// way. Let the call finish, or the split misses the function it needs. A cold module
-// that never comes must fail the visit, not hold it.
+// The worker can still have immediate work when the page is ready. In calibration
+// the first cold call can also start as we read the counters. Bound both waits.
 export async function snapshot(hosts, requests, { now = () => performance.now(), delay = delayFrame, limit = 30_000 } = {}) {
   const take = host => host.evaluate(() => globalThis.takeProfile());
   const reports = await Promise.all(hosts.map(take));
@@ -250,8 +249,14 @@ export async function snapshot(hosts, requests, { now = () => performance.now(),
       reports[i] === null && requests.includes(name + ".cold.wasm"));
     // Return with no await after this check, so that no later call can come between.
     if (i < 0) return reports;
-    assert(now() < end, `The first cold call in ${modules[i]} did not finish in ${limit / 1000} s`);
+    const capture = requests.includes(modules[i] + ".wasm");
+    const work = capture ? "The core wake sequence" : "The first cold call in " + modules[i];
+    assert(now() < end, `${work} did not finish in ${limit / 1000} s`);
     await delay(250);
+    if (capture) {
+      reports[i] = await take(hosts[i]);
+      continue;
+    }
     if (!await take(hosts[i])) continue;
     // The call is back. Give the work after it the same time as every other visit has.
     await delay(250);

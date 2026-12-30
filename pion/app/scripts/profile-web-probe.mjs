@@ -37,6 +37,24 @@ export function observeReconnect() {
 
 export function observeWasm(mode, readProfile) {
   let take;
+  let waking = false;
+  // On the third open the core builds the pending indexes, then fills the
+  // chat columns. Each wake does one step. A zero delay asks for another
+  // step at once, even if the page has already drawn the list.
+  function observeWake(wake) {
+    const promising = WebAssembly.promising;
+    WebAssembly.promising = fn => {
+      const call = promising(fn);
+      if (fn !== wake) return call;
+      WebAssembly.promising = promising;
+      return async () => {
+        waking = true;
+        const delay = await call();
+        waking = delay === 0n;
+        return delay;
+      };
+    };
+  }
   const status = globalThis.splitStatus = { attempts: [], resumes: 0, links: 0, slots: 0 };
   const slots = new WeakMap();
   let indices, primary, runtime;
@@ -74,6 +92,7 @@ export function observeWasm(mode, readProfile) {
           take = () => readProfile({ memory: primary.memory, __write_profile: ex.__write_profile }, runtime);
         } else {
           take = () => readProfile(ex, imports.pion_rt);
+          if (ex.pion_core_runtime_on_wake) observeWake(ex.pion_core_runtime_on_wake);
         }
       }
       if (deferred) {
@@ -91,8 +110,8 @@ export function observeWasm(mode, readProfile) {
     };
   }
   globalThis.takeProfile = () => {
-    // A cold call that is not back yet has no counters to read. Its caller waits.
-    if (status.attempts.length > status.resumes) return undefined;
+    // Wait for the immediate work in capture and for a cold call in calibration.
+    if (waking || status.attempts.length > status.resumes) return undefined;
     if (mode === "calibrate" && primary && !status.links) return null;
     if (!take) throw Error("No instrumented instance");
     const bytes = take();

@@ -80,6 +80,35 @@ test("the test host ignores other Wasm modules and refuses a second profile writ
   await assert.rejects(host.WebAssembly.instantiate(writer, {}), /Unexpected instrumented/);
 });
 
+test("capture includes the work between immediate core wakes and stops at the next timer", async () => {
+  const next = Promise.withResolvers<bigint>();
+  let step = () => next.promise;
+  const writer = { __write_profile() {}, pion_core_runtime_on_wake: () => step() };
+  const promising = (fn: () => Promise<bigint>) => fn;
+  const host = {
+    btoa,
+    WebAssembly: { promising, instantiate: async (exports: object, _imports: object) => ({ exports }) },
+    read: () => profile(1),
+  };
+  const take = runInNewContext(`(${observeWasm})("capture", read); takeProfile`, host) as () => string | undefined;
+  await host.WebAssembly.instantiate(writer, { pion_rt: {} });
+  const other = async () => 0n;
+  assert.equal(host.WebAssembly.promising(other), other);
+  const wake = host.WebAssembly.promising(writer.pion_core_runtime_on_wake);
+  assert.equal(host.WebAssembly.promising, promising);
+  const first = wake();
+  assert.equal(take(), undefined);
+  next.resolve(0n);
+  assert.equal(await first, 0n);
+  assert.equal(take(), undefined);
+  for (const delay of [0n, 100n, 0n, -1n]) {
+    step = async () => delay;
+    assert.equal(await wake(), delay);
+    if (delay === 0n) assert.equal(take(), undefined);
+    else assert.deepEqual(Buffer.from(take()!, "base64"), profile(1));
+  }
+});
+
 test("a module ID alone, no hits and a short write cannot pass", () => {
   for (const size of [0, 8, 17]) {
     assert.throws(() => readProfile({ __write_profile: () => size }, {}), /size/);
@@ -390,6 +419,8 @@ test("a cold call in flight as the profile is read finishes first, and one that 
     return { reports, time };
   }
   assert.deepEqual(await run([null], ["core"], []), { reports: [null, "core"], time: 0 });
+  assert.deepEqual(await run(["web"], [undefined, undefined, "core"], ["core.wasm"]), { reports: ["web", "core"], time: 500 });
+  await assert.rejects(run(["web"], [undefined], ["core.wasm"]), /core wake sequence did not finish in 1 s/);
   // The page has made the call, or the server has its request. Then 250 ms pass after the return.
   assert.deepEqual(await run([undefined, undefined, "early", "web"], ["core"], []), { reports: ["web", "core"], time: 750 });
   assert.deepEqual(await run(["web"], [null, "early", "core"], ["core.cold.wasm"]), { reports: ["web", "core"], time: 500 });
