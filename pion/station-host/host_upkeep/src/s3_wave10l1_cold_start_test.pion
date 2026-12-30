@@ -328,3 +328,206 @@ test "wave10l1: stop cancel aborts immediately during cold start" (w : World) {
   debug_assert(active.with_lock(fn(m) { m.length() == 0 }) && state.pin_ticket is S3PinTicket::NotSent, "cancel released active pin")
   rig.close()
 }
+
+test "wave10o: sync exceeding window before first stepped check completes without yielding" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10o-first-window")
+  lpv_write_config(rig)
+  let slot = "w1\ntest"
+  let b0 = rig.write_batch(1L, 1L, "w10o-1-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "w10o-1")
+  let stamp = rig.stamp()
+  let stamps = base_codec::json_obj([(slot, base_codec::json_str(stamp))])
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10o-1", clock_now_ms(w), 0L)
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mono = AtomicInt::new(100)
+  let h0 = test_head(4L, [b0], packs.files.copy())
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h0, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send),
+      now_mono_ms=fn() { mono.load().to_int64() },
+    )
+    debug_assert(state.committed_since_boot && state.done == head_said(h0), "initial commit landed")
+
+    let b1 = rig.write_batch(2L, 2L, "w10o-1-b1", 128)
+    let b2 = rig.write_batch(3L, 3L, "w10o-1-b2", 128)
+    let b3 = rig.write_batch(4L, 4L, "w10o-1-b3", 128)
+    let h_step = test_head(5L, [b0, b1, b2, b3], packs.files.copy())
+    let h_next = test_head(6L, [b0, b1, b2, b3], packs.files.copy())
+    let mut advanced = false
+    let send_step = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "PUT" && clean.contains("/objects/log/") {
+        if !advanced {
+          advanced = true
+          mono.store(1100)
+        }
+        s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h_next))]), stamps=stamps)
+      }
+      raw_send(m, u, hs, b)
+    }
+    state.zero_progress_yields = 0
+    state.step_window_start_mono_ms = -1L
+    mono.store(100)
+    let mut yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_step),
+      on_yield=fn() { yielded = true }, step_ms=0L,
+      now_mono_ms=fn() { mono.load().to_int64() }, step_yield_window_ms=1000L,
+    )
+    debug_assert(advanced, "clock advanced before first stepped check")
+    debug_assert(!yielded && state.step_yields == 0, "must not yield when elapsed >= window before first stepped check")
+    debug_assert(state.done == head_said(h_step) && state.step_window_start_mono_ms < 0L, "single sync committed and reset window")
+    exports.close()
+  })
+  rig.close()
+}
+
+test "wave10o: step yield window anchors at sync start_mono_ms not yield time" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10o-anchor-start")
+  lpv_write_config(rig)
+  let slot = "w1\ntest"
+  let b0 = rig.write_batch(1L, 1L, "w10o-2-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "w10o-2")
+  let stamp = rig.stamp()
+  let stamps = base_codec::json_obj([(slot, base_codec::json_str(stamp))])
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10o-2", clock_now_ms(w), 0L)
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mono = AtomicInt::new(100)
+  let h0 = test_head(4L, [b0], packs.files.copy())
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h0, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send),
+      now_mono_ms=fn() { mono.load().to_int64() },
+    )
+    debug_assert(state.committed_since_boot && state.done == head_said(h0), "initial commit landed")
+
+    let b1 = rig.write_batch(2L, 2L, "w10o-2-b1", 128)
+    let b2 = rig.write_batch(3L, 3L, "w10o-2-b2", 128)
+    let b3 = rig.write_batch(4L, 4L, "w10o-2-b3", 128)
+    let h_step = test_head(5L, [b0, b1, b2, b3], packs.files.copy())
+    let h_next = test_head(6L, [b0, b1, b2, b3], packs.files.copy())
+    let mut advanced = false
+    let send_step = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "PUT" && clean.contains("/objects/log/") {
+        if !advanced {
+          advanced = true
+          mono.store(400)
+        }
+        s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h_next))]), stamps=stamps)
+      }
+      raw_send(m, u, hs, b)
+    }
+    state.zero_progress_yields = 0
+    state.step_window_start_mono_ms = -1L
+    mono.store(100)
+    let mut yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_step),
+      on_yield=fn() { yielded = true }, step_ms=0L,
+      now_mono_ms=fn() { mono.load().to_int64() }, step_yield_window_ms=500L,
+    )
+    debug_assert(yielded && state.step_window_start_mono_ms == 100L, "first yield anchors window at start_mono_ms=100, got " + state.step_window_start_mono_ms.to_string())
+
+    mono.store(600)
+    yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_step),
+      on_yield=fn() { yielded = true }, step_ms=0L,
+      now_mono_ms=fn() { mono.load().to_int64() }, step_yield_window_ms=500L,
+    )
+    debug_assert(!yielded && state.done == head_said(h_step) && state.step_window_start_mono_ms < 0L, "t=600 completes commit against start=100 window and resets")
+    exports.close()
+  })
+  rig.close()
+}
+
+test "wave10o: refresh and transient error after window expiry preserve window start" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w10o-expired-preserve")
+  lpv_write_config(rig)
+  let slot = "w1\ntest"
+  let b0 = rig.write_batch(1L, 1L, "w10o-3-b0", 128)
+  let packs = lpv_seed_three_packs(rig, b0, "w10o-3")
+  let stamp = rig.stamp()
+  let stamps = base_codec::json_obj([(slot, base_codec::json_str(stamp))])
+  let handle = rw3_make_handle(rig.root)
+  let s3 = handle.s3
+  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w10o-3", clock_now_ms(w), 0L)
+  let raw_send = rig.bucket.send(rig.target.bucket)
+  let mono = AtomicInt::new(100)
+  let h0 = test_head(4L, [b0], packs.files.copy())
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, packs.paths)
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h0, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send),
+      now_mono_ms=fn() { mono.load().to_int64() },
+    )
+    debug_assert(state.committed_since_boot && state.done == head_said(h0), "initial commit landed")
+
+    let b1 = rig.write_batch(2L, 2L, "w10o-3-b1", 128)
+    let b2 = rig.write_batch(3L, 3L, "w10o-3-b2", 128)
+    let b3 = rig.write_batch(4L, 4L, "w10o-3-b3", 128)
+    let h_step = test_head(5L, [b0, b1, b2, b3], packs.files.copy())
+    let h_next = test_head(6L, [b0, b1, b2, b3], packs.files.copy())
+    let send_step = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "PUT" && clean.contains("/objects/log/") {
+        s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h_next))]), stamps=stamps)
+      }
+      raw_send(m, u, hs, b)
+    }
+    let send_500 = fn(m : String, u : String, hs : Map[String, String], b : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+      let clean = ca_unquote(u.split("?")[0])
+      if m == "PUT" && clean.contains("/objects/log/") {
+        return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "err".to_bytes() })
+      }
+      raw_send(m, u, hs, b)
+    }
+    state.step_window_start_mono_ms = 100L
+    state.zero_progress_yields = 0
+    mono.store(700)
+    let mut yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp="stale-stamp", send=Some(send_step),
+      on_yield=fn() { yielded = true }, step_ms=0L,
+      now_mono_ms=fn() { mono.load().to_int64() }, step_yield_window_ms=500L,
+    )
+    debug_assert(state.done == "" && state.tries == 0 && state.step_window_start_mono_ms == 100L, "expired refresh preserves window start=100, got " + state.step_window_start_mono_ms.to_string())
+
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_500),
+      on_yield=fn() { yielded = true }, step_ms=0L,
+      now_mono_ms=fn() { mono.load().to_int64() }, step_yield_window_ms=500L,
+    )
+    debug_assert(state.tries > 0 && state.step_window_start_mono_ms == 100L, "expired transient error preserves window start=100, got " + state.step_window_start_mono_ms.to_string())
+
+    mono.store(800)
+    yielded = false
+    s3.sync(
+      Some(w), rig.root, exports, host_runtime::CancelToken::new(), h_step, rig.target, state,
+      slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(send_step),
+      on_yield=fn() { yielded = true }, step_ms=0L,
+      now_mono_ms=fn() { mono.load().to_int64() }, step_yield_window_ms=500L,
+    )
+    debug_assert(!yielded && state.done == head_said(h_step) && state.step_window_start_mono_ms < 0L, "t=800 completes commit under preserved expired window and resets")
+    exports.close()
+  })
+  rig.close()
+}
