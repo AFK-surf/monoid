@@ -175,6 +175,7 @@ pub struct TypedMessageDecision {
   pub dismissed : Option[Bool]
   pub chosen : Option[String]
   pub chosen_options : Option[Rows[String]]
+  pub chosen_answers : Option[Rows[StringList]]
   pub text : Option[String]
 }
 
@@ -397,6 +398,14 @@ pub struct TypedSignInAsk {
 
 #derive(Eq, Json)
 #json(rename_all = "camelCase")
+pub struct TypedDecisionQuestion {
+  pub question : String
+  pub multiple : Option[Bool]
+  pub options : Rows[TypedDecisionOption]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
 pub struct TypedMessageCard {
   pub assignee : Option[String]
   pub assignee_text : Option[String]
@@ -404,6 +413,7 @@ pub struct TypedMessageCard {
   pub card_type : String
   pub options : Option[Rows[TypedDecisionOption]]
   pub multiple : Option[Bool]
+  pub questions : Option[Rows[TypedDecisionQuestion]]
   pub placeholder : Option[String]
   pub vault : Option[String]
   pub phone_ask : Option[TypedPhoneAsk]

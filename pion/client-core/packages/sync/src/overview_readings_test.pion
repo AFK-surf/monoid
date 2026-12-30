@@ -426,9 +426,9 @@ test "overview readings updates T1: progress/checkedAt patches skip station & st
   let chat_ov = o.core.chat_overview(st)
   let chat_ov_s = base_codec::json_stringify(chat_ov)
   or_must(chat_ov_s.contains("\"percent\":30") && chat_ov_s.contains("downloading 30%"), "T1 reader 4 chat_overview: " + chat_ov_s)
-  let su_view = views::station_update(chat_ov, base_codec::json_obj([]), None, true, true, "Maple", "en")
-  let su_s = base_codec::json_stringify(su_view.unwrap_or(base_codec::Json::Null))
-  or_must(su_s.contains("\"percent\":30") && su_s.contains("downloading 30%"), "T1 reader 4 views::station_update: " + su_s)
+  let su_view = views::station_update(chat_ov, base_codec::json_obj([]), [], None, true, true, "Maple", "en")
+  let su_ok = match su_view { Some(u) => u.percent == Some(30.0) && u.detail.unwrap_or("").contains("downloading 30%"); None => false }
+  or_must(su_ok, "T1 reader 4 views::station_update")
   // Reader 5: upgrade_station_software
   let upg_s = base_codec::json_stringify(o.core.upgrade_station_software(st).unwrap_or(base_codec::Json::Null))
   or_must(upg_s.contains("\"percent\":30") && upg_s.contains("downloading 30%"), "T1 reader 5 upgrade_station_software: " + upg_s)

@@ -107,6 +107,10 @@ int64_t stq_db_memory_highwater(int32_t reset);
 // Frees what the connection's page caches keep but need not (`sqlite3_db_release_memory`: clean, unpinned pages), on
 // the thread holding it as every call on it; 0 once done, STQ_SQLITE_MISUSE for a handle closed or never opened.
 int32_t stq_db_release_memory(int64_t db);
+// Updates this connection's cached page-cache byte count in `stq_db_memory_used` using `STQ_DBSTATUS_CACHE_USED`
+// alone (O(1), no lock, no schema/statement walk, leaves stale flags and tick counter untouched). Returns 0 if
+// closed or invalid.
+int64_t stq_refresh_cache_mem(int64_t db);
 // As `stq_db_release_memory`, and its parsed schema too (`PRAGMA writable_schema=RESET`), for a connection going idle:
 // each keeps its own, megabytes on a store of many triggers. It stays open with every setting it has; its next
 // statement reads the schema again. In a transaction only the pages go.

@@ -1,0 +1,132 @@
+test "sttSession round-trips active, ended, null ended, u32 segment boundaries, is sensitive, and rejects invalid shapes" {
+  let sid = "stt-0123456789abcdef01234567"
+  let active_raw = "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"你好。\",\"final\":true},{\"segment\":1,\"text\":\"世\",\"final\":false}]}"
+  guard view_read("sttSession", active_raw) is Some(TypedView::SttSession(active)) else {
+    panic("active sttSession not read")
+  }
+  if active.session_id != sid || active.segments.items.length() != 2 || active.ended is Some(_) {
+    panic("active sttSession fields wrong")
+  }
+  if active.segments.items[0].segment != 0L || active.segments.items[0].text != "你好。" || !active.segments.items[0].is_final {
+    panic("active sttSession seg 0 wrong")
+  }
+  if active.segments.items[1].segment != 1L || active.segments.items[1].text != "世" || active.segments.items[1].is_final {
+    panic("active sttSession seg 1 wrong")
+  }
+  let (aname, atext) = view_text(TypedView::SttSession(active))
+  if aname != "sttSession" || atext != active_raw { panic("active sttSession round-trip mismatch: " + atext) }
+  if atext.contains("\"ended\"") { panic("active sttSession must omit ended: " + atext) }
+  if !is_view_topic("sttSession") { panic("sttSession must be a view topic") }
+  if !view_is_sensitive(TypedView::SttSession(active)) { panic("sttSession must be sensitive") }
+
+  let ended_raw = "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"你好世界\",\"final\":true}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}"
+  guard view_read("sttSession", ended_raw) is Some(TypedView::SttSession(ended_v)) else {
+    panic("ended sttSession not read")
+  }
+  guard ended_v.ended is Some(ev) && ev.reason == "commit" && ev.code == "" && ev.message == "" else {
+    panic("ended sttSession ended wrong")
+  }
+  let (ename, etext) = view_text(TypedView::SttSession(ended_v))
+  if ename != "sttSession" || etext != ended_raw { panic("ended sttSession round-trip mismatch: " + etext) }
+
+  let null_ended = "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":null}"
+  guard view_read("sttSession", null_ended) is Some(TypedView::SttSession(ne)) && ne.ended is None else {
+    panic("null ended must decode as None")
+  }
+  let (_, netext) = view_text(TypedView::SttSession(ne))
+  if netext != "{\"sessionId\":\"" + sid + "\",\"segments\":[]}" {
+    panic("null ended must normalize to omitted ended: " + netext)
+  }
+
+  let float_seg = "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":-0.0,\"text\":\"z\",\"final\":false},{\"segment\":1.0,\"text\":\"o\",\"final\":true}]}"
+  guard view_read("sttSession", float_seg) is Some(TypedView::SttSession(fs)) else {
+    panic("exact integer float segment not accepted")
+  }
+  if fs.segments.items[0].segment != 0L || fs.segments.items[1].segment != 1L {
+    panic("exact integer float segment values wrong")
+  }
+  let (_, fstext) = view_text(TypedView::SttSession(fs))
+  if fstext != "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"z\",\"final\":false},{\"segment\":1,\"text\":\"o\",\"final\":true}]}" {
+    panic("exact integer float segment must write canonical integer: " + fstext)
+  }
+
+  for seg_str in ["0", "2147483647", "2147483648", "4294967295"] {
+    let raw_s = "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":" + seg_str + ",\"text\":\"t\",\"final\":true}]}"
+    guard view_read("sttSession", raw_s) is Some(TypedView::SttSession(sv)) else {
+      panic("u32 segment not accepted: " + seg_str)
+    }
+    let (_, stext) = view_text(TypedView::SttSession(sv))
+    if stext != raw_s { panic("u32 segment round-trip mismatch: want " + raw_s + " got " + stext) }
+  }
+
+  guard view_read("sttSession", "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"extra\":\"ignored\"}") is Some(TypedView::SttSession(ex)) && ex.ended is None else {
+    panic("sttSession must ignore unknown extra keys")
+  }
+
+  let bad = [
+    "{}",
+    "null",
+    "[]",
+    "{\"segments\":[]}",
+    "{\"sessionId\":\"" + sid + "\"}",
+    "{\"sessionId\":123,\"segments\":[]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":{}}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[null]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":-1,\"text\":\"x\",\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":1.5,\"text\":\"x\",\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":4294967296,\"text\":\"x\",\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":1e309,\"text\":\"x\",\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":\"0\",\"text\":\"x\",\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":null,\"text\":\"x\",\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":true,\"text\":\"x\",\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"text\":\"x\",\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"x\"}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":9,\"final\":true}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"x\",\"final\":\"true\"}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"ok\",\"final\":true},{\"segment\":-2,\"text\":\"bad\",\"final\":false}]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":\"commit\"}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":123}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":[]}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":true}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":{\"reason\":\"commit\",\"code\":\"\"}}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":{\"reason\":\"commit\",\"message\":\"\"}}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":{\"code\":\"\",\"message\":\"\"}}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":{\"reason\":1,\"code\":\"\",\"message\":\"\"}}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":{\"reason\":\"error\",\"code\":null,\"message\":\"\"}}",
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[],\"ended\":{\"reason\":\"error\",\"code\":\"idle\",\"message\":false}}",
+  ]
+  for raw in bad {
+    if view_read("sttSession", raw) is Some(_) { panic("invalid sttSession accepted: " + raw) }
+  }
+
+  let active_copy = TypedSttSessionView::{
+    session_id: sid,
+    segments: Rows::of([
+      TypedSttSegment::{ segment: 0L, text: "你好。", is_final: true },
+      TypedSttSegment::{ segment: 1L, text: "世", is_final: false },
+    ]),
+    ended: None,
+  }
+  if !same_view(Some(TypedView::SttSession(active)), Some(TypedView::SttSession(active_copy))) {
+    panic("same_view failed on equal sttSession")
+  }
+  if same_view(Some(TypedView::SttSession(active)), Some(TypedView::SttSession(TypedSttSessionView::{ ..active, session_id: "stt-other" }))) {
+    panic("same_view ignored session_id change")
+  }
+  let changed_seg = TypedSttSegment::{ ..active.segments.items[1], is_final: true }
+  if same_view(Some(TypedView::SttSession(active)), Some(TypedView::SttSession(TypedSttSessionView::{ ..active, segments: Rows::of([active.segments.items[0], changed_seg]) }))) {
+    panic("same_view ignored segment final change")
+  }
+  let with_end = TypedSttSessionView::{ ..active, ended: Some(TypedSttEnded::{ reason: "commit", code: "", message: "" }) }
+  if same_view(Some(TypedView::SttSession(active)), Some(TypedView::SttSession(with_end))) {
+    panic("same_view ignored ended presence change")
+  }
+  let other_end = TypedSttSessionView::{ ..active, ended: Some(TypedSttEnded::{ reason: "error", code: "idle", message: "m" }) }
+  if same_view(Some(TypedView::SttSession(with_end)), Some(TypedView::SttSession(other_end))) {
+    panic("same_view ignored ended content change")
+  }
+  if same_view(Some(TypedView::SttSession(active)), None) {
+    panic("same_view equated Some and None")
+  }
+}

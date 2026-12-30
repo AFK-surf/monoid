@@ -147,9 +147,10 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
     }
     for file in list(message, "attachments") { self.push_line("↳  " + words(file, "name"), muted, i) }
     let message_kind = message_card(message)
+    let resolved = flag(field(message, "decision"), "resolved")
     let resolution = words(field(message, "decision"), "text")
     if resolution != "" { self.push_line("✓  " + resolution, muted, i) }
-    else if message_kind == "options" {
+    else if !resolved && message_kind == "options" {
       let ink = widgets::style(theme.warning_amber, -1, 0)
       self.push_line("!  " + tui_words::tr("tui.ui.common.pending"), ink, i)
       let options = options_of(message)
@@ -158,7 +159,14 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
         let detail = words(options[j], "detail")
         if detail != "" { self.push_wrapped("   " + detail, muted, i, width) }
       }
-    } else if message_kind != "" { self.push_line(if message_kind == "login" { "↗  " + tui_words::tr("tui.ui.chat.loginCardHint") } else { "!  " + tui_words::tr("tui.ui.chat.inputCardHint") }, widgets::style(theme.warning_amber, -1, 0), i) }
+    } else if !resolved && message_kind == "questions" {
+      let ink = widgets::style(theme.warning_amber, -1, 0)
+      let qs = questions_of(message)
+      self.push_line("!  " + tui_words::fill("tui.ui.chat.questionsCardHint", [("count", qs.length().to_string())]), ink, i)
+      for j in 0..<qs.length() {
+        self.push_wrapped("\{j + 1}. " + words(qs[j], "question"), muted, i, width)
+      }
+    } else if !resolved && message_kind != "" { self.push_line(if message_kind == "login" { "↗  " + tui_words::tr("tui.ui.chat.loginCardHint") } else { "!  " + tui_words::tr("tui.ui.chat.inputCardHint") }, widgets::style(theme.warning_amber, -1, 0), i) }
     self.push_line("", text_ink, i)
   }
   let outbox = list(self.chat, "outbox")

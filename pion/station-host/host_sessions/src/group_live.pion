@@ -746,7 +746,9 @@ fn handle_group_rpc(
             match existing_opt {
               Some((tid, _)) => {
                 let edit_opt = if is_edit { Some(ts) } else { None }
-                if persist_group_outbound_in_tx(t, tid, meta.session, meta.identity, meta.state, card_raw, edit_opt, ts, text, now)? > 0L { posted = tid }
+                let store_text = if !is_edit { meta.db_text.unwrap_or(text) } else { text }
+                let store_card = if !is_edit { match meta.db_card_raw { Some(c) => Some(c); None => card_raw } } else { card_raw }
+                if persist_group_outbound_in_tx(t, tid, meta.session, meta.identity, meta.state, store_card, edit_opt, ts, store_text, now)? > 0L { posted = tid }
               }
               None => ()
             }

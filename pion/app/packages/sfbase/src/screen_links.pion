@@ -155,9 +155,8 @@ pub fn link_card_ask(to : sf::LinkTo) -> Option[(String, collections::OrderedMap
 /// The card of the terminal `href` names (`terminalCard` topic), once the core has said.
 pub fn terminal_card_of(src : Source, to : sf::LinkTo) -> Option[(String, String, Bool)] {
   guard to.card == "terminal" && link_card_ask(to) is Some((name, params)) else { return Option::None }
-  let v = src.topic(name, params).get().value
-  guard v is Some(codec::Json::Object(_)) else { return Option::None }
-  Some((settings::text(v, "title"), settings::text(v, "line"), settings::flag(v, "gone")))
+  guard terminal_card_view_of(src.topic(name, params).get().value) is Some(card) else { return Option::None }
+  Some((card.title, card.line, card.gone))
 }
 
 ///|

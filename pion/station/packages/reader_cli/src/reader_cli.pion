@@ -1489,17 +1489,6 @@ pub fn run_reader_cli(world : World, argv : Array[String]) -> Unit {
       "/tmp/stillfail-pion-mux-" + host_shim::pid().to_string()
     }
     run_smoke_mux_churn(world, cycles, shell_dir)
-  } else if cmd == "--smoke-history-marks" {
-    match (flag_value(argv, "--data"), flag_value(argv, "--path"), flag_value(argv, "--runtime")) {
-      (Some(data_dir), Some(tpath), Some(rt)) => {
-        let sep = match flag_value(argv, "--sep") {
-          Some(s) => s
-          None => "/"
-        }
-        host_shim::exit_process(builders_search::run_smoke_history_marks(data_dir, tpath, rt, sep))
-      }
-      _ => usage_exit()
-    }
   } else {
     match flag_value(argv, "--builder") {
       Some("footprint") => {
@@ -1696,7 +1685,6 @@ pub fn run_reader_cli(world : World, argv : Array[String]) -> Unit {
           _ => usage_exit()
         }
       }
-      Some("replica-attachment") => host_shim::exit_process(builders_replica::run_attachment(argv))
       Some("replica-export") => {
         match flag_value(argv, "--db") {
           Some(db_path) => host_shim::exit_process(builders_replica::run_replica_export(argv, db_path))

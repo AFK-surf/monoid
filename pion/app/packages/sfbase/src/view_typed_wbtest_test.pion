@@ -153,6 +153,33 @@ test "chat_feedback_of decodes wire JSON (bus_supported==false path), reads nati
 }
 
 ///|
+test "stt_session_of is sensitive and non-lasting, decodes wire JSON, reads native mark, and rejects invalid shapes" {
+  let raw = "{\"sessionId\":\"stt-0123456789abcdef01234567\",\"segments\":[{\"segment\":0,\"text\":\"你好\",\"final\":true},{\"segment\":1,\"text\":\"世\",\"final\":false}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}"
+  guard stt_session_of(Some(tt_codec(raw))) is Some(s) else { panic("wire sttSession not decoded") }
+  if s.segments.items.length() != 2 || s.segments.items[0].segment != 0L || !s.segments.items[0].is_final || s.segments.items[1].is_final || s.ended is None {
+    panic("decoded sttSession wrong")
+  }
+  let empty = ordered_none()
+  let params = codec::Json::Object(empty)
+  for policy in [true, false] {
+    if !topic_policy_sensitive("sttSession", params) || topic_policy_lasting_by("sttSession", params, policy) || topic_policy_keep_by("sttSession", params, true, policy) != 0 || topic_policy_show_kept_by("sttSession", params, true, policy) {
+      panic("sttSession policy kept")
+    }
+  }
+  let mark = codec::Json::String("sttSession mark 1")
+  guard core_bus::view_read("sttSession", raw) is Some(view) else { panic("sttSession view_read") }
+  guard dl_marked(mark, view, fn() { stt_session_of(Some(mark)) }) == Some(s) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "sttSession", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("sensitive sttSession kept in last_said") }
+  last_said_set([])
+  if stt_session_of(Some(mark)) is Some(_) { panic("sensitive sttSession leaked after release") }
+  if stt_session_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete sttSession accepted") }
+  if stt_session_of(Option::None) is Some(_) || stt_session_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
 test "profile_places_of reads native mark, last_said, and wire JSON (notReady and full page with labels and cursor)" {
   let raw = "{\"v\":1,\"state\":\"fresh\",\"items\":[{\"id\":\"st1\",\"name\":\"Willow\",\"online\":true,\"allowed\":true,\"acceptAutoChats\":false,\"tasksOnly\":false,\"labels\":{\"env\":\"prod\"}}],\"total\":2,\"cursor\":\"c1\"}"
   guard profile_places_of(Some(tt_codec(raw))) is Some(a) else { panic("wire profilePlaces not decoded") }
@@ -195,4 +222,67 @@ test "profile_models_of reads native mark, last_said, and wire JSON (bare defaul
   if profile_models_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete profileModels accepted") }
   if profile_models_of(Some(tt_codec("{\"state\":\"fresh\",\"items\":[{\"id\":\"m1\"}]}"))) is Some(_) { panic("incomplete ProfileModel accepted") }
   if profile_models_of(Option::None) is Some(_) || profile_models_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "chat_subchats_of reads native mark, last_said, and wire JSON (minimal defaults and flat excerpt)" {
+  let raw = "{\"items\":[{\"station\":\"ws1/st1\",\"session\":\"s1\",\"title\":\"Alpha\",\"stationName\":\"Station A\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"Codex\",\"maker\":{\"id\":\"openai\"}}],\"mark\":\"run\",\"tone\":\"busy\",\"stateText\":\"working\",\"last\":{\"seq\":2,\"preview\":\"hello\"},\"archived\":false,\"led\":true,\"since\":1234,\"foundText\":\"hello\",\"foundMarks\":[{\"from\":0,\"to\":5}]}],\"words\":[\"hello\"],\"reading\":true}"
+  guard chat_subchats_of(Some(tt_codec(raw))) is Some(a) else { panic("wire chatSubchats not decoded") }
+  if a.items.length() != 1 || a.words.items != ["hello"].take_imm() || !a.reading { panic("top fields") }
+  let h = a.items.items[0]
+  if h.station != "ws1/st1" || h.session != "s1" || h.title != "Alpha" || h.found_text != Some("hello") { panic("hit fields") }
+  guard h.found_marks is Some(ms) && ms.length() == 1 && ms.items[0].from == 0 && ms.items[0].to == 5 else { panic("foundMarks") }
+  let mark = codec::Json::String("chatSubchats mark 1")
+  guard core_bus::view_read("chatSubchats", raw) is Some(view) else { panic("chatSubchats view_read") }
+  guard dl_marked(mark, view, fn() { chat_subchats_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "chatSubchats", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = chat_subchats_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  guard chat_subchats_of(Some(tt_codec("{\"items\":[]}"))) is Some(empty) && empty.items.length() == 0 && empty.words.length() == 0 && !empty.reading else { panic("minimal defaults") }
+  if chat_subchats_of(Some(tt_codec("{}"))) is Some(_) { panic("missing items accepted") }
+  if chat_subchats_of(Option::None) is Some(_) || chat_subchats_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "vault_grants_view_of reads native mark, last_said, and wire JSON" {
+  let raw = "{\"workspace\":\"ws1\",\"vault\":\"v1\",\"item\":\"it1\",\"loading\":false,\"canSign\":true,\"count\":1,\"countText\":\"1 active\",\"offlineStations\":[{\"id\":\"st9\",\"name\":\"Mini\"}],\"offlineText\":\"1 offline\",\"items\":[{\"key\":\"v1/it1\",\"vault\":\"v1\",\"item\":\"it1\",\"itemName\":\"Token\",\"vaultName\":\"Personal\",\"vaultScope\":\"personal\",\"showVault\":false,\"revocable\":1,\"countText\":\"1\",\"grants\":[{\"key\":\"st1/r1\",\"id\":\"r1\",\"station\":\"st1\",\"stationName\":\"Alpha\",\"isPool\":false,\"session\":\"s1\",\"title\":\"Chat\",\"mode\":\"proxy\",\"hosts\":[\"api.example.com\"],\"howText\":\"proxy\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"ruleText\":\"idle 1h\",\"expiresAt\":{\"at\":0,\"ago\":\"\",\"full\":\"\",\"until\":\"5m\",\"past\":true},\"uses\":2,\"usesText\":\"2\",\"plain\":false,\"canRevoke\":true,\"canAmend\":true,\"amendOptions\":[{\"id\":\"h1\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"label\":\"1h\",\"current\":true}],\"sessionCount\":1,\"lineText\":\"Alpha · proxy · 2\",\"endsSoon\":true}]}]}"
+  guard vault_grants_view_of(Some(tt_codec(raw))) is Some(a) else { panic("wire vaultGrants not decoded") }
+  if a.workspace != "ws1" || a.vault != Some("v1") || a.item != Some("it1") || a.count != 1L || !a.can_sign || a.loading { panic("top fields") }
+  if a.offline_stations.length() != 1 || a.offline_text != Some("1 offline") || a.items.length() != 1 { panic("offline/items") }
+  let r = a.items.items[0].grants.items[0]
+  if r.grant_scope != "hour" || r.expires_at.until != "5m" || !r.ends_soon || r.amend_options.length() != 1 { panic("row fields") }
+  let mark = codec::Json::String("vaultGrants mark 1")
+  guard core_bus::view_read("vaultGrants", raw) is Some(view) else { panic("vaultGrants view_read") }
+  guard dl_marked(mark, view, fn() { vault_grants_view_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "vaultGrants", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = vault_grants_view_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  if vault_grants_view_of(Some(tt_codec("{}"))) is Some(_) { panic("missing workspace accepted") }
+  if vault_grants_view_of(Option::None) is Some(_) || vault_grants_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "terminal_card_view_of is live non-lasting, decodes wire JSON, reads native mark, and rejects invalid shapes" {
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let raw = "{\"id\":\"t9\",\"title\":\"proj\",\"line\":\"Bo · /w/proj/\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"/w/proj/\"}"
+  guard terminal_card_view_of(Some(tt_codec(raw))) is Some(c) else { panic("wire terminalCard not decoded") }
+  if c.id != "t9" || c.title != "proj" || c.line != "Bo · /w/proj/" || c.link != "/w/ws1/s/st1/terminal/t9" || c.gone || c.cwd != "/w/proj/" { panic("fields mismatch") }
+  let raw_extra = "{\"id\":\"t9\",\"title\":\"proj\",\"line\":\"Bo · /w/proj/\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"/w/proj/\",\"ended\":true}"
+  guard terminal_card_view_of(Some(tt_codec(raw_extra))) == Some(c) else { panic("extra ended key should be ignored") }
+  let mark = codec::Json::String("terminalCard mark 1")
+  guard core_bus::view_read("terminalCard", raw) is Some(view) else { panic("terminalCard view_read") }
+  if core_bus::view_is_sensitive(view) { panic("terminalCard must not be sensitive") }
+  guard dl_marked(mark, view, fn() { terminal_card_view_of(Some(mark)) }) == Some(c) else { panic("native mark mismatch") }
+  let src : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src, "terminalCard", empty) |> ignore })
+  if last_said.v.length() != 0 { panic("non-lasting terminalCard kept in last_said") }
+  last_said_set([])
+  if terminal_card_view_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete terminalCard accepted") }
+  if terminal_card_view_of(Some(tt_codec("{\"title\":\"proj\",\"line\":\"\",\"link\":\"/x\",\"gone\":false,\"cwd\":\"\"}"))) is Some(_) { panic("missing id accepted") }
+  if terminal_card_view_of(Option::None) is Some(_) || terminal_card_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }

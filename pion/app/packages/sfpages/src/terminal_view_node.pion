@@ -759,7 +759,7 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
     let tid = signals::untracked(cur_terminal_id)
     guard tid != "" && !tid.starts_with("new") else { return }
     let card = src.topic("terminalCard", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(at.station)), ("terminal", settings::str(tid))]; collections::ordered_map_from_array(pairs) })).get().value
-    let rel = settings::text(card, "link")
+    let rel = match sfbase::terminal_card_view_of(card) { Some(c) => c.link; Option::None => "" }
     let path = if rel != "" {
       rel
     } else {

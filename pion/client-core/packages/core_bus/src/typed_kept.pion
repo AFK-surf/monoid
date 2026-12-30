@@ -1,10 +1,4 @@
-// Small equality and array helpers shared by typed station views.
-
-import "base_codec"
-
-fn arr_of(j : Option[base_codec::Json]) -> Array[base_codec::Json] {
-  match j { Some(base_codec::Json::Arr(a)) => a; _ => [] }
-}
+// Small equality helper shared by typed station views.
 
 fn opt_kept_same[T : Eq](a : Option[T], b : Option[T]) -> Bool {
   match (a, b) {

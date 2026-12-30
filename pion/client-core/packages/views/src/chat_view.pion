@@ -72,7 +72,7 @@ pub fn watch_request(row : base_codec::Json, ask : Option[base_codec::Json]) -> 
       let card = base_codec::json_get(request, "card").unwrap_or(base_codec::Json::Null)
       if system_card_kind(card).is_some() { return "approval" }
       match j_str(card, "type") {
-        "text" | "options" => "reply"
+        "text" | "options" | "questions" => "reply"
         _ => "attention"
       }
     }
@@ -274,8 +274,65 @@ fn entry_card(card : Option[base_codec::Json], options : Option[base_codec::Json
   }
 }
 
+/// Projects a `questions` card's question list: trims question text and option labels, orders single-select options
+/// with `recommended: true` last and keeps multi-select options in original order.
+fn project_card_questions(
+  card : base_codec::Json,
+) -> Option[Array[core_bus::TypedDecisionQuestion]] {
+  let raw_qs = j_arr(card, "questions")
+  if raw_qs.length() == 0 {
+    return None
+  }
+  let out : Array[core_bus::TypedDecisionQuestion] = []
+  for q in raw_qs {
+    let q_text = match trimmed_str(q, "question") {
+      Some(s) => s
+      None => return None
+    }
+    let is_multi = j_bool(q, "multiple")
+    let raw_opts = j_arr(q, "options")
+    let normal : Array[core_bus::TypedDecisionOption] = []
+    let recommended : Array[core_bus::TypedDecisionOption] = []
+    for o in raw_opts {
+      let label = match trimmed_str(o, "label") {
+        Some(l) => l
+        None => return None
+      }
+      let is_rec = j_bool(o, "recommended")
+      let built = core_bus::TypedDecisionOption::{
+        label,
+        detail: trimmed_str(o, "detail"),
+        recommended: if is_rec { Some(true) } else { None },
+        closes: None,
+      }
+      if !is_multi && is_rec {
+        recommended.push(built)
+      } else {
+        normal.push(built)
+      }
+    }
+    for r in recommended {
+      normal.push(r)
+    }
+    if normal.length() == 0 {
+      return None
+    }
+    out.push(core_bus::TypedDecisionQuestion::{
+      question: q_text,
+      multiple: if is_multi { Some(true) } else { None },
+      options: core_bus::Rows::of(normal),
+    })
+  }
+  if out.length() == 0 {
+    None
+  } else {
+    Some(out)
+  }
+}
+
 /// A card as the clients show it (`decisions.ts` `cardShown`): its type (`""` where it names none), its options only
-/// on an options card, its placeholder only on a text card, its login and station only on a login card.
+/// on an options card, its questions only on a questions card, its placeholder only on a text card, its login and
+/// station only on a login card.
 pub fn project_card(
   card : base_codec::Json,
   lang : String = "zh",
@@ -298,10 +355,19 @@ pub fn project_card(
   } else {
     None
   }
+  let qs : Option[core_bus::Rows[core_bus::TypedDecisionQuestion]] = if ctype == "questions" {
+    match project_card_questions(card) {
+      Some(items) => Some(core_bus::Rows::of(items))
+      None => None
+    }
+  } else {
+    None
+  }
   let out = core_bus::TypedMessageCard::{
     ..base_card,
     options: opts,
     multiple: if opts.is_some() && j_bool(card, "multiple") { Some(true) } else { None },
+    questions: qs,
     placeholder: if ctype == "text" { trimmed_str(card, "placeholder") } else { None },
     login: if ctype == "login" { trimmed_str(card, "login") } else { None },
     station: if ctype == "login" { trimmed_str(card, "station") } else { None },

@@ -2979,7 +2979,7 @@ fn update_bar_room() -> ui::Style {
 }
 
 // origin: updates.mbt:1011:1:30:42
-let update_told : signals::Ref[Int] = signals::ref_new(-1)
+let update_told : signals::Ref[Int64] = signals::ref_new(-1L)
 
 // origin: vector_faces.mbt:21:1:47:47
 let vector_cjk : signals::Signal[VectorCjk] = signals::signal(.CjkUnwanted)

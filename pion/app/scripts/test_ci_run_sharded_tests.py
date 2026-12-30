@@ -1558,5 +1558,37 @@ class ShardedRunnerOverlapTests(unittest.TestCase):
             self.assertEqual([t["name"] for t in iso_snap["packages"][0]["tests"]], [])
 
 
+    def test_write_reach_dir_known_fail_guard(self) -> None:
+        import subprocess
+        import sys
+        import tempfile
+
+        runner = str(Path(__file__).resolve().parent / "ci_run_sharded_tests.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_pkg = os.path.join(tmp, "no_such_pkg")
+            out_dir = os.path.join(tmp, "reach_out")
+            empty_kf = os.path.join(tmp, "empty.json")
+            nonempty_kf = os.path.join(tmp, "nonempty.json")
+            Path(empty_kf).write_text(json.dumps({"tests": {}}), encoding="utf-8")
+            Path(nonempty_kf).write_text(
+                json.dumps({"tests": {"foo": {"expected_lines": ["boom"]}}}),
+                encoding="utf-8",
+            )
+
+            for flag in ("--known-fail-file", "--motion-known-fail-file"):
+                r_bad = subprocess.run(
+                    [sys.executable, "-B", runner, missing_pkg, "--shard", "1/1", flag, nonempty_kf, "--write-reach-dir", out_dir],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r_bad.returncode, 2, r_bad.stderr)
+                self.assertIn("cannot be used with known-fail files", r_bad.stderr)
+
+                r_empty = subprocess.run(
+                    [sys.executable, "-B", runner, missing_pkg, "--shard", "1/1", flag, empty_kf, "--write-reach-dir", out_dir],
+                    capture_output=True, text=True,
+                )
+                self.assertNotIn("cannot be used with known-fail files", r_empty.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

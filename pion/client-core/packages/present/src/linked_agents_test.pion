@@ -4,7 +4,13 @@
 import "base_codec"
 
 fn la_text(raw : Option[String]) -> String {
-  base_codec::json_stringify(base_codec::json_arr(linked_chat_agents(raw, "zh")))
+  let arr : Array[base_codec::Json] = []
+  for a in linked_chat_agents(raw, "zh") {
+    let fs : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(a.runtime))]
+    if let Some(m) = a.maker { fs.push(("maker", base_codec::json_str(m))) }
+    arr.push(base_codec::json_obj(fs))
+  }
+  base_codec::json_stringify(base_codec::json_arr(arr))
 }
 
 fn la_record(agents : Array[(String, String)]) -> Option[String] {
@@ -159,6 +165,7 @@ test "linked_chat_status: covers all states, watching, dismissed need, aborted, 
   // One-pass meta_parts matches both agents and status
   let raw = base_codec::json_stringify(base_codec::json_obj([("agents", base_codec::json_arr([la_state_agent("a1", "claude", "claude-opus-5-5", "final")]))]))
   let (agents, status) = linked_chat_meta_parts(Some(raw), "zh")
-  la_must(base_codec::json_stringify(base_codec::json_arr(agents)), "[{\"runtime\":\"claude\",\"maker\":\"anthropic\"}]")
+  let ok = agents.length() == 1 && agents[0].runtime == "claude" && agents[0].maker == Some("anthropic")
+  if !ok { panic("meta_parts agents mismatch") }
   if status != Some("done") { panic("meta_parts status should be done") }
 }

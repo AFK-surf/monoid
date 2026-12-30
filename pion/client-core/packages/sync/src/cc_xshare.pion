@@ -315,7 +315,7 @@ fn ClientCore::xshare_asked(self : ClientCore, station : String, session : Strin
 
 /// What a chat's "…" shows of its sharing (`ChatView.xshare`, `shown`), or `None`: no chat or agent yet, or no other
 /// workspace.
-pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : base_codec::Json, me : Option[String], lang : Option[String] = None) -> Option[base_codec::Json] {
+pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : base_codec::Json, me : Option[String], lang : Option[String] = None) -> Option[core_bus::TypedChatShare] {
   match thread {
     base_codec::Json::Obj(_) => ()
     _ => return None
@@ -362,16 +362,18 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
   }
   let write = match asked { Some(a) => a.write; None => now_write }
   let idle_ms = if ids.length() == 0 { None } else { match asked { Some(a) => match a.idle_ms { Some(ms) => Some(ms); None => now_idle }; None => now_idle } }
-  let to : Array[base_codec::Json] = []
+  let to : Array[core_bus::TypedChatShareTo] = []
   let names : Array[String] = []
   for i in 0..<ids.length() {
-    let fields : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(ids[i])), ("name", base_codec::json_str(name_of(ids[i])))]
-    let marks = xshare_mark_of(xshare_place(others, ids[i]))
-    for m in 0..<marks.length() {
-      fields.push(marks[m])
-    }
-    to.push(base_codec::json_obj(fields))
-    names.push(name_of(ids[i]))
+    let place = xshare_place(others, ids[i])
+    let n = name_of(ids[i])
+    to.push(core_bus::TypedChatShareTo::{
+      workspace: ids[i],
+      name: n,
+      emoji: match place { Some(p) => p.emoji; None => None },
+      icon: match place { Some(p) => p.icon; None => None },
+    })
+    names.push(n)
   }
   let role = match xshare_place(places, ws_here) {
     Some(p) => p.role
@@ -409,23 +411,19 @@ pub fn ClientCore::xshare_shown(self : ClientCore, station : String, thread : ba
   // to be unticked; with nothing left to offer and nothing shared, there is nothing to ask)
   let offer = xshare_offerable(places, ws_here, others, ids)
   let may = (starter || role == Some("owner") || role == Some("admin")) && (offer.length() > 0 || ids.length() > 0)
-  let offered : Array[base_codec::Json] = []
+  let offered : Array[core_bus::TypedChatSharePlace] = []
   for i in 0..<offer.length() {
-    let fields : Array[(String, base_codec::Json)] = [("workspace", base_codec::json_str(offer[i].id)), ("name", base_codec::json_str(offer[i].name))]
-    let marks = xshare_mark_of(Some(offer[i]))
-    for m in 0..<marks.length() {
-      fields.push(marks[m])
-    }
-    fields.push(("on", base_codec::json_bool(ids.contains(offer[i].id))))
-    offered.push(base_codec::json_obj(fields))
+    offered.push(core_bus::TypedChatSharePlace::{
+      workspace: offer[i].id,
+      name: offer[i].name,
+      emoji: offer[i].emoji,
+      icon: offer[i].icon,
+      on: ids.contains(offer[i].id),
+    })
   }
-  let out_fields : Array[(String, base_codec::Json)] = [
-    ("session", base_codec::json_str(session)), ("text", base_codec::json_str(text)),
-    ("to", base_codec::json_arr(to)), ("write", base_codec::json_bool(write)),
-    ("may", base_codec::json_bool(may)), ("places", base_codec::json_arr(offered)),
-  ]
-  match idle_ms { Some(ms) => out_fields.push(("idleMs", base_codec::json_int64(ms))); None => () }
-  Some(base_codec::json_obj(out_fields))
+  Some(core_bus::TypedChatShare::{
+    session, text, to: core_bus::Rows::of(to), write, may, places: core_bus::Rows::of(offered), idle_ms,
+  })
 }
 
 /// The viewer's linked Slack/Feishu user IDs on `station` from its overview `slackUsers` when present,
@@ -461,13 +459,7 @@ fn ClientCore::with_xshare(self : ClientCore, view : core_bus::TypedChatView, st
     None => return view
   }
   match self.xshare_shown(station, thread, if me.length() > 0 { Some(me) } else { None }, lang=Some(lang)) {
-    Some(shared) => {
-      let xs_dec : Option[core_bus::TypedChatShare] = present::typed_from_json(shared)
-      match xs_dec {
-        Some(xs) => core_bus::TypedChatView::{ ..view, xshare: Some(xs) }
-        None => view
-      }
-    }
+    Some(xs) => core_bus::TypedChatView::{ ..view, xshare: Some(xs) }
     None => view
   }
 }

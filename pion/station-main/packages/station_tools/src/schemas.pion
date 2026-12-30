@@ -182,6 +182,30 @@ fn chat_post_decl() -> ToolDecl {
     ],
     ["label"],
   )
+  let question_option_item = s_obj(
+    [
+      ("label", s_str("")),
+      ("detail", s_str("")),
+      ("recommended", s_bool("")),
+    ],
+    ["label"],
+  )
+  let question_item = s_obj(
+    [
+      ("question", s_str("")),
+      ("multiple", s_bool("")),
+      (
+        "options",
+        base_codec::json_obj(
+          [
+            ("type", base_codec::json_str("array")),
+            ("items", question_option_item),
+          ],
+        ),
+      ),
+    ],
+    ["question", "options"],
+  )
   let card_prop = base_codec::json_obj(
     [
       ("type", base_codec::json_str("object")),
@@ -195,27 +219,37 @@ fn chat_post_decl() -> ToolDecl {
         "properties",
         base_codec::json_obj(
           [
-            ("type", s_str_enum(["options", "text", "login"], "")),
-            ("login", s_str("Login card (required): id returned by login start.")),
-            ("station", s_str("Login card on another station: its station key.")),
+            ("type", s_str_enum(["options", "questions", "text", "login"], "")),
+            ("login", s_str("Login card (required): id from login start.")),
+            ("station", s_str("Other station's key (login card).")),
             (
               "options",
               base_codec::json_obj(
                 [
                   ("type", base_codec::json_str("array")),
-                  ("description", base_codec::json_str("Options card answers (1-6; 2-6 if multiple).")),
+                  ("description", base_codec::json_str("Options card (1-6; 2-6 if multiple).")),
                   ("items", option_item),
                 ],
               ),
             ),
-            ("multiple", s_bool("Allow picking multiple options.")),
+            ("multiple", s_bool("Allow multiple picks.")),
+            (
+              "questions",
+              base_codec::json_obj(
+                [
+                  ("type", base_codec::json_str("array")),
+                  ("description", base_codec::json_str("Questions card (2-4 questions).")),
+                  ("items", question_item),
+                ],
+              ),
+            ),
             (
               "assignee",
               s_str(
                 "The email of the person who must decide, from the conversation: the card is in their 待处理 alone. Always set it.",
               ),
             ),
-            ("placeholder", s_str("Text card: hint in empty field (sk_test_…).")),
+            ("placeholder", s_str("Text card placeholder (sk_test_…).")),
           ],
         ),
       ),
@@ -225,27 +259,27 @@ fn chat_post_decl() -> ToolDecl {
   )
   make_tool_decl(
     "chat_post",
-    "Post a message to one of your conversations, in Markdown (Formatting in your instructions says what differs by platform). kind ends your turn with it; card carries what people answer by choosing or typing (skill stillfail-chats: cards, held posts). With only to and title it names the conversation, nothing posted or ended.",
+    "Post a Markdown message to a conversation (see Formatting). kind ends the turn; card asks people to choose or type (skill stillfail-chats). With only to and title, renames without posting or ending.",
     s_obj(
       [
-        ("to", s_str("CHANNEL/THREAD_TS of the message you answer; or a Feishu chat_id (oc_…), open_id (ou_…) or email.")),
-        ("send", s_str("A held post's id (its chat_post answered it): sends it as written. Give only to, send and the turn's state.")),
-        ("withdraw", s_str("The message ts of your own answer card to withdraw, once resolved or obsolete. With to alone: nothing sent, no turn ended.")),
-        ("text", s_str("The message, formatted for where it goes (posted as written). With a card: what it asks and the facts it turns on, answerable from this message alone.")),
+        ("to", s_str("CHANNEL/THREAD_TS, or Feishu chat_id (oc_…), open_id (ou_…) or email.")),
+        ("send", s_str("Held post id to send as written (give only to, send and turn state).")),
+        ("withdraw", s_str("Message ts of your card to withdraw once resolved/obsolete (with to alone: nothing sent, turn continues).")),
+        ("text", s_str("Message body as written. With a card: what it asks and the facts needed to answer it alone.")),
         (
           "kind",
           s_str_enum(
             ["all_done", "need_human", "waiting"],
-            "Omit for a progress update. all_done: nothing in the chat is left unfinished; give done. waiting: only your own work runs on and brings you back; give for, seconds, watch as in chat_state. need_human: a person has to give, do or decide something (a card you posted included); give need. A factual answer alone needs no follow-up question.",
+            "Omit for progress. all_done: nothing left (give done). waiting: your own work brings you back (give for, seconds, watch). need_human: person must act or answer a card (give need). A factual answer alone needs no follow-up question.",
           ),
         ),
         ("need", s_str("For need_human (required): what the person has to give, do or decide, in one sentence in their language (要 Stripe 的测试 key); to verify something, where, how and what to look at; work of yours still running, after the ask (选统计口径；CI 还在跑).")),
         ("for", s_str("")),
         ("seconds", s_int("")),
         ("watch", s_bool("")),
-        ("about", s_str("With kind: the ts of the message here the state is about (all_done: the result's; need_human: the one that asks, by default the card still waiting there, or this post's own). People's lists jump to it.")),
+        ("about", s_str("With kind: message ts the state is about (all_done: result; need_human: ask, default pending card or this post). Lists jump to it.")),
         ("done", s_str("For all_done (required): why nothing in the chat is left, in their language: what was finished and where it landed or how it was confirmed, naming the evidence (已合进 main 82f108a5，测试版 1389 已发). Not just 做完了 or done: that is refused.")),
-        ("files", s_str_arr("Absolute paths of files on this machine to attach (up to 10, 50 MB each), shown below the text unless it places one by name (Formatting in your instructions).")),
+        ("files", s_str_arr("Up to 10 absolute local file paths (<=50 MB each); shown below unless placed by name.")),
         ("title", s_str("The conversation's name in still.fail lists (not Slack's): a few words on its subject, in their language, at most 30 characters. Rename only when the chat has moved to something else, never to reword it nor over a name people gave.")),
         ("reply_to", s_str("Feishu: a message ts to answer in its thread.")),
         ("card", card_prop),

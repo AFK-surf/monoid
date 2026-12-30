@@ -85,6 +85,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Search(_)) => "search;" + head.stringify()
     Some(core_bus::TypedView::ChatSearch(_)) => "chatSearch;" + head.stringify()
     Some(core_bus::TypedView::VaultItems(_)) => "vaultItems;" + head.stringify()
+    Some(core_bus::TypedView::VaultGrants(_)) => "vaultGrants;" + head.stringify()
     Some(core_bus::TypedView::Changelog(_)) => "changelog;" + head.stringify()
     Some(core_bus::TypedView::ConnectCandidates(_)) => "connectCandidates;" + head.stringify()
     Some(core_bus::TypedView::StationNet(_)) => "stationNet;" + head.stringify()
@@ -102,6 +103,10 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::ChatFeedback(_)) => "chatFeedback;" + head.stringify()
     Some(core_bus::TypedView::ChatWatch(_)) => "chatWatch;" + head.stringify()
     Some(core_bus::TypedView::AgentRates(_)) => "agentRates;" + head.stringify()
+    Some(core_bus::TypedView::Releases(_)) => "releases;" + head.stringify()
+    Some(core_bus::TypedView::SttSession(_)) => "sttSession;" + head.stringify()
+    Some(core_bus::TypedView::ChatSubchats(_)) => "chatSubchats;" + head.stringify()
+    Some(core_bus::TypedView::TerminalCard(_)) => "terminalCard;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -875,6 +880,185 @@ test "agentRates typed view: native view_mark head round-trips through typed_of 
       }
     }
     _ => panic("agentRates not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "releases typed view: native view_mark head round-trips through typed_of preserving told" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("releases")
+  let raw = "{\"told\":3}"
+  guard core_bus::view_read("releases", raw) is Some(core_bus::TypedView::Releases(snap)) else { panic("bad releases view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Releases(snap)), conn: Some(7L), auth_gen: None, vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("releases not taken") }
+  guard s.value is Some(head) else { panic("no releases value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  let head_text = head.stringify()
+  if tw_rows(s.value) != "releases;" + head_text { panic("tw_rows releases") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::Releases(v)) => {
+      if !physical_equal(v, snap) || v.told != 3L {
+        panic("releases mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Releases(v))
+      if tname != "releases" || wire != raw {
+        panic("releases wire semantics wrong: " + wire)
+      }
+      if !core_bus::same_view(core_bus::view_read("releases", wire), Some(core_bus::TypedView::Releases(v))) {
+        panic("releases wire round-trip")
+      }
+    }
+    _ => panic("releases not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "sttSession is sensitive on the bus: native mark round-trip, dropped on replace/unsubscribe, never shown kept" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  client.sensitive(fn(name, _) { name == "sttSession" })
+  let s = client.subscribe("sttSession")
+  let sid = "stt-0123456789abcdef01234567"
+  let mk = fn(words : String, with_end : Bool) -> core_bus::TypedSttSessionView {
+    let ended_part = if with_end { ",\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}" } else { "" }
+    let raw = "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"" + words + "\",\"final\":true}]" + ended_part + "}"
+    guard core_bus::view_read("sttSession", raw) is Some(core_bus::TypedView::SttSession(v)) else { panic("bad sttSession") }
+    let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::SttSession(v)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+    if !receive_said(mark, Option::None) { receive(mark, Option::None) }
+    v
+  }
+  let one = mk("PrivateTranscriptOne", false)
+  guard s.value is Some(a) else { panic("no first sttSession value") }
+  if a.stringify().contains("PrivateTranscriptOne") { panic("mark leaks transcript: " + a.stringify()) }
+  if tw_rows(s.value) != "sttSession;" + a.stringify() { panic("tw_rows sttSession") }
+  if !(typed_of(a) is Some(core_bus::TypedView::SttSession(v)) && physical_equal(v, one) && core_bus::view_is_sensitive(core_bus::TypedView::SttSession(v))) {
+    panic("first sttSession not found by mark")
+  }
+  let (tname, wire) = core_bus::view_text(core_bus::TypedView::SttSession(one))
+  if tname != "sttSession" || wire.contains("\"ended\"") || !core_bus::same_view(core_bus::view_read("sttSession", wire), Some(core_bus::TypedView::SttSession(one))) {
+    panic("sttSession wire round-trip wrong: " + wire)
+  }
+  let two = mk("PrivateTranscriptTwo", true)
+  guard s.value is Some(b) else { panic("no second sttSession value") }
+  if a == b || typed_of(a) is Some(_) || tw_sensitive_kept() != 1 { panic("sttSession not replaced") }
+  if !(typed_of(b) is Some(core_bus::TypedView::SttSession(v)) && physical_equal(v, two) && v.ended is Some(_)) {
+    panic("second sttSession not found")
+  }
+  client.unsubscribe(s)
+  if typed_of(b) is Some(_) || tw_sensitive_kept() != 0 { panic("sttSession not dropped on unsubscribe") }
+  let again = client.subscribe("sttSession")
+  if again.value is Some(_) { panic("sensitive sttSession shown kept") }
+  client.sensitive(fn(_, _) { false })
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "chatSubchats typed view: native view_mark head round-trips through typed_of preserving flat excerpt" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("chatSubchats", params=collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1")), ("thread", codec::Json::Number(7.0, Option::None)), ("q", codec::Json::String("hi"))]))
+  let raw = "{\"items\":[{\"station\":\"ws1/st1\",\"session\":\"sub-1\",\"title\":\"Sub One\",\"led\":true,\"foundText\":\"say hi\",\"foundMarks\":[{\"from\":4,\"to\":6}]}],\"words\":[\"hi\"],\"reading\":false}"
+  guard core_bus::view_read("chatSubchats", raw) is Some(core_bus::TypedView::ChatSubchats(snap)) else { panic("bad chatSubchats view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::ChatSubchats(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("chatSubchats not taken") }
+  guard s.value is Some(head) else { panic("no chatSubchats value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  let head_text = head.stringify()
+  if tw_rows(s.value) != "chatSubchats;" + head_text { panic("tw_rows chatSubchats") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::ChatSubchats(v)) => {
+      if !physical_equal(v, snap) || v.items.length() != 1 || v.items.items[0].found_text != Some("say hi") {
+        panic("chatSubchats mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::ChatSubchats(v))
+      if tname != "chatSubchats" || wire != raw {
+        panic("chatSubchats wire semantics wrong: " + wire)
+      }
+      if !core_bus::same_view(core_bus::view_read("chatSubchats", wire), Some(core_bus::TypedView::ChatSubchats(v))) {
+        panic("chatSubchats wire round-trip")
+      }
+    }
+    _ => panic("chatSubchats not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "vaultGrants is sensitive on the bus: native view_mark round-trips through typed_of and drops on replace/unsubscribe" {
+  serve(fn(_) { }) |> ignore
+  client.sensitive(fn(name, _) { name == "vaultGrants" })
+  tw_on()
+  tw_auth()
+  let params = collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])
+  let s = client.subscribe("vaultGrants", params=params)
+  let raw = "{\"workspace\":\"ws1\",\"loading\":false,\"canSign\":true,\"count\":1,\"countText\":\"1 active\",\"offlineStations\":[],\"items\":[{\"key\":\"v1/i1\",\"vault\":\"v1\",\"item\":\"i1\",\"itemName\":\"Token\",\"vaultName\":\"Personal\",\"vaultScope\":\"personal\",\"showVault\":false,\"revocable\":1,\"countText\":\"1\",\"grants\":[{\"key\":\"st1/r1\",\"id\":\"r1\",\"station\":\"st1\",\"stationName\":\"Alpha\",\"isPool\":false,\"session\":\"s1\",\"title\":\"Chat\",\"mode\":\"proxy\",\"hosts\":[\"api.example.com\"],\"howText\":\"proxy\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"ruleText\":\"idle 1h\",\"expiresAt\":{\"at\":1000,\"ago\":\"now\",\"full\":\"2026-12-30\",\"until\":\"5m\",\"past\":false},\"uses\":2,\"usesText\":\"2\",\"plain\":false,\"canRevoke\":true,\"canAmend\":true,\"amendOptions\":[],\"sessionCount\":1,\"lineText\":\"Alpha · proxy · 2\",\"endsSoon\":true}]}]}"
+  guard core_bus::view_read("vaultGrants", raw) is Some(core_bus::TypedView::VaultGrants(snap)) else { panic("bad vaultGrants view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::VaultGrants(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("vaultGrants not taken") }
+  guard s.value is Some(head) else { panic("no vaultGrants value") }
+  if tw_rows(s.value) != "vaultGrants;" + head.stringify() { panic("tw_rows vaultGrants") }
+  if !(typed_of(head) is Some(core_bus::TypedView::VaultGrants(v)) && physical_equal(v, snap)) { panic("vaultGrants not found by head") }
+  if !core_bus::same_view(core_bus::view_read("vaultGrants", core_bus::view_text(core_bus::TypedView::VaultGrants(snap)).1), Some(core_bus::TypedView::VaultGrants(snap))) {
+    panic("vaultGrants wire round-trip")
+  }
+  let empty = core_bus::TypedVaultGrantsView::{ ..snap, count: 0L, count_text: "none", items: core_bus::Rows::of([]) }
+  let mark2 = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::VaultGrants(empty)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark2, Option::None) { panic("vaultGrants replacement not taken") }
+  guard s.value is Some(head2) else { panic("no vaultGrants replacement") }
+  if typed_of(head) is Some(_) || !(typed_of(head2) is Some(core_bus::TypedView::VaultGrants(v2)) && v2.count == 0L) || tw_sensitive_kept() != 1 {
+    panic("vaultGrants replacement did not drop previous sensitive entry")
+  }
+  // Stale vault_gen must be rejected without disturbing the live entry.
+  let stale = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::VaultGrants(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(0) })
+  if !receive_said(stale, Option::None) { receive(stale, Option::None) }
+  if !(s.value is Some(v) && physical_equal(v, head2)) || tw_sensitive_kept() != 1 { panic("stale vault_gen accepted") }
+  client.unsubscribe(s)
+  if typed_of(head2) is Some(_) || tw_sensitive_kept() != 0 { panic("vaultGrants not dropped on unsubscribe") }
+  let again = client.subscribe("vaultGrants", params=params)
+  if again.value is Some(_) { panic("sensitive vaultGrants shown kept") }
+  client.sensitive(fn(_, _) { false })
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "terminalCard typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("terminalCard")
+  let raw = "{\"id\":\"t9\",\"title\":\"proj\",\"line\":\"lin · /w/proj/\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"/w/proj/\"}"
+  guard core_bus::view_read("terminalCard", raw) is Some(core_bus::TypedView::TerminalCard(snap)) else { panic("bad terminalCard view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::TerminalCard(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("terminalCard not taken") }
+  guard s.value is Some(head) else { panic("no terminalCard value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  let head_text = head.stringify()
+  if tw_rows(s.value) != "terminalCard;" + head_text { panic("tw_rows terminalCard") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::TerminalCard(v)) => {
+      if !physical_equal(v, snap) || v.id != "t9" || v.title != "proj" || v.cwd != "/w/proj/" || v.gone {
+        panic("terminalCard mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::TerminalCard(v))
+      if tname != "terminalCard" || wire != raw {
+        panic("terminalCard wire semantics wrong: " + wire)
+      }
+      if !core_bus::same_view(core_bus::view_read("terminalCard", wire), Some(core_bus::TypedView::TerminalCard(v))) {
+        panic("terminalCard wire round-trip")
+      }
+    }
+    _ => panic("terminalCard not found by head")
   }
   tw_off()
   serve_end()

@@ -115,6 +115,87 @@ fn sp_card_is_system_or_login(card : core_bus::TypedMessageCard) -> Bool {
   views::is_shown_system_card(card) || card.login.is_some()
 }
 
+fn sp_opt_str_ok(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) => true
+    Some(_) => false
+  }
+}
+
+fn sp_opt_bool_ok(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => true
+    Some(_) => false
+  }
+}
+
+fn sp_decision_option_ok(o : base_codec::Json) -> Bool {
+  match o {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  match base_codec::json_get(o, "label") {
+    Some(base_codec::Json::Str(_)) => ()
+    _ => return false
+  }
+  sp_opt_str_ok(o, "detail") && sp_opt_bool_ok(o, "recommended") && sp_opt_bool_ok(o, "closes")
+}
+
+fn sp_decision_options_ok(xs : Array[base_codec::Json]) -> Bool {
+  for o in xs {
+    if !sp_decision_option_ok(o) { return false }
+  }
+  true
+}
+
+fn sp_decision_question_ok(q : base_codec::Json) -> Bool {
+  match q {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  match base_codec::json_get(q, "question") {
+    Some(base_codec::Json::Str(_)) => ()
+    _ => return false
+  }
+  if !sp_opt_bool_ok(q, "multiple") { return false }
+  match base_codec::json_get(q, "options") {
+    Some(base_codec::Json::Arr(xs)) => sp_decision_options_ok(xs)
+    _ => false
+  }
+}
+
+fn sp_raw_card_is_system_or_login(inner : base_codec::Json) -> Bool {
+  match base_codec::json_get(inner, "type") {
+    Some(base_codec::Json::Str(t)) => if t == "login" { return true }
+    _ => return true
+  }
+  for k in ["vault", "vaultAsk", "passwordAsk", "signinAsk", "phoneAsk", "rigAsk", "pluginAsk", "enrollAsk", "folderOrganizeAsk", "login"] {
+    match base_codec::json_get(inner, k) {
+      None | Some(base_codec::Json::Null) => ()
+      Some(_) => return true
+    }
+  }
+  for k in ["assignee", "assigneeText", "placeholder", "station"] {
+    if !sp_opt_str_ok(inner, k) { return true }
+  }
+  if !sp_opt_bool_ok(inner, "multiple") { return true }
+  match base_codec::json_get(inner, "options") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => if !sp_decision_options_ok(xs) { return true }
+    Some(_) => return true
+  }
+  match base_codec::json_get(inner, "questions") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for q in xs {
+        if !sp_decision_question_ok(q) { return true }
+      }
+    }
+    Some(_) => return true
+  }
+  false
+}
+
 fn sp_msg_is_standalone_approval(m : core_bus::TypedChatMessage) -> Bool {
   match m.card {
     Some(c) => c.vault_ask.is_some() || c.phone_ask.is_some() || c.signin_ask.is_some() ||
@@ -142,11 +223,7 @@ fn ClientCore::set_chat_answer_flags(
   let card = match views::card_of_row(r) { Some(c) => c; None => return }
   let rc_seq = match base_codec::json_get(card, "seq") { Some(base_codec::Json::Num(n, _)) if n > 0.0 => n.to_int(); _ => 0 }
   let inner = base_codec::json_get(card, "card").unwrap_or(base_codec::Json::Null)
-  let tc_dec : Option[core_bus::TypedMessageCard] = present::typed_from_json(inner)
-  let sys_or_login = match tc_dec {
-    Some(tc) => sp_card_is_system_or_login(tc)
-    None => true
-  }
+  let sys_or_login = sp_raw_card_is_system_or_login(inner)
   if rc_seq > 0 { page.row_card_info = Some((rc_seq, sys_or_login)) }
   if views::answerable_seq(r).is_none() || sys_or_login { return }
   let answered_row = views::row_answered(r)

@@ -53,7 +53,7 @@ struct SubchatsDeps {
   pth : Option[Int]
   psess : Array[String]
   children : Array[(String, String)]
-  shown : Map[String, (core_bus::TypedOpenedChat, base_codec::Json)]
+  shown : Map[String, (core_bus::TypedOpenedChat, core_bus::TypedSubchatHit)]
 }
 
 struct WorkspaceLockSlot {

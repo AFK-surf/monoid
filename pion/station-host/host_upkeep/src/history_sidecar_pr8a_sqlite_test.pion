@@ -1,0 +1,254 @@
+// Real-SQLite regression tests for Wave P5-PR8A (split from `history_sidecar_sqlite_test.pion`
+// to keep every `host_upkeep` source file strictly under 800 lines).
+
+import "builders_search"
+import "host_shim"
+import "sql_db"
+import "station_sys"
+
+test "history_sidecar_pr8a_sqlite: single-line multi-entry >16384 grams stays unindexed=1 with 100% recall" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("ov-single")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let fp_single = dir + "/ov_single.jsonl"
+  let stable_wall = hssc_stable_wall()
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let csb = StringBuilder::new()
+  let mut s_cnt = 0
+  let mut s_bi = 0
+  let mut s_cur = StringBuilder::new()
+  let mut s_in = 0
+  let mut si = 0
+  while si < 26 && s_cnt < 17000 {
+    let mut sj = 0
+    while sj < 26 && s_cnt < 17000 {
+      let mut sk = 0
+      while sk < 26 && s_cnt < 17000 {
+        s_cur.write_byte(alpha.code_unit_at(si) as Byte)
+        s_cur.write_byte(alpha.code_unit_at(sj) as Byte)
+        s_cur.write_byte(alpha.code_unit_at(sk) as Byte)
+        s_cur.write_byte(0x20 as Byte)
+        s_cnt = s_cnt + 1
+        s_in = s_in + 1
+        if s_in >= 850 {
+          if s_bi > 0 { csb.write_string(",") }
+          csb.write_string("{\"type\":\"text\",\"text\":\"")
+          csb.write_string(s_cur.to_string())
+          if s_bi == 19 { csb.write_string(" single_ov_needle_99") }
+          csb.write_string("\"}")
+          s_bi = s_bi + 1
+          s_cur = StringBuilder::new()
+          s_in = 0
+        }
+        sk = sk + 1
+      }
+      sj = sj + 1
+    }
+    si = si + 1
+  }
+  let single_line = "{\"type\":\"assistant\",\"timestamp\":\"2026-12-04T00:00:02Z\",\"message\":{\"content\":[" + csb.to_string() + "]}}\n"
+  hssc_write_text(fp_single, single_line)
+  let _ = hssc_ok_str(writer.index_file(fp_single, "claude", now_ms=101L, world=Some(w), wall_ms=stable_wall), "index single overflow")
+  let raw_chk2 = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "raw chk ov2")
+  let mut unidx2 = 0
+  let mut ec2 = 0L
+  hssc_ok_db(raw_chk2.each_row_args("SELECT COUNT(*), COALESCE(MAX(entry_count), 0) FROM blocks WHERE unindexed = 1", [], fn(c : sql_db::RowCursor) -> Unit {
+    unidx2 = c.raw_i64(0).to_int()
+    ec2 = c.raw_i64(1)
+  }), "count single unindexed")
+  let _ = raw_chk2.close()
+  hssc_assert(unidx2 == 1 && ec2 == 20L, "single-line >16384 grams block marked unindexed=1 with entry_count=20")
+  match writer.query(["single_ov_needle_99"]) {
+    Ok(builders_search::HistorySidecarLookup::Hits(h)) => {
+      hssc_assert(h.unindexed_blocks() == 1 && h.candidate_blocks() >= 1, "single-line unindexed block always unioned")
+    }
+    _ => panic("expected Hits including single-line unindexed block")
+  }
+  match writer.collect_file(w, fp_single, "claude", ["single_ov_needle_99"], 5, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => {
+      hssc_assert(got.length() == 1, "100% recall for needle inside single-line overflow block")
+    }
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("single overflow collect fallback: " + r)
+  }
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_pr8a_sqlite: in-place delta append pre-flushes >16384 grams with 0 unindexed blocks" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("ov-delta")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let fp = dir + "/delta_ov.jsonl"
+  let stable_wall = hssc_stable_wall()
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let mk_line = fn(start_idx : Int, count : Int, tag : String, ts : String) -> String {
+    let sb = StringBuilder::new()
+    for step in 0..<count {
+      let idx = start_idx + step
+      sb.write_byte(alpha.code_unit_at((idx / 676) % 26) as Byte)
+      sb.write_byte(alpha.code_unit_at((idx / 26) % 26) as Byte)
+      sb.write_byte(alpha.code_unit_at(idx % 26) as Byte)
+      sb.write_byte(0x20 as Byte)
+    }
+    hssc_claude_asst("\"" + tag + " " + sb.to_string() + "\"", ts)
+  }
+  let base_sb = StringBuilder::new()
+  for i in 0..<12 {
+    base_sb.write_string(mk_line(i * 800, 800, "delta_base_" + i.to_string(), "2026-12-05T00:00:0" + (i % 10).to_string() + "Z"))
+  }
+  hssc_write_text(fp, base_sb.to_string())
+  let fid0 = match hssc_ok_str(writer.index_file(fp, "claude", now_ms=100L, world=Some(w), wall_ms=stable_wall), "index base") {
+    builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _) => fid
+    _ => panic("expected IndexedFull for delta base")
+  }
+  let app_sb = StringBuilder::new()
+  for i in 12..<32 {
+    app_sb.write_string(mk_line(i * 800, 800, "delta_app_" + i.to_string(), "2026-12-05T00:01:0" + (i % 10).to_string() + "Z"))
+  }
+  // True in-place same-inode append via shell printf >>.
+  hssc_sh(["-c", "printf '%s' \"$1\" >> \"$2\"", "_", app_sb.to_string(), fp], "in-place delta append")
+  match hssc_ok_str(writer.index_file(fp, "claude", now_ms=200L, world=Some(w), wall_ms=stable_wall), "index delta") {
+    builders_search::HistoryIndexFileOutcome::IndexedDelta(fid_d, new_blks_d, _) => {
+      hssc_assert(fid_d == fid0 && new_blks_d >= 2, "IndexedDelta preserved fid and added >=2 blocks (got " + new_blks_d.to_string() + ")")
+    }
+    _ => panic("expected IndexedDelta on same-inode append")
+  }
+  let raw_d = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "raw chk delta")
+  let mut blks_d = 0
+  let mut unidx_d = 0
+  hssc_ok_db(raw_d.each_row_args("SELECT COUNT(*), COALESCE(SUM(CASE WHEN unindexed = 1 THEN 1 ELSE 0 END), 0) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit {
+    blks_d = c.raw_i64(0).to_int()
+    unidx_d = c.raw_i64(1).to_int()
+  }), "count delta blocks")
+  raw_d.close()
+  hssc_assert(blks_d >= 3 && unidx_d == 0, "delta append produced >=3 total indexed blocks with 0 unindexed (got blks=" + blks_d.to_string() + " unidx=" + unidx_d.to_string() + ")")
+  for tok in ["delta_base_0", "delta_base_11", "delta_app_12", "delta_app_31"] {
+    match writer.collect_file(w, fp, "claude", [tok], 5, wall_ms=stable_wall) {
+      builders_search::HistorySidecarCollectResult::Collected(got, _) => hssc_assert(got.length() == 1, "100% recall for " + tok)
+      builders_search::HistorySidecarCollectResult::Fallback(r) => panic("delta recall fallback for " + tok + ": " + r)
+    }
+  }
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_pr8a_sqlite: real Codex response_item transient >16 KiB call_id degrades then recovers" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("codex-oversized-rs")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let fp = dir + "/codex_rs.jsonl"
+  let stable_wall = hssc_stable_wall()
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let tok_chunk = fn(start_idx : Int, count : Int) -> String {
+    let sb = StringBuilder::new()
+    for step in 0..<count {
+      let idx = start_idx + step
+      sb.write_byte(alpha.code_unit_at((idx / 676) % 26) as Byte)
+      sb.write_byte(alpha.code_unit_at((idx / 26) % 26) as Byte)
+      sb.write_byte(alpha.code_unit_at(idx % 26) as Byte)
+      sb.write_byte(0x20 as Byte)
+    }
+    sb.to_string()
+  }
+  let cid_sb = StringBuilder::new()
+  for _ in 0..<16385 { cid_sb.write_string("c") }
+  let huge_cid = cid_sb.to_string()
+  let calls_sb = StringBuilder::new()
+  for ci in 0..<20 {
+    if ci > 0 { calls_sb.write_string("\\n") }
+    calls_sb.write_string("tools.a({\\\"x\\\":\\\"")
+    calls_sb.write_string(tok_chunk(ci * 875, 875))
+    calls_sb.write_string("\\\"})")
+  }
+  let body = "{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"" + huge_cid + "\",\"input\":\"" + calls_sb.to_string() + "\"}}\n" +
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:00:01Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"" + huge_cid + "\",\"output\":\"ok\"}}\n" +
+  "{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:00:02Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"codex_rs_recovered_tok_77\"}]}}\n"
+  hssc_write_text(fp, body)
+  match hssc_ok_str(writer.index_file(fp, "codex", now_ms=100L, world=Some(w), wall_ms=stable_wall), "index codex transient oversized ReadState") {
+    builders_search::HistoryIndexFileOutcome::IndexedFull(_, _, _) => ()
+    _ => panic("expected IndexedFull for real Codex 20-call response_item")
+  }
+  let raw_c = hssc_ok_db(sql_db::Db::attach_isolated(db_path, 1000), "raw chk codex")
+  let mut total_b = 0
+  let mut unidx_b = 0
+  hssc_ok_db(raw_c.each_row_args("SELECT COUNT(*), COALESCE(SUM(CASE WHEN unindexed = 1 THEN 1 ELSE 0 END), 0) FROM blocks", [], fn(c : sql_db::RowCursor) -> Unit {
+    total_b = c.raw_i64(0).to_int()
+    unidx_b = c.raw_i64(1).to_int()
+  }), "count codex blocks")
+  raw_c.close()
+  hssc_assert(total_b == 2 && unidx_b == 1, "codex 20-call transient ReadState yields 1 degraded + 1 clean indexed block (got total=" + total_b.to_string() + " unidx=" + unidx_b.to_string() + ")")
+  match writer.collect_file(w, fp, "codex", ["codex_rs_recovered_tok_77"], 5, wall_ms=stable_wall) {
+    builders_search::HistorySidecarCollectResult::Collected(got, _) => hssc_assert(got.length() == 1, "codex recovered token recalled")
+    builders_search::HistorySidecarCollectResult::Fallback(r) => panic("codex collect fallback: " + r)
+  }
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "history_sidecar_pr8a_sqlite: delta in-place append with transient >16 KiB call_id recovers cleanly" (w : World) {
+  host_shim::set_world(w)
+  let dir = hssc_tmp_dir("delta-oversized-rs")
+  let db_path = dir + "/history-v2-1.db"
+  let main_db = dir + "/stillfail.db"
+  let writer = hssc_ok_str(builders_search::HistorySidecarWriter::open(db_path, main_db), "open writer")
+  let fp = dir + "/delta_rs.jsonl"
+  let stable_wall = hssc_stable_wall()
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let tok_chunk = fn(start_idx : Int, count : Int) -> String {
+    let sb = StringBuilder::new()
+    for step in 0..<count {
+      let idx = start_idx + step
+      sb.write_byte(alpha.code_unit_at((idx / 676) % 26) as Byte)
+      sb.write_byte(alpha.code_unit_at((idx / 26) % 26) as Byte)
+      sb.write_byte(alpha.code_unit_at(idx % 26) as Byte)
+      sb.write_byte(0x20 as Byte)
+    }
+    sb.to_string()
+  }
+  let base_sb = StringBuilder::new()
+  for i in 0..<15 {
+    base_sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:00:00Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"drs_base_" + i.to_string() + " " + tok_chunk(i * 400, 400) + "\"}]}}\n")
+  }
+  hssc_write_text(fp, base_sb.to_string())
+  let fid0 = match hssc_ok_str(writer.index_file(fp, "codex", now_ms=100L, world=Some(w), wall_ms=stable_wall), "index delta rs base") {
+    builders_search::HistoryIndexFileOutcome::IndexedFull(fid, _, _) => fid
+    _ => panic("expected IndexedFull")
+  }
+  let cid_sb = StringBuilder::new()
+  for _ in 0..<16385 { cid_sb.write_string("c") }
+  let huge_cid = cid_sb.to_string()
+  let tail_sb = StringBuilder::new()
+  // 24 double-call groups (tools.a + tools.b) write real `ReadState` and push postings past `HISTORY_DELTA_MAX_POSTINGS` before `huge_cid` + `output`.
+  for gi in 0..<24 {
+    let g_cid = "drs_g_" + gi.to_string()
+    let g_inp = "tools.a({\\\"x\\\":\\\"" + tok_chunk((gi * 2850) % 14000, 950) + "\\\"})\\ntools.b({\\\"y\\\":\\\"" + tok_chunk((gi * 2850 + 950) % 14000, 950) + "\\\"})"
+    tail_sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:00:30Z\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"" + g_cid + "\",\"input\":\"" + g_inp + "\"}}\n")
+    tail_sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:00:31Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"" + g_cid + "\",\"output\":\"ok_" + gi.to_string() + " " + tok_chunk((gi * 2850 + 1900) % 14000, 950) + "\"}}\n")
+  }
+  tail_sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:01:00Z\",\"payload\":{\"type\":\"custom_tool_call\",\"name\":\"exec\",\"call_id\":\"" + huge_cid + "\",\"input\":\"tools.a({\\\"x\\\":\\\"ok\\\"})\"}}\n")
+  tail_sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:01:01Z\",\"payload\":{\"type\":\"custom_tool_call_output\",\"call_id\":\"" + huge_cid + "\",\"output\":\"drs_out_ok\"}}\n")
+  tail_sb.write_string("{\"type\":\"response_item\",\"timestamp\":\"2026-10-18T08:01:02Z\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"drs_after_tok_88\"}]}}\n")
+  let tail_fp = fp + ".tail"
+  hssc_write_text(tail_fp, tail_sb.to_string())
+  hssc_sh(["-c", "cat \"$1\" >> \"$2\"", "_", tail_fp, fp], "append transient rs tail")
+  match hssc_ok_str(writer.index_file(fp, "codex", now_ms=200L, world=Some(w), wall_ms=stable_wall), "index delta rs tail") {
+    builders_search::HistoryIndexFileOutcome::IndexedDelta(fid_d, new_blks_d, _) => {
+      hssc_assert(fid_d == fid0 && new_blks_d >= 4, "IndexedDelta preserved fid and added >=4 blocks (got " + new_blks_d.to_string() + ")")
+    }
+    _ => panic("expected IndexedDelta on transient rs append")
+  }
+  for needle in ["drs_base_0", "drs_out_ok", "drs_after_tok_88"] {
+    match writer.collect_file(w, fp, "codex", [needle], 5, wall_ms=stable_wall) {
+      builders_search::HistorySidecarCollectResult::Collected(got, _) => hssc_assert(got.length() == 1, "delta rs recall for " + needle)
+      builders_search::HistorySidecarCollectResult::Fallback(r) => panic("delta rs fallback for " + needle + ": " + r)
+    }
+  }
+  writer.close()
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

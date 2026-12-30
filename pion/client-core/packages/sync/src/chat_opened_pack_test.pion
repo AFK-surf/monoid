@@ -57,7 +57,7 @@ fn pack_traced(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : Strin
     fn(_id : Int64, op : String, _args : base_codec::Json, _body : Option[Bytes]) -> Unit { panic(op) },
     fn(op : String, args : base_codec::Json) -> shell::AskResult {
       let stmt = j_str(args, "sql")
-      if stmt == store::sql_chat_opened_named_station() || stmt == store::sql_chat_opened_named_many() || stmt == store::sql_chat_named_many() {
+      if stmt == store::sql_chat_opened_named_station() || stmt == store::sql_chat_opened_named_many() || stmt == store::sql_chat_named_many() || stmt == store::sql_chat_opened_active_many() || stmt == store::sql_chat_opened_fallback_many() {
         let params = match base_codec::json_get(args, "params") { Some(base_codec::Json::Arr(xs)) => xs; _ => [] }
         calls.push(pack_array(params))
       }
@@ -73,7 +73,7 @@ fn pack_traced(rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : Strin
   core
 }
 
-fn pack_queries(core : ClientCore, calls : Array[String], ids : Array[Int], missing : Array[Int], hits : Int, held : Int, misses : Int) -> Unit {
+fn pack_queries(core : ClientCore, calls : Array[String], ids : Array[Int], missing : Array[Int], hits : Int, held : Int, misses : Int, fallback : Array[Int] = []) -> Unit {
   let keys : Array[base_codec::Json] = []
   for i in ids { keys.push(base_codec::json_str("sub-" + i.to_string())) }
   let absent : Array[base_codec::Json] = []
@@ -82,6 +82,11 @@ fn pack_queries(core : ClientCore, calls : Array[String], ids : Array[Int], miss
     pack_array([base_codec::json_str(CO_ST), base_codec::json_str(pack_array(keys)), base_codec::json_int(0)]),
     pack_array([base_codec::json_str(base_codec::json_stringify(base_codec::json_obj(if absent.length() > 0 { [(CO_ST, base_codec::json_arr(absent))] } else { [] })))]),
   ]
+  if fallback.length() > 0 {
+    let fb : Array[base_codec::Json] = []
+    for i in fallback { fb.push(base_codec::json_str("sub-" + i.to_string())) }
+    expected.push(pack_array([base_codec::json_str(base_codec::json_stringify(base_codec::json_obj([(CO_ST, base_codec::json_arr(fb))])))]))
+  }
   om_must(calls == expected, "named and fallback bindings: " + calls.join(";"))
   let p = core.opened_meta
   om_must(p.hits == hits && p.held() == held && p.misses == misses, "hits, fills, records: " + p.hits.to_string() + "/" + p.held().to_string() + "/" + p.misses.to_string())
@@ -113,7 +118,7 @@ test "opened pack restores without child reads and keeps link agents and changes
   let calls : Array[String] = []
   let more = pack_traced(rt, s, name, calls)
   om_must(pack_show(more, raw) == pack_full(rt, s, name, raw), "cold metadata and tail")
-  pack_queries(more, calls, [1, 3, 32], [32], 2, 1, 0)
+  pack_queries(more, calls, [1, 3, 32], [32], 2, 1, 0, fallback=[32])
   s.dispose()
 }
 
@@ -145,10 +150,10 @@ test "opened pack repairs only changed targets including replacements, absence a
     let cold = pack_traced(rt, s, name, calls)
     om_must(pack_show(cold, raw) == pack_full(rt, s, name, raw), "repaired bytes")
     if batch == 0 {
-      pack_queries(cold, calls, [1, 2, 3], [1, 2, 3], 0, 3, 1)
+      pack_queries(cold, calls, [1, 2, 3], [1, 2, 3], 0, 3, 1, fallback=[1, 2])
     } else {
       om_must(om_held(cold.db, CO_ST, "sub-5"), "replacement survives reopen")
-      pack_queries(cold, calls, [5, 35, 36], [35, 36], 1, 1, 2)
+      pack_queries(cold, calls, [5, 35, 36], [35, 36], 1, 1, 2, fallback=[36])
     }
     cold.flush_all_md_stores()
   }

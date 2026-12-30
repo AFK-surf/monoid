@@ -102,3 +102,70 @@ test "profilePlaces typed_view_same ignores label order, uses last-value-wins, a
   if !view_text(ab).1.contains("\"labels\":{\"a\":\"1\",\"b\":\"2\"}") { panic("ab wire order lost") }
   if !view_text(ba).1.contains("\"labels\":{\"b\":\"2\",\"a\":\"1\"}") { panic("ba wire order lost") }
 }
+
+test "chatSubchats typed view flattens TypedOpenedChat, supports foundText/foundMarks, and checks equality" {
+  let o = TypedOpenedChat::{
+    station: "ws1/st1", session: "s1", title: "Alpha",
+    station_name: Some("Station A"), station_emoji: None, station_icon: Some("glyph:laptop:teal"),
+    agents: Some(Rows::of([TypedChatRowAgent::{ runtime: "codex", agent_text: "Codex", maker: Some(TypedMaker::{ id: "openai" }) }])),
+    mark: Some("run"), tone: Some("busy"),
+    state_text: Some("Working"), state_lead: None, state_lead_text: None, state_rest: None,
+    last: Some(TypedChatRowMessage::{ seq: 3L, by: None, preview: "done soon" }),
+    archived: None, note: None, led: Some(true), since: Some(1234L),
+  }
+  let plain_hit = TypedSubchatHit::of(o, None, None)
+  if plain_hit.as_opened() != o { panic("as_opened mismatch") }
+  let plain_view = TypedView::ChatSubchats(TypedChatSubchatsView::{
+    items: Rows::of([plain_hit]), words: Rows::of([]), reading: false,
+  })
+  let (name, plain_text) = view_text(plain_view)
+  if name != "chatSubchats" { panic("bad view name: " + name) }
+  let want_plain = "{\"items\":[" + strip_null_fields(json::to_string(o)) + "],\"words\":[],\"reading\":false}"
+  if plain_text != want_plain { panic("plain wire mismatch:\ngot:  " + plain_text + "\nwant: " + want_plain) }
+  guard view_read("chatSubchats", plain_text) is Some(plain_back) && typed_view_same(plain_back, plain_view) else {
+    panic("plain round-trip failed")
+  }
+  let found_hit = TypedSubchatHit::of(o, Some("done soon"), Some(Rows::of([TypedTextMark::{ from: 0, to: 4 }])))
+  let found_view = TypedView::ChatSubchats(TypedChatSubchatsView::{
+    items: Rows::of([found_hit]), words: Rows::of(["done"]), reading: true,
+  })
+  let found_text = view_text(found_view).1
+  if !found_text.contains("\"foundText\":\"done soon\",\"foundMarks\":[{\"from\":0,\"to\":4}]") {
+    panic("flat foundText/foundMarks missing: " + found_text)
+  }
+  guard view_read("chatSubchats", found_text) is Some(found_back) && typed_view_same(found_back, found_view) else {
+    panic("found round-trip failed")
+  }
+  if typed_view_same(plain_view, found_view) { panic("plain and found must differ") }
+  if typed_view_same(found_view, TypedView::ChatSubchats(TypedChatSubchatsView::{
+    items: Rows::of([found_hit]), words: Rows::of(["done"]), reading: false,
+  })) { panic("reading flip must differ") }
+  guard view_read("chatSubchats", "{\"items\":[]}") is Some(TypedView::ChatSubchats(min_v)) && min_v.items.length() == 0 && min_v.words.length() == 0 && !min_v.reading else {
+    panic("minimal defaults failed")
+  }
+  if view_read("chatSubchats", "{}") is Some(_) { panic("missing items accepted") }
+}
+
+test "vaultGrants typed_view_same detects field changes and rejects missing required fields" {
+  let row = "{\"key\":\"st1/r1\",\"id\":\"r1\",\"station\":\"st1\",\"stationName\":\"Alpha\",\"isPool\":false,\"session\":\"s1\",\"title\":\"Chat\",\"mode\":\"proxy\",\"hosts\":[\"api.example.com\"],\"howText\":\"proxy\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"ruleText\":\"idle 1h\",\"expiresAt\":{\"at\":1000.0,\"ago\":\"now\",\"full\":\"2026-12-30\",\"until\":\"5m\",\"past\":false},\"uses\":2,\"usesText\":\"2\",\"plain\":false,\"canRevoke\":true,\"canAmend\":true,\"amendOptions\":[{\"id\":\"h1\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"label\":\"1h\",\"current\":true}],\"sessionCount\":1,\"lineText\":\"Alpha · proxy · 2\",\"endsSoon\":true}"
+  let group = "{\"key\":\"v1/i1\",\"vault\":\"v1\",\"item\":\"i1\",\"itemName\":\"Token\",\"vaultName\":\"Personal\",\"vaultScope\":\"personal\",\"showVault\":false,\"revocable\":1,\"countText\":\"1\",\"grants\":[" + row + "]}"
+  let raw = "{\"workspace\":\"ws1\",\"loading\":false,\"canSign\":true,\"count\":1,\"countText\":\"1\",\"offlineStations\":[],\"items\":[" + group + "]}"
+  let _ = tv_whole("vaultGrants", raw, [
+    ("\"workspace\":\"ws1\"", "\"workspace\":\"ws2\""),
+    ("\"loading\":false", "\"loading\":true"),
+    ("\"canSign\":true", "\"canSign\":false"),
+    ("\"count\":1", "\"count\":2"),
+    ("\"isPool\":false", "\"isPool\":true"),
+    ("\"scope\":\"hour\"", "\"scope\":\"chat\""),
+    ("\"seconds\":3600", "\"seconds\":900"),
+    ("\"until\":\"5m\"", "\"until\":\"10m\""),
+    ("\"endsSoon\":true", "\"endsSoon\":false"),
+    ("\"uses\":2", "\"uses\":3"),
+    ("\"current\":true", "\"current\":false"),
+  ], [
+    ("\"workspace\":\"ws1\",", ""),
+    ("\"offlineStations\":[],", ""),
+    ("\"items\":[" + group + "]", "\"items\":[{\"key\":\"v1/i1\"}]"),
+  ])
+  if view_read("vaultGrants", "{}") is Some(_) { panic("missing workspace accepted") }
+}

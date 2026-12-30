@@ -3,11 +3,12 @@
 // agents come, as a chat list's row groups them (`agentGroups`).
 
 import "base_codec"
+import "core_bus"
 import "views"
 
 /// The agents and live status of the chat whose record is `raw_json` (none: archived, or its record not read), parsed
 /// once so linked chats never double-parse the same record JSON.
-pub fn linked_chat_meta_parts(raw_json : Option[String], lang : String) -> (Array[base_codec::Json], Option[String]) {
+pub fn linked_chat_meta_parts(raw_json : Option[String], lang : String) -> (Array[core_bus::TypedLinkedAgent], Option[String]) {
   let raw = match raw_json { Some(r) => r; None => return ([], None) }
   let record = match base_codec::json_parse(raw) {
     base_codec::JsonParseResult::Ok(v) => v
@@ -19,7 +20,7 @@ pub fn linked_chat_meta_parts(raw_json : Option[String], lang : String) -> (Arra
 /// The agents of the chat whose record is `raw_json` (none: archived, or its record not read), one of each maker
 /// (`{runtime, maker?}`: a runtime's alone where its model names no maker, keyed by that runtime), every one kept so a
 /// mention can say how many it does not show.
-pub fn linked_chat_agents(raw_json : Option[String], lang : String) -> Array[base_codec::Json] {
+pub fn linked_chat_agents(raw_json : Option[String], lang : String) -> Array[core_bus::TypedLinkedAgent] {
   linked_chat_meta_parts(raw_json, lang).0
 }
 
@@ -33,8 +34,8 @@ pub fn linked_chat_status(raw_json : Option[String]) -> Option[String] {
   linked_chat_status_of(record)
 }
 
-fn linked_chat_agents_of(record : base_codec::Json, lang : String) -> Array[base_codec::Json] {
-  let out : Array[base_codec::Json] = []
+fn linked_chat_agents_of(record : base_codec::Json, lang : String) -> Array[core_bus::TypedLinkedAgent] {
+  let out : Array[core_bus::TypedLinkedAgent] = []
   let seen : Map[String, Bool] = Map::new()
   for a in hw_arr(record, "agents") {
     let runtime = hw_str(a, "runtime").unwrap_or("")
@@ -50,11 +51,10 @@ fn linked_chat_agents_of(record : base_codec::Json, lang : String) -> Array[base
       continue
     }
     seen.set(key, true)
-    let fields : Array[(String, base_codec::Json)] = [("runtime", base_codec::json_str(runtime))]
-    if maker != "" {
-      fields.push(("maker", base_codec::json_str(maker)))
-    }
-    out.push(base_codec::json_obj(fields))
+    out.push(core_bus::TypedLinkedAgent::{
+      runtime,
+      maker: if maker != "" { Some(maker) } else { None },
+    })
   }
   out
 }

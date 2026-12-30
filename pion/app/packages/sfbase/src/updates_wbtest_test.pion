@@ -5,6 +5,7 @@ import "codec"
 import "collections"
 import "hostapi"
 import "sf"
+import "signals"
 import "ui"
 
 ///|
@@ -390,5 +391,70 @@ test "update_check rejects invalid http update URL before writing available or p
   update_reset()
   if kept_avail != "https://example.com/stillfail-2.zip" || kept_pending != "https://example.com/stillfail-2.zip" || !said_ok || manual_done2.length() != 1 || manual_done2[0] == "" {
     panic("expected existing valid available/pending preserved, got avail=" + kept_avail + " pending=" + kept_pending)
+  }
+}
+
+///|
+test "update_on_release and update_on_release_node compare told as Int64 without 32-bit wraparound" {
+  let asked : Array[String] = []
+  let told = signals::signal(0L)
+  let src = made_source(topic=fn(name, _) {
+    if name == "releases" {
+      Some(codec::Json::Object(collections::ordered_map_from_array([("told", codec::Json::Number(told.get().to_double(), Option::None))])))
+    } else {
+      Option::None
+    }
+  })
+  let source = UpdateSource::{
+    check: fn(version, now, done) {
+      asked.push("\{version} \{now}")
+      done(Ok(codec::Json::Null))
+    },
+    url: fn(file) { "https://example.test/releases/" + file },
+  }
+
+  // 0 -> 2^32 wraps back to 0 when truncated to 32-bit Int.
+  update_reset()
+  update_version.v = 1
+  set_update_source(Some(source))
+  let t1 = ui::Tester::new(fn(_) { }, platform=0)
+  t1.check_looks(false)
+  ui::set_view_app(fn(root) { update_on_release_node(root, src, fn() { true }) })
+  t1.draw()
+  if asked != [] || update_told.v != 0L {
+    update_reset()
+    panic("expected initial baseline 0L without check, got told=\{update_told.v} asked=" + asked.join(","))
+  }
+  told.set(4294967296L)
+  t1.draw()
+  if asked != ["1 false"] || update_told.v != 4294967296L {
+    update_reset()
+    panic("expected update_on_release_node check on 0L -> 4294967296L, got told=\{update_told.v} asked=" + asked.join(","))
+  }
+
+  // 2^31 -> 2^31+1 -> 2^31+1+2^32 exercises both signed 32-bit overflow and full wraparound on update_on_release.
+  update_reset()
+  asked.clear()
+  update_version.v = 1
+  told.set(2147483648L)
+  set_update_source(Some(source))
+  let t2 = ui::Tester::new(fn(c) { update_on_release(c, src) }, platform=0)
+  t2.frame()
+  if asked != [] || update_told.v != 2147483648L {
+    update_reset()
+    panic("expected initial baseline 2147483648L without check, got told=\{update_told.v} asked=" + asked.join(","))
+  }
+  told.set(2147483649L)
+  t2.frame()
+  if asked != ["1 false"] || update_told.v != 2147483649L {
+    update_reset()
+    panic("expected update_on_release check on 2147483648L -> 2147483649L, got told=\{update_told.v} asked=" + asked.join(","))
+  }
+  told.set(6442450945L)
+  t2.frame()
+  let ok = asked == ["1 false", "1 false"] && update_told.v == 6442450945L
+  update_reset()
+  if !ok {
+    panic("expected update_on_release check on 2147483649L -> 6442450945L, got asked=" + asked.join(","))
   }
 }

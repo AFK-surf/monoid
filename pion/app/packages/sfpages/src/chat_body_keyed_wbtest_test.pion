@@ -1129,15 +1129,13 @@ test "collapsed openedChat group with visible Working row below advances endSeq/
   if ew != 7.0 || sw != 7.0 {
     panic("same-height append with .Working below must advance endSeq/seen to 7.0, got end=" + ew.to_string() + " seen=" + sw.to_string())
   }
-  // Growth from wholly visible to half-clipped on a tight narrow viewport MUST NOT advance seen/whole
+  // The third compact row grows a fully visible card past the viewport. A longer title only elides.
   let end_g : Array[Double] = []
   let seen_g : Array[Double] = []
   let msgs_g : Array[codec::Json] = [
     scale_message(1, "序"),
     keyed_notice_msg(2, "已创建对话：短一", opened_chat=true),
     keyed_notice_msg(3, "已创建对话：短二", opened_chat=true),
-    keyed_notice_msg(4, "已创建对话：短三", opened_chat=true),
-    keyed_notice_msg(5, "已创建对话：短四", opened_chat=true),
   ]
   let chat_g = signals::signal(keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(msgs_g))])))
   let list_g = keyed_of(chat_g.untracked())
@@ -1169,15 +1167,12 @@ test "collapsed openedChat group with visible Working row below advances endSeq/
   }, w=320.0, h=260.0, platform=2, loc="src/sfpages/chat_body_keyed_wbtest_test.pion:1090@stillfail")
   tg.run_for(ui::move_most_ms)
   let seen_g0 = if seen_g.length() > 0 { seen_g[seen_g.length() - 1] } else { -1.0 }
-  if seen_g0 != 5.0 { panic("expected initial tight viewport to report seen=5.0, got " + seen_g0.to_string()) }
-  let mut long_t = "已创建对话："
-  for _ in 0..<24 { long_t = long_t + "超长标题把卡片撑高变成半露状态" }
-  let n6g = keyed_notice_msg(6, long_t, opened_chat=true)
-  list_g.put(keyed_key(n6g), n6g)
+  if seen_g0 != 3.0 { panic("expected initial tight viewport to report seen=3.0, got " + seen_g0.to_string()) }
+  let n4g = keyed_notice_msg(4, "已创建对话：短三", opened_chat=true)
+  list_g.put(keyed_key(n4g), n4g)
   tg.run_for(ui::move_most_ms)
-  let seen_g1 = if seen_g.length() > 0 { seen_g[seen_g.length() - 1] } else { -1.0 }
-  if seen_g1 == 6.0 {
-    panic("half-clipped grown openedChat group must NOT advance seen/whole to 6.0")
+  if seen_g.contains(4.0) {
+    panic("half-clipped grown openedChat group must NOT advance seen/whole to 4.0")
   }
 }
 

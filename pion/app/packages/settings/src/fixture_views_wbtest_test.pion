@@ -31,3 +31,18 @@ test "fixture: every made-up add-profile page, variables' editor and token form 
   }
   whole("agentEnvForm", "settings-station")
 }
+
+test "fixture: made-up vaultGrants decodes cleanly for workspace and item views" {
+  let check = fn(mode : String, params : collections::OrderedMap[String, codec::Json]) {
+    match fixture_topic(mode, "vaultGrants", params) {
+      Some(v) =>
+      match core_bus::view_read_or("vaultGrants", v.stringify(), fn(f) { panic(mode + " bad field " + f + ": " + v.stringify()) }) {
+        Some(core_bus::TypedView::VaultGrants(_)) => ()
+        _ => panic(mode + ": not VaultGrants")
+      }
+      None => panic(mode + ": none")
+    }
+  }
+  check("settings-vault-grants", collections::ordered_map_new())
+  check("settings-vault-grants", collections::ordered_map_from_array([("vault", codec::Json::String("v1")), ("item", codec::Json::String("it1"))]))
+}

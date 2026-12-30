@@ -265,6 +265,11 @@ pub fn vault_uses_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::Typed
   match view_said("vaultUses", v) { Some(core_bus::TypedView::VaultUses(x)) => Some(x.uses.items); _ => Option::None }
 }
 
+/// The grants a workspace's stations hold now (`vaultGrants`), none while not answered.
+pub fn vault_grants_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedVaultGrantsView] {
+  match view_said("vaultGrants", v) { Some(core_bus::TypedView::VaultGrants(x)) => Some(x); _ => Option::None }
+}
+
 /// A job's output (`jobLog`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn job_log_of(v : Option[codec::Json]) -> Option[core_bus::TypedJobLogView] {
   match view_said("jobLog", v) { Some(core_bus::TypedView::JobLog(x)) => Some(x); _ => Option::None }
@@ -307,4 +312,24 @@ pub fn chat_watch_typed(v : TopicState) -> Option[core_bus::TypedChatWatchView] 
 /// Live workspace agent output rates (`agentRates`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn agent_rates_of(v : Option[codec::Json]) -> Option[core_bus::TypedAgentRatesView] {
   match view_said("agentRates", v) { Some(core_bus::TypedView::AgentRates(x)) => Some(x); _ => Option::None }
+}
+
+/// Filtered or placed sub-chats (`chatSubchats`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn chat_subchats_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatSubchatsView] {
+  match view_said("chatSubchats", v) { Some(core_bus::TypedView::ChatSubchats(x)) => Some(x); _ => Option::None }
+}
+
+/// Newer app release count for this run (`releases`, non-lasting) as its struct (`told`), from the native bus or JSON wire/fixture.
+pub fn releases_of(v : Option[codec::Json]) -> Option[core_bus::TypedReleasesView] {
+  match view_said("releases", v) { Some(core_bus::TypedView::Releases(x)) => Some(x); _ => Option::None }
+}
+
+/// A speech-to-text session (`sttSession`, sensitive, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn stt_session_of(v : Option[codec::Json]) -> Option[core_bus::TypedSttSessionView] {
+  match view_said("sttSession", v) { Some(core_bus::TypedView::SttSession(x)) => Some(x); _ => Option::None }
+}
+
+/// A terminal link card (`terminalCard`, live, non-lasting: never enters `last_said`) as its struct, from the native bus or JSON wire/fixture.
+pub fn terminal_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalCardView] {
+  match view_said("terminalCard", v) { Some(core_bus::TypedView::TerminalCard(x)) => Some(x); _ => Option::None }
 }

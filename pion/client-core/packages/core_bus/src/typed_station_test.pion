@@ -266,38 +266,6 @@ test "a station saying its accounts' states empty is not one that says none of t
   guard of("{\"profileStates\":{}}") is Some(xs) && xs.items.length() == 0 else { panic("said empty") }
 }
 
-test "a window of an allowance that does not say what is left is not read as one with none left" {
-  let quota = "{\"state\": \"ok\", \"windows\": [{\"mark\": \"5H\", \"level\": \"ok\"}, {\"mark\": \"D\", \"left\": null}, {\"mark\": \"M\", \"left\": \"12\"}, {\"mark\": \"W\", \"left\": 0, \"level\": \"red\"}]}"
-  match tp_quota_of(Some(tst_parse(quota))) {
-    Some(q) => {
-      if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("tp_quota_of") }
-      let pq = profile_quota_of_quota(q)
-      if pq.windows.items.length() != 1 || pq.windows.items[0].mark != "W" || pq.windows.items[0].left != 0L { panic("profile_quota_of_quota") }
-    }
-    None => panic("no allowance in tp_quota_of")
-  }
-  let q_opt = tp_quota_of(Some(tst_parse(quota)))
-  let ps = Rows::of([TypedProfile::{
-    labels: None, id: "p", name: "", email: None, account: None, runtime: None, service: None,
-    runtimes: Rows::of([]), supported_runtimes: None, disabled_runtimes: None, runtime_order: None, access: None, acp: None, home: "", home_exists: false, model: None,
-    models: Rows::of([]), named: Rows::of([]), disabled_models: Rows::of([]), models_saving: None,
-    env: Rows::of([]), used_by: Rows::of([]), login_command: "", machine: false, background_on_message: None,
-    claude_artifacts: None, max_concurrent_sessions: None, context_default: None, new_account_protection: None,
-    priority: None, direct_quota: None, enabled: None, fast: None, check: None, login: None, quota: q_opt,
-    team_limit: None, check_text: "", check_tone: "", trouble: None, group: "", group_title: "",
-    makers: Fields::of([]), names: Fields::of([]), series: Rows::of([]), models_text: "", available: Rows::of([]),
-    added: Rows::of([]), models_reading: false, uses: Rows::of([]), uses_text: "", provider_name: None, provider_mark: None,
-    can_add_model: false, decision_only: false, decision_models: Rows::of([]), decision_text: None, share: None, shareable: None,
-    workspaces: Rows::of([]), withheld: Rows::of([]), serves: None, kind_text: "", plan_text: "", sign_in_provider: "",
-    sign_in_kind: "", check_line: "", reauth_at: None, reauth_text: None, reauth_short: None,
-  }])
-  let (_, wire) = view_text(TypedView::StationPart(TypedStationPart::Profiles(ps)))
-  match view_read("stationPart profiles", wire) {
-    Some(TypedView::StationPart(TypedStationPart::Profiles(again))) if again.items[0].quota is Some(q) => if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's profiles round-trip") }
-    _ => panic("profiles round-trip failed")
-  }
-}
-
 test "software_version_read decodes via derive(Json) and keeps required-field strictness" {
   let ok = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true,\"state\":\"idle\",\"percent\":42,\"checkedAt\":1795189320000}"
   match software_version_read(ok) {

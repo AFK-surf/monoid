@@ -706,3 +706,225 @@ test "live agent output rates as sent are AgentRatesView: unavailable, connected
     panic("agentRates row with None chat must keep null on wire: " + full_wire)
   }
 }
+
+test "releases as sent is ReleasesView: zero, incremented, and max safe integer" {
+  let sent = fn(told : Int64, what : String) {
+    let v = core_bus::TypedReleasesView::{ told }
+    ans_is("ReleasesView", "releases", core_bus::TypedView::Releases(v), what, full=true)
+    let (_, wire) = core_bus::view_text(core_bus::TypedView::Releases(v))
+    let want = "{\"told\":" + told.to_string() + "}"
+    if wire != want {
+      panic("releases wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  sent(0L, "zero")
+  sent(3L, "incremented")
+  sent(9007199254740991L, "max safe integer")
+}
+
+test "sttSession as sent is SttSessionView: empty, segments with u32 boundary, and ended" {
+  let sid = "stt-0123456789abcdef01234567"
+  let sent = fn(v : core_bus::TypedSttSessionView, what : String, full : Bool, want : String) {
+    ans_is("SttSessionView", "sttSession", core_bus::TypedView::SttSession(v), what, full=full)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::SttSession(v))
+    if tname != "sttSession" || wire != want {
+      panic("sttSession wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  sent(
+    core_bus::TypedSttSessionView::{ session_id: sid, segments: core_bus::Rows::of([]), ended: None },
+    "empty active",
+    false,
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[]}",
+  )
+  sent(
+    core_bus::TypedSttSessionView::{
+      session_id: sid,
+      segments: core_bus::Rows::of([
+        core_bus::TypedSttSegment::{ segment: 0L, text: "你好。", is_final: true },
+        core_bus::TypedSttSegment::{ segment: 4294967295L, text: "世", is_final: false },
+      ]),
+      ended: None,
+    },
+    "active with u32 boundary",
+    false,
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"你好。\",\"final\":true},{\"segment\":4294967295,\"text\":\"世\",\"final\":false}]}",
+  )
+  sent(
+    core_bus::TypedSttSessionView::{
+      session_id: sid,
+      segments: core_bus::Rows::of([
+        core_bus::TypedSttSegment::{ segment: 0L, text: "你好世界", is_final: true },
+      ]),
+      ended: Some(core_bus::TypedSttEnded::{ reason: "commit", code: "", message: "" }),
+    },
+    "ended",
+    true,
+    "{\"sessionId\":\"" + sid + "\",\"segments\":[{\"segment\":0,\"text\":\"你好世界\",\"final\":true}],\"ended\":{\"reason\":\"commit\",\"code\":\"\",\"message\":\"\"}}",
+  )
+}
+
+test "chat subchats as sent are ChatSubchatsView: empty, placed order parity with OpenedChat, and flat search excerpt" {
+  let check_shape = fn(v : core_bus::TypedChatSubchatsView, what : String) {
+    let view = core_bus::TypedView::ChatSubchats(v)
+    let sent = cst_parse(core_bus::view_text(view).1)
+    let shaped = present::as_shaped("ChatSubchatsView", sent)
+    if shaped is base_codec::Json::Null { panic(what + " is not a ChatSubchatsView: " + base_codec::json_stringify(sent)) }
+    // `TypedSubchatHit` preserves `TypedOpenedChat`'s wire key order (asserted by `chat_opened_summary_test`),
+    // which differs from `shapes_gen.pion`'s `SubchatHit` declaration order, so compare keys/values ignoring order.
+    if !protocol::json_equal(shaped, sent) {
+      panic(what + " differs from ChatSubchatsView: " + base_codec::json_stringify(sent) + " / " + base_codec::json_stringify(shaped))
+    }
+    guard core_bus::view_read("chatSubchats", base_codec::json_stringify(sent)) is Some(back) && core_bus::same_view(Some(back), Some(view)) else {
+      panic(what + " round-trip failed")
+    }
+  }
+  check_shape(core_bus::TypedChatSubchatsView::{ items: core_bus::Rows::of([]), words: core_bus::Rows::of([]), reading: false }, "empty")
+  let opened = core_bus::TypedOpenedChat::{
+    station: "ws1/st1", session: "sub-1", title: "Sub One",
+    station_name: Some("Alpha"), station_emoji: Some("⚡"), station_icon: Some("glyph:laptop:teal"),
+    agents: Some(core_bus::Rows::of([core_bus::TypedChatRowAgent::{ runtime: "codex", agent_text: "Codex", maker: Some(core_bus::TypedMaker::{ id: "openai" }) }])),
+    mark: Some("run"), tone: Some("busy"), state_text: Some("Working"),
+    state_lead: Some("wait"), state_lead_text: Some("Waiting"), state_rest: Some("on test"),
+    last: Some(core_bus::TypedChatRowMessage::{ seq: 5L, by: Some(core_bus::TypedChatLastBy::{ mine: false }), preview: "hello world" }),
+    archived: Some(false), note: Some("note"), led: Some(true), since: Some(1790000000000L),
+  }
+  let plain_hit = core_bus::TypedSubchatHit::of(opened, None, None)
+  let (_, plain_hit_wire) = core_bus::view_text(core_bus::TypedView::ChatSubchats(core_bus::TypedChatSubchatsView::{
+    items: core_bus::Rows::of([plain_hit]), words: core_bus::Rows::of([]), reading: false,
+  }))
+  let opened_wire = core_bus::strip_null_fields(json::to_string(opened))
+  let want_plain = "{\"items\":[" + opened_wire + "],\"words\":[],\"reading\":false}"
+  if plain_hit_wire != want_plain {
+    panic("plain subchat hit must match TypedOpenedChat byte-for-byte:\ngot:  " + plain_hit_wire + "\nwant: " + want_plain)
+  }
+  let marks = core_bus::Rows::of([core_bus::TypedTextMark::{ from: 6, to: 11 }])
+  let found_hit = core_bus::TypedSubchatHit::of(opened, Some("hello world"), Some(marks))
+  let full = core_bus::TypedChatSubchatsView::{ items: core_bus::Rows::of([found_hit]), words: core_bus::Rows::of(["world"]), reading: true }
+  check_shape(full, "full with flat foundText and foundMarks")
+  let (_, full_wire) = core_bus::view_text(core_bus::TypedView::ChatSubchats(full))
+  let want_marks = base_codec::json_stringify(present::excerpt_marks_json([(6, 11)]))
+  if !full_wire.contains("\"foundText\":\"hello world\",\"foundMarks\":" + want_marks) {
+    panic("foundMarks must match excerpt_marks_json: " + full_wire + " vs " + want_marks)
+  }
+  let min_raw = "{\"items\":[]}"
+  guard core_bus::view_read("chatSubchats", min_raw) is Some(core_bus::TypedView::ChatSubchats(min_v)) else { panic("minimal chatSubchats failed") }
+  if min_v.items.length() != 0 || min_v.words.length() != 0 || min_v.reading { panic("minimal defaults wrong") }
+  if core_bus::view_read("chatSubchats", "{}") is Some(_) { panic("missing items accepted") }
+}
+
+test "vault grants as sent are VaultGrantsView: empty, offline station, multi-group rows with timeout and amendOptions, and missing required rejection" {
+  let check_shape = fn(v : core_bus::TypedVaultGrantsView, what : String) {
+    let view = core_bus::TypedView::VaultGrants(v)
+    let sent = cst_parse(core_bus::view_text(view).1)
+    let shaped = present::as_shaped("VaultGrantsView", sent)
+    if shaped is base_codec::Json::Null { panic(what + " is not a VaultGrantsView: " + base_codec::json_stringify(sent)) }
+    if !protocol::json_equal(shaped, sent) {
+      panic(what + " differs from VaultGrantsView: " + base_codec::json_stringify(sent) + " / " + base_codec::json_stringify(shaped))
+    }
+    guard core_bus::view_read("vaultGrants", base_codec::json_stringify(sent)) is Some(back) && core_bus::same_view(Some(back), Some(view)) else {
+      panic(what + " round-trip failed")
+    }
+  }
+  let empty = core_bus::TypedVaultGrantsView::{
+    workspace: "ws1", vault: None, item: None, loading: false, can_sign: true, count: 0L, count_text: "No active grants",
+    offline_stations: core_bus::Rows::of([]), offline_text: None, items: core_bus::Rows::of([]),
+  }
+  check_shape(empty, "empty")
+  let clock = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let stamp = present::present_stamp_typed(1791278100000.0, clock)
+  let stamp_json = present::present_stamp(1791278100000.0, clock)
+  let stamp_round = cst_parse(core_bus::strip_null_fields(json::to_string(stamp)))
+  if !protocol::json_equal(stamp_json, stamp_round) {
+    panic("present_stamp_typed differs from present_stamp: " + base_codec::json_stringify(stamp_json) + " / " + base_codec::json_stringify(stamp_round))
+  }
+  let end_opt = core_bus::TypedVaultGrantEnd::{
+    id: "h1", grant_scope: "hour", timeout: core_bus::TypedVaultTimeout::{ kind: "idle", seconds: 3600L },
+    label: "1 hr", current: Some(true),
+  }
+  let end_opt2 = core_bus::TypedVaultGrantEnd::{
+    id: "d1", grant_scope: "chat", timeout: core_bus::TypedVaultTimeout::{ kind: "idle", seconds: 86400L },
+    label: "1 d", current: None,
+  }
+  let row_pool = core_bus::TypedVaultGrantRow::{
+    key: "st1/r_pool/pool", id: "r_pool", station: "st1", station_name: "Alpha", is_pool: true,
+    session: "s0", title: "Shared", mode: "proxy", hosts: core_bus::Rows::of(["api.example.com"]),
+    how_text: "proxy", grant_scope: "chat", timeout: Some(core_bus::TypedVaultTimeout::{ kind: "idle", seconds: 3600L }),
+    rule_text: "Ends after 1 hr idle", expires_at: stamp, uses: 3L, uses_text: "3 uses",
+    reused_from: None, run_on: Some("Alpha"), cross_workspace: Some("Other WS"),
+    plain: false, can_revoke: true, can_amend: true, amend_options: core_bus::Rows::of([end_opt, end_opt2]),
+    session_count: 0L, line_text: "Alpha · proxy · 3 uses", ends_soon: true,
+  }
+  let row_chat = core_bus::TypedVaultGrantRow::{
+    key: "st2/r_chat", id: "r_chat", station: "st2", station_name: "Beta", is_pool: false,
+    session: "s1", title: "Fix bug", mode: "env", hosts: core_bus::Rows::of([]),
+    how_text: "env", grant_scope: "once", timeout: None,
+    rule_text: "Once", expires_at: stamp, uses: 1L, uses_text: "1 use",
+    reused_from: Some("r_pool"), run_on: None, cross_workspace: None,
+    plain: true, can_revoke: true, can_amend: false, amend_options: core_bus::Rows::of([]),
+    session_count: 2L, line_text: "Beta · env · 1 use", ends_soon: false,
+  }
+  let g1 = core_bus::TypedVaultGrantGroup::{
+    key: "v1/it1", vault: "v1", item: "it1", item_name: "API Token", vault_name: "Personal",
+    vault_scope: "personal", show_vault: true, revocable: 1L, count_text: "1",
+    grants: core_bus::Rows::of([row_pool]),
+  }
+  let g2 = core_bus::TypedVaultGrantGroup::{
+    key: "v2/it2", vault: "v2", item: "it2", item_name: "SSH Key", vault_name: "Plain",
+    vault_scope: "plain", show_vault: true, revocable: 1L, count_text: "1",
+    grants: core_bus::Rows::of([row_chat]),
+  }
+  let full = core_bus::TypedVaultGrantsView::{
+    workspace: "ws1", vault: None, item: None, loading: false, can_sign: false,
+    count: 2L, count_text: "2 active",
+    offline_stations: core_bus::Rows::of([core_bus::TypedVaultStationName::{ id: "st9", name: "Offline Mini" }]),
+    offline_text: Some("1 station offline"),
+    items: core_bus::Rows::of([g1, g2]),
+  }
+  check_shape(full, "full with offline station, multi-group rows, timeout, amendOptions")
+  // Reject missing required fields (workspace, expiresAt, expiresAt.until, items) and out-of-range u32 fields.
+  if core_bus::view_read("vaultGrants", "{}") is Some(_) { panic("missing workspace accepted") }
+  let full_wire = core_bus::view_text(core_bus::TypedView::VaultGrants(full)).1
+  let no_exp = full_wire.replace(",\"expiresAt\":" + base_codec::json_stringify(stamp_round), "")
+  if no_exp == full_wire || core_bus::view_read("vaultGrants", no_exp) is Some(_) { panic("missing expiresAt accepted") }
+  let no_until = full_wire.replace(",\"until\":\"" + stamp.until + "\"", "")
+  if no_until == full_wire || core_bus::view_read("vaultGrants", no_until) is Some(_) { panic("missing expiresAt.until accepted") }
+  let no_items = "{\"workspace\":\"ws1\",\"loading\":false,\"canSign\":true,\"count\":0,\"offlineStations\":[]}"
+  if core_bus::view_read("vaultGrants", no_items) is Some(_) { panic("missing items accepted") }
+  let neg_count = "{\"workspace\":\"ws1\",\"loading\":false,\"canSign\":true,\"count\":-1,\"offlineStations\":[],\"items\":[]}"
+  if core_bus::view_read("vaultGrants", neg_count) is Some(_) { panic("negative count accepted") }
+}
+
+test "terminalCard as sent is TerminalCard: online, typing, gone, and remote" {
+  let sent = fn(v : core_bus::TypedTerminalCardView, what : String, full : Bool, want : String) {
+    ans_is("TerminalCard", "terminalCard", core_bus::TypedView::TerminalCard(v), what, full=full)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::TerminalCard(v))
+    if tname != "terminalCard" || wire != want {
+      panic("terminalCard wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  sent(
+    core_bus::TypedTerminalCardView::{ id: "t9", title: "proj", line: "lin · /w/proj/", link: "/w/ws1/s/st1/terminal/t9", gone: false, cwd: "/w/proj/" },
+    "online",
+    true,
+    "{\"id\":\"t9\",\"title\":\"proj\",\"line\":\"lin · /w/proj/\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"/w/proj/\"}",
+  )
+  sent(
+    core_bus::TypedTerminalCardView::{ id: "t9", title: "proj", line: "Bo 正在输入 · /w/proj/", link: "/w/ws1/s/st1/terminal/t9", gone: false, cwd: "/w/proj/" }, // non-ui: fixture typing line
+    "typing",
+    true,
+    "{\"id\":\"t9\",\"title\":\"proj\",\"line\":\"Bo 正在输入 · /w/proj/\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"/w/proj/\"}", // non-ui: fixture typing line
+  )
+  sent(
+    core_bus::TypedTerminalCardView::{ id: "t9", title: "t9", line: "已结束", link: "/w/ws1/s/st1/terminal/t9", gone: true, cwd: "" }, // non-ui: fixture gone line
+    "gone",
+    true,
+    "{\"id\":\"t9\",\"title\":\"t9\",\"line\":\"已结束\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":true,\"cwd\":\"\"}", // non-ui: fixture gone line
+  )
+  sent(
+    core_bus::TypedTerminalCardView::{ id: "t9", title: "t9", line: "", link: "/w/ws1/s/st1/terminal/t9", gone: false, cwd: "" },
+    "remote",
+    true,
+    "{\"id\":\"t9\",\"title\":\"t9\",\"line\":\"\",\"link\":\"/w/ws1/s/st1/terminal/t9\",\"gone\":false,\"cwd\":\"\"}",
+  )
+}

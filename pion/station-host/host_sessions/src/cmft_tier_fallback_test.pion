@@ -430,7 +430,8 @@ test "first-turn partial landing preserves _auto_tier: downgraded effort counts 
     ctf_check(text_column(s1c, "model") == "claude-sonnet-5-5", "Case 1 stays on low when effort omitted")
 
     // Case 2: medium/bind unserved, only profile A (default model) online, low bound to [B] (offline);
-    // first-turn async decides low -> borrows A (model=NULL, profile=A, profiles=[B]), writes _auto_tier="low" + sig="".
+    // first-turn async decides low -> fails closed without mutating session onto unbound A with profiles=[B],
+    // keeps runnable A/NULL row, writes _auto_tier="low" + sig="".
     // Then B comes online serving low -> 2nd frame immediately converges to profile=B, model=low, sig=auto.
     let cfg2a = "{\"profiles\":[{\"id\":\"p-a\",\"runtime\":\"agy\",\"home\":\"h-a\",\"models\":[\"gemini-other\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-bind-missing\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-low\",\"profiles\":[\"p-b\"]},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-med-missing\"},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-high-missing\"}}}}}]}"
     ctf_check(station_sys::write_file_mode(data + "/config.json", cfg2a.to_bytes(), 420, false), "cfg2a")
@@ -444,7 +445,7 @@ test "first-turn partial landing preserves _auto_tier: downgraded effort counts 
     tier_decided(w, db, owner, TierDecided::{ key: key2, kind: "cmft", tier: "low", decided: true, why: "", targets: cmft_targets_json(targets2), hidden: false, held: true, thread: 0L, due_mono_ms: due2 })
 
     let s2a = match db.first("SELECT profile, model, profiles FROM sessions WHERE key=?1", [base_codec::json_str(key2)]) { Ok(Some(r)) => r; _ => panic("s2a") }
-    ctf_check(text_column(s2a, "profile") == "p-a" && text_column(s2a, "model") == "" && text_column(s2a, "profiles") == "[\"p-b\"]", "Case 2 borrows A with model=NULL and profiles=[p-b]")
+    ctf_check(text_column(s2a, "profile") == "p-a" && text_column(s2a, "model") == "" && text_column(s2a, "profiles") == "", "Case 2 keeps runnable A/NULL row without escaping bound pool")
     let cc2a = match cmft_session_row(db, key2) { Some(r) => r; None => panic("cc2a") }
     let meta2a = text_column(cc2a, "meta_json")
     ctf_check(cmft_read_auto_tier(meta2a) == Some("low"), "Case 2 persists _auto_tier=low: " + meta2a)

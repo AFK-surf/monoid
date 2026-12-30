@@ -4,6 +4,7 @@ version = "0.1.0"
 
 [dependencies]
 url = { workspace = true }
+http1 = { workspace = true }
 mesh_wire = { path = "../../station-main/packages/mesh_wire" }
 mesh_door = { path = "../../station-main/packages/mesh_door" }
 mesh_accept = { path = "../../station-main/packages/mesh_accept" }
@@ -30,7 +31,7 @@ station_rig = { path = "../../station-main/packages/station_rig" }
 station_vault = { path = "../../station-main/packages/station_vault" }
 station_ops = { path = "../../station-main/packages/station_ops" }
 proc = { workspace = true }
-crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.8", subdir = "packages/crypto" }
+crypto = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "crypto-v0.8.12", subdir = "packages/crypto" }
 net = { git = "https://github.com/AFK-surf/pion.git", rev = "5bb3d4d694ecf9fe916d56c6038f6d979cdd0c50", subdir = "std/net" }
 http = { git = "https://github.com/AFK-surf/pion.git", rev = "5bb3d4d694ecf9fe916d56c6038f6d979cdd0c50", subdir = "std/http" }
 
