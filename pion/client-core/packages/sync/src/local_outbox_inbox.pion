@@ -117,8 +117,18 @@ pub fn LocalOutbox::set_pending_inbox_done_batch(self : LocalOutbox, ops : Array
     pair.0.inbox_done = done
   }
   if in_db.length() > 0 {
+    let db0 = self.db
+    let epochs : Map[String, Int64] = Map::new()
+    for op in in_db {
+      if epochs.get(op.station).is_none() {
+        epochs.set(op.station, self.station_epoch(op.station))
+      }
+    }
     match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for op in in_db {
+        if !self.same_outbox_ctx(db0, op.station, epochs.get(op.station).unwrap_or(-1L)) {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "outbox station cleared" })
+        }
         match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station), sql::SqlParam::Text(pending_row_json(op))]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()

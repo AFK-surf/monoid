@@ -623,19 +623,6 @@ pub fn LocalOutbox::pending_chats_all(self : LocalOutbox) -> Array[PendingChatOp
   self.queued_pending.values()
 }
 
-fn LocalOutbox::keep_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
-  match self.keep_refused() {
-    Some(e) => return sql::SqlResult::Err(e)
-    None => ()
-  }
-  self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station), sql::SqlParam::Text(pending_row_json(op))]) {
-      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-    }
-  })
-}
-
 /// Optimistically create a title-only pending chat in local SQLite `pending` table (`POST /sessions`).
 pub fn LocalOutbox::create_pending_chat(
   self : LocalOutbox,
@@ -817,7 +804,9 @@ fn LocalOutbox::pending_failed(self : LocalOutbox, op : PendingChatOp, why : Str
   if !again { self.late_end_pending(op, "refused") }
   self.pending_activity(op)
   op.queue = queue_marked(op.queue, "failed", Some(why), again, code=code)
+  let (db0, ep0) = (self.db, self.station_epoch(op.station))
   let _ = self.keep_pending(op)
+  if !self.same_outbox_ctx(db0, op.station, ep0) { return }
   self.outbox.tell(CoreEvent::OverlayRolledBack(op.station, op.client_key, "session.new", "pending_failed", why))
 }
 
@@ -1035,6 +1024,7 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
       if self.pending_of(op.client_key).is_some() && !op.listed && s.length() > 0 {
         self.unlisted_made_pending.set(station_item_key(op.station, s), op.client_key)
       }
+      let (db0, ep0) = (self.db, self.station_epoch(op.station))
       if op.queue.length() > 0 {
         self.flush_pending_queue(rt, op)
       } else if self.pending_of(op.client_key).is_some() {
@@ -1044,6 +1034,7 @@ fn LocalOutbox::pending_answered(self : LocalOutbox, rt : effect::Runtime, op : 
           let _ = self.keep_pending(op)
         }
       }
+      if !self.same_outbox_ctx(db0, op.station, ep0) { return }
       self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_made"))
       self.reconciling_pending_inbox = Some((op.station, op.client_key, op.inbox_done, op.created_at, Some(op)))
       (self.on_pending_made)(op.station, op.client_key)

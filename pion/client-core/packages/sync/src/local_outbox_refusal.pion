@@ -31,6 +31,52 @@ fn LocalOutbox::in_fresh_station_tx[T](self : LocalOutbox, db0 : sql::Sql, stati
   })
 }
 
+fn LocalOutbox::station_flush_live(self : LocalOutbox, db0 : sql::Sql, station : String, ep0 : Int64) -> Bool {
+  self.same_outbox_ctx(db0, station, ep0) && self.online && self.transport_for(station).is_some()
+}
+
+fn LocalOutbox::epochs_of_messages(self : LocalOutbox, messages : Array[OutboxMessage]) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  for m in messages {
+    if out.get(m.station).is_none() {
+      out.set(m.station, self.station_epoch(m.station))
+    }
+  }
+  out
+}
+
+fn LocalOutbox::epochs_of_pending(self : LocalOutbox, pends : Array[PendingChatOp]) -> Map[String, Int64] {
+  let out : Map[String, Int64] = Map::new()
+  for op in pends {
+    if out.get(op.station).is_none() {
+      out.set(op.station, self.station_epoch(op.station))
+    }
+  }
+  out
+}
+
+fn LocalOutbox::keep_pending(self : LocalOutbox, op : PendingChatOp) -> sql::SqlResult[Unit] {
+  match self.keep_refused() {
+    Some(e) => return sql::SqlResult::Err(e)
+    None => ()
+  }
+  let (db0, ep0) = (self.db, self.station_epoch(op.station))
+  match self.in_fresh_station_tx(db0, op.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station), sql::SqlParam::Text(pending_row_json(op))]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) =>
+    if !self.same_outbox_ctx(db0, op.station, ep0) {
+      sql::SqlResult::Err(shell::ShellError::{ message: "outbox station cleared" })
+    } else {
+      sql::SqlResult::Ok(())
+    }
+  }
+}
+
 fn delete_pending_row_in_burst(b : sql::Burst, op : PendingChatOp) -> sql::SqlResult[Unit] {
   match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station)]) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
@@ -67,12 +113,45 @@ fn LocalOutbox::rearm_unreached_messages(self : LocalOutbox, messages : Array[Ou
   (snaps, rearmed)
 }
 
-fn LocalOutbox::restore_rearmed_messages(self : LocalOutbox, snaps : Array[OutboxRearmSnapshot]) -> Unit {
+fn LocalOutbox::restore_rearmed_messages_in_ctx(self : LocalOutbox, db0 : sql::Sql, epochs : Map[String, Int64], snaps : Array[OutboxRearmSnapshot]) -> Unit {
   for s in snaps {
+    if !self.same_outbox_ctx(db0, s.msg.station, epochs.get(s.msg.station).unwrap_or(-1L)) { continue }
     self.set_message_state(s.msg, s.state)
     s.msg.unreached = s.unreached
     s.msg.error = s.error
     s.msg.raw_json = s.raw_json
+  }
+}
+
+fn LocalOutbox::persist_rearmed_in_ctx(
+  self : LocalOutbox,
+  db0 : sql::Sql,
+  epochs : Map[String, Int64],
+  snaps : Array[OutboxRearmSnapshot],
+  rearmed : Array[(String, Int)],
+  only_station~ : Option[String] = None,
+) -> Unit {
+  if rearmed.length() == 0 { return }
+  match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for i in 0..<rearmed.length() {
+      let (st, th) = rearmed[i]
+      if !self.same_outbox_ctx(db0, st, epochs.get(st).unwrap_or(-1L)) { continue }
+      match self.write_thread_outbox_in_burst(b, st, th) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    }
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Err(e) => {
+      self.restore_rearmed_messages_in_ctx(db0, epochs, snaps)
+      let tell = match only_station {
+        Some(st) => self.same_outbox_ctx(db0, st, epochs.get(st).unwrap_or(-1L))
+        None => physical_equal(self.db, db0)
+      }
+      if tell { (self.on_error)("sql_error", e.to_string()) }
+    }
+    sql::SqlResult::Ok(_) => ()
   }
 }
 

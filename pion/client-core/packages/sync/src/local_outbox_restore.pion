@@ -177,7 +177,9 @@ fn LocalOutbox::restore_send_failed(self : LocalOutbox, rt : effect::Runtime, ms
     return
   } else {
     msg.raw_json = j_without_keys(msg.raw_json, ["restoreFailed"])
+    let (db0, ep0) = (self.db, self.station_epoch(msg.station))
     self.mark_message_transient_failed(msg, code, reason, SendFailure::RestoreFailed)
+    if !self.same_outbox_ctx(db0, msg.station, ep0) { return }
   }
   self.pump_thread(rt, msg.station, msg.thread)
 }

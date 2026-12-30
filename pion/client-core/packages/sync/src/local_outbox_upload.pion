@@ -383,18 +383,32 @@ fn LocalOutbox::retry_inline_as_upload(
         ..cur,
         raw_json: ol_with(ol_with(cur.raw_json, "inlineFallbackKey", base_codec::json_str(fk_key)), "queued", base_codec::json_bool(true)),
       }
+      let fk = thread_flight_key(cur.station, cur.thread)
+      if self.in_flight_threads.get(fk).is_some() || self.delivering_threads.get(fk).is_some() {
+        return false
+      }
+      let fallback_attempt = OutboxAttempt::{ key: cur.client_key }
+      self.in_flight_threads.set(fk, fallback_attempt)
       let (db0, ep0) = (self.db, self.station_epoch(cur.station))
       match self.in_fresh_station_tx(db0, cur.station, ep0, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-        if !self.holds_message(cur) {
+        if !self.owns_thread_slot(fk, ep0, cur.station, fallback_attempt) || !self.holds_message(cur) {
           return sql::SqlResult::Err(shell::ShellError::{ message: "outbox message replaced" })
         }
         self.write_thread_outbox_in_burst(b, cur.station, cur.thread, replace=Some((cur, next)))
       }) {
-        sql::SqlResult::Ok(_) =>
-        if !self.same_outbox_ctx(db0, cur.station, ep0) || !self.replace_queued_if(cur, next) {
+        sql::SqlResult::Ok(_) => {
+          if !self.same_outbox_ctx(db0, cur.station, ep0) { return false }
+          let owned = self.release_thread_slot(fk, ep0, cur.station, fallback_attempt)
+          if !owned || !self.replace_queued_if(cur, next) {
+            return false
+          }
+        }
+        sql::SqlResult::Err(_) => {
+          if physical_equal(self.db, db0) {
+            let _ = self.release_thread_slot(fk, ep0, cur.station, fallback_attempt)
+          }
           return false
         }
-        sql::SqlResult::Err(_) => return false
       }
       self.dispatch_message(rt, next)
       true
