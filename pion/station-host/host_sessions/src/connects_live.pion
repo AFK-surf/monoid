@@ -642,12 +642,24 @@ fn handle_connect_inbound_in_db(
                 base_codec::json_str(cid_head + "@%"),
               ],
             )?
+            // In the narrow window after `connect.route` CAS and before `session.handoff.activate`,
+            // accept inbound messages into the staged `coming:<ws>` session without splitting a new one.
+            let stage_ws = if target_ws_str != "" { target_ws_str } else { home_ws_str }
+            let staged = if joined.is_none() && stage_ws != "" {
+              find_staged_connect_session_in_tx(t, data, ev.connect_id, tid, stage_ws, cid_head)?
+            } else { None }
             // (nobody here is in it: a chat that went on to another station may have been the last)
-            let left = match joined { Some(r) => station_store::json_i64(sql_db::row_val(r, "left_at")); None => Some(0L) }
+            let left = match joined { Some(r) => station_store::json_i64(sql_db::row_val(r, "left_at")); None => if staged.is_some() { None } else { Some(0L) } }
             if let Some(left) = left {
               refuse_thread_gone(t, went, data, target_ws_str, tid, ev.connect_id, cid_head, if since > 0L { since } else { now }, left~)?
             }
             match joined {
+              None if staged.is_some() => {
+                match staged {
+                  Some(sk) => target_key = sk
+                  None => ()
+                }
+              }
               Some(jrow) => {
                 target_key = text_column(jrow, "session")
                 let arch_by = text_column(jrow, "archived_by")
@@ -708,12 +720,22 @@ fn handle_connect_inbound_in_db(
             }
           }
           None => {
-            if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
-            if !ensure_session_in_tx()? { return Ok(false) }
-            // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
-            tid = station_store::open_thread(t, create_surf, ev.channel, ev.thread_ts, Some(person_of_inbound(ev)), now)?
-            begun.push(tid)
-            let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
+            let cid_head = if ev.kind == "feishu" { connect_id_head(ev.connect_id) } else { "" }
+            let stage_ws = if target_ws_str != "" { target_ws_str } else { home_ws_str }
+            match find_staged_connect_thread_in_tx(t, data, ev.connect_id, ev.channel, ev.thread_ts, stage_ws, cid_head)? {
+              Some((staged_tid, staged_key)) => {
+                tid = staged_tid
+                target_key = staged_key
+              }
+              None => {
+                if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
+                if !ensure_session_in_tx()? { return Ok(false) }
+                // (hub.ts `openSlackThread`: a platform's thread, no session's own chat and no title)
+                tid = station_store::open_thread(t, create_surf, ev.channel, ev.thread_ts, Some(person_of_inbound(ev)), now)?
+                begun.push(tid)
+                let _ = station_store::join_thread(t, tid, key, ev.connect_id, now)?
+              }
+            }
           }
         }
       }

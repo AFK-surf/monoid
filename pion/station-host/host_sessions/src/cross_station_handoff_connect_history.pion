@@ -1,0 +1,539 @@
+// Zero-file Cross-Station Session Handoff (Phase 1 connect history preservation).
+// Exports full thread metadata and paginated history rows (excluding `deliveries`/`letter_deliveries`,
+// which Phase 3 `handoff_owed` delivers), handles target-side `session.handoff.rows` with `(thread, ts)`
+// deduplication, and collects/applies delta `entries`/`letters` across the export-to-switch window.
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+let HANDOFF_CONNECT_ROWS : String = "session.handoff.rows"
+let HANDOFF_CONNECT_HISTORY_FLAG : String = "sessionConnectHandoffHistory"
+let HANDOFF_CONNECT_THREAD_TABLES : Array[String] = [
+  "entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes",
+  "reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats", "dismissed",
+]
+let HANDOFF_CONNECT_SESSION_TABLES : Array[String] = ["pins", "opened_chats", "session_creators"]
+
+struct HandoffConnectExport {
+  thread_metas : Array[base_codec::Json]
+  native_thread_metas : Array[base_codec::Json]
+  thread_pages : Array[(Int64, Array[base_codec::Json])]
+  session_pages : Array[base_codec::Json]
+  watermarks : Array[base_codec::Json]
+}
+
+fn handoff_connect_thread_meta_json(
+  row : Map[String, base_codec::Json],
+  spec : HandoffThreadSpec,
+  is_native : Bool,
+) -> base_codec::Json {
+  let base = handoff_row_to_json(row)
+  let with_ids = with_key(
+    with_key(
+      with_key(base, "sourceThreadId", sql_db::int64_to_json(spec.thread_id)),
+      "threadTs",
+      base_codec::json_str(if text_column(row, "thread_ts") != "" { text_column(row, "thread_ts") } else { spec.thread_ts }),
+    ),
+    "autoTitle",
+    base_codec::json_str(if text_column(row, "auto_title") != "" { text_column(row, "auto_title") } else { spec.auto_title }),
+  )
+  let with_surf = with_key(
+    with_key(with_ids, "surface", base_codec::json_str(if text_column(row, "surface") != "" { text_column(row, "surface") } else { spec.surface })),
+    "channel",
+    base_codec::json_str(if text_column(row, "channel") != "" { text_column(row, "channel") } else { spec.channel }),
+  )
+  with_key(with_surf, "isNative", base_codec::json_bool(is_native))
+}
+
+fn handoff_connect_export_thread_ro(
+  db : sql_db::Db,
+  tid : Int64,
+  push_table_rows : (Array[base_codec::Json], String, Array[Map[String, base_codec::Json]]) -> Result[Unit, String],
+) -> Result[(Array[base_codec::Json], Int64, Int64), String] {
+  let pages : Array[base_codec::Json] = []
+  let mut max_n = 0L
+  let mut max_letter_n = 0L
+  let tid_j = sql_db::int64_to_json(tid)
+  let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
+  for table in ["entries", "letters", "closed_cards", "entry_proposals", "proposal_outcomes"] {
+    let optional_tbl = table != "entries"
+    let mut after_n = -1L
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM " + table + " WHERE thread=?1 AND n>?2 ORDER BY n ASC LIMIT ?3",
+        [tid_j, sql_db::int64_to_json(after_n), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => if optional_tbl && e.message.contains("no such table") { break } else { return Err(e.message) }
+      }
+      if rows.length() == 0 { break }
+      push_table_rows(pages, table, rows)?
+      let last_n = int_column(rows[rows.length() - 1], "n")
+      if table == "entries" && last_n > max_n { max_n = last_n }
+      if table == "letters" && last_n > max_letter_n { max_letter_n = last_n }
+      after_n = last_n
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+  }
+  for table in ["reads", "hidden_chats", "shown_chats", "muted_chats", "thread_mentions", "kept_chats"] {
+    let mut after_v = ""
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM " + table + " WHERE thread=?1 AND viewer>?2 ORDER BY viewer ASC LIMIT ?3",
+        [tid_j, base_codec::json_str(after_v), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      if rows.length() == 0 { break }
+      push_table_rows(pages, table, rows)?
+      after_v = text_column(rows[rows.length() - 1], "viewer")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+  }
+  let mut d_v = ""
+  let mut d_n = -1L
+  while true {
+    let rows = match db.all(
+      "SELECT * FROM dismissed WHERE thread=?1 AND (viewer>?2 OR (viewer=?2 AND n>?3)) ORDER BY viewer ASC, n ASC LIMIT ?4",
+      [tid_j, base_codec::json_str(d_v), sql_db::int64_to_json(d_n), lim_j],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    if rows.length() == 0 { break }
+    push_table_rows(pages, "dismissed", rows)?
+    let last = rows[rows.length() - 1]
+    d_v = text_column(last, "viewer")
+    d_n = int_column(last, "n")
+    if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+  }
+  Ok((pages, max_n, max_letter_n))
+}
+
+/// Off-actor read-only SQLite export (`PRAGMA query_only = ON`) for Phase 1 connect sessions:
+/// exports full thread metadata + thread-scoped history for external and native home threads,
+/// and session-scoped `pins`, `opened_chats`, `session_creators` once.
+fn handoff_connect_export_ro(
+  data : String,
+  key : String,
+  threads : ImmArray[HandoffThreadSpec],
+  native_threads : ImmArray[HandoffThreadSpec],
+) -> Result[HandoffConnectExport, String] {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => return Err("failed to open store for connect handoff export: " + e.message)
+  }
+  match db.set_query_only(true) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e.message) }
+  }
+  let thread_metas : Array[base_codec::Json] = []
+  let native_thread_metas : Array[base_codec::Json] = []
+  let thread_pages : Array[(Int64, Array[base_codec::Json])] = []
+  let session_pages : Array[base_codec::Json] = []
+  let watermarks : Array[base_codec::Json] = []
+  let key_j = base_codec::json_str(key)
+  let lim_j = base_codec::json_int(HANDOFF_CHAT_PAGE_LIMIT)
+  let push_table_rows = fn(out : Array[base_codec::Json], table : String, rows : Array[Map[String, base_codec::Json]]) -> Result[Unit, String] {
+    if rows.length() == 0 { return Ok(()) }
+    let mut cur : Array[base_codec::Json] = []
+    let mut cur_bytes = 0
+    for r in rows {
+      let obj = handoff_row_to_json(r)
+      let row_bytes = base_codec::json_stringify(obj).to_bytes().length()
+      if row_bytes >= HANDOFF_CHAT_ROW_MAX_BYTES {
+        return Err("connect handoff row exceeds page byte limit")
+      }
+      if cur.length() >= HANDOFF_CHAT_PAGE_LIMIT || (cur.length() > 0 && cur_bytes + row_bytes > HANDOFF_CHAT_PAGE_MAX_BYTES) {
+        out.push(base_codec::json_obj([("table", base_codec::json_str(table)), ("rows", base_codec::json_arr(cur))]))
+        cur = []
+        cur_bytes = 0
+      }
+      cur.push(obj)
+      cur_bytes = cur_bytes + row_bytes + 1
+    }
+    if cur.length() > 0 {
+      out.push(base_codec::json_obj([("table", base_codec::json_str(table)), ("rows", base_codec::json_arr(cur))]))
+    }
+    Ok(())
+  }
+  let export_one = fn(spec : HandoffThreadSpec, is_native : Bool, metas_out : Array[base_codec::Json]) -> Result[Unit, String] {
+    let tid = spec.thread_id
+    if tid <= 0L {
+      metas_out.push(base_codec::json_obj([
+        ("sourceThreadId", sql_db::int64_to_json(tid)),
+        ("surface", base_codec::json_str(spec.surface)),
+        ("channel", base_codec::json_str(spec.channel)),
+        ("threadTs", base_codec::json_str(spec.thread_ts)),
+        ("title", if spec.title != "" { base_codec::json_str(spec.title) } else { base_codec::json_null() }),
+        ("autoTitle", base_codec::json_str(spec.auto_title)),
+        ("isNative", base_codec::json_bool(is_native)),
+      ]))
+      return Ok(())
+    }
+    let meta_row = match db.first("SELECT * FROM threads WHERE id=?1", [sql_db::int64_to_json(tid)]) {
+      Ok(Some(r)) => r
+      Ok(None) => return Err("source thread " + tid.to_string() + " no longer exists")
+      Err(e) => return Err(e.message)
+    }
+    metas_out.push(handoff_connect_thread_meta_json(meta_row, spec, is_native))
+    let (pages, max_n, max_letter_n) = handoff_connect_export_thread_ro(db, tid, push_table_rows)?
+    thread_pages.push((tid, pages))
+    watermarks.push(base_codec::json_obj([
+      ("sourceThreadId", sql_db::int64_to_json(tid)),
+      ("maxN", sql_db::int64_to_json(max_n)),
+      ("maxLetterN", sql_db::int64_to_json(max_letter_n)),
+    ]))
+    Ok(())
+  }
+  let run_all = fn() -> Result[Unit, String] {
+    for spec in threads { export_one(spec, false, thread_metas)? }
+    for spec in native_threads { export_one(spec, true, native_thread_metas)? }
+    // Export session-level tables once.
+    let mut pin_v = ""
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM pins WHERE session=?1 AND viewer>?2 ORDER BY viewer ASC LIMIT ?3",
+        [key_j, base_codec::json_str(pin_v), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      if rows.length() == 0 { break }
+      push_table_rows(session_pages, "pins", rows)?
+      pin_v = text_column(rows[rows.length() - 1], "viewer")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+    match db.all("SELECT * FROM session_creators WHERE session_key=?1", [key_j]) {
+      Ok(rs) => push_table_rows(session_pages, "session_creators", rs)?
+      Err(e) => return Err(e.message)
+    }
+    match db.all("SELECT * FROM opened_chats WHERE child_station='' AND child=?1", [key_j]) {
+      Ok(rs) => push_table_rows(session_pages, "opened_chats", rs)?
+      Err(e) => return Err(e.message)
+    }
+    let mut o_st = ""
+    let mut o_ch = ""
+    while true {
+      let rows = match db.all(
+        "SELECT * FROM opened_chats WHERE parent_station='' AND parent=?1 AND (child_station>?2 OR (child_station=?2 AND child>?3)) ORDER BY child_station ASC, child ASC LIMIT ?4",
+        [key_j, base_codec::json_str(o_st), base_codec::json_str(o_ch), lim_j],
+      ) {
+        Ok(rs) => rs
+        Err(e) => return Err(e.message)
+      }
+      if rows.length() == 0 { break }
+      push_table_rows(session_pages, "opened_chats", rows)?
+      let last = rows[rows.length() - 1]
+      o_st = text_column(last, "child_station")
+      o_ch = text_column(last, "child")
+      if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
+    }
+    Ok(())
+  }
+  let res = run_all()
+  db.close()
+  res?
+  Ok(HandoffConnectExport::{ thread_metas, native_thread_metas, thread_pages, session_pages, watermarks })
+}
+
+fn handoff_connect_thread_map_lookup(thread_map : Array[base_codec::Json], src_tid : Int64) -> Int64 {
+  for pair in thread_map {
+    if handoff_json_i64(pair, "from", 0L) == src_tid {
+      return handoff_json_i64(pair, "to", 0L)
+    }
+  }
+  0L
+}
+
+fn handoff_connect_thread_map_contains_dst(thread_map : Array[base_codec::Json], dst_tid : Int64) -> Bool {
+  if dst_tid <= 0L { return false }
+  for pair in thread_map {
+    if handoff_json_i64(pair, "to", 0L) == dst_tid { return true }
+  }
+  false
+}
+
+fn handoff_connect_same_opt_val(a : base_codec::Json, b : base_codec::Json) -> Bool {
+  match (a, b) {
+    (Null, Null) => true
+    (Str(x), Str(y)) => x == y
+    (Num(x, _), Num(y, _)) => x == y
+    (Bool(x), Bool(y)) => x == y
+    _ => false
+  }
+}
+
+/// Inserts a row for Phase 1 connect history into target thread `tid` / session `session_key`.
+/// For `entries` and `letters`, deduplicates by `(thread, ts)` (skipping if the platform `ts` already
+/// exists on target) and avoids dropping distinct rows when `n` collides on a non-empty target thread.
+fn handoff_connect_insert_row_in_tx(
+  t : sql_db::Db,
+  table : String,
+  tid : Int64,
+  session_key : String,
+  r : base_codec::Json,
+  from~ : String = "",
+  here~ : String = "",
+  link~ : String = "",
+) -> Result[Unit, String] {
+  let tid_j = sql_db::int64_to_json(tid)
+  if table == "entries" {
+    let ts = field(r, "ts")
+    if ts != "" {
+      match t.first("SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)]) {
+        Ok(Some(_)) => return Ok(())
+        Ok(None) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    let n_val = handoff_json_opt_val(r, "n")
+    let row_to_insert = match (if n_val is Null { Ok(None) } else { t.first("SELECT kind, ts, author, text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_val]) }) {
+      Ok(None) => r
+      Ok(Some(ex)) => {
+        if handoff_connect_same_opt_val(sql_db::row_val(ex, "kind"), handoff_json_opt_val(r, "kind")) &&
+        handoff_connect_same_opt_val(sql_db::row_val(ex, "ts"), handoff_json_opt_val(r, "ts")) &&
+        handoff_connect_same_opt_val(sql_db::row_val(ex, "author"), handoff_json_opt_val(r, "author")) &&
+        handoff_connect_same_opt_val(sql_db::row_val(ex, "text"), handoff_json_opt_val(r, "text")) &&
+        handoff_connect_same_opt_val(sql_db::row_val(ex, "at"), handoff_json_opt_val(r, "at")) {
+          return Ok(())
+        }
+        let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS n FROM entries WHERE thread=?1", [tid_j]) {
+          Ok(Some(nr)) => sql_db::row_val(nr, "n")
+          Ok(None) => base_codec::json_int(1)
+          Err(e) => return Err(e.message)
+        }
+        with_key(r, "n", next_n)
+      }
+      Err(e) => return Err(e.message)
+    }
+    return handoff_chat_insert_row_in_tx(t, "entries", tid, session_key, row_to_insert, from~, here~, link~)
+  }
+  if table == "letters" {
+    let ts = field(r, "ts")
+    let author = field(r, "author")
+    if ts != "" {
+      match t.first("SELECT 1 FROM letters WHERE thread=?1 AND ts=?2 AND author=?3 LIMIT 1", [tid_j, base_codec::json_str(ts), base_codec::json_str(author)]) {
+        Ok(Some(_)) => return Ok(())
+        Ok(None) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    let n_val = handoff_json_opt_val(r, "n")
+    let row_to_insert = match (if n_val is Null { Ok(None) } else { t.first("SELECT ts, author, text, at FROM letters WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_val]) }) {
+      Ok(None) => r
+      Ok(Some(ex)) => {
+        if handoff_connect_same_opt_val(sql_db::row_val(ex, "ts"), handoff_json_opt_val(r, "ts")) &&
+        handoff_connect_same_opt_val(sql_db::row_val(ex, "author"), handoff_json_opt_val(r, "author")) &&
+        handoff_connect_same_opt_val(sql_db::row_val(ex, "text"), handoff_json_opt_val(r, "text")) &&
+        handoff_connect_same_opt_val(sql_db::row_val(ex, "at"), handoff_json_opt_val(r, "at")) {
+          return Ok(())
+        }
+        let next_n = match t.first("SELECT COALESCE(MAX(n),0)+1 AS n FROM letters WHERE thread=?1", [tid_j]) {
+          Ok(Some(nr)) => sql_db::row_val(nr, "n")
+          Ok(None) => base_codec::json_int(1)
+          Err(e) => return Err(e.message)
+        }
+        with_key(r, "n", next_n)
+      }
+      Err(e) => return Err(e.message)
+    }
+    return handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, row_to_insert, from~, here~, link~)
+  }
+  if table == "deliveries" || table == "letter_deliveries" {
+    return Err("unsupported connect handoff table " + table)
+  }
+  handoff_chat_insert_row_in_tx(t, table, tid, session_key, r, from~, here~, link~)
+}
+
+/// Target-side paginated row staging RPC (`session.handoff.rows`) for Phase 1 connect sessions.
+fn handoff_handle_connect_rows(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  data : String,
+  peer : String,
+  ws : String,
+  request : base_codec::Json,
+  now_ms : Int64,
+) -> Result[base_codec::Json, String] {
+  let req_ws = field(request, "workspace")
+  if ws == "" || (req_ws != "" && req_ws != ws) { return Err("not a station of this workspace") }
+  let handoff_id = field(request, "handoffId").trim()
+  let session_key = field(request, "session").trim()
+  if session_key == "" || handoff_id == "" { return Err("invalid handoff rows request") }
+  let meta = match handoff_record(handoff_in_path(data, session_key))? {
+    Some(m) => m
+    None => return Err("handoff metadata mismatch")
+  }
+  if field(meta, "handoffId") != handoff_id || field(meta, "workspace") != ws || !(prop(meta, "preserveSession") is Bool(true)) {
+    return Err("handoff metadata mismatch")
+  }
+  if field(meta, "state") != "prepared" {
+    return Err("handoff is no longer in prepared state")
+  }
+  if field(prop(meta, "origin"), "station") != peer {
+    return Err("origin station mismatch")
+  }
+  if handoff_ws_of(db, session_key)? != Some("coming:" + ws) {
+    return Err("session is not staging on target station")
+  }
+  let page = field(request, "page")
+  if page != "" && field(meta, "lastPage") == page {
+    return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  }
+  let target_tid = handoff_json_i64(request, "targetThread", 0L)
+  if !handoff_connect_thread_map_contains_dst(values(prop(meta, "threadMap")), target_tid) {
+    return Err("missing staged thread id")
+  }
+  let tables_j = prop(request, "tables")
+  if base_codec::json_stringify(tables_j).to_bytes().length() > HANDOFF_CHAT_PAGE_WIRE_MAX_BYTES {
+    return Err("handoff rows page exceeds maximum wire size")
+  }
+  let tables = values(tables_j)
+  let mut total = 0
+  for tb in tables { total = total + values(prop(tb, "rows")).length() }
+  if total > HANDOFF_CHAT_PAGE_LIMIT { return Err("too many rows in single page") }
+  let here = field(meta, "here")
+  let link = field(meta, "link")
+  let write_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+    if handoff_ws_of(t, session_key)? != Some("coming:" + ws) {
+      return Err("session is not staging on target station")
+    }
+    for tb in tables {
+      let tname = field(tb, "table")
+      for r in values(prop(tb, "rows")) {
+        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, from=peer, here~, link~)?
+      }
+    }
+    Ok(())
+  })
+  write_res?
+  let updated = with_key(with_key(meta, "lastPage", base_codec::json_str(page)), "lastRowAt", sql_db::int64_to_json(now_ms))
+  if !handoff_write_json(handoff_in_path(data, session_key), updated) {
+    return Err("the handoff could not be kept on the target station")
+  }
+  handoff_lease(owner, session_key)
+  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+}
+
+/// Reads delta `entries` and `letters` written after export watermarks inside the source retire transaction.
+/// Caps total bytes at `HANDOFF_CHAT_DELTA_MAX_BYTES` without failing: Phase 1 runs after Phase 2 `connect.route`
+/// CAS already moved forward, so returning `Err` here would deadlock recovery; unanswered items stay in
+/// `triggeringMessages` (chunked via `handoff_pieces`).
+fn handoff_connect_deltas_in_tx(
+  t : sql_db::Db,
+  watermarks : Array[base_codec::Json],
+  prev_entries : Array[base_codec::Json],
+  prev_letters : Array[base_codec::Json],
+) -> Result[(Array[base_codec::Json], Array[base_codec::Json]), String] {
+  let out_entries : Array[base_codec::Json] = []
+  let out_letters : Array[base_codec::Json] = []
+  let seen_entries : Map[String, Bool] = Map::new()
+  let seen_letters : Map[String, Bool] = Map::new()
+  let mut bytes = 0
+  let mut capped = false
+  let add_item = fn(out : Array[base_codec::Json], seen : Map[String, Bool], src_tid : Int64, row : base_codec::Json) -> Unit {
+    if capped { return }
+    let id = src_tid.to_string() + ":" + field(row, "n")
+    if seen.contains(id) { return }
+    let item = base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(src_tid)), ("row", row)])
+    let sz = base_codec::json_stringify(item).to_bytes().length() + 1
+    if bytes + sz > HANDOFF_CHAT_DELTA_MAX_BYTES {
+      capped = true
+      return
+    }
+    bytes = bytes + sz
+    seen.set(id, true)
+    out.push(item)
+  }
+  for item in prev_entries {
+    if capped { break }
+    let src_tid = handoff_json_i64(item, "sourceThreadId", 0L)
+    add_item(out_entries, seen_entries, src_tid, prop(item, "row"))
+  }
+  for item in prev_letters {
+    if capped { break }
+    let src_tid = handoff_json_i64(item, "sourceThreadId", 0L)
+    add_item(out_letters, seen_letters, src_tid, prop(item, "row"))
+  }
+  let most = base_codec::json_int(HANDOFF_CHAT_DELTA_ROWS + 1)
+  for wm in watermarks {
+    if capped { break }
+    let src_tid = handoff_json_i64(wm, "sourceThreadId", 0L)
+    if src_tid <= 0L { continue }
+    let tid_j = sql_db::int64_to_json(src_tid)
+    let max_n = handoff_json_i64(wm, "maxN", 0L)
+    let max_ln = handoff_json_i64(wm, "maxLetterN", 0L)
+    match t.all(HANDOFF_NEW_ENTRIES, [tid_j, sql_db::int64_to_json(max_n), most]) {
+      Ok(rs) => {
+        for r in rs {
+          if capped { break }
+          add_item(out_entries, seen_entries, src_tid, handoff_row_to_json(r))
+        }
+      }
+      Err(e) => return Err(e.message)
+    }
+    if capped { break }
+    match t.all(HANDOFF_NEW_LETTERS, [tid_j, sql_db::int64_to_json(max_ln), most]) {
+      Ok(rs) => {
+        for r in rs {
+          if capped { break }
+          add_item(out_letters, seen_letters, src_tid, handoff_row_to_json(r))
+        }
+      }
+      Err(e) if e.message.contains("no such table") => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  Ok((out_entries, out_letters))
+}
+
+/// Streams all exported thread-scoped and session-scoped row batches to target station via `session.handoff.rows`.
+fn handoff_connect_send_rows(
+  ws : String,
+  handoff_id : String,
+  to_id : String,
+  target_session : String,
+  primary_dst_tid : Int64,
+  thread_map : Array[base_codec::Json],
+  exported : HandoffConnectExport,
+  target_desc : base_codec::Json,
+  ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
+) -> Result[Unit, String] {
+  let has_mentions = prop(target_desc, "threadMentions") is Bool(true)
+  let has_opened = prop(target_desc, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)
+  let has_letters = prop(target_desc, HANDOFF_CHAT_LETTERS_FLAG) is Bool(true)
+  let mut page_idx = 0
+  let send_batches = fn(dst_tid : Int64, chunks : Array[base_codec::Json]) -> Result[Unit, String] {
+    let batches = pack_handoff_chat_row_batches(chunks, target_has_mentions=has_mentions, target_has_opened=has_opened, target_has_letters=has_letters)
+    for tables_j in batches {
+      page_idx = page_idx + 1
+      let req = base_codec::json_obj([
+        ("method", base_codec::json_str(HANDOFF_CONNECT_ROWS)),
+        ("workspace", base_codec::json_str(ws)),
+        ("handoffId", base_codec::json_str(handoff_id)),
+        ("session", base_codec::json_str(target_session)),
+        ("targetThread", sql_db::int64_to_json(dst_tid)),
+        ("page", base_codec::json_str(page_idx.to_string())),
+        ("tables", tables_j),
+      ])
+      let _ = ask_fn(to_id, req)?
+    }
+    Ok(())
+  }
+  for item in exported.thread_pages {
+    let dst_tid = handoff_connect_thread_map_lookup(thread_map, item.0)
+    if dst_tid <= 0L {
+      return Err("target station did not map source thread " + item.0.to_string())
+    }
+    send_batches(dst_tid, item.1)?
+  }
+  if exported.session_pages.length() > 0 {
+    if primary_dst_tid <= 0L {
+      return Err("target station returned invalid primary thread id")
+    }
+    send_batches(primary_dst_tid, exported.session_pages)?
+  }
+  Ok(())
+}

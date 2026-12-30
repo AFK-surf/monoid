@@ -159,9 +159,29 @@ fn handle_handoff_prepared_verified(
       return
     }
     // P1-A: keep `activatedByOrigin: false` so origin's delayed `activate` can still deliver `triggeringMessages`.
+    let preserved = handoff_is_preserved_connect(meta)
+    let mut cleared_moved = false
+    let mut was_coming = false
+    if preserved {
+      let ws = field(meta, "workspace")
+      let (wc, cm) = match handoff_step(db, fn(t : sql_db::Db) -> Result[(Bool, Bool), String] {
+        handoff_connect_activate_ws_in_tx(t, session_key, ws)
+      }) {
+        Ok(pair) => pair
+        Err(e) => { io_eprintln(w, "handoff: " + session_key + " could not begin here yet: " + handoff_outcome_log_err(e)); look_again(); return }
+      }
+      was_coming = wc
+      cleared_moved = cm
+    }
     let began = with_key(with_key(meta, "state", base_codec::json_str("active")), "beganAt", sql_db::int64_to_json(owner.wall_ms(w)))
     if !handoff_write_json(handoff_in_path(data, session_key), began) { look_again(); return }
     handoff_settle_prepared(owner, session_key)
+    if preserved && (was_coming || cleared_moved) {
+      match remoting {
+        Some(r) => handoff_connect_emit_activated_events(db, r, session_key, field(meta, "workspace"), failover_home_ws(Some(w), data).unwrap_or(""), cleared_moved, handoff_connect_bound_tids(db, session_key))
+        None => ()
+      }
+    }
     match deliver_pending(w, s, engine, db, owner, only_keys=Some([session_key])) {
       Err(e) => io_eprintln(w, e)
       _ => ()
@@ -310,11 +330,14 @@ fn handoff_handle_prepare(
   // deleted since. One let go of before it began is staged anew, whatever was left of its records.)
   match handoff_record(handoff_id_path(data, handoff_id))? {
     Some(idx) if handoff_ws_of(db, field(idx, "session"))?.is_some() || handoff_began(data, field(idx, "session"), handoff_id)? => {
-      return Ok(base_codec::json_obj([
+      let fs : Array[(String, base_codec::Json)] = [
         ("ok", base_codec::json_bool(true)),
         ("session", prop(idx, "session")),
         ("link", base_codec::json_str(field(idx, "link"))),
-      ]))
+      ]
+      if !(prop(idx, "thread") is Null) { fs.push(("thread", prop(idx, "thread"))) }
+      if !(prop(idx, "threadMap") is Null) { fs.push(("threadMap", prop(idx, "threadMap"))) }
+      return Ok(base_codec::json_obj(fs))
     }
     _ => ()
   }
@@ -419,9 +442,40 @@ fn handoff_handle_prepare(
     }
     target
   }
-  let rand = station_sys::random_hex(4).unwrap_or("00000000")
-  let session_key = "handoff:" + handoff_id.slice(0, if handoff_id.length() > 12 { 12 } else { handoff_id.length() }) + ":" + rand
-  let ws_dir = handoff_workspace_dir(data, local_connect, session_key)
+  let origin_station = peer
+  let origin_name = { let s = field(origin, "stationName"); if s != "" { s } else { origin_station } }
+  let origin_session = field(origin, "session")
+  let preserve_session = prop(request, "preserveSession") is Bool(true) && origin_session != ""
+  let mut was_handed = false
+  let mut prev_session = base_codec::json_null()
+  if preserve_session {
+    match db.first("SELECT ws, connect, workspace, runtime, profile, profile_pinned, profiles, fast, tui, agy_file_input, came_from, archived_at, began_on, title, model, effort, speed, context, runtime_session_id, afresh FROM sessions WHERE key=?1", [base_codec::json_str(origin_session)]) {
+      Ok(Some(existing)) => {
+        let ex_ws = text_column(existing, "ws")
+        if ex_ws == "handed:" + ws {
+          was_handed = true
+          prev_session = handoff_connect_prev_session_json(existing)
+        } else if ex_ws == "coming:" + ws {
+          return Err("session is already staging in another handoff")
+        } else {
+          return Err("session already live on target station")
+        }
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e.message)
+    }
+  }
+  let session_key = if preserve_session {
+    origin_session
+  } else {
+    let rand = station_sys::random_hex(4).unwrap_or("00000000")
+    "handoff:" + handoff_id.slice(0, if handoff_id.length() > 12 { 12 } else { handoff_id.length() }) + ":" + rand
+  }
+  let ws_dir = if was_handed && field(prev_session, "workspace") != "" {
+    field(prev_session, "workspace")
+  } else {
+    handoff_workspace_dir(data, local_connect, session_key)
+  }
   let _ = station_sys::mkdir_p(ws_dir)
   let tok = station_sys::random_hex(16).unwrap_or(handoff_hash(session_key))
   let title = field(sess, "title")
@@ -432,9 +486,6 @@ fn handoff_handle_prepare(
     Str(s) if s != "" => match base_codec::json_parse(s) { Ok(Num(n, _)) => Some(n.to_int64()); _ => None }
     _ => None
   }
-  let origin_station = peer
-  let origin_name = { let s = field(origin, "stationName"); if s != "" { s } else { origin_station } }
-  let origin_session = field(origin, "session")
   let origin_link = field(origin, "link")
   let origin_path = field(origin, "workspacePath")
   let anchor = prop(request, "workspaceAnchor")
@@ -458,74 +509,37 @@ fn handoff_handle_prepare(
   let hint_surf = field(threads[0], "surface")
   let base_surface = handoff_target_base_surface(db, data, local_connect, kind, described, hint_surf)
   let link = handoff_session_link(cloud, ws, here, session_key)
-  let bound_tids : Array[Int64] = []
+  let sess_ws = if preserve_session { "coming:" + ws } else { ws }
+  let mut bound_tids : Array[Int64] = []
+  let mut thread_map : Array[base_codec::Json] = []
+  let mut primary_dst_tid = 0L
   let write_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
-    match station_store::insert_session_in(
-      t,
-      station_store::NewSession::{
-        ..station_store::new_session(session_key, local_connect, "thread", admit_rt, admit_prof.id, ws_dir, tok, now_ms, told_now()),
-        title: optional(title),
-        created_by: optional(created_by),
-        model: model_opt,
-        effort: optional(effort),
-        ws: Some(ws),
-        profile_pinned: Some(false),
-        context: context_opt,
-        speed: optional(speed),
-      },
-    ) {
-      Ok(_) => ()
-      Err(e) => return Err(e.message)
-    }
+    handoff_target_write_session_in_tx(
+      t, session_key, local_connect, admit_rt, admit_prof.id, ws_dir, tok, now_ms,
+      title, created_by, model_opt, effort, ws, sess_ws, context_opt, speed, origin_station,
+      preserve_session, was_handed, prev_session,
+    )?
     if reason == "model_change" || admit_rt == "mar" || (admit_rt == "agy" && base_codec::json_get(sess, "agyFileInput").is_some()) || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
       handoff_prepare_flags(t, session_key, admit_rt, sess, speed, copy_tui=reason == "model_change")?
     }
-    for th in threads {
-      let ch = field(th, "channel")
-      let tts = field(th, "threadTs")
-      if ch == "" || tts == "" { continue }
-      // P0-1: match exact real inbound surface + workspace isolation via `find_workspace_thread_in_tx`.
-      let (existing_opt, create_surf) = match find_workspace_thread_in_tx(t, base_surface, ch, tts, ws, home_ws_str, local_connect) {
-        Ok(pair) => pair
-        Err(e) => return Err(e.message)
-      }
-      let tid = match existing_opt {
-        Some((id, _)) => id
-        None => match station_store::open_thread(t, create_surf, ch, tts, if created_by != "" { Some(created_by) } else { None }, now_ms) {
-          Ok(id) => id
-          Err(e) => return Err(e.message)
-        }
-      }
-      // (its route would begin that one beside this)
-      for r in ix(t.all("SELECT session FROM thread_sessions WHERE thread=?1 AND left_at IS NULL", [sql_db::int64_to_json(tid)]))? {
-        if owner.failover.handoff_prepared.contains(text_column(r, "session")) { return Err("refused: the thread is already staging in another handoff") }
-      }
-      // (the thread's name goes with it, never over one a person gave this thread here)
-      let th_title = field(th, "title")
-      if th_title != "" {
-        match t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2 AND (title IS NULL OR title='')", [base_codec::json_str(th_title), sql_db::int64_to_json(tid)], tid) {
-          Ok(_) => ()
-          Err(e) => return Err(e.message)
-        }
-      }
-      let th_auto_title = field(th, "autoTitle")
-      if th_auto_title != "" {
-        match t.run_outflow_thread(
-          "UPDATE threads SET auto_title=?1 WHERE id=?2 AND (title IS NULL OR title='') AND (auto_title IS NULL OR auto_title='')",
-          [base_codec::json_str(th_auto_title), sql_db::int64_to_json(tid)],
-          tid,
-        ) {
-          Ok(_) => ()
-          Err(e) => return Err(e.message)
-        }
-      }
-      match t.run(
-        "INSERT OR REPLACE INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL)",
-        [sql_db::int64_to_json(tid), base_codec::json_str(session_key), base_codec::json_str(local_connect), sql_db::int64_to_json(now_ms)],
-      ) {
-        Ok(_) => bound_tids.push(tid)
-        Err(e) => return Err(e.message)
-      }
+    let mut primary_src_tid = 0L
+    let mut created_tids : Array[Int64] = []
+    let mut rebound : Array[base_codec::Json] = []
+    if preserve_session {
+      let prep = handoff_connect_prepare_threads_in_tx(
+        t, session_key, local_connect, base_surface, ws, home_ws_str, created_by, now_ms, was_handed, owner,
+        threads, values(prop(request, "nativeThreads")),
+      )?
+      bound_tids = prep.0
+      thread_map = prep.1
+      primary_src_tid = prep.2
+      primary_dst_tid = prep.3
+      created_tids = prep.4
+      rebound = prep.5
+    } else {
+      bound_tids = handoff_legacy_prepare_threads_in_tx(
+        t, session_key, local_connect, base_surface, ws, home_ws_str, created_by, now_ms, owner, threads,
+      )?
     }
     match t.run(
       "INSERT INTO moved_notes(session, text, told_at) VALUES(?1,?2,NULL) ON CONFLICT(session) DO UPDATE SET text=?2, told_at=NULL",
@@ -534,7 +548,7 @@ fn handoff_handle_prepare(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    let in_meta = base_codec::json_obj([
+    let meta_fields : Array[(String, base_codec::Json)] = [
       ("handoffId", base_codec::json_str(handoff_id)),
       ("session", base_codec::json_str(session_key)),
       ("workspace", base_codec::json_str(ws)),
@@ -557,16 +571,24 @@ fn handoff_handle_prepare(
       ])),
       ("chain", base_codec::json_arr(chain)),
       ("originMessageCount", sql_db::int64_to_json(origin_msg_count)),
-    ])
+    ]
+    let id_fields : Array[(String, base_codec::Json)] = [
+      ("handoffId", base_codec::json_str(handoff_id)),
+      ("session", base_codec::json_str(session_key)),
+      ("link", base_codec::json_str(link)),
+      ("createdAt", sql_db::int64_to_json(now_ms)),
+    ]
+    if preserve_session {
+      handoff_connect_attach_staged_meta(
+        meta_fields, id_fields, was_handed, prev_session, thread_map,
+        primary_src_tid, primary_dst_tid, created_tids, rebound, here, link, note,
+      )
+    }
+    let in_meta = base_codec::json_obj(meta_fields)
     handoff_keep_staged(
       data, session_key, handoff_id,
       if refused.length() > 0 { with_key(in_meta, "refused", refused_json(refused, now_ms)) } else { in_meta },
-      base_codec::json_obj([
-        ("handoffId", base_codec::json_str(handoff_id)),
-        ("session", base_codec::json_str(session_key)),
-        ("link", base_codec::json_str(link)),
-        ("createdAt", sql_db::int64_to_json(now_ms)),
-      ]),
+      base_codec::json_obj(id_fields),
     )
   })
   match write_res {
@@ -577,11 +599,16 @@ fn handoff_handle_prepare(
   // Fence 4: keep S_B strictly frozen in `prepared` until `activate` or verified route truth!
   handoff_lease(owner, session_key)
   refused_keep(owner, session_key, refused, now_ms)
-  Ok(base_codec::json_obj([
+  let ans_fields : Array[(String, base_codec::Json)] = [
     ("ok", base_codec::json_bool(true)),
     ("session", base_codec::json_str(session_key)),
     ("link", base_codec::json_str(link)),
-  ]))
+  ]
+  if preserve_session {
+    ans_fields.push(("thread", sql_db::int64_to_json(primary_dst_tid)))
+    ans_fields.push(("threadMap", base_codec::json_arr(thread_map)))
+  }
+  Ok(base_codec::json_obj(ans_fields))
 }
 
 /// Target-side Phase 3 handler (`session.handoff.activate`): the session that the hand-over staged here, or the one that its threads went on
@@ -629,9 +656,19 @@ fn handoff_handle_activate(
     }
   }
   let by = match ix(db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]))? { Some(r) => text_column(r, "created_by"); None => "" }
+  let preserve_session = match at { None => !(rec is Null) && handoff_is_preserved_connect(rec); Some(_) => false }
+  let tmap = if preserve_session { values(prop(rec, "threadMap")) } else { [] }
   let touched : Array[Int64] = []
   let told : Array[base_codec::Json] = []
+  let mut was_coming = false
+  let mut cleared_moved = false
   handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+    if preserve_session {
+      let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws)?
+      was_coming = wc
+      cleared_moved = cm
+      handoff_connect_apply_deltas_in_tx(t, session_key, tmap, values(prop(request, "deltaEntries")), values(prop(request, "deltaLetters")), touched)?
+    }
     for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told))? }
     Ok(())
   })?
@@ -640,6 +677,21 @@ fn handoff_handle_activate(
   // (its record alone says it may run: while that cannot be written it is asked again, and takes the same words once)
   if record is Some(rec) && !handoff_write_json(handoff_in_path(data, session_key), rec) { return Err("the handoff could not be kept on the target station") }
   handoff_settle_prepared(owner, session_key)
+  if preserve_session {
+    let tid_vals : Array[base_codec::Json] = []
+    for tid in touched { tid_vals.push(sql_db::int64_to_json(tid)) }
+    for tid in handoff_connect_bound_tids(db, session_key) {
+      if !touched.contains(tid) { tid_vals.push(sql_db::int64_to_json(tid)) }
+    }
+    return Ok(base_codec::json_obj([
+      ("ok", base_codec::json_bool(true)),
+      ("session", base_codec::json_str(session_key)),
+      ("preserved", base_codec::json_bool(true)),
+      ("wasComing", base_codec::json_bool(was_coming)),
+      ("clearedMoved", base_codec::json_bool(cleared_moved)),
+      ("threads", base_codec::json_arr(tid_vals)),
+    ]))
+  }
   Ok(said(session_key))
 }
 

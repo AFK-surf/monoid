@@ -45,13 +45,13 @@ fn handoff_outgoing(owner : TurnOwner) -> (Array[base_codec::Json], Bool) {
 /// owed back, `handoff_owed_back`). That is told on the sessions actor alone, where a move commits: what another thread read of it may
 /// be from before. (A platform's is asked about however far it came: its threads may have gone without a word of this station, to a
 /// new keeper of theirs that heard from the other one what is staged there. One that was called off, but for its record, is off.)
-fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json) -> Result[Option[base_codec::Json], String] {
+fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json, remoting~ : Option[Remoting] = None, home_ws~ : String = "") -> Result[Option[base_codec::Json], String] {
   let (key, to, handoff_id) = (field(rec, "session"), field(rec, "to"), field(rec, "handoffId"))
   if field(rec, "kind") != "chat" {
     if handoff_is_abandoned(owner.data, handoff_id)? { return Ok(None) }
     // (it only goes forward, and its session was not let go of here yet)
     let here = field(rec, "state") == "activating" && match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false }
-    return Ok(Some(if here { handoff_threads_go(db, owner, rec, owner.wall_ms_opt(None))? } else { rec }))
+    return Ok(Some(if here { handoff_threads_go(db, owner, rec, owner.wall_ms_opt(None), remoting~, home_ws~)? } else { rec }))
   }
   if !handoff_went(db, key, to, handoff_id)? {
     if handoff_owed_back(owner, rec) { return Ok(Some(with_key(rec, "state", base_codec::json_str("over")))) }
@@ -71,7 +71,7 @@ fn handoff_release(owner : TurnOwner, key : String, kept~ : Bool = false) -> Uni
 
 /// Takes up the moves on their way from here that no job is at: the session of each is held till it is settled, and one that
 /// did not go is called off at once. False: not all of them could be told, they are looked at again.
-fn handoff_take_up_outgoing(db : sql_db::Db, owner : TurnOwner) -> (Array[String], Bool) {
+fn handoff_take_up_outgoing(db : sql_db::Db, owner : TurnOwner, remoting~ : Option[Remoting] = None, home_ws~ : String = "") -> (Array[String], Bool) {
   let (records, read) = handoff_outgoing(owner)
   let moves : Array[String] = []
   let mut whole = read
@@ -79,7 +79,7 @@ fn handoff_take_up_outgoing(db : sql_db::Db, owner : TurnOwner) -> (Array[String
     let key = field(rec, "session")
     if key == "" { moves.push(base_codec::json_stringify(rec)); continue }
     if owner.failover.handoff_active_jobs.contains(key) { continue }
-    match handoff_move_of(db, owner, rec) {
+    match handoff_move_of(db, owner, rec, remoting~, home_ws~) {
       Ok(None) => { handoff_release(owner, key); continue }
       Ok(Some(one)) => {
         moves.push(base_codec::json_stringify(one))
@@ -106,9 +106,9 @@ fn handoff_schedule_recover_backoff(owner : TurnOwner, now_mono : Int64) -> Unit
 
 /// Has the moves on their way from here settled (`handoff_take_up_outgoing`), by one job at a time. `here`: this station, ""
 /// while it does not know its own name yet.
-fn maybe_submit_handoff_recover(db : sql_db::Db, owner : TurnOwner, here : String, now_mono : Int64) -> Unit {
+fn maybe_submit_handoff_recover(db : sql_db::Db, owner : TurnOwner, here : String, now_mono : Int64, remoting~ : Option[Remoting] = None, home_ws~ : String = "") -> Unit {
   if owner.failover.handoff_recover_running { return }
-  let (moves, whole) = handoff_take_up_outgoing(db, owner)
+  let (moves, whole) = handoff_take_up_outgoing(db, owner, remoting~, home_ws~)
   owner.failover.handoff_recover_next_mono = 0L
   let asked = here != "" && moves.length() > 0 && match (owner.failover.handoff_pool, owner.failover.handoff_plane) {
     (Some(pool), Some(plane)) => pool.submit(Job::HandoffWork(HandoffPoolJob::Recover(HandoffRecoverJob::{
@@ -321,7 +321,7 @@ fn handle_cross_station_handoff_recovered(
     })
   }
   let goes = fn(rec : base_codec::Json) -> Result[Unit, String] {
-    let _ = handoff_threads_go(db, owner, rec, now_ms, w_opt=Some(w))?
+    let _ = handoff_threads_go(db, owner, rec, now_ms, w_opt=Some(w), remoting~, home_ws~)?
     // (its target is told at the next look)
     left = left + 1
     Ok(())

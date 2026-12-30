@@ -1,11 +1,14 @@
 // Zero-file Cross-Station Session Handoff (Phase 1: Slack/Feishu connect threads — the source session's retirement).
 // Once the target took the thread, the source session here is hidden as `handed:<ws>` like Phase 2's
 // (`handoff_chat_finalize_source_db`), so it leaves every list, no wait or warm runner wakes it, and it can never be
-// handed again; its history stays readable to its own workspace (`peer_thread`'s `include_handed`). No `handed_over`
-// row is written: the target made a new session, not this key, so `GET /moved` would name a key that is nowhere.
+// handed again; its history stays readable to its own workspace (`peer_thread`'s `include_handed`). When
+// `preserve_session` is true (new target with `sessionConnectHandoffHistory`), the source writes `handed_over`
+// (with `thread`/`there` NULL when live `conv` siblings remain) and emits `moved_row` so clients switch stations.
 import "base_codec"
 import "host_upkeep"
 import "sql_db"
+
+import "station_store"
 
 let HANDOFF_CONNECT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 let HANDOFF_CONNECT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
@@ -13,8 +16,21 @@ let HANDOFF_CONNECT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY
 /// Retires connect session `key` of workspace `ws` in one transaction: every thread binding of it left, the
 /// conversation's anchor passed to its oldest live sibling (with any pins on `key` migrated to that sibling), the
 /// session hidden as `handed:<ws>` and its pending messages and letters marked taken, once `first` read there what waits.
+/// When `preserve_session` is true and `to` is non-empty, writes `handed_over` in the same transaction (`thread`/`there`
+/// NULL when a live `heir` sibling remains so we never hijack sibling threads).
 /// Answers the siblings whose `conv` changed, the new anchor (empty when none), and whether any pin moved.
-fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64, first~ : (sql_db::Db) -> Result[Unit, String] = fn(_ : sql_db::Db) -> Result[Unit, String] { Ok(()) }) -> Result[(Array[String], String, Bool), String] {
+fn handoff_connect_finalize_source_db(
+  db : sql_db::Db,
+  key : String,
+  ws : String,
+  now_ms : Int64,
+  first~ : (sql_db::Db) -> Result[Unit, String] = fn(_ : sql_db::Db) -> Result[Unit, String] { Ok(()) },
+  preserve_session~ : Bool = false,
+  to~ : String = "",
+  primary_thread_a~ : Int64 = 0L,
+  primary_thread_b~ : Int64 = 0L,
+  handoff_id~ : String = "",
+) -> Result[(Array[String], String, Bool), String] {
   let moved : Array[String] = []
   let mut next_anchor = ""
   let mut moved_pins = false
@@ -70,6 +86,26 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
         Err(e) => return Err(e.message)
       }
     }
+    if preserve_session && to != "" {
+      let vault_owners = match station_store::session_vault_owners_json(t, key) {
+        Ok(Some(v)) => base_codec::json_str(v)
+        Ok(None) => base_codec::json_null()
+        Err(e) => return Err(e.message)
+      }
+      let th_col = if heir != "" || primary_thread_a <= 0L { base_codec::json_null() } else { sql_db::int64_to_json(primary_thread_a) }
+      let there_col = if heir != "" || primary_thread_b <= 0L { base_codec::json_null() } else { sql_db::int64_to_json(primary_thread_b) }
+      let ws_col = if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) }
+      match t.run(
+        "INSERT OR REPLACE INTO handed_over(session, station, ws, thread, there, at, vault_owners, handoff) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+        [k, base_codec::json_str(to), ws_col, th_col, there_col, now, vault_owners, nullable_text(handoff_id)],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+      if ix(t.has_schema("table", "handed_in"))? {
+        ix(station_store::handed_in_left(t, key))?
+      }
+    }
     match t.run_opened_view_session(
       "UPDATE sessions SET ws=?1, came_from=NULL, conv=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
       [base_codec::json_str("handed:" + ws), k],
@@ -120,13 +156,30 @@ fn log_handoff_refusal(w_opt : Option[World], key : String, reason : String, err
 /// runner so neither wakes it again, and tells members' streams its session, threads and moved siblings changed, so
 /// every client drops it from its lists at once. Returns `Err(e)` if the DB retirement fails so callers retain
 /// `handoff_in_flight` and retry via recovery instead of unlocking the source session prematurely.
-fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : String, ws : String, now_ms : Int64, w_opt~ : Option[World] = None, first~ : (sql_db::Db) -> Result[Unit, String] = fn(_ : sql_db::Db) -> Result[Unit, String] { Ok(()) }) -> Result[Unit, String] {
+fn handoff_connect_retire_in_actor(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  ws : String,
+  now_ms : Int64,
+  w_opt~ : Option[World] = None,
+  first~ : (sql_db::Db) -> Result[Unit, String] = fn(_ : sql_db::Db) -> Result[Unit, String] { Ok(()) },
+  preserve_session~ : Bool = false,
+  to~ : String = "",
+  primary_thread_a~ : Int64 = 0L,
+  primary_thread_b~ : Int64 = 0L,
+  handoff_id~ : String = "",
+  remoting~ : Option[Remoting] = None,
+  home_ws~ : String = "",
+) -> Result[Unit, String] {
   let tids : Array[Int64] = []
   match db.all("SELECT DISTINCT thread FROM thread_sessions WHERE session=?1", [base_codec::json_str(key)]) {
     Ok(rs) => { for r in rs { tids.push(int_column(r, "thread")) } }
     Err(_) => ()
   }
-  let (moved, heir, moved_pins) = match handoff_connect_finalize_source_db(db, key, ws, now_ms, first~) {
+  let (moved, heir, moved_pins) = match handoff_connect_finalize_source_db(
+    db, key, ws, now_ms, first~, preserve_session~, to~, primary_thread_a~, primary_thread_b~, handoff_id~,
+  ) {
     Ok(m) => m
     Err(e) => {
       match w_opt { Some(w) => io_eprintln(w, "handoff: session " + key + " was not retired here: " + e); None => () }
@@ -143,5 +196,18 @@ fn handoff_connect_retire_in_actor(db : sql_db::Db, owner : TurnOwner, key : Str
     for ev in handoff_pin_events(db, heir) { rows.push(ev) }
   }
   told_rows(owner, rows)
+  if preserve_session && to != "" {
+    match remoting {
+      Some(r) => {
+        let th_col = if heir != "" || primary_thread_a <= 0L { base_codec::json_null() } else { sql_db::int64_to_json(primary_thread_a) }
+        let there_col = if heir != "" || primary_thread_b <= 0L { base_codec::json_null() } else { sql_db::int64_to_json(primary_thread_b) }
+        r.notices.look = true
+        r.events.changed([
+          moved_row(key, if ws == home_ws { "" } else { ws }, station=base_codec::json_str(to), thread=th_col, there=there_col),
+        ])
+      }
+      None => ()
+    }
+  }
   Ok(())
 }

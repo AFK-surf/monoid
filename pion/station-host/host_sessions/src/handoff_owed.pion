@@ -174,11 +174,24 @@ fn handoff_beyond(threads : base_codec::Json, msgs : base_codec::Json) -> Bool {
 
 /// What the station that has the threads of `rec`, the record of a move of threads, is told once they went.
 fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([
+  let base = base_codec::json_obj([
     ("method", base_codec::json_str(HANDOFF_ACTIVATE)), ("workspace", prop(rec, "workspace")),
     ("handoffId", prop(rec, "handoffId")), ("session", base_codec::json_str(field(rec, "targetSession"))), ("threads", prop(rec, "threads")),
     ("triggeringMessages", prop(rec, "triggeringMessages")),
   ])
+  if prop(rec, "preserveSession") is Bool(true) {
+    with_key(
+      with_key(
+        with_key(base, "deltaEntries", prop(rec, "deltaEntries")),
+        "deltaLetters",
+        prop(rec, "deltaLetters"),
+      ),
+      "threadMap",
+      prop(rec, "threadMap"),
+    )
+  } else {
+    base
+  }
 }
 
 /// Tells that to a station, which `ask` asks. An error: it did not take it, and is told all of it again (it takes each message once).
@@ -187,7 +200,8 @@ fn handoff_threads_tell(rec : base_codec::Json, ask : (base_codec::Json) -> Resu
   if handoff_beyond(threads, msgs) && !(prop(ask(build_connect_describe_request(field(rec, "workspace")))?, HANDOFF_ALL_OWED_FLAG) is Bool(true)) {
     return Err("that station is of a version that cannot take all that is owed")
   }
-  for one in (if handoff_over(threads, msgs) { handoff_pieces(whole) } else { [whole] }) { let _ = ask(one)? }
+  let over = handoff_over(threads, msgs) || (prop(rec, "preserveSession") is Bool(true) && base_codec::json_stringify(whole).to_bytes().length() > HANDOFF_CHAT_DELTA_MAX_BYTES)
+  for one in (if over { handoff_pieces(whole) } else { [whole] }) { let _ = ask(one)? }
   Ok(())
 }
 
@@ -228,7 +242,7 @@ fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, 
   if named == "" { return Ok(None) }
   // (a session of the station's own workspace may name none: so does one that came with its files)
   let home = failover_home_ws(None, data).unwrap_or("")
-  if handoff_ws_of(db, named)? is Some(at) && ws_or_home(base_codec::json_str(at), home) == ws { return Ok(Some((named, handoff_record(handoff_in_path(data, named))?.unwrap_or(base_codec::json_null()), None))) }
+  if handoff_ws_of(db, named)? is Some(at) && (ws_or_home(base_codec::json_str(at), home) == ws || at == "coming:" + ws) { return Ok(Some((named, handoff_record(handoff_in_path(data, named))?.unwrap_or(base_codec::json_null()), None))) }
   for th in threads {
     let here = "SELECT m.session FROM threads t JOIN thread_sessions m ON m.thread=t.id AND m.left_at IS NULL JOIN sessions s ON s.key=m.session AND COALESCE(NULLIF(s.ws,''),?4)=?3 WHERE t.channel=?1 AND t.thread_ts=?2"
     for r in ix(db.all(here, [prop(th, "channel"), prop(th, "threadTs"), base_codec::json_str(ws), base_codec::json_str(home)]))? {
@@ -249,24 +263,49 @@ fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, 
 /// record as the session is let go of here, with nothing between them: another station's letter is written off this actor. An error: not
 /// yet, it is held here still, and this is done again (`handoff_move_of`), which adds what came meanwhile. `stopped`: a person stopped its
 /// turn as it moved.
-fn handoff_threads_go(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json, now_ms : Int64, stopped~ : Bool = false, w_opt~ : Option[World] = None) -> Result[base_codec::Json, String] {
+fn handoff_threads_go(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  rec : base_codec::Json,
+  now_ms : Int64,
+  stopped~ : Bool = false,
+  w_opt~ : Option[World] = None,
+  remoting~ : Option[Remoting] = None,
+  home_ws~ : String = "",
+) -> Result[base_codec::Json, String] {
   let key = field(rec, "session")
   let ws = match handoff_ws_of(db, key)? { Some(at) if at != "" => at; _ => field(rec, "workspace") }
   if ws == "" { return Err("the workspace it was in is not known") }
   let again = field(rec, "state") == "activating"
+  let preserve_session = prop(rec, "preserveSession") is Bool(true)
+  let to = field(rec, "to")
+  let primary_thread_a = handoff_json_i64(rec, "primaryThreadA", 0L)
+  let primary_thread_b = handoff_json_i64(rec, "primaryThreadB", 0L)
+  let handoff_id = field(rec, "handoffId")
   let mut going = rec
-  handoff_connect_retire_in_actor(db, owner, key, ws, now_ms, w_opt~, first=fn(t : sql_db::Db) -> Result[Unit, String] {
-    let msgs : Array[base_codec::Json] = []
-    let kept : Map[String, Bool] = Map::new()
-    let keep = fn(m : base_codec::Json) -> Unit {
-      let id = [field(m, "channel"), field(m, "threadTs"), field(m, "ts"), field(m, "author")].join("\u{0000}")
-      if !kept.contains(id) { kept.set(id, true); msgs.push(m) }
-    }
-    if again { for m in values(prop(rec, "triggeringMessages")) { keep(m) } }
-    for m in handoff_owed(t, key, waiting_only=again || stopped || field(rec, "reason") == "model_change")? { keep(m) }
-    going = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", base_codec::json_arr(msgs))
-    if handoff_write_json(handoff_out_path(owner.data, key), going) { Ok(()) } else { Err("that its threads go could not be written") }
-  })?
+  handoff_connect_retire_in_actor(
+    db, owner, key, ws, now_ms, w_opt~,
+    preserve_session~, to~, primary_thread_a~, primary_thread_b~, handoff_id~, remoting~, home_ws~,
+    first=fn(t : sql_db::Db) -> Result[Unit, String] {
+      let msgs : Array[base_codec::Json] = []
+      let kept : Map[String, Bool] = Map::new()
+      let keep = fn(m : base_codec::Json) -> Unit {
+        let id = [field(m, "channel"), field(m, "threadTs"), field(m, "ts"), field(m, "author")].join("\u{0000}")
+        if !kept.contains(id) { kept.set(id, true); msgs.push(m) }
+      }
+      if again { for m in values(prop(rec, "triggeringMessages")) { keep(m) } }
+      for m in handoff_owed(t, key, waiting_only=again || stopped || field(rec, "reason") == "model_change")? { keep(m) }
+      let mut next = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", base_codec::json_arr(msgs))
+      if preserve_session {
+        let prev_de = if again { values(prop(rec, "deltaEntries")) } else { [] }
+        let prev_dl = if again { values(prop(rec, "deltaLetters")) } else { [] }
+        let (de, dl) = handoff_connect_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_de, prev_dl)?
+        next = with_key(with_key(next, "deltaEntries", base_codec::json_arr(de)), "deltaLetters", base_codec::json_arr(dl))
+      }
+      going = next
+      if handoff_write_json(handoff_out_path(owner.data, key), going) { Ok(()) } else { Err("that its threads go could not be written") }
+    },
+  )?
   Ok(going)
 }
 

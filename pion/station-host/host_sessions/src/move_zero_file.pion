@@ -388,7 +388,7 @@ fn came_light(data : String, key : String, from : String) -> Bool {
   let stands = db.first("SELECT text, told_at FROM moved_notes WHERE session=?1", [base_codec::json_str(key)])
   db.close()
   let m = match came { Ok(Some(m)) => m; _ => return false }
-  if field(m, "kind") != "chat" || field(m, "session") != key || field(m, "state") != "active" || field(prop(m, "origin"), "station") != from { return false }
+  if (field(m, "kind") != "chat" && !(prop(m, "preserveSession") is Bool(true))) || field(m, "session") != key || field(m, "state") != "active" || field(prop(m, "origin"), "station") != from { return false }
   let note = field(m, "note")
   match stands {
     Ok(Some(r)) => if note != "" { text_column(r, "text") == note } else {

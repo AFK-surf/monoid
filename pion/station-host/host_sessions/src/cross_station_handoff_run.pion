@@ -374,6 +374,7 @@ fn execute_cross_station_handoff_with(
   let beyond = handoff_beyond(base_codec::json_arr(threads_json), owed)
   let mut not_all = false
   let cand_names : Map[String, String] = Map::new()
+  let cand_descs : Map[String, base_codec::Json] = Map::new()
   let probed : Array[(String, base_codec::Json)] = []
   let scored : Array[(Int, StationCandidate, String)] = []
   let mut idx = 0
@@ -406,6 +407,7 @@ fn execute_cross_station_handoff_with(
         if !refused_heeded(desc, job.refused) { continue }
         if beyond && !(prop(desc, HANDOFF_ALL_OWED_FLAG) is Bool(true)) { not_all = true; continue }
         let desc = if job.subscription_only { handoff_desc_without_metered(desc) } else { desc }
+        cand_descs.set(c.0, desc)
         probed.push((c.0, desc))
         if job.explicit_to == "" && policy_opt.is_none() {
           let cap = peer_summary_capacity(desc, job.runtime, optional(job.model), subscription_only=job.subscription_only, speed=handoff_speed(job.runtime, base_codec::json_obj([("speed", nullable_text(job.speed)), ("fast", handoff_flag(job.fast))])))
@@ -530,6 +532,7 @@ fn execute_cross_station_handoff_with(
   let mut policy_left = probed
   let mut rank_pos = 0
   let max_attempts = if policy_opt.is_some() { policy_left.length() + 1 } else { ranked.length() }
+  let mut cached_export : Option[HandoffConnectExport] = None
   for _ in 0..<max_attempts {
     if host_runtime::cancelled(job.stop) {
       return fail("station stopping", false)
@@ -606,6 +609,23 @@ fn execute_cross_station_handoff_with(
     if job.reason == "model_change" { sess_fields.push(("tui",handoff_flag(job.tui))); sess_fields.push(("agyFileInput",handoff_flag(job.agy_file_input))) }
     else if job.runtime == "agy" && job.agy_file_input is Some(b) { sess_fields.push(("agyFileInput",base_codec::json_bool(b))) }
     if job.hub_connect_id != "" { sess_fields.push(("hubConnectId", base_codec::json_str(job.hub_connect_id))) }
+    let target_desc = cand_descs.get(to_id).unwrap_or(base_codec::json_obj([]))
+    let use_preserve = prop(target_desc, HANDOFF_CONNECT_HISTORY_FLAG) is Bool(true)
+    let export_opt : Option[HandoffConnectExport] = if use_preserve {
+      match cached_export {
+        Some(ex) => Some(ex)
+        None => match handoff_connect_export_ro(job.data, job.key, job.threads, job.native_threads) {
+          Ok(ex) => { cached_export = Some(ex); Some(ex) }
+          Err(e) => return fail_why("connect handoff export failed: " + e, false, "")
+        }
+      }
+    } else {
+      None
+    }
+    let req_threads_json = match export_opt {
+      Some(ex) => base_codec::json_arr(ex.thread_metas)
+      None => base_codec::json_arr(threads_json)
+    }
     let prep_req = base_codec::json_obj([
       ("method", base_codec::json_str(HANDOFF_PREPARE)), ("workspace", base_codec::json_str(job.ws)),
       ("handoffId", base_codec::json_str(handoff_id)),
@@ -616,12 +636,16 @@ fn execute_cross_station_handoff_with(
       ])),
       ("workspaceAnchor", anchor), ("chain", base_codec::json_arr(trimmed_chain)),
       ("originMessageCount", sql_db::int64_to_json(job.origin_message_count)),
-      ("session", base_codec::json_obj(sess_fields)), ("threads", base_codec::json_arr(threads_json)),
+      ("session", base_codec::json_obj(sess_fields)), ("threads", req_threads_json),
       ("reason", base_codec::json_str(job.reason)), ("onlyForward", base_codec::json_bool(true)),
     ])
+    let prep_req = match export_opt {
+      Some(ex) => with_key(with_key(prep_req, "preserveSession", base_codec::json_bool(true)), "nativeThreads", base_codec::json_arr(ex.native_thread_metas))
+      None => prep_req
+    }
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_req = refused_said(prep_req, job.refused)
-    let asked_at = wall()
+    let mut asked_at = wall()
     let prepared = match handoff_let_go_there(job.data, job.ws, [job.key], to_id, ask_fn) { Ok(_) => ask_fn(to_id, prep_req); Err(e) => Err("the station could not be reached: " + e) }
     let prep_ans = match prepared {
       Ok(v) => v
@@ -648,9 +672,40 @@ fn execute_cross_station_handoff_with(
     let target_session = field(prep_ans, "session")
     let target_link = field(prep_ans, "link")
     if target_session == "" { return called_off("target station returned invalid session key", "", to_id) }
+    let mut primary_thread_a = 0L
+    let mut primary_thread_b = 0L
+    let mut thread_map_j = base_codec::json_arr([])
+    let mut watermarks_j = base_codec::json_arr([])
+    match export_opt {
+      Some(ex) => {
+        let tmap = values(prop(prep_ans, "threadMap"))
+        let primary_dst = handoff_json_i64(prep_ans, "thread", 0L)
+        if job.native_threads.length() > 0 {
+          primary_thread_a = job.native_threads[0].thread_id
+        } else if job.threads.length() > 0 {
+          primary_thread_a = job.threads[0].thread_id
+        }
+        primary_thread_b = primary_dst
+        thread_map_j = base_codec::json_arr(tmap)
+        watermarks_j = base_codec::json_arr(ex.watermarks)
+        if let Err(e) = handoff_connect_send_rows(job.ws, handoff_id, to_id, target_session, primary_dst, tmap, ex, target_desc, ask_fn) {
+          return called_off("handoff rows failed: " + e, if is_handoff_transport_unreachable(e) { "target_unreachable" } else { "" }, to_id)
+        }
+        // Each page renewed target TTL; measure route-switch deadline from the last completed page.
+        asked_at = wall()
+      }
+      None => ()
+    }
     // Phase 2: Atomic route switch with Fence 2 CAS (`expectedStation: job.here`), once its record says so, and while what its target staged is
     // good: a station that slept since would send its threads to where the chat was let go of (`HANDOFF_SWITCHED_MS`).
-    let routing = record("routing", target_session, target_link)
+    let mut routing = record("routing", target_session, target_link)
+    if use_preserve {
+      routing = with_key(routing, "preserveSession", base_codec::json_bool(true))
+      routing = with_key(routing, "primaryThreadA", sql_db::int64_to_json(primary_thread_a))
+      routing = with_key(routing, "primaryThreadB", sql_db::int64_to_json(primary_thread_b))
+      routing = with_key(routing, "threadMap", thread_map_j)
+      routing = with_key(routing, "exportedWatermarks", watermarks_j)
+    }
     if !handoff_write_json(out_path, routing) { return called_off(not_kept, "", to_id) }
     if wall() - asked_at >= HANDOFF_PREPARED_TTL_MS { return called_off("route switch failed: this station was held up", "", to_id) }
     let mut route_err = ""
@@ -802,7 +857,10 @@ fn try_submit_cross_station_handoff(
     context: if change.is_some() && prop(target,"context") is Num(_,_) { base_codec::json_stringify(prop(target,"context")) } else if change.is_some() { "" } else { text_column(elig.row,"context") }, workspace_path: text_column(elig.row, "workspace"),
     origin_link: handoff_session_link(cloud, elig.ws, here, key),
     origin_message_count: elig.origin_message_count,
-    threads: ImmArray::from_array(elig.threads), owed: base_codec::json_stringify(base_codec::json_arr(owed)),
+    threads: ImmArray::from_array(elig.threads),
+    native_threads: ImmArray::from_array(elig.native_threads),
+    home_ws,
+    owed: base_codec::json_stringify(base_codec::json_arr(owed)),
     candidates: ImmArray::from_array([]), now_ms, stop: cancel_tok, plane: Some(plane), box: owner.box,
     turn, error_msg, fail_kind, pending_reply, subscription_only, refused, jobs_block,
   }
@@ -862,8 +920,9 @@ fn handle_cross_station_handoff_done(
   }
   if outcome.ok {
     // (what is owed is told before the turn under way is over)
+    let home_ws = failover_home_ws(Some(w), data).unwrap_or("")
     let gone = match base_codec::json_parse(outcome.record) {
-      Ok(rec) => handoff_threads_go(db, owner, rec, now_ms, stopped~, w_opt=Some(w))
+      Ok(rec) => handoff_threads_go(db, owner, rec, now_ms, stopped~, w_opt=Some(w), remoting~, home_ws~)
       Err(_) => Err("its record is no JSON")
     }
     // (the target took the thread: this session leaves every list and nothing here wakes it again)

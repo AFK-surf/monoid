@@ -642,7 +642,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       grants.start(w,s,runs,spawner=Some((sessions_spawner,slot_grants)))
       decisions.start(w,s,runs,spawner=Some((sessions_spawner,slot_decisions)))
       handoff_load_prepared_on_start(db, data, owner)
-      maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), owner.mono_ms())
+      maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), owner.mono_ms(), remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"))
       comma_rpc_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_comma_rpc)))
       // (the machine's logins read again: told the actor through a thread of its own, MachineLogins never waiting on it)
       match machine_logins {
@@ -1037,7 +1037,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(SUB_PROFILES_HANDOFF)
         // timer: backoff retry for pending cross-station handoff recovery
         if owner.failover.handoff_recover_next_mono > 0L && now_mono >= owner.failover.handoff_recover_next_mono {
-          maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), now_mono)
+          maybe_submit_handoff_recover(db, owner, field(remoting.cloud_state(), "station"), now_mono, remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"))
         }
         // timer: deadline/backoff sweep for expired prepared handoffs
         if owner.failover.handoff_sweep_next_mono > 0L && now_mono >= owner.failover.handoff_sweep_next_mono {
@@ -1681,7 +1681,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 let cloud_here_rc = field(remoting.cloud_state(), "station")
                 if cloud_here_rc != "" {
                   owner.failover.handoff_here = cloud_here_rc
-                  maybe_submit_handoff_recover(db, owner, cloud_here_rc, owner.mono_ms())
+                  maybe_submit_handoff_recover(db, owner, cloud_here_rc, owner.mono_ms(), remoting=Some(remoting), home_ws=field(remoting.cloud_state(), "workspace"))
                 }
                 if owner.failover.handoff_prepared.length() > 0 {
                   owner.failover.handoff_sweep_backoff_ms = 0L

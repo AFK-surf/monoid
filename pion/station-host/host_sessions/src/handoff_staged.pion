@@ -264,7 +264,37 @@ fn handoff_let_go_of_staged(owner : TurnOwner, session_key : String, ws_dir : St
 fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, session_key : String, handoff_id : String) -> Bool {
   let k = base_codec::json_str(session_key)
   let mut ws_dir = ""
+  let meta_opt = handoff_record(handoff_in_path(data, session_key)).unwrap_or(None)
+  let preserved = match meta_opt { Some(m) => handoff_is_preserved_connect(m); None => false }
+  let was_handed = match meta_opt { Some(m) => prop(m, "wasHanded") is Bool(true); None => false }
+  let created_tids : Array[Int64] = []
+  match meta_opt {
+    Some(m) => {
+      for v in values(prop(m, "createdThreadIds")) {
+        match v { Num(n, _) => created_tids.push(n.to_int64()); _ => () }
+      }
+    }
+    None => ()
+  }
   let cleanup = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
+    if preserved {
+      match meta_opt {
+        Some(m) if was_handed => {
+          handoff_connect_unstage_in_tx(t, session_key, field(m, "workspace"), prop(m, "prevSession"), values(prop(m, "reboundThreads")), created_tids)?
+          return Ok(())
+        }
+        Some(m) => {
+          match t.first("SELECT workspace FROM sessions WHERE key=?1", [k]) {
+            Ok(Some(r)) => ws_dir = text_column(r, "workspace")
+            Ok(None) => ()
+            Err(e) => return Err(e.message)
+          }
+          handoff_connect_drop_in_tx(t, session_key, field(prop(m, "origin"), "station"), created_tids)?
+          return Ok(())
+        }
+        None => ()
+      }
+    }
     match t.first("SELECT workspace FROM sessions WHERE key=?1", [k]) {
       Ok(Some(r)) => ws_dir = text_column(r, "workspace")
       Ok(None) => ()
@@ -289,7 +319,10 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
     }
     Ok(())
   })
-  if cleanup.is_ok() { enqueue_usage_maintenance() }
+  if cleanup.is_ok() {
+    if was_handed { host_upkeep::invalidate_archive_watermark() }
+    enqueue_usage_maintenance()
+  }
   if !handoff_let_go_of_staged(owner, session_key, ws_dir, cleanup) { return false }
   handoff_unkeep_staged(data, session_key, handoff_id)
   true

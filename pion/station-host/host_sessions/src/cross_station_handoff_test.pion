@@ -157,6 +157,8 @@ fn csh_make_job(dir : String, key : String, reason : String, cands : Array[(Stri
     origin_link: "https://still.fail/o/ws-1/station-a/" + key,
     origin_message_count: 25L,
     threads: ImmArray::from_array([HandoffThreadSpec::{ thread_id: 1L, surface: "feishu:feishu-1", channel: "oc_1", thread_ts: "om_1", title: "Test", auto_title: "", connect: "feishu-1" }]),
+    native_threads: ImmArray::from_array([]),
+    home_ws: "",
     owed: "[{\"channel\":\"oc_1\",\"threadTs\":\"om_1\",\"ts\":\"m-25\",\"author\":\"lin@example.com\",\"authorKind\":\"person\",\"text\":\"go on\"}]",
     candidates: ImmArray::from_array(cands),
     now_ms: now_ms,
