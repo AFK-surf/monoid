@@ -68,6 +68,20 @@ fn LocalOutbox::replace_queued_message(self : LocalOutbox, msg : OutboxMessage) 
   }
 }
 
+fn LocalOutbox::replace_queued_if(self : LocalOutbox, expected : OutboxMessage, next : OutboxMessage) -> Bool {
+  for slot in self.by_client.slots(outbox_message_key(expected.station, expected.thread, expected.client_key)) {
+    if physical_equal(slot.value, expected) {
+      self.detach_uploads(slot)
+      self.count_failed(slot.value, -1)
+      slot.value = next
+      self.count_failed(next, 1)
+      self.attach_uploads(slot)
+      return true
+    }
+  }
+  false
+}
+
 // Held for one step. Only the separately tracked POST can move to a different lane.
 struct OutboxAttempt {
   key : String
@@ -484,20 +498,38 @@ fn LocalOutbox::dispatch_inline_upload(
       error: msg.error,
       raw_json: raw,
     }
+    let db0 = self.db
     // (taken back meanwhile: nothing more of it)
-    if !self.replace_queued_message(next) {
+    if !self.holds_message(msg) {
       let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
       return
     }
-    match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) }) {
+    let kept = match self.keep_refused() {
+      Some(e) => sql::SqlResult::Err(e)
+      None => self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        if !self.owns_thread_slot(fk, epoch, msg.station, attempt) || !self.holds_message(msg) {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "outbox message replaced" })
+        }
+        match self.keep_refused() {
+          Some(e) => return sql::SqlResult::Err(e)
+          None => ()
+        }
+        self.write_thread_outbox_in_burst(b, msg.station, msg.thread, replace=Some((msg, next)))
+      })
+    }
+    match kept {
       sql::SqlResult::Err(e) => {
-        let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
-        if self.replace_queued_message(msg) {
+        let owned = self.release_thread_slot(fk, epoch, msg.station, attempt)
+        if owned && physical_equal(self.db, db0) && self.holds_message(msg) {
           self.mark_message_storage_failed(msg, e)
         }
         return
       }
-      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Ok(_) =>
+      if !physical_equal(self.db, db0) || !self.replace_queued_if(msg, next) {
+        let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+        return
+      }
     }
     match base_codec::json_get(file, "path") {
       Some(base_codec::Json::Str(p)) => (self.on_inline_uploaded)(msg.station, p, msg.text)
@@ -1110,20 +1142,38 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           error: msg.error,
           raw_json: raw,
         }
+        let db0 = self.db
         // (taken back meanwhile: nothing more of it)
-        if !self.replace_queued_message(next) {
+        if !self.holds_message(msg) {
           let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
           return
         }
-        match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) }) {
+        let kept = match self.keep_refused() {
+          Some(e) => sql::SqlResult::Err(e)
+          None => self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+            if !self.owns_thread_slot(fk, epoch, msg.station, attempt) || !self.holds_message(msg) {
+              return sql::SqlResult::Err(shell::ShellError::{ message: "outbox message replaced" })
+            }
+            match self.keep_refused() {
+              Some(e) => return sql::SqlResult::Err(e)
+              None => ()
+            }
+            self.write_thread_outbox_in_burst(b, msg.station, msg.thread, replace=Some((msg, next)))
+          })
+        }
+        match kept {
           sql::SqlResult::Err(e) => {
-            let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
-            if self.replace_queued_message(msg) {
+            let owned = self.release_thread_slot(fk, epoch, msg.station, attempt)
+            if owned && physical_equal(self.db, db0) && self.holds_message(msg) {
               self.mark_message_storage_failed(msg, e)
             }
             return
           }
-          sql::SqlResult::Ok(_) => ()
+          sql::SqlResult::Ok(_) =>
+          if !physical_equal(self.db, db0) || !self.replace_queued_if(msg, next) {
+            let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+            return
+          }
         }
         let ids : Array[String] = []
         for i in 0..<due.length() {

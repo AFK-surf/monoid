@@ -904,11 +904,13 @@ fn LocalOutbox::dispatch_pending_chat(self : LocalOutbox, rt : effect::Runtime, 
               match base_codec::json_parse(bytes_to_str(reply.body)) {
                 base_codec::JsonParseResult::Ok(j) => {
                   let cid = j_str(j, "key", fallback=j_str(j, "id", fallback=op.client_key))
+                  let mut ran = false
                   match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+                    ran = true
                     self.reconcile_pending_chat_in_burst(b, cid, op.client_key, station=Some(op.station))
                   }) {
                     sql::SqlResult::Ok(_) => self.commit_staged_pending(rt=Some(rt))
-                    sql::SqlResult::Err(_) => self.rollback_staged_pending()
+                    sql::SqlResult::Err(_) => if ran { self.rollback_staged_pending() }
                   }
                 }
                 base_codec::JsonParseResult::Err(_) => ()

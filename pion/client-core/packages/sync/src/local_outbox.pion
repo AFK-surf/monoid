@@ -1066,16 +1066,21 @@ pub fn LocalOutbox::send_message(
   if immediate_deliver {
     msg.raw_json = j_set_field(msg.raw_json, "queued", base_codec::json_bool(false))
   }
-  let slot = self.queue_message(msg)
+  let db0 = self.db
   match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    self.write_thread_outbox_in_burst(b, st, thread)
-  }) {
-    sql::SqlResult::Err(e) => {
-      self.drop_message(slot)
-      return sql::SqlResult::Err(e)
+    match self.keep_refused() {
+      Some(e) => return sql::SqlResult::Err(e)
+      None => ()
     }
-    sql::SqlResult::Ok(_) => ()
+    self.write_thread_outbox_in_burst(b, st, thread, append=Some(msg))
+  }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) =>
+    if !physical_equal(self.db, db0) {
+      return sql::SqlResult::Err(shell::ShellError::{ message: "outbox database switched" })
+    }
   }
+  let _ = self.queue_message(msg)
   on_kept()
   self.outbox.tell(CoreEvent::OutboxQueued(st, thread, client_key, text))
   // (the same reads in the same order as before: the first that holds is why its send ends)
@@ -1354,7 +1359,6 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
       sql::SqlResult::Err(e) => {
         self.restore_rearmed_messages(snaps)
         (self.on_error)("sql_error", e.to_string())
-        return
       }
       sql::SqlResult::Ok(_) => ()
     }
@@ -1407,7 +1411,6 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
       sql::SqlResult::Err(e) => {
         self.restore_rearmed_messages(snaps)
         (self.on_error)("sql_error", e.to_string())
-        return
       }
       sql::SqlResult::Ok(_) => ()
     }

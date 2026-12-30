@@ -1,9 +1,20 @@
 /// Flush a top-level idle deferred batch before opening an independent fresh physical transaction.
 /// Nested `Soon`, `Plain`, `Within`, and `Bare` owners remain rejected by `flush_soon` / `in_fresh_tx`.
 fn LocalOutbox::in_fresh_outbox_tx[T](self : LocalOutbox, f : (sql::Burst) -> sql::SqlResult[T]) -> sql::SqlResult[T] {
-  match self.db.flush_soon() {
-    sql::SqlResult::Ok(_) => self.db.in_fresh_tx(f)
+  let db0 = self.db
+  match db0.flush_soon() {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      if !physical_equal(self.db, db0) {
+        return sql::SqlResult::Err(shell::ShellError::{ message: "outbox database switched" })
+      }
+      db0.in_fresh_tx(fn(b : sql::Burst) -> sql::SqlResult[T] {
+        if !physical_equal(self.db, db0) {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "outbox database switched" })
+        }
+        f(b)
+      })
+    }
   }
 }
 

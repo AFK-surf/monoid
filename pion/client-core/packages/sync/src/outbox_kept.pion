@@ -130,6 +130,8 @@ fn LocalOutbox::write_thread_outbox_in_burst(
   station : String,
   thread : Int,
   omit~ : Option[OutboxMessage] = None,
+  append~ : Option[OutboxMessage] = None,
+  replace~ : Option[(OutboxMessage, OutboxMessage)] = None,
 ) -> sql::SqlResult[Unit] {
   let db0 = b.db
   let (pre, pre_ok) = outbox_write_guard(db0)
@@ -146,8 +148,15 @@ fn LocalOutbox::write_thread_outbox_in_burst(
   let items : Array[base_codec::Json] = []
   self.threads.each(thread_flight_key(station, thread), fn(m : OutboxMessage) -> Unit {
     if omit is Some(skip) && physical_equal(skip, m) { return }
+    if replace is Some((old_m, new_m)) && physical_equal(old_m, m) {
+      items.push(encode_outbox_item(new_m))
+      return
+    }
     items.push(encode_outbox_item(m))
   })
+  if append is Some(extra) {
+    items.push(encode_outbox_item(extra))
+  }
   let run_res = if items.length() == 0 {
     b.run(sql_outbox_delete(), params=[base_codec::json_str(station), base_codec::json_int(thread)])
   } else {
