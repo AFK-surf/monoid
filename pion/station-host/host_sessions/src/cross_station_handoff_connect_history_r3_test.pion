@@ -62,7 +62,7 @@ test "cross_station_handoff_connect_history: (p0-1) pre-route-switch crash abort
   )
   chh_must(found.aborted.length() == 1 && found.aborted[0].0 == key, "pre-switch crash must classify Aborted")
   // Same check handle_cross_station_handoff_recovered uses for preserved-key sessions (`there == sk`).
-  chh_must(!(match handoff_returned_here_after(dir_a, key, rec) { Ok(b) => b; Err(e) => panic(e) }), "no active return record yet")
+  chh_must(!(match handoff_returned_here_after(db_a, dir_a, key, rec) { Ok(b) => b; Err(e) => panic(e) }), "no active return record yet")
   // Call-off leaves A live with no handed_over.
   chh_must(handoff_threads_call_off(owner_a, key, "ws-1", "station-b", out.handoff_id, now + 10L).is_ok(), "call off")
   chh_must(chh_text(db_a, "SELECT ws AS v FROM sessions WHERE key=?1", [base_codec::json_str(key)]) == "ws-1", "A stays live")
@@ -83,7 +83,7 @@ test "cross_station_handoff_connect_history: (p0-1) pre-route-switch crash abort
     ])),
     "write return in-record",
   )
-  chh_must(match handoff_returned_here_after(dir_a, key, stale_act) { Ok(b) => b; Err(e) => panic(e) }, "returned here detected")
+  chh_must(match handoff_returned_here_after(db_a, dir_a, key, stale_act) { Ok(b) => b; Err(e) => panic(e) }, "returned here detected")
   let moved = match handoff_move_of(db_a, owner_a, stale_act, home_ws="ws-1") { Ok(v) => v; Err(e) => panic("handoff_move_of: " + e) }
   chh_must(moved.is_none(), "handoff_move_of must return Ok(None) for stale activating after bounce-back")
   chh_must(chh_text(db_a, "SELECT ws AS v FROM sessions WHERE key=?1", [base_codec::json_str(key)]) == "ws-1", "stale activating must NOT re-retire returned A")
@@ -321,7 +321,7 @@ test "cross_station_handoff_connect_history: (p1-1..7) n-collision FK remap, bou
   chh_must(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", handoff_abort_request("ws-1", out_ba_fail.handoff_id, key)).is_ok(), "abort ba")
   chh_must(chh_text(db_a, "SELECT title AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(ext_tid_a)]) == "Ext Title", "reused thread prevMeta restored")
   chh_must(chh_int(db_a, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND ts='b-new'", [sql_db::int64_to_json(ext_tid_a)]) == 0L, "staged rows above prevMaxN cleaned on abort")
-  chh_must(chh_int(db_a, "SELECT n AS c FROM reads WHERE thread=?1 AND viewer='lin@example.com'", [sql_db::int64_to_json(ext_tid_a)]) == 3L, "reads.n clamped back to prevMaxN on abort")
+  chh_must(chh_int(db_a, "SELECT n AS c FROM reads WHERE thread=?1 AND viewer='lin@example.com'", [sql_db::int64_to_json(ext_tid_a)]) == 5L && chh_int(db_a, "SELECT at AS c FROM reads WHERE thread=?1 AND viewer='lin@example.com'", [sql_db::int64_to_json(ext_tid_a)]) == 2002L, "reads (5, 2002) restored exactly on abort")
   chh_must(chh_int(db_a, "SELECT COUNT(*) AS c FROM thread_mentions WHERE thread=?1 AND n>3", [sql_db::int64_to_json(ext_tid_a)]) == 0L, "thread_mentions above prevMaxN deleted on abort")
 
   // P1 #2 & #3: real B -> A bounce-back reuses single Slack/Feishu thread + resets unanswered delivery.

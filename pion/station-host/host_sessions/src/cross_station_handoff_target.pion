@@ -160,25 +160,23 @@ fn handle_handoff_prepared_verified(
     }
     // P1-A: keep `activatedByOrigin: false` so origin's delayed `activate` can still deliver `triggeringMessages`.
     let preserved = handoff_is_preserved_connect(meta)
+    let ws = field(meta, "workspace")
     let mut cleared_moved = false
-    let mut was_coming = false
     if preserved {
-      let ws = field(meta, "workspace")
-      let (wc, cm) = match handoff_step(db, fn(t : sql_db::Db) -> Result[(Bool, Bool), String] {
+      let (_, cm) = match handoff_step(db, fn(t : sql_db::Db) -> Result[(Bool, Bool), String] {
         handoff_connect_activate_ws_in_tx(t, session_key, ws)
       }) {
         Ok(pair) => pair
         Err(e) => { io_eprintln(w, "handoff: " + session_key + " could not begin here yet: " + handoff_outcome_log_err(e)); look_again(); return }
       }
-      was_coming = wc
       cleared_moved = cm
     }
     let began = with_key(with_key(meta, "state", base_codec::json_str("active")), "beganAt", sql_db::int64_to_json(owner.wall_ms(w)))
     if !handoff_write_json(handoff_in_path(data, session_key), began) { look_again(); return }
     handoff_settle_prepared(owner, session_key)
-    if preserved && (was_coming || cleared_moved) {
+    if preserved && handoff_ws_of(db, session_key) == Ok(Some(ws)) {
       match remoting {
-        Some(r) => handoff_connect_emit_activated_events(db, r, session_key, field(meta, "workspace"), failover_home_ws(Some(w), data).unwrap_or(""), cleared_moved, handoff_connect_bound_tids(db, session_key))
+        Some(r) => handoff_connect_emit_activated_events(db, r, session_key, ws, failover_home_ws(Some(w), data).unwrap_or(""), cleared_moved, handoff_connect_bound_tids(db, session_key))
         None => ()
       }
     }
@@ -270,7 +268,13 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
       verified_or_cleaned.push(sk)
       continue
     }
-    if prepared { staged(sk, meta) }
+    if prepared {
+      if handoff_is_preserved_connect(meta) && row == Some(field(meta, "workspace")) {
+        if handoff_connect_repair_active_file(owner, fpath, sk, meta, now_ms) { verified_or_cleaned.push(sk) } else { look_again = true }
+        continue
+      }
+      staged(sk, meta)
+    }
   }
   match station_store::handed_in_all_staged(db) {
     Ok(chats) => { for h in chats { staged(h.session, h.record) } }
@@ -517,7 +521,7 @@ fn handoff_handle_prepare(
     handoff_target_write_session_in_tx(
       t, session_key, local_connect, admit_rt, admit_prof.id, ws_dir, tok, now_ms,
       title, created_by, model_opt, effort, ws, sess_ws, context_opt, speed, origin_station,
-      preserve_session, was_handed, prev_session,
+      preserve_session, was_handed, prev_session, title_json=base_codec::json_get(sess, "title"),
     )?
     if reason == "model_change" || admit_rt == "mar" || (admit_rt == "agy" && base_codec::json_get(sess, "agyFileInput").is_some()) || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
       handoff_prepare_flags(t, session_key, admit_rt, sess, speed, copy_tui=reason == "model_change")?
@@ -629,34 +633,33 @@ fn handoff_handle_activate(
   let handoff_id = field(request, "handoffId").trim()
   let named = handoff_session_of(data, request)?
   let meta = if named == "" { None } else { handoff_record(handoff_in_path(data, named))? }
-  if let Some(m) = meta {
-    if handoff_id != "" && field(m, "handoffId") != handoff_id || field(m, "workspace") != ws { return Err("handoff metadata mismatch") }
-    let expected_origin = field(prop(m, "origin"), "station")
-    if expected_origin != "" && expected_origin != peer { return Err("origin station mismatch") }
-  }
+  let chain_hop_match = handoff_activate_check_meta(meta, ws, handoff_id, named, peer)?
   let said = fn(key : String) -> base_codec::Json { base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(key))]) }
   let has_all = fn(j : base_codec::Json) -> Bool { prop(j, "activatedByOrigin") is Bool(true) }
   let with_all = fn(j : base_codec::Json) -> base_codec::Json { with_key(j, "activatedByOrigin", base_codec::json_bool(true)) }
   // P1-A + P2-1: idempotent no-op ONLY after origin itself has already activated (prevents post-activation injection
   // while still letting origin deliver `triggeringMessages` if route-truth self-activation beat `activate`!).
-  if meta is Some(m) && has_all(m) {
+  if meta is Some(m) && chain_hop_match.is_none() && has_all(m) {
     handoff_settle_prepared(owner, named)
-    return Ok(said(named))
+    return Ok(if handoff_is_preserved_connect(m) && handoff_ws_of(db, named)? == Some(ws) { handoff_connect_preserved_active_reply(db, named) } else { said(named) })
   }
   let msgs = values(prop(request, "triggeringMessages"))
-  let (session_key, rec, at) = match handoff_taker_of(db, data, peer, ws, named, values(prop(request, "threads")))? { Some(one) => one; None => return Err("unknown handoff session") }
+  let (session_key, rec, at) = match handoff_taker_of(db, data, peer, ws, named, values(prop(request, "threads")), req_handoff_id=handoff_id)? { Some(one) => one; None => return Err("unknown handoff session") }
   // (what its record says once it has all of it)
   let record = match at {
     None => if rec is Null { None } else { Some(with_all(with_key(rec, "state", base_codec::json_str("active")))) }
     Some(i) => {
       let hops = values(prop(rec, "chain"))
-      if has_all(hops[i]) { return Ok(said(session_key)) }
+      if has_all(hops[i]) {
+        return Ok(if !(rec is Null) && handoff_is_preserved_connect(rec) && handoff_ws_of(db, session_key)? == Some(ws) { handoff_connect_preserved_active_reply(db, session_key) } else { said(session_key) })
+      }
       hops[i] = with_all(hops[i])
       Some(with_key(rec, "chain", base_codec::json_arr(hops)))
     }
   }
   let by = match ix(db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]))? { Some(r) => text_column(r, "created_by"); None => "" }
-  let preserve_session = match at { None => !(rec is Null) && handoff_is_preserved_connect(rec); Some(_) => false }
+  let preserve_session = !(rec is Null) && handoff_is_preserved_connect(rec)
+  let use_chain_lookup = at is Some(_)
   if !preserve_session && handoff_ws_of(db, session_key)? == Some("coming:" + ws) {
     return Err("unknown handoff session")
   }
@@ -673,14 +676,19 @@ fn handoff_handle_activate(
     if preserve_session {
       let e_map = handoff_n_map_clone(base_entry_map)
       let l_map = handoff_n_map_clone(base_letter_map)
-      let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws)?
-      was_coming = wc
-      cleared_moved = cm
-      handoff_connect_apply_deltas_in_tx(t, session_key, tmap, values(prop(request, "deltaEntries")), values(prop(request, "deltaLetters")), touched, e_map, l_map)?
+      if !use_chain_lookup {
+        let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws)?
+        was_coming = wc
+        cleared_moved = cm
+      }
+      handoff_connect_apply_deltas_in_tx(
+        t, session_key, tmap, values(prop(request, "deltaEntries")), values(prop(request, "deltaLetters")),
+        touched, e_map, l_map, use_chain_lookup~, delta_wms=values(prop(request, "deltaWatermarks")),
+      )?
       final_entry_map = e_map
       final_letter_map = l_map
     }
-    for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told, reset_stale=preserve_session))? }
+    for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told, reset_stale=preserve_session && !use_chain_lookup))? }
     Ok(())
   })?
   let record = if preserve_session {

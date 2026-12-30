@@ -583,6 +583,22 @@ fn execute_cross_station_handoff_with(
     if read_fn is Some(read) && handoff_threads_ours(job.here, threads_json, read) is Err(e) {
       return fail_why("route switch failed: " + e, false, if is_route_conflict_error(e) { "" } else { "target_unreachable" })
     }
+    let target_desc = cand_descs.get(to_id).unwrap_or(base_codec::json_obj([]))
+    let use_preserve = prop(target_desc, HANDOFF_CONNECT_HISTORY_FLAG) is Bool(true)
+    if !use_preserve && job.reason == "manual" {
+      return fail_why("target station does not support zero-file history handoff; update the target station or use a full move", false, "")
+    }
+    let export_opt : Option[HandoffConnectExport] = if use_preserve {
+      match cached_export {
+        Some(ex) => Some(ex)
+        None => match handoff_connect_export_ro(job.data, job.key, job.threads, job.native_threads) {
+          Ok(ex) => { cached_export = Some(ex); Some(ex) }
+          Err(e) => return fail_why("connect handoff export failed: " + e, false, "")
+        }
+      }
+    } else {
+      None
+    }
     if !handoff_write_json(out_path, record("preparing", "", "")) { return fail(not_kept, false) }
     let wire_speed = handoff_wire_speed_for(probed, to_id, job.runtime, job.reason, job.speed, job.fast, strip_stale_mar_fast)
     let wire_fast = if strip_stale_mar_fast { None } else if wire_speed.trim() == "standard" { Some(false) } else { job.fast }
@@ -590,7 +606,7 @@ fn execute_cross_station_handoff_with(
       ("connect", base_codec::json_str(job.connect)),
       ("knownConnect", base_codec::json_obj([("id", base_codec::json_str(job.known_id)), ("origin", base_codec::json_str(job.known_origin))])),
       ("connectHost", base_codec::json_str(job.connect_host)), ("described", described),
-      ("title", base_codec::json_str(job.title)), ("createdBy", base_codec::json_str(job.created_by)),
+      ("title", if job.title != "" { base_codec::json_str(job.title) } else { base_codec::json_null() }), ("createdBy", base_codec::json_str(job.created_by)),
       ("runtime", base_codec::json_str(job.runtime)),
       ("model", if job.model != "" { base_codec::json_str(job.model) } else { base_codec::json_null() }),
       ("effort", if job.effort != "" { base_codec::json_str(job.effort) } else { base_codec::json_null() }),
@@ -609,22 +625,6 @@ fn execute_cross_station_handoff_with(
     if job.reason == "model_change" { sess_fields.push(("tui",handoff_flag(job.tui))); sess_fields.push(("agyFileInput",handoff_flag(job.agy_file_input))) }
     else if job.runtime == "agy" && job.agy_file_input is Some(b) { sess_fields.push(("agyFileInput",base_codec::json_bool(b))) }
     if job.hub_connect_id != "" { sess_fields.push(("hubConnectId", base_codec::json_str(job.hub_connect_id))) }
-    let target_desc = cand_descs.get(to_id).unwrap_or(base_codec::json_obj([]))
-    let use_preserve = prop(target_desc, HANDOFF_CONNECT_HISTORY_FLAG) is Bool(true)
-    if !use_preserve && job.reason == "manual" {
-      return fail_why("target station does not support zero-file history handoff; update the target station or use a full move", false, "")
-    }
-    let export_opt : Option[HandoffConnectExport] = if use_preserve {
-      match cached_export {
-        Some(ex) => Some(ex)
-        None => match handoff_connect_export_ro(job.data, job.key, job.threads, job.native_threads) {
-          Ok(ex) => { cached_export = Some(ex); Some(ex) }
-          Err(e) => return fail_why("connect handoff export failed: " + e, false, "")
-        }
-      }
-    } else {
-      None
-    }
     let req_threads_json = match export_opt {
       Some(ex) => base_codec::json_arr(ex.thread_metas)
       None => base_codec::json_arr(threads_json)

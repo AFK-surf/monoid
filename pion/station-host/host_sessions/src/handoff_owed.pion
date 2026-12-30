@@ -182,12 +182,16 @@ fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
   if prop(rec, "preserveSession") is Bool(true) {
     with_key(
       with_key(
-        with_key(base, "deltaEntries", prop(rec, "deltaEntries")),
-        "deltaLetters",
-        prop(rec, "deltaLetters"),
+        with_key(
+          with_key(base, "deltaEntries", prop(rec, "deltaEntries")),
+          "deltaLetters",
+          prop(rec, "deltaLetters"),
+        ),
+        "threadMap",
+        prop(rec, "threadMap"),
       ),
-      "threadMap",
-      prop(rec, "threadMap"),
+      "deltaWatermarks",
+      prop(rec, "deltaWatermarks"),
     )
   } else {
     base
@@ -203,18 +207,20 @@ fn handoff_threads_tell(rec : base_codec::Json, ask : (base_codec::Json) -> Resu
   if prop(rec, "preserveSession") is Bool(true) && prop(rec, "deltaPending") is Bool(true) && data != "" {
     handoff_connect_send_delta_pages(data, rec, ask)?
   }
-  let over = handoff_over(threads, msgs) || (prop(rec, "preserveSession") is Bool(true) && base_codec::json_stringify(whole).to_bytes().length() > HANDOFF_CHAT_DELTA_MAX_BYTES)
-  for one in (if over { handoff_pieces(whole) } else { [whole] }) { let _ = ask(one)? }
+  let is_preserve = prop(rec, "preserveSession") is Bool(true)
+  let piece_max = if is_preserve { HANDOFF_CONNECT_PIECE_MAX_BYTES } else { HANDOFF_CHAT_DELTA_MAX_BYTES }
+  let over = handoff_over(threads, msgs) || (is_preserve && base_codec::json_stringify(whole).to_bytes().length() > HANDOFF_CONNECT_PIECE_MAX_BYTES)
+  for one in (if over { handoff_pieces(whole, max_bytes=piece_max) } else { [whole] }) { let _ = ask(one)? }
   Ok(())
 }
 
 /// Request `whole` in as many as it needs: the pieces of its text in their order, of which all but the last say that there is `more`.
-fn handoff_pieces(whole : base_codec::Json) -> Array[base_codec::Json] {
+fn handoff_pieces(whole : base_codec::Json, max_bytes~ : Int = HANDOFF_CHAT_DELTA_MAX_BYTES) -> Array[base_codec::Json] {
   let text = base_codec::base64_encode(base_codec::json_stringify(whole).to_bytes())
   let pieces : Array[base_codec::Json] = []
   let mut at = 0
   while at < text.length() {
-    let end = if text.length() - at > HANDOFF_CHAT_DELTA_MAX_BYTES { at + HANDOFF_CHAT_DELTA_MAX_BYTES } else { text.length() }
+    let end = if text.length() - at > max_bytes { at + max_bytes } else { text.length() }
     pieces.push(base_codec::json_obj([
       ("method", prop(whole, "method")), ("workspace", prop(whole, "workspace")), ("handoffId", prop(whole, "handoffId")),
       ("piece", base_codec::json_int(pieces.length())), ("text", base_codec::json_str(text.slice(at, end))), ("more", base_codec::json_bool(end < text.length())),
@@ -241,7 +247,7 @@ fn handoff_whole(owner : TurnOwner, peer : String, one : base_codec::Json) -> Re
 /// Who has here what was owed to session `named`: that one itself, or the session that `threads` went on to from it, with which of the ones
 /// before it (`chain`) `named` is, the next after one of station `peer`. Of each the record that it came by: null for one that came with
 /// its files. None: nobody here. An error: not told yet, as that session did not begin here.
-fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, named : String, threads : Array[base_codec::Json]) -> Result[Option[(String, base_codec::Json, Option[Int])], String] {
+fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, named : String, threads : Array[base_codec::Json], req_handoff_id~ : String = "") -> Result[Option[(String, base_codec::Json, Option[Int])], String] {
   if named == "" { return Ok(None) }
   // (a session of the station's own workspace may name none: so does one that came with its files)
   let home = failover_home_ws(None, data).unwrap_or("")
@@ -252,6 +258,12 @@ fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, 
       None => false
     }
     if ws_or_home(base_codec::json_str(at), home) == ws || staged_ok {
+      if req_handoff_id != "" && in_rec_opt is Some(m) && field(m, "handoffId") != req_handoff_id {
+        if let Some(i) = handoff_chain_hop_index(m, named, peer) {
+          if field(m, "state") != "active" { return Err("the session that its threads went on to did not begin here yet") }
+          return Ok(Some((named, m, Some(i))))
+        }
+      }
       return Ok(Some((named, in_rec_opt.unwrap_or(base_codec::json_null()), None)))
     }
   }

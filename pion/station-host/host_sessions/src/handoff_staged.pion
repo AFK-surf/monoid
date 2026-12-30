@@ -287,7 +287,10 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
     if preserved {
       match meta_opt {
         Some(m) if was_handed => {
-          handoff_connect_unstage_in_tx(t, session_key, field(m, "workspace"), prop(m, "prevSession"), values(prop(m, "reboundThreads")), created_tids)?
+          handoff_connect_unstage_in_tx(
+            t, session_key, field(m, "workspace"), prop(m, "prevSession"), values(prop(m, "reboundThreads")), created_tids,
+            inserted_entries=prop(m, "insertedEntries"), inserted_letters=prop(m, "insertedLetters"),
+          )?
           return Ok(())
         }
         Some(m) => {
@@ -296,7 +299,10 @@ fn handoff_cleanup_prepared(db : sql_db::Db, owner : TurnOwner, data : String, s
             Ok(None) => ()
             Err(e) => return Err(e.message)
           }
-          handoff_connect_drop_in_tx(t, session_key, field(prop(m, "origin"), "station"), created_tids)?
+          handoff_connect_drop_in_tx(
+            t, session_key, field(prop(m, "origin"), "station"), created_tids,
+            rebound=values(prop(m, "reboundThreads")), inserted_entries=prop(m, "insertedEntries"), inserted_letters=prop(m, "insertedLetters"),
+          )?
           return Ok(())
         }
         None => ()
