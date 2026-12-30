@@ -49,15 +49,16 @@ fn StationEvents::apply_sse_pin(
         match base_codec::json_parse(json) {
           base_codec::JsonParseResult::Ok(cj) => {
             let updated = with_folder_mark(j_set_field(cj,"pinned",opt_i64_json(at_val)),pin_event_folder(payload))
-            match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put(", pinned_at = ?2", "station = ?3 AND archived = ?4 AND id = ?5"), [
+            let stmt = "UPDATE chat SET json = ?1, pinned_at = ?2, pin_folder = " + store::chat_column_of("pin_folder", "?1") + ", made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?3 AND archived = ?4 AND id = ?5"
+            match put_chat_edit_named(b, self.station, cid, arch, updated, stmt, [
               match at_val { Some(v) => sql::SqlParam::Int64(v); None => sql::SqlParam::Null },
               sql::SqlParam::Text(self.station),
               sql::SqlParam::Int(arch),
               sql::SqlParam::Text(cid),
             ], drop_named=false) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => {
-                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"), named_dropped=false)
+              sql::SqlResult::Ok((_, dropped)) => {
+                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"), named_dropped=dropped)
                 changed_chats.push(cid)
               }
             }

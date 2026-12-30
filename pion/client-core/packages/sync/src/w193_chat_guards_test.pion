@@ -197,6 +197,54 @@ test "w193: warm chat_opened_named stays warm across mentioned, hidden, and pin 
   s.dispose()
 }
 
+test "w193: hidden edit on legacy duplicate card+decision drops chat_opened_named" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-asks-changed")
+  let base_raw = "{\"id\":\"c-32\",\"mineOf\":[],\"digest\":\"d-32\",\"thread\":32,\"session\":\"s-32\",\"title\":\"Ask Row\",\"lastActiveAt\":1797200000000,\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(base_raw)]))
+  let legacy_raw = "{\"id\":\"c-32\",\"mineOf\":[],\"digest\":\"d-32\",\"thread\":32,\"session\":\"s-32\",\"title\":\"Ask Row\",\"lastActiveAt\":1797200000000,\"card\":{\"seq\":4,\"card\":{}},\"decision\":{\"seq\":4,\"before\":[],\"options\":[],\"message\":{\"text\":\"Ask\",\"extra\":true}},\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+  om_run(core.db, "UPDATE chat SET json = '" + legacy_raw.replace("'", "''") + "', made = 8 WHERE station='" + TS_ST + "' AND id='c-32'")
+  let _ = onc_read(core.db, [(TS_ST, "c-32"), (TS_ST, "s-32")], core.opened_meta)
+  core.flush_all_md_stores()
+  w193_must(om_meta_rows(core.db) == 2, "seeded 2 warm rows before hidden edit")
+  let _ = dns_ok(core.events.apply_sse_batch([wire::Event::{ id: Some("h-32"), name: "hidden", data: "{\"thread\":32,\"hidden\":true}" }]))
+  w193_must(om_meta_rows(core.db) == 0, "asks_changed must drop chat_opened_named rows")
+  let saved = w193_text(core.db, "SELECT json FROM chat WHERE station='" + TS_ST + "' AND id='c-32'")
+  w193_must(saved.contains("\"hidden\":true") && !saved.contains("\"decision\""), "hidden applied and duplicate decision stripped: " + saved)
+  let warm = onc_read(core.db, [(TS_ST, "c-32"), (TS_ST, "s-32")], core.opened_meta)
+  let direct = onc_read(core.db, [(TS_ST, "c-32"), (TS_ST, "s-32")], store::OpenedMetaPending::new())
+  w193_must(warm == direct, "warm cache matches direct read after asks_changed drop")
+  s.dispose()
+}
+
+test "w193: non-meta edits keep externally updated chat.title column intact" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = csb_core(rt, s, "w193-keep-title-col")
+  let raw = "{\"id\":\"c-33\",\"mineOf\":[],\"digest\":\"d-33\",\"thread\":33,\"session\":\"s-33\",\"title\":\"A\",\"lastActiveAt\":1797200000000,\"agents\":[{\"key\":\"a\",\"runtime\":\"claude\"}]}"
+  let _ = dns_ok(core.events.apply_sse_batch([csh_shared(raw)]))
+  om_run(core.db, "UPDATE chat SET title = 'B', made = 8 WHERE station='" + TS_ST + "' AND id='c-33'")
+  let _ = onc_read(core.db, [(TS_ST, "c-33"), (TS_ST, "s-33")], core.opened_meta)
+  core.flush_all_md_stores()
+  w193_must(om_meta_rows(core.db) == 2, "seeded 2 warm rows with external title B")
+  let _ = dns_ok(core.events.apply_sse_batch([
+    wire::Event::{ id: Some("h-33"), name: "hidden", data: "{\"thread\":33,\"hidden\":true}" },
+    wire::Event::{ id: Some("p-33"), name: "pin", data: "{\"session\":\"s-33\",\"at\":5555}" },
+    wire::Event::{ id: Some("m-33"), name: "mentioned", data: "{\"thread\":33,\"n\":9}" },
+  ]))
+  w193_must(w193_text(core.db, "SELECT title FROM chat WHERE station='" + TS_ST + "' AND id='c-33'") == "B", "chat.title column must remain B")
+  w193_must(om_meta_rows(core.db) == 2, "warm rows preserved")
+  let warm = onc_read(core.db, [(TS_ST, "c-33"), (TS_ST, "s-33")], core.opened_meta)
+  // Bypass CHAT_OPENED_NAMED and verify direct read matches cached read.
+  let saved_tbl = core.db.verified_tables.contains(store::CHAT_OPENED_NAMED)
+  core.db.verified_tables.remove(store::CHAT_OPENED_NAMED)
+  let direct = onc_read(core.db, [(TS_ST, "c-33"), (TS_ST, "s-33")], store::OpenedMetaPending::new())
+  if saved_tbl { core.db.verified_tables.set(store::CHAT_OPENED_NAMED, true) }
+  w193_must(warm == direct, "cached read matches bypass-CHAT_OPENED_NAMED direct read")
+  s.dispose()
+}
+
 test "w193: keep_sess n==0 no-op keeps session key alive in OpenedNamedLog and opened_meta" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)

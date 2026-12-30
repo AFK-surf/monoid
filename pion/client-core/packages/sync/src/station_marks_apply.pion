@@ -493,14 +493,15 @@ fn StationEvents::patch_chats_for_thread_mention_in_burst(
             if next_m == old_m && r_same { continue }
             let mut updated = j_set_field(cj, "mentionedSeq", base_codec::json_int64(next_m))
             if next_r > 0L { updated = j_set_field(updated, "readSeq", base_codec::json_int64(next_r)) }
-            match put_chat_edit(b, self.station, cid, arch, updated, store::sql_chat_json_put("", "station = ?2 AND archived = ?3 AND id = ?4"), [
+            let stmt = "UPDATE chat SET json = ?1, made = CASE made WHEN 8 THEN -8 WHEN -8 THEN 8 ELSE made END WHERE station = ?2 AND archived = ?3 AND id = ?4"
+            match put_chat_edit_named(b, self.station, cid, arch, updated, stmt, [
               sql::SqlParam::Text(self.station),
               sql::SqlParam::Int(arch),
               sql::SqlParam::Text(cid),
             ], drop_named=false) {
               sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-              sql::SqlResult::Ok(_) => {
-                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"), named_dropped=false)
+              sql::SqlResult::Ok((_, dropped)) => {
+                self.note_untracked_chat_row(1L, cid, arch~, session=j_str(cj, "session"), thread=cm_opt_int(cj, "thread"), named_dropped=dropped)
                 if (tell_observer || self.rows_told_at.contains(cid)) && arch == 0 {
                   let before_held = match unread { Some(u) => j_set_field(cj, "unread", base_codec::json_bool(u == 1L)); None => cj }
                   let after_held = match unread { Some(u) => j_set_field(updated, "unread", base_codec::json_bool(u == 1L)); None => updated }
