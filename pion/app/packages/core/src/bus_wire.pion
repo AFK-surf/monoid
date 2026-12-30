@@ -519,80 +519,108 @@ fn typed_has_non_string(entries : Array[(codec::Json, core_bus::TypedView)]) -> 
   false
 }
 
-fn typed_index_insert(head : codec::Json, view : core_bus::TypedView) -> Unit {
-  match head {
-    codec::Json::String(s) =>
-    match typed_by_mark.get(s) {
-      Option::None => typed_by_mark.set(s, (head, view))
-      Some(existing) =>
-      if physical_equal(existing.0, head) {
-        typed_other.push(existing)
-        typed_by_mark.set(s, (head, view))
-      } else {
-        typed_other.push((head, view))
-      }
+fn typed_loose_heap_push(seq : Int) -> Unit {
+  let mut i = typed_loose_heap.length()
+  typed_loose_heap.push(seq)
+  while i > 0 {
+    let p = (i - 1) / 2
+    if typed_loose_heap[p] <= typed_loose_heap[i] {
+      break
     }
-    _ => typed_other.push((head, view))
+    let tmp = typed_loose_heap[p]
+    typed_loose_heap[p] = typed_loose_heap[i]
+    typed_loose_heap[i] = tmp
+    i = p
   }
 }
 
-fn typed_index_remove_oldest(head : codec::Json) -> Unit {
-  match head {
-    codec::Json::String(s) => {
-      if !typed_other.is_empty() {
-        for i in 0..<typed_other.length() {
-          if physical_equal(typed_other[i].0, head) {
-            collections::arr_remove(typed_other, i) |> ignore
-            return
-          }
-        }
+fn typed_loose_heap_pop() -> Int {
+  let top = typed_loose_heap[0]
+  let last = typed_loose_heap.pop().unwrap_or(top)
+  let n = typed_loose_heap.length()
+  if n > 0 {
+    typed_loose_heap[0] = last
+    let mut i = 0
+    while true {
+      let l = 2 * i + 1
+      let r = l + 1
+      let mut m = i
+      if l < n && typed_loose_heap[l] < typed_loose_heap[m] {
+        m = l
       }
-      match typed_by_mark.get(s) {
-        Some(cur) if physical_equal(cur.0, head) => typed_by_mark.remove(s)
-        _ => ()
+      if r < n && typed_loose_heap[r] < typed_loose_heap[m] {
+        m = r
       }
+      if m == i {
+        break
+      }
+      let tmp = typed_loose_heap[i]
+      typed_loose_heap[i] = typed_loose_heap[m]
+      typed_loose_heap[m] = tmp
+      i = m
     }
-    _ => {
-      for i in 0..<typed_other.length() {
-        if physical_equal(typed_other[i].0, head) {
-          collections::arr_remove(typed_other, i) |> ignore
-          return
-        }
-      }
+  }
+  top
+}
+
+fn typed_compact_loose_heap() -> Unit {
+  typed_loose_heap.clear()
+  for i in 0..<typed_heads.length() {
+    if !client.is_held_string_exact(typed_heads[i].0) {
+      typed_loose_heap_push(typed_seqs[i])
     }
   }
 }
 
-fn typed_index_remove_newest(head : codec::Json) -> Unit {
-  match head {
-    codec::Json::String(s) => {
-      match typed_by_mark.get(s) {
-        Some(cur) if physical_equal(cur.0, head) => {
-          typed_by_mark.remove(s)
-          return
-        }
-        _ => ()
-      }
-      if !typed_other.is_empty() {
-        let mut i = typed_other.length() - 1
-        while i >= 0 {
-          if physical_equal(typed_other[i].0, head) {
-            collections::arr_remove(typed_other, i) |> ignore
-            return
-          }
-          i -= 1
-        }
-      }
+fn typed_swap_remove(slot : Int) -> Unit {
+  let last = typed_heads.length() - 1
+  let removed_head = typed_heads[slot].0
+  let removed_seq = typed_seqs[slot]
+  if removed_head is codec::Json::String(rs) {
+    typed_by_mark.remove(rs)
+  }
+  typed_seq_to_slot.remove(removed_seq)
+  if slot != last {
+    let moved = typed_heads[last]
+    let moved_seq = typed_seqs[last]
+    typed_heads[slot] = moved
+    typed_seqs[slot] = moved_seq
+    typed_seq_to_slot.set(moved_seq, slot)
+    if moved.0 is codec::Json::String(ms) {
+      typed_by_mark.set(ms, slot)
     }
-    _ => {
-      let mut i = typed_other.length() - 1
-      while i >= 0 {
-        if physical_equal(typed_other[i].0, head) {
-          collections::arr_remove(typed_other, i) |> ignore
-          return
-        }
-        i -= 1
-      }
+  }
+  typed_heads.pop() |> ignore
+  typed_seqs.pop() |> ignore
+}
+
+fn typed_on_held_changed(v : codec::Json, held : Bool) -> Unit {
+  if !typed_other.is_empty() {
+    return
+  }
+  guard v is codec::Json::String(s) else { return }
+  match typed_by_mark.get(s) {
+    Some(slot) if slot >= 0 && slot < typed_heads.length() && physical_equal(typed_heads[slot].0, v) =>
+    if held {
+      typed_loose_count.v -= 1
+    } else {
+      typed_loose_count.v += 1
+      typed_loose_heap_push(typed_seqs[slot])
+    }
+    _ => ()
+  }
+}
+
+fn typed_on_client_reset() -> Unit {
+  if typed_heads.is_empty() || !typed_other.is_empty() {
+    return
+  }
+  typed_loose_heap.clear()
+  typed_loose_count.v = 0
+  for i in 0..<typed_heads.length() {
+    if !client.is_held_string_exact(typed_heads[i].0) {
+      typed_loose_count.v += 1
+      typed_loose_heap_push(typed_seqs[i])
     }
   }
 }
@@ -600,8 +628,43 @@ fn typed_index_remove_newest(head : codec::Json) -> Unit {
 fn typed_index_rebuild() -> Unit {
   typed_by_mark.clear()
   typed_other.clear()
-  for e in typed_heads {
-    typed_index_insert(e.0, e.1)
+  typed_seq_to_slot.clear()
+  typed_loose_heap.clear()
+  typed_loose_count.v = 0
+  let n = typed_heads.length()
+  let order : Array[Int] = []
+  for i in 0..<n {
+    order.push(i)
+  }
+  collections::arr_sort_by_key(order, fn(i) { typed_seqs[i] })
+  for i in order {
+    let e = typed_heads[i]
+    let seq = typed_seqs[i]
+    typed_seq_to_slot.set(seq, i)
+    match e.0 {
+      codec::Json::String(s) =>
+      match typed_by_mark.get(s) {
+        Option::None => typed_by_mark.set(s, i)
+        Some(prev_slot) => {
+          let prev = typed_heads[prev_slot]
+          if physical_equal(prev.0, e.0) {
+            typed_other.push(prev)
+            typed_by_mark.set(s, i)
+          } else {
+            typed_other.push(e)
+          }
+        }
+      }
+      _ => typed_other.push(e)
+    }
+  }
+  if typed_other.is_empty() {
+    for i in 0..<n {
+      if !client.is_held_string_exact(typed_heads[i].0) {
+        typed_loose_count.v += 1
+        typed_loose_heap_push(typed_seqs[i])
+      }
+    }
   }
 }
 
@@ -616,18 +679,65 @@ fn typed_release_entry(e : (codec::Json, core_bus::TypedView)) -> Unit {
 /// Typed view `view` come with value `head` (bus_frame_to_wire): found by it from now on (typed_of), and the views no
 /// subscription holds let go of past the most kept (on the core's thread: core_bus::release_view).
 fn typed_came(head : codec::Json, view : core_bus::TypedView) -> Unit {
+  let seq = typed_seq_next.v
+  typed_seq_next.v = seq + 1
+  let slot = typed_heads.length()
   typed_heads.push((head, view))
-  typed_index_insert(head, view)
+  typed_seqs.push(seq)
+  typed_seq_to_slot.set(seq, slot)
+  let was_fast = typed_other.is_empty()
+  match head {
+    codec::Json::String(s) =>
+    match typed_by_mark.get(s) {
+      Option::None => typed_by_mark.set(s, slot)
+      Some(existing_slot) =>
+      if physical_equal(typed_heads[existing_slot].0, head) {
+        typed_other.push(typed_heads[existing_slot])
+        typed_by_mark.set(s, slot)
+      } else {
+        typed_other.push((head, view))
+      }
+    }
+    _ => typed_other.push((head, view))
+  }
   if typed_view_is_sensitive_or_unsanitized(view) {
     typed_sensitive_count.v += 1
+  }
+  if was_fast && typed_other.is_empty() && !client.is_held_string_exact(head) {
+    typed_loose_count.v += 1
+    typed_loose_heap_push(seq)
   }
   typed_prune(typed_kept_most)
 }
 
-/// The typed views kept let go of, oldest first, till at most `most` of them are of a value no subscription holds.
+/// The typed views kept let go of, oldest arrival `seq` first, till at most `most` of them are of a value no subscription holds.
 fn typed_prune(most : Int) -> Unit {
   let n = typed_heads.length()
   if n <= most {
+    return
+  }
+  if typed_other.is_empty() {
+    if typed_loose_count.v <= most {
+      return
+    }
+    while typed_loose_count.v > most && !typed_loose_heap.is_empty() {
+      let seq = typed_loose_heap_pop()
+      match typed_seq_to_slot.get(seq) {
+        Option::None => continue
+        Some(slot) => {
+          let entry = typed_heads[slot]
+          if client.is_held_string_exact(entry.0) {
+            continue
+          }
+          typed_swap_remove(slot)
+          typed_release_entry(entry)
+          typed_loose_count.v -= 1
+        }
+      }
+    }
+    if typed_loose_heap.length() > (typed_heads.length() + 16) * 2 {
+      typed_compact_loose_heap()
+    }
     return
   }
   let include_non_string = typed_has_non_string(typed_other)
@@ -646,21 +756,36 @@ fn typed_prune(most : Int) -> Unit {
     typed_held_flags.clear()
     return
   }
+  let loose_indices : Array[Int] = []
+  for i in 0..<n {
+    if !typed_held_flags[i] {
+      loose_indices.push(i)
+    }
+  }
+  collections::arr_sort_by_key(loose_indices, fn(i) { typed_seqs[i] })
+  let evict_flags : Array[Bool] = Array::make(n, false)
+  let evict_n = loose - most
+  for k in 0..<evict_n {
+    evict_flags[loose_indices[k]] = true
+  }
   typed_rest_scratch.clear()
+  let seq_rest : Array[Int] = []
   for i in 0..<n {
     let e = typed_heads[i]
-    if !typed_held_flags[i] && loose > most {
-      loose -= 1
-      typed_index_remove_oldest(e.0)
+    if evict_flags[i] {
       typed_release_entry(e)
     } else {
       typed_rest_scratch.push(e)
+      seq_rest.push(typed_seqs[i])
     }
   }
   typed_held_flags.clear()
   typed_heads.clear()
   typed_heads.extend(typed_rest_scratch)
   typed_rest_scratch.clear()
+  typed_seqs.clear()
+  typed_seqs.extend(seq_rest)
+  typed_index_rebuild()
 }
 
 /// Whether typed view `view` holds unsanitized kept-stripped fields (`station` `machineLogins`/`profiles[].login`,
@@ -745,18 +870,23 @@ fn typed_prune_sensitive() -> Unit {
   client.collect_held_values(typed_held_scratch, include_non_string, extra)
   let mut dropped = false
   typed_rest_scratch.clear()
-  for e in typed_heads {
+  let seq_rest : Array[Int] = []
+  for i in 0..<typed_heads.length() {
+    let e = typed_heads[i]
     if typed_view_is_sensitive_or_unsanitized(e.1) && !typed_held_scratch.contains(e.0) {
       typed_release_entry(e)
       dropped = true
     } else {
       typed_rest_scratch.push(e)
+      seq_rest.push(typed_seqs[i])
     }
   }
   typed_held_scratch.clear()
   if dropped {
     typed_heads.clear()
     typed_heads.extend(typed_rest_scratch)
+    typed_seqs.clear()
+    typed_seqs.extend(seq_rest)
     typed_index_rebuild()
   }
   typed_rest_scratch.clear()
@@ -765,24 +895,45 @@ fn typed_prune_sensitive() -> Unit {
 /// The typed view value `was` came with found by `now` from now on (a value made of it: its previews read beside it,
 /// inline_preview_wire's preview_frame), never by `was` again.
 fn typed_rekey(was : codec::Json, now : codec::Json) -> Unit {
-  let mut i = typed_heads.length() - 1
-  while i >= 0 {
-    if physical_equal(typed_heads[i].0, was) {
-      let view = typed_heads[i].1
-      typed_heads[i] = (now, view)
-      let now_collides = match now {
-        codec::Json::String(s) => typed_by_mark.get(s) is Some(_)
-        _ => false
+  if typed_other.is_empty() {
+    match (was, now) {
+      (codec::Json::String(ws), codec::Json::String(ns)) =>
+      match typed_by_mark.get(ws) {
+        Some(slot) if slot >= 0 && slot < typed_heads.length() && physical_equal(typed_heads[slot].0, was) &&
+        (ns == ws || typed_by_mark.get(ns) is Option::None) => {
+          let was_held = client.is_held_string_exact(was)
+          let now_held = client.is_held_string_exact(now)
+          let view = typed_heads[slot].1
+          typed_heads[slot] = (now, view)
+          if ns != ws {
+            typed_by_mark.remove(ws)
+            typed_by_mark.set(ns, slot)
+          }
+          if was_held && !now_held {
+            typed_loose_count.v += 1
+            typed_loose_heap_push(typed_seqs[slot])
+          } else if !was_held && now_held {
+            typed_loose_count.v -= 1
+          }
+          return
+        }
+        _ => ()
       }
-      if !typed_other.is_empty() || now_collides {
-        typed_index_rebuild()
-      } else {
-        typed_index_remove_newest(was)
-        typed_index_insert(now, view)
-      }
-      return
+      _ => ()
     }
-    i -= 1
+  }
+  let mut best_idx = -1
+  let mut best_seq = -1
+  for i in 0..<typed_heads.length() {
+    if physical_equal(typed_heads[i].0, was) && typed_seqs[i] > best_seq {
+      best_idx = i
+      best_seq = typed_seqs[i]
+    }
+  }
+  if best_idx >= 0 {
+    let view = typed_heads[best_idx].1
+    typed_heads[best_idx] = (now, view)
+    typed_index_rebuild()
   }
 }
 
@@ -792,7 +943,12 @@ fn typed_forget() -> Unit {
     core_bus::release_view(e.1)
   }
   typed_heads.clear()
+  typed_seqs.clear()
+  typed_seq_next.v = 1
   typed_by_mark.clear()
+  typed_seq_to_slot.clear()
+  typed_loose_heap.clear()
+  typed_loose_count.v = 0
   typed_other.clear()
   typed_held_scratch.clear()
   typed_held_flags.clear()
@@ -809,7 +965,8 @@ pub fn typed_of(head : codec::Json) -> Option[core_bus::TypedView] {
   match head {
     codec::Json::String(s) => {
       match typed_by_mark.get(s) {
-        Some(e) if physical_equal(e.0, head) => return Some(e.1)
+        Some(slot) if slot >= 0 && slot < typed_heads.length() && physical_equal(typed_heads[slot].0, head) =>
+        return Some(typed_heads[slot].1)
         _ => ()
       }
       if !typed_other.is_empty() {
