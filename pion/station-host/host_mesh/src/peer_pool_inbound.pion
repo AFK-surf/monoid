@@ -69,7 +69,6 @@ fn Plane::pool_accept_stream(self : Plane, q : Exchange, sid : Int64, now : Int6
         return
       }
       ic.in_flight += 1
-      self.inbox.busy.note_activity()
     }
     None => ()
   }

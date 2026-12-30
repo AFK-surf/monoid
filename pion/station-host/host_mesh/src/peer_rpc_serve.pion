@@ -40,7 +40,6 @@ fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit
     let _ = self.issue(mesh_door::direct_conn_close(handle, 1, "station_sleeping"))
     return
   }
-  self.inbox.busy.note_activity()
   let n=self.net
   let id=self.conn_value(handle,"remoteId")
   let alpn=self.conn_value(handle,"alpn")
@@ -562,6 +561,8 @@ fn Plane::request_head(self : Plane,q : Exchange,head : base_codec::Json,now : I
   if !self.client.store.peers_current && !self.client.store.removed() {
     self.reply(q,station_mesh::encode_peer_answer_err(ROSTER_NOT_CURRENT_ERR,true),None); return
   }
+  q.background = background_peer_method(method)
+  if !q.background { self.inbox.busy.note_activity() }
   if q.outsider || outside_declared_as(env, method) { self.outside_request(q, env, method, secs); return }
   let allow_off=method=="lock.kept" || method=="lock.offer" || method=="lock.get" || method.starts_with("lock.person.") || method.starts_with("lock.bodies.")
   let mut req_is_rig = false

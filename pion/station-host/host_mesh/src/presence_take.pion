@@ -54,9 +54,11 @@ fn take_burst(
 // where it looked at the mesh files itself (`ReloadCloud`), so the round need not again.
 fn forward_is_cleanup_req(raw : String) -> Bool {
   let req = decoded(raw)
+  let close_port = match base_codec::json_get(req, "close") { Some(Num(n, _)) => n.to_int(); _ => 0 }
   station_common::trim_ascii(station_common::json_str_field(req, "job_ended").unwrap_or("")) != "" ||
   station_common::json_bool_field(req, "archived").unwrap_or(false) ||
-  station_common::trim_ascii(station_common::json_str_field(req, "close_device").unwrap_or("")) != ""
+  station_common::trim_ascii(station_common::json_str_field(req, "close_device").unwrap_or("")) != "" ||
+  close_port > 0
 }
 
 fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStore, msg : PlaneMessage, now : Int64, secs : Int64, proc_scope : Option[Scope] = None) -> Bool {

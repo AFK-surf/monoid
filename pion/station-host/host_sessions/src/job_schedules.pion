@@ -152,7 +152,7 @@ let SCHEDULE_RETRY_MS : Int64 = 1000L
 
 fn schedule_has_unheld_due(db : sql_db::Db, now : Int64, held : Array[String]) -> Bool {
   let params : Array[base_codec::Json] = [sql_db::int64_to_json(now)]
-  let mut sql = "SELECT 1 AS n FROM jobs WHERE kind='schedule' AND state='running' AND next_run_at IS NOT NULL AND next_run_at<=?1"
+  let mut sql = "SELECT 1 AS n FROM jobs INDEXED BY jobs_schedule_due WHERE kind = 'schedule' AND state = 'running' AND paused = 0 AND next_run_at IS NOT NULL AND next_run_at <= ?1"
   if held.length() > 0 {
     sql = sql + " AND id NOT IN ("
     for i in 0..<held.length() {
@@ -165,7 +165,8 @@ fn schedule_has_unheld_due(db : sql_db::Db, now : Int64, held : Array[String]) -
   sql = sql + " LIMIT 1"
   match db.first(sql, params) {
     Ok(Some(_)) => true
-    _ => false
+    Ok(None) => false
+    Err(_) => true
   }
 }
 

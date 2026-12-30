@@ -625,21 +625,45 @@ test "standalone sleep: fail-open retry commits on second attempt, local_asked 5
   }
 
   // Reused inbound peer connection rejects new streams while sleep_committed without incrementing in_flight or reading.
-  let fl = FrontLink::new("/ss-inb-front.sock", 99)
-  let pin = ss_make_plane(w, "/ss-inb-reject", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { true }), front_opt=Some(fl))
+  let ops : Array[(String, String)] = []
+  let pin = ss_make_plane(w, "/ss-inb-reject", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { true }))
+  pin.gate.shell_tap = Some(fn(op : String, args : String, _ : Option[Bytes]) -> Unit {
+    ops.push((op, args))
+  })
   pin.hub.sleep_committed = true
   let ic = InboundConn::{ conn: 55L, peer: "peer-in", outsider: false, accept_call_id: 99L, in_flight: 0, idle_since: 0L }
   pin.net.pool.inbound.set(55L, ic)
   let q_acc = ss_dummy_exchange(99L, stage=Step::AcceptStream, connection=55L)
   pin.pool_accept_stream(q_acc, 777L, 5000L, 105L)
   debug_assert(ic.in_flight == 0, "rejected inbound stream does not increment in_flight")
-  debug_assert(ic.accept_call_id != 0L, "inbound accept loop re-armed")
+  debug_assert(ic.accept_call_id != 0L && ic.accept_call_id != 99L, "inbound accept loop re-armed with new serial")
+  let mut saw_reset_777 = false
+  let mut saw_read = false
+  for pair in ops {
+    if pair.0.contains("reset") && pair.1.contains("777") { saw_reset_777 = true }
+    if pair.0.contains("read") { saw_read = true }
+  }
+  debug_assert(saw_reset_777, "rejected inbound stream 777 reset")
+  debug_assert(!saw_read, "rejected inbound stream never issues read")
   for id in pin.net.active.keys() {
     match pin.net.active.get(id) {
       Some(q) => debug_assert(!(q.stage is Step::Read), "rejected inbound stream never issues Read")
       None => ()
     }
   }
+
+  // Background inbound sync RPC (share.slots) does NOT bump activity_seq; foreground RPC does.
+  let p_bg = ss_make_plane(w, "/ss-bg-inb", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { true }))
+  p_bg.gate.shell_tap = Some(fn(_ : String, _ : String, _ : Option[Bytes]) -> Unit {})
+  let seq_bg0 = p_bg.inbox.busy.activity_seq.load()
+  let q_bg = ss_dummy_exchange(1L, stage=Step::Read, connection=10L)
+  let bg_head = base_codec::json_obj([("workspace", base_codec::json_str("01HZZZZZZZZZZZZZZZZZZZZZZZ")), ("request", base_codec::json_obj([("method", base_codec::json_str("share.slots"))]))])
+  p_bg.request_head(q_bg, bg_head, 5000L, 105L)
+  debug_assert(q_bg.background && p_bg.inbox.busy.activity_seq.load() == seq_bg0, "background inbound share.slots does not bump activity_seq")
+  let q_fg = ss_dummy_exchange(2L, stage=Step::Read, connection=11L)
+  let fg_head = base_codec::json_obj([("workspace", base_codec::json_str("01HZZZZZZZZZZZZZZZZZZZZZZZ")), ("request", base_codec::json_obj([("method", base_codec::json_str("describe"))]))])
+  p_bg.request_head(q_fg, fg_head, 5000L, 105L)
+  debug_assert(!q_fg.background && p_bg.inbox.busy.activity_seq.load() > seq_bg0, "foreground inbound describe bumps activity_seq")
 }
 
 test "standalone sleep: applied.outbound work reply queued behind non-work frame blocks sleep until sent; rescue dial and forward cleanup" (w : World) {
@@ -664,6 +688,20 @@ test "standalone sleep: applied.outbound work reply queued behind non-work frame
   p.completed(None, host_shim::ShellDone::{ id: s_work, error: "", json: "{}", bytes: None }, 2300L, 102L)
   debug_assert(!p.hub.sending_work_reply && p.standalone_idle(), "idle once org_rpc_reply send finishes")
 
+  // ws.send failure & disconnect clear both pending_work_replies and sending_work_reply.
+  p.enqueue_cloud_text("{\"type\":\"tool_result\",\"id\":\"t1\",\"response\":{}}")
+  p.enqueue_cloud_text("{\"type\":\"org_rpc_reply\",\"id\":\"r2\",\"status\":503,\"body\":{}}")
+  p.send_next(7)
+  let s_fail = p.sending
+  debug_assert(p.hub.pending_work_replies == 1 && p.hub.sending_work_reply, "work replies tracked before send failure")
+  p.completed(None, host_shim::ShellDone::{ id: s_fail, error: "broken pipe", json: "", bytes: None }, 2350L, 102L)
+  debug_assert(p.hub.pending_work_replies == 0 && !p.hub.sending_work_reply, "send failure/disconnect clears work reply counters")
+  p.client.ws_handle = Some(8)
+  p.enqueue_cloud_text("{\"type\":\"tool_result\",\"id\":\"t2\",\"response\":{}}")
+  p.send_next(8)
+  p.disconnect(None, "lost", 2360L, 102L)
+  debug_assert(p.hub.pending_work_replies == 0 && !p.hub.sending_work_reply, "disconnect clears work reply counters")
+
   // RescueDial entry blocks standalone_idle.
   let rd_reply = Reply::{ queue: ReplyQueue::new(), token: 1L, wake: 0L }
   p.rescue.dials.set(1L, RescueDial::{ reply: rd_reply, rescue_id: "r", frame: Bytes::new(0), stage: 0, conn: -1L, stream: -1L, got: [], total: 0, head_len: -1, expected: -1, deadline: 99999L, total_deadline: 99999L, exec_ms: 1000L })
@@ -671,11 +709,13 @@ test "standalone sleep: applied.outbound work reply queued behind non-work frame
   let _ = p.rescue.dials.remove(1L)
   debug_assert(p.standalone_idle(), "idle again after rescue dial removed")
 
-  // While sleep_committed, List & RescueDial & new Forward are refused, while cleanup Forward (job_ended/archived/close_device) is allowed.
+  // While sleep_committed, List & RescueDial & new Forward are refused, while cleanup Forward (job_ended/archived/close_device/close>0) is allowed.
   p.hub.sleep_committed = true
   debug_assert(forward_is_cleanup_req("{\"job_ended\":\"j1\"}"), "job_ended allowed")
   debug_assert(forward_is_cleanup_req("{\"session\":\"s1\",\"archived\":true}"), "archived allowed")
   debug_assert(forward_is_cleanup_req("{\"session\":\"s1\",\"close_device\":\"d1\"}"), "close_device allowed")
+  debug_assert(forward_is_cleanup_req("{\"session\":\"s1\",\"close\":8080}"), "close positive port allowed")
+  debug_assert(!forward_is_cleanup_req("{\"session\":\"s1\",\"close\":0,\"station\":\"p\",\"port\":8080}"), "close:0 with station/port refused")
   debug_assert(!forward_is_cleanup_req("{\"session\":\"s1\",\"station\":\"p\",\"port\":8080}"), "new forward refused")
   let r_list = Reply::{ queue: ReplyQueue::new(), token: 2L, wake: 0L }
   let _ = p.take_message(w, p.client.store, PlaneMessage::List(Some("ws"), "x", r_list), 2400L, 102L)

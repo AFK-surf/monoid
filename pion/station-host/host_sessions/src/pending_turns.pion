@@ -1632,16 +1632,18 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let by = base_codec::json_obj(by_fields)
       // (what the station alone tells it, its background work's end: Node's `job`, whose end may keep an ask, kept_ask.pion)
       let kind = if batch.person.is_some() { "message" } else if batch.deliveries.length() == 0 { "job" } else { "input" }
-      let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
       let gated = match owner.notices.sleep_plane {
         Some(p) => {
           if !p.try_begin_work() {
+            owner.unclaim(key)
+            look_failed(owner)
             return Ok(false)
           }
           true
         }
         None => false
       }
+      let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
       match e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true) {
         Ok(_) => ()
         Err(err) => {
