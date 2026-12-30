@@ -124,7 +124,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
             p.kept.named(p.session,spec.cwd,false)
           } else {
             p.kept.session.session = js_json::utf16_units(p.session)
-            p.kept.session.opened(resumed=false)
+            p.kept.session.opened()
           }
         }
       } else {
