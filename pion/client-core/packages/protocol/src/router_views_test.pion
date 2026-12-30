@@ -1203,3 +1203,125 @@ test "router views: terminals normalizes unkeyed and keyed to Value+Delta withou
     _ => rv_must(false, "expected native TypedView::Terminals update")
   }
 }
+
+test "router views: projects normalizes unkeyed and keyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("projects", false), "projects must normalize unkeyed")
+  rv_must(wire_delta_view("projects", true), "projects must normalize keyed")
+  let make_projects = fn(alpha_unread : Option[Int64], alpha_running : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::Projects(core_bus::TypedProjectsView::{
+      items: core_bus::Rows::of([
+        core_bus::TypedProjectSummary::{
+          name: "Alpha", chat_count: 6L, running_count: alpha_running, waiting_count: Some(1L),
+          alert_count: None, asking_count: None, unread_count: alpha_unread,
+          latest_active_at: 70L, has_info: true, icon: Some("glyph:folder:blue"),
+        },
+        core_bus::TypedProjectSummary::{
+          name: "Beta", chat_count: 1L, running_count: 0L, waiting_count: None,
+          alert_count: None, asking_count: Some(1L), unread_count: None,
+          latest_active_at: 90L, has_info: false, icon: None,
+        },
+      ]),
+      total: 2L,
+      unclassified_count: 4L,
+      cross_count: 0L,
+      next_cursor: None,
+      stale_cursor: None,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_projects(Some(1L), 2L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "projects" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"projects\",\"scope\":\"ws1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing projects wire response for id " + id.to_string())
+    }
+  }
+  let want_before = "{\"items\":[{\"name\":\"Alpha\",\"chatCount\":6,\"runningCount\":2,\"waitingCount\":1,\"unreadCount\":1,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:folder:blue\"},{\"name\":\"Beta\",\"chatCount\":1,\"runningCount\":0,\"askingCount\":1,\"latestActiveAt\":90,\"hasInfo\":false}],\"total\":2,\"unclassifiedCount\":4,\"crossCount\":0}"
+  let want_after = "{\"items\":[{\"name\":\"Alpha\",\"chatCount\":6,\"runningCount\":3,\"waitingCount\":1,\"unreadCount\":2,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:folder:blue\"},{\"name\":\"Beta\",\"chatCount\":1,\"runningCount\":0,\"askingCount\":1,\"latestActiveAt\":90,\"hasInfo\":false}],\"total\":2,\"unclassifiedCount\":4,\"crossCount\":0}"
+  // keyed=false: Value without view tag + Delta replay.
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "projects keyed=false must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "projects keyed=false first frame mismatch: " + wire1)
+  cur[0] = make_projects(Some(2L), 3L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "projects keyed=false delta replay mismatch")
+    }
+    other => rv_must(false, "projects keyed=false expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed=true: Value without view tag + keyed Delta on items by "name".
+  cur[0] = make_projects(Some(1L), 2L)
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "projects keyed=true must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "projects keyed=true first frame mismatch: " + wire2)
+  cur[0] = make_projects(Some(2L), 3L)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "projects keyed=true delta replay mismatch")
+      let op_wire = base_codec::json_stringify(base_codec::json_arr(ops))
+      rv_must(op_wire.contains("\"Alpha\"") && !op_wire.contains("\"Beta\""), "projects keyed delta should touch only Alpha: " + op_wire)
+    }
+    other => rv_must(false, "projects keyed=true expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // Native bus keeps TypedView::Projects.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "projects", params: [("scope", base_codec::json_str("ws1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Projects(v))) => rv_must(v.items.length() == 2 && v.items.items[0].running_count == 3L && v.items.items[0].unread_count == Some(2L), "native projects mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::Projects")
+  }
+}
+
+test "router views: project normalizes unkeyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("project", false), "project must normalize unkeyed")
+  rv_must(wire_delta_view("project", true), "project must normalize keyed")
+  let make_project = fn(running : Int64, note : Option[String]) -> core_bus::TypedView {
+    core_bus::TypedView::Project(core_bus::TypedProjectDetailView::{
+      name: "Alpha",
+      note,
+      refs: core_bus::Rows::of(["https://example.com/a", "https://example.com/b"]),
+      chat_count: 6L,
+      running_count: running,
+      waiting_count: Some(1L),
+      latest_active_at: 70L,
+      has_info: true,
+      icon: Some("glyph:box:teal"),
+      info_revision: Some("0123456789abcdef"),
+      next_cursor: None,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_project(2L, Some("first note text with extra padding for delta"))]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "project" }, fn(_) { () })
+  let req = "{\"id\":1,\"subscribe\":{\"topic\":\"project\",\"scope\":\"ws1\",\"name\":\"Alpha\"}}"
+  let wire1 = match r.handle_wire(req) {
+    Some((text, _)) => text
+    None => panic("missing project wire response")
+  }
+  let want_before = "{\"name\":\"Alpha\",\"note\":\"first note text with extra padding for delta\",\"refs\":[\"https://example.com/a\",\"https://example.com/b\"],\"chatCount\":6,\"runningCount\":2,\"waitingCount\":1,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:box:teal\",\"infoRevision\":\"0123456789abcdef\"}"
+  let want_after = "{\"name\":\"Alpha\",\"note\":\"first note text with extra padding for delta\",\"refs\":[\"https://example.com/a\",\"https://example.com/b\"],\"chatCount\":6,\"runningCount\":3,\"waitingCount\":1,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:box:teal\",\"infoRevision\":\"0123456789abcdef\"}"
+  rv_must(!wire1.contains("\"view\":"), "project off-bus must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "project first frame mismatch: " + wire1)
+  cur[0] = make_project(3L, Some("first note text with extra padding for delta"))
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "project unkeyed delta replay mismatch")
+    }
+    other => rv_must(false, "project expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(2L, Topic::{ name: "project", params: [("scope", base_codec::json_str("ws1")), ("name", base_codec::json_str("Alpha"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(2L, core_bus::TypedView::Project(v))) => rv_must(v.name == "Alpha" && v.running_count == 3L && v.refs.length() == 2, "native project mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::Project")
+  }
+}

@@ -108,6 +108,8 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WorkspaceWays(_)) => other.write_string("ww")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatRow(_)) => other.write_string("cr")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatPeek(_)) => other.write_string("cp")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Projects(_)) => other.write_string("pj")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Project(_)) => other.write_string("pd")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")

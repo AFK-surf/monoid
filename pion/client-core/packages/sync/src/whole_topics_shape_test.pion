@@ -1685,3 +1685,110 @@ test "terminals evaluator gates unauthorized station with Err and pending auth c
     _ => panic("expected CoreEvent::Err on revoked workspace station")
   }
 }
+
+test "projects and project as sent are ProjectsView and ProjectDetailView: empty, full, evaluator, and boundary parity" {
+  let check_projects = fn(v : core_bus::TypedProjectsView, what : String, full : Bool) {
+    ans_is("ProjectsView", "projects", core_bus::TypedView::Projects(v), what, full=full)
+  }
+  let empty_projects = core_bus::TypedProjectsView::{
+    items: core_bus::Rows::of([]), total: 0L, unclassified_count: 0L, cross_count: 0L,
+    next_cursor: None, stale_cursor: None,
+  }
+  check_projects(empty_projects, "empty", false)
+  let p_row = core_bus::TypedProjectSummary::{
+    name: "Alpha \"1\"\n中文", chat_count: 6L, running_count: 3L,
+    waiting_count: Some(2L), alert_count: Some(1L), asking_count: Some(4L), unread_count: Some(5L),
+    latest_active_at: 9007199254740991L, has_info: true, icon: Some("glyph:folder:blue"),
+  }
+  let full_projects = core_bus::TypedProjectsView::{
+    items: core_bus::Rows::of([p_row]), total: 1L, unclassified_count: 2L, cross_count: 0L,
+    next_cursor: Some("s:abc:1"), stale_cursor: Some(true),
+  }
+  check_projects(full_projects, "full", true)
+  let min_projects = core_bus::TypedProjectsView::{
+    items: core_bus::Rows::of([core_bus::TypedProjectSummary::{
+      name: "Beta", chat_count: 1L, running_count: 0L,
+      waiting_count: None, alert_count: None, asking_count: None, unread_count: None,
+      latest_active_at: 10L, has_info: false, icon: None,
+    }]),
+    total: 1L, unclassified_count: 0L, cross_count: 0L, next_cursor: None, stale_cursor: None,
+  }
+  check_projects(min_projects, "minimal row", false)
+
+  let check_detail = fn(v : core_bus::TypedProjectDetailView, what : String, full : Bool) {
+    ans_is("ProjectDetailView", "project", core_bus::TypedView::Project(v), what, full=full)
+  }
+  let empty_detail = core_bus::TypedProjectDetailView::{
+    name: "P", note: None, refs: core_bus::Rows::of([]), chat_count: 0L, running_count: 0L,
+    waiting_count: None, latest_active_at: 0L, has_info: false, icon: None,
+    info_revision: Some("0123456789abcdef"), next_cursor: None,
+  }
+  check_detail(empty_detail, "empty", false)
+  let full_detail = core_bus::TypedProjectDetailView::{
+    name: "Alpha", note: Some("Note text"), refs: core_bus::Rows::of(["https://example.com/a"]),
+    chat_count: 6L, running_count: 3L, waiting_count: Some(2L), latest_active_at: 9007199254740991L,
+    has_info: true, icon: Some("glyph:box:teal"), info_revision: Some("fedcba9876543210"),
+    next_cursor: Some("r:1"),
+  }
+  check_detail(full_detail, "full", true)
+
+  // Evaluator emits CoreEvent::View directly and conforms to shapes.
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  match core.evaluate_projects_topic(12L, protocol::Topic::{ name: "projects", params: [("scope", base_codec::json_str(OPS_WS))] }) {
+    Some(protocol::CoreEvent::View(12L, core_bus::TypedView::Projects(v))) => {
+      check_projects(v, "evaluator empty", false)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Projects)")
+  }
+  match core.evaluate_project_topic(13L, protocol::Topic::{ name: "project", params: [("scope", base_codec::json_str(OPS_WS)), ("name", base_codec::json_str("P"))] }) {
+    Some(protocol::CoreEvent::View(13L, core_bus::TypedView::Project(v))) => {
+      check_detail(v, "evaluator empty", false)
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Project)")
+  }
+
+  // Parity checks with present::conforms_shape and core_bus::view_read.
+  let ok_projects = [
+    "{\"items\":[],\"total\":0,\"unclassifiedCount\":0,\"crossCount\":0}",
+    "{\"items\":[{\"name\":\"A\",\"chatCount\":-0.0,\"runningCount\":2.0,\"waitingCount\":null,\"latestActiveAt\":1e2,\"hasInfo\":false,\"icon\":null}],\"total\":1,\"unclassifiedCount\":0,\"crossCount\":0,\"nextCursor\":null,\"staleCursor\":null}",
+  ]
+  for raw in ok_projects {
+    if !present::conforms_shape("ProjectsView", cst_parse(raw)) { panic("present rejected valid ProjectsView: " + raw) }
+    if core_bus::view_read("projects", raw) is None { panic("core_bus rejected valid ProjectsView: " + raw) }
+  }
+  let bad_projects = [
+    "{}",
+    "{\"items\":[],\"total\":1.5,\"unclassifiedCount\":0,\"crossCount\":0}",
+    "{\"items\":[{\"name\":\"A\",\"chatCount\":1,\"runningCount\":0,\"waitingCount\":1.5,\"latestActiveAt\":0,\"hasInfo\":false}],\"total\":1,\"unclassifiedCount\":0,\"crossCount\":0}",
+  ]
+  for raw in bad_projects {
+    if present::conforms_shape("ProjectsView", cst_parse(raw)) { panic("present accepted invalid ProjectsView: " + raw) }
+    if core_bus::view_read("projects", raw) is Some(_) { panic("core_bus accepted invalid ProjectsView: " + raw) }
+  }
+  // Exact i64 overflow (2^63) rounds to `sh_kind_hi(4)` in Double-based `conforms_shape`, so `core_bus` rejects it strictly.
+  if core_bus::view_read("projects", "{\"items\":[],\"total\":9223372036854775808,\"unclassifiedCount\":0,\"crossCount\":0}") is Some(_) {
+    panic("core_bus accepted 2^63 overflow in ProjectsView")
+  }
+  let ok_detail = [
+    "{\"name\":\"Gamma\",\"chatCount\":-0.0,\"runningCount\":2.0,\"latestActiveAt\":1e2,\"hasInfo\":false}",
+    "{\"name\":\"Gamma\",\"note\":null,\"refs\":[],\"chatCount\":0,\"runningCount\":0,\"waitingCount\":null,\"latestActiveAt\":0,\"hasInfo\":false,\"icon\":null,\"infoRevision\":null,\"nextCursor\":null}",
+  ]
+  for raw in ok_detail {
+    if !present::conforms_shape("ProjectDetailView", cst_parse(raw)) { panic("present rejected valid ProjectDetailView: " + raw) }
+    if core_bus::view_read("project", raw) is None { panic("core_bus rejected valid ProjectDetailView: " + raw) }
+  }
+  let bad_detail = [
+    "{}",
+    "{\"name\":\"A\",\"refs\":null,\"chatCount\":0,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}",
+    "{\"name\":\"A\",\"refs\":[1],\"chatCount\":0,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}",
+    "{\"name\":\"A\",\"chatCount\":1.5,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}",
+  ]
+  for raw in bad_detail {
+    if present::conforms_shape("ProjectDetailView", cst_parse(raw)) { panic("present accepted invalid ProjectDetailView: " + raw) }
+    if core_bus::view_read("project", raw) is Some(_) { panic("core_bus accepted invalid ProjectDetailView: " + raw) }
+  }
+  if core_bus::view_read("project", "{\"name\":\"A\",\"chatCount\":0,\"runningCount\":9223372036854775808,\"latestActiveAt\":0,\"hasInfo\":false}") is Some(_) {
+    panic("core_bus accepted 2^63 overflow in ProjectDetailView")
+  }
+}

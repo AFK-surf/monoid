@@ -623,3 +623,69 @@ test "terminals_view and helpers read native mark, last_said, and wire JSON with
   }
   if terminals_view(Option::None) is Some(_) || terminals_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "projects_view_of reads native mark, last_said, and wire JSON, normalizes nulls, and rejects invalid shapes" {
+  let raw = "{\"items\":[{\"name\":\"Alpha\",\"chatCount\":6,\"runningCount\":3,\"waitingCount\":2,\"alertCount\":1,\"askingCount\":4,\"unreadCount\":5,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:folder:blue\"},{\"name\":\"Beta\",\"chatCount\":1,\"runningCount\":0,\"latestActiveAt\":90,\"hasInfo\":false}],\"total\":2,\"unclassifiedCount\":4,\"crossCount\":0,\"nextCursor\":\"s:abc:2\",\"staleCursor\":true}"
+  guard projects_view_of(Some(tt_codec(raw))) is Some(p) else { panic("wire projects not decoded") }
+  if p.items.length() != 2 || p.total != 2L || p.unclassified_count != 4L || p.cross_count != 0L ||
+  p.next_cursor != Some("s:abc:2") || p.stale_cursor != Some(true) || p.items.items[0].icon != Some("glyph:folder:blue") ||
+  p.items.items[1].waiting_count is Some(_) {
+    panic("projects fields mismatch")
+  }
+  let mark = codec::Json::String("projects mark 1")
+  guard core_bus::view_read("projects", raw) is Some(view) else { panic("projects view_read") }
+  if core_bus::view_is_sensitive(view) { panic("projects must not be sensitive") }
+  guard dl_marked(mark, view, fn() { projects_view_of(Some(mark)) }) == Some(p) else { panic("projects native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "projects", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = projects_view_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(p) else { panic("projects last_said mismatch") }
+  let nulls = "{\"items\":[{\"name\":\"A\",\"chatCount\":0,\"runningCount\":0,\"waitingCount\":null,\"alertCount\":null,\"askingCount\":null,\"unreadCount\":null,\"latestActiveAt\":0,\"hasInfo\":false,\"icon\":null}],\"total\":1,\"unclassifiedCount\":0,\"crossCount\":0,\"nextCursor\":null,\"staleCursor\":null}"
+  guard projects_view_of(Some(tt_codec(nulls))) is Some(pn) && pn.items.items[0].waiting_count is None && pn.next_cursor is None && pn.stale_cursor is None else {
+    panic("projects nulls rejected")
+  }
+  for s in [
+    "{}",
+    "{\"items\":[],\"total\":1.5,\"unclassifiedCount\":0,\"crossCount\":0}",
+    "{\"items\":[null],\"total\":0,\"unclassifiedCount\":0,\"crossCount\":0}",
+    "{\"items\":[{\"name\":\"A\",\"chatCount\":1,\"runningCount\":0,\"latestActiveAt\":0}],\"total\":1,\"unclassifiedCount\":0,\"crossCount\":0}",
+  ] {
+    if projects_view_of(Some(tt_codec(s))) is Some(_) { panic("invalid projects accepted: " + s) }
+  }
+  if projects_view_of(Option::None) is Some(_) || projects_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
+
+///|
+test "project_detail_view_of reads native mark, last_said, and wire JSON, defaults omitted refs, and rejects null refs" {
+  let raw = "{\"name\":\"Alpha\",\"note\":\"hello\",\"refs\":[\"https://example.com/a\"],\"chatCount\":6,\"runningCount\":3,\"waitingCount\":2,\"latestActiveAt\":70,\"hasInfo\":true,\"icon\":\"glyph:box:teal\",\"infoRevision\":\"0123456789abcdef\",\"nextCursor\":\"r:1\"}"
+  guard project_detail_view_of(Some(tt_codec(raw))) is Some(pd) else { panic("wire project not decoded") }
+  if pd.name != "Alpha" || pd.note != Some("hello") || pd.refs.length() != 1 || pd.refs.items[0] != "https://example.com/a" ||
+  pd.chat_count != 6L || pd.running_count != 3L || pd.waiting_count != Some(2L) || pd.latest_active_at != 70L ||
+  !pd.has_info || pd.icon != Some("glyph:box:teal") || pd.info_revision != Some("0123456789abcdef") || pd.next_cursor != Some("r:1") {
+    panic("project fields mismatch")
+  }
+  let mark = codec::Json::String("project mark 1")
+  guard core_bus::view_read("project", raw) is Some(view) else { panic("project view_read") }
+  if core_bus::view_is_sensitive(view) { panic("project must not be sensitive") }
+  guard dl_marked(mark, view, fn() { project_detail_view_of(Some(mark)) }) == Some(pd) else { panic("project native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "project", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = project_detail_view_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(pd) else { panic("project last_said mismatch") }
+  let no_refs = "{\"name\":\"Gamma\",\"chatCount\":0,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}"
+  guard project_detail_view_of(Some(tt_codec(no_refs))) is Some(pn) && pn.refs.length() == 0 && pn.note is None else {
+    panic("omitted refs rejected")
+  }
+  for s in [
+    "{}",
+    "{\"name\":\"A\",\"refs\":null,\"chatCount\":0,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}",
+    "{\"name\":\"A\",\"refs\":[1],\"chatCount\":0,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}",
+    "{\"name\":\"A\",\"chatCount\":1.5,\"runningCount\":0,\"latestActiveAt\":0,\"hasInfo\":false}",
+  ] {
+    if project_detail_view_of(Some(tt_codec(s))) is Some(_) { panic("invalid project accepted: " + s) }
+  }
+  if project_detail_view_of(Option::None) is Some(_) || project_detail_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

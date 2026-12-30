@@ -96,9 +96,23 @@ fn pj_row(proj : String, n : Int, running : Int, latest : Int, alert : Int, aski
   base_codec::json_arr(row)
 }
 
-fn pj_ok(r : sql::SqlResult[base_codec::Json]) -> base_codec::Json {
+fn pj_parse_json(text : String) -> base_codec::Json {
+  match base_codec::json_parse(text) {
+    base_codec::JsonParseResult::Ok(j) => j
+    base_codec::JsonParseResult::Err(e) => panic("bad json: " + e + "\n" + text)
+  }
+}
+
+fn pj_ok(r : sql::SqlResult[core_bus::TypedProjectsView]) -> base_codec::Json {
   match r {
-    sql::SqlResult::Ok(j) => j
+    sql::SqlResult::Ok(v) => pj_parse_json(core_bus::view_text(core_bus::TypedView::Projects(v)).1)
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+}
+
+fn pj_detail_ok(r : sql::SqlResult[core_bus::TypedProjectDetailView]) -> base_codec::Json {
+  match r {
+    sql::SqlResult::Ok(v) => pj_parse_json(core_bus::view_text(core_bus::TypedView::Project(v)).1)
     sql::SqlResult::Err(e) => panic(e.to_string())
   }
 }
@@ -214,10 +228,10 @@ test "projects: counted across the workspace's stations, by latest activity, wit
   let found = pj_ok(project_projects(db, ["ws/a", "ws/b"], "ws", ProjectPages::new(), q=" alp "))
   pj_must(pj_names(found) == ["Alpha"] && pj_field(found, "total") == "1", "found: " + base_codec::json_stringify(found))
   // the project's own page: its note and refs as kept, its counts
-  let one = pj_ok(project_detail(db, ["ws/a", "ws/b"], "ws", "Alpha"))
+  let one = pj_detail_ok(project_detail(db, ["ws/a", "ws/b"], "ws", "Alpha"))
   pj_must(pj_field(one, "refs") == "[\"https://example.com/a\"]" && pj_field(one, "note") == "absent", "its refs, trimmed: " + base_codec::json_stringify(one))
   pj_must(pj_field(one, "chatCount") == "6" && pj_field(one, "hasInfo") == "true" && pj_text(one, "infoRevision").length() == 16, "counts and revision")
-  let g = pj_ok(project_detail(db, ["ws/a"], "ws", "Gamma"))
+  let g = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "Gamma"))
   pj_must(pj_field(g, "note") == "\"later\"" && pj_field(g, "chatCount") == "0", "its note, trimmed: " + base_codec::json_stringify(g))
   pj_must(pj_text(g, "infoRevision") != pj_text(one, "infoRevision"), "revisions differ with what they say")
 }
@@ -288,7 +302,7 @@ test "project: a long note comes a page at a time, then the refs" {
   let mut got_refs = 0
   let mut turns = 0
   while turns < 200 {
-    let v = pj_ok(project_detail(db, ["ws/a"], "ws", "P", cursor=cur))
+    let v = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "P", cursor=cur))
     pj_must(base_codec::json_stringify(v).to_bytes().length() <= 4096, "each page within a delta's 4 KiB")
     match base_codec::json_get(v, "note") {
       Some(base_codec::Json::Str(n)) => got_note.write_string(n)
@@ -319,11 +333,11 @@ test "project note cursors use UTF-16 offsets and resume the note on a character
     ("P", base_codec::json_obj([("note", base_codec::json_str(note))])),
   ])))
   let db = pj_open(db_fixture)
-  let first = pj_ok(project_detail(db, ["ws/a"], "ws", "P"))
+  let first = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "P"))
   let one = pj_text(first, "note")
   let cursor = pj_text(first, "nextCursor")
   pj_must(cursor == "n:" + utf16_len(one).to_string(), "the first cursor counts UTF-16 units")
-  let next = pj_ok(project_detail(db, ["ws/a"], "ws", "P", cursor=cursor))
+  let next = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "P", cursor=cursor))
   pj_must(one + pj_text(next, "note") == note, "UTF-16 cursor resumes without losing a character")
 }
 
@@ -340,9 +354,9 @@ test "projects and project detail sum waitingCount across stations and omit it w
     }
     _ => panic("items")
   }
-  let alpha = pj_ok(project_detail(db, ["ws/a", "ws/b"], "ws", "Alpha"))
+  let alpha = pj_detail_ok(project_detail(db, ["ws/a", "ws/b"], "ws", "Alpha"))
   pj_must(pj_field(alpha, "runningCount") == "3" && pj_field(alpha, "waitingCount") == "2", "Alpha detail waitingCount: " + base_codec::json_stringify(alpha))
-  let beta = pj_ok(project_detail(db, ["ws/a", "ws/b"], "ws", "Beta"))
+  let beta = pj_detail_ok(project_detail(db, ["ws/a", "ws/b"], "ws", "Beta"))
   pj_must(pj_field(beta, "runningCount") == "1" && pj_field(beta, "waitingCount") == "absent", "Beta detail omits zero waitingCount: " + base_codec::json_stringify(beta))
 }
 
@@ -373,22 +387,22 @@ test "project detail overflowing cursors do not panic and respect Int32 bounds" 
   d.info.set("ws", "{\"Alpha\":{\"note\":\"hello\",\"refs\":[\"https://example.com/1\"]}}")
   let db = pj_open(d)
   // r:<overflow> falls back to refs start (offset 0) instead of negative-index panic.
-  let r_over = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:3000000000"))
+  let r_over = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:3000000000"))
   pj_must(pj_field(r_over, "refs") == "[\"https://example.com/1\"]" && pj_field(r_over, "note") == "absent", "r:3000000000 falls back to refs start")
-  let r_edge = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:2147483648"))
+  let r_edge = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:2147483648"))
   pj_must(pj_field(r_edge, "refs") == "[\"https://example.com/1\"]", "r:2147483648 falls back to refs start")
   // r:2147483647 is valid and past the end of refs -> empty refs, no panic.
-  let r_max = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:2147483647"))
+  let r_max = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="r:2147483647"))
   pj_must(pj_field(r_max, "refs") == "[]" && pj_field(r_max, "nextCursor") == "absent", "r:2147483647 clamps to refs end")
   // Bare overflowing cursor falls back to note start instead of negative-index panic.
-  let bare_over = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="3000000000"))
+  let bare_over = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="3000000000"))
   pj_must(pj_field(bare_over, "note") == "\"hello\"" && pj_field(bare_over, "refs") == "[\"https://example.com/1\"]", "3000000000 falls back to note start")
-  let bare_max = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="2147483647"))
+  let bare_max = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="2147483647"))
   pj_must(pj_field(bare_max, "refs") == "[]" && pj_field(bare_max, "note") == "absent", "2147483647 clamps to refs end")
   // n:<overflow> falls back to note start cleanly.
-  let n_over = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="n:3000000000"))
+  let n_over = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="n:3000000000"))
   pj_must(pj_field(n_over, "note") == "\"hello\"", "n:3000000000 falls back to note start")
-  let n_max = pj_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="n:2147483647"))
+  let n_max = pj_detail_ok(project_detail(db, ["ws/a"], "ws", "Alpha", cursor="n:2147483647"))
   pj_must(pj_field(n_max, "note") == "absent" && pj_field(n_max, "refs") == "[\"https://example.com/1\"]", "n:2147483647 skips note cleanly")
   pj_must(digits_of("2147483647") == Some(2147483647), "max Int32 parses")
   pj_must(digits_of("2147483648") == None, "Int32 max + 1 rejected")

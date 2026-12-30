@@ -87,6 +87,8 @@ pub enum TypedView {
   ChatRow(TypedChatItem)
   ChatPeek(TypedChatItem)
   Terminals(TypedTerminalsView)
+  Projects(TypedProjectsView)
+  Project(TypedProjectDetailView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -622,6 +624,8 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::ChatRow(x), TypedView::ChatRow(y)) => physical_equal(x, y) || x == y
     (TypedView::ChatPeek(x), TypedView::ChatPeek(y)) => physical_equal(x, y) || x == y
     (TypedView::Terminals(x), TypedView::Terminals(y)) => x == y
+    (TypedView::Projects(x), TypedView::Projects(y)) => x == y
+    (TypedView::Project(x), TypedView::Project(y)) => x == y
     _ => false
   }
 }
