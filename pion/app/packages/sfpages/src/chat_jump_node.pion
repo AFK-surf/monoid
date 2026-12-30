@@ -1634,8 +1634,17 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
           ptr_state.reset()
           sync_ptr()
         }
-        let resync_here = fn(ts : Array[ChatRailTick]) {
+        let resync_here = fn(ts : Array[ChatRailTick], placed_h : Double) {
           guard ptr_state.engaged else { return }
+          let expected_h = chat_rail_height(ts)
+          if (placed_h - expected_h).abs() > 0.5 {
+            // Layout has not updated `press` height yet: clear stale lock/hold without false disengage on old coords.
+            stop_unlock()
+            ptr_state.locked_tick = Option::None
+            ptr_state.pending_hold = false
+            ptr_state.min_lock_x = 0.0
+            return
+          }
           match press.pointer_here() {
             Option::None => {
               last_valid_at.v = Option::None
@@ -1663,7 +1672,21 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
             Some((lx, ly)) => {
               let ts = signals::untracked(fn() { ticks.get() })
               let open = signals::untracked(fn() { (panel_open.v)() })
-              let timer = ptr_state.move_to(lx, ly, ts, open, ui::scroll_bar_room)
+              let placed_h = press.placed_window_now().3
+              let expected_h = chat_rail_height(ts)
+              let timer : RailLockTimer = if (placed_h - expected_h).abs() > 0.5 {
+                if rail_in_tolerance(lx, ly, sf::dmax(expected_h, placed_h), open, ui::scroll_bar_room) {
+                  ptr_state.locked_tick = Option::None
+                  ptr_state.pending_hold = false
+                  ptr_state.min_lock_x = 0.0
+                  .Cancel
+                } else {
+                  ptr_state.reset()
+                  .Cancel
+                }
+              } else {
+                ptr_state.move_to(lx, ly, ts, open, ui::scroll_bar_room)
+              }
               if !ptr_state.engaged {
                 // Keep last_valid_at intact on tolerance exit so hover_surface_controller's aiming corridor reads it.
                 disengage()
@@ -1698,7 +1721,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
               Some(was) if was == now => ()
               Some(_) => {
                 layout_seen.v = Some(now)
-                resync_here(signals::untracked(fn() { ticks.get() }))
+                resync_here(signals::untracked(fn() { ticks.get() }), h)
               }
             }
           })
@@ -1759,7 +1782,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         })
         |> ignore
         press.reacts(fn() { chat_rail_layout_key(ticks.get()) }, at_start=false, fn(_) {
-          resync_here(signals::untracked(fn() { ticks.get() }))
+          resync_here(signals::untracked(fn() { ticks.get() }), press.placed_window_now().3)
         })
         press.reacts(fn() {
           let on_card = match (panel_card.v)() {

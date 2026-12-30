@@ -4,6 +4,7 @@ import "dmath"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 import "utf16"
 
@@ -480,4 +481,113 @@ test "对话目录's rail pointer tolerance across 60/120/24/7 FPS: 45 deg diago
     panic("resize: stationary cursor did not re-hit tick \{expected_i} (got peak \{peak_i} w=\{dmath::format_double_shortest(ts1[peak_i].2)})")
   }
   if outline_faults(tr) != [] { panic("resize: unexpected outline faults") }
+}
+
+///|
+test "对话目录's rail stays engaged when a new message compresses multi-day ticks to map layout under a stationary cursor" {
+  new_run()
+  sf::presenters_reset()
+  let extra_msg = signals::signal(false, same=fn(a, b) { a == b })
+  let build_outline = fn(with_extra : Bool) -> codec::Json {
+    let counts = if with_extra { [9, 9, 9, 9, 10, 5] } else { [9, 9, 9, 9, 10, 4] }
+    let names = ["11月15日", "11月16日", "11月17日", "11月18日", "11月19日", "今天"]
+    let days : Array[codec::Json] = []
+    let mut seq = 1.0
+    for d in 0..<counts.length() {
+      let seqs : Array[codec::Json] = []
+      for _ in 0..<counts[d] {
+        seqs.push(codec::Json::Number(seq, Option::None))
+        seq = seq + 1.0
+      }
+      days.push(codec::Json::Object(collections::ordered_map_from_array([
+        ("date", codec::Json::String("2026-11-\{15 + d}")),
+        ("day", codec::Json::String(names[d])),
+        ("seqs", codec::Json::Array(seqs)),
+      ])))
+    }
+    let total = seq - 1.0
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("days", codec::Json::Array(days)),
+      ("count", codec::Json::Number(total, Option::None)),
+      ("others", codec::Json::True),
+      ("held", codec::Json::Number(total, Option::None)),
+      ("of", codec::Json::Number(total, Option::None)),
+      ("whole", codec::Json::True),
+    ]))
+  }
+  let base = sffixture::fixture("chat-outline-away")
+  let src : sfbase::Source = sfbase::Source::{ ..base, asks_outline: fn() { true }, topic_read: fn(name, params) {
+    let got = (base.topic_read)(name, params)
+    if name == "chatOutline" {
+      let add = extra_msg.get()
+      return sfbase::Topic::{ ..got, value: Some(build_outline(add)), version: got.version + (if add { 1 } else { 0 }) }
+    }
+    got
+  } }
+  open_fixture_over("chat-outline-away", src)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=784.0, platform=0)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let rails0 = rail_nodes_rails(t, 1280.0)
+  if rails0.length() != 1 { panic("compress: expected one rail") }
+  let (rx0, ry0, rw0, rh0) = rails0[0]
+  let ts0 = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+    r.0 >= rx0 && r.0 + r.2 <= rx0 + rw0 + 0.5 && r.1 >= ry0 && r.1 + r.3 <= ry0 + rh0 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts0, fn(a, b) { a.1.compare(b.1) })
+  if ts0.length() != 50 { panic("compress: expected 50 uncompressed ticks, got \{ts0.length()}") }
+  // Place stationary cursor inside the last day gap (between tick 45 and tick 46), below compressed rail_h + 12.
+  let gap_mid_y = (ts0[45].1 + ts0[45].3 + ts0[46].1) / 2.0
+  let stay_x = rx0 + rw0 / 2.0
+  t.move_to(stay_x, gap_mid_y)
+  t.run_for(ui::move_most_ms)
+
+  // Push one message so whole (342) exceeds most (~338) and ticks collapse into compressed map layout (rail_h 376 -> 322).
+  extra_msg.set(true)
+  t.run_for(ui::move_most_ms)
+  t.run_for(ui::move_most_ms)
+  let rails1 = rail_nodes_rails(t, 1280.0)
+  if rails1.length() != 1 { panic("compress: expected one rail after compression") }
+  let (rx1, ry1, rw1, rh1) = rails1[0]
+  if rh0 - rh1 < 40.0 {
+    panic("compress: expected rail height shrink from day gaps disappearing (rh0=\{dmath::format_double_shortest(rh0)}, rh1=\{dmath::format_double_shortest(rh1)})")
+  }
+  let ts1 = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+    r.0 >= rx1 && r.0 + r.2 <= rx1 + rw1 + 0.5 && r.1 >= ry1 && r.1 + r.3 <= ry1 + rh1 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts1, fn(a, b) { a.1.compare(b.1) })
+  if ts1.length() != 51 { panic("compress: expected 51 compressed ticks, got \{ts1.length()}") }
+  // (1) Must stay engaged and highlight the tick now under the stationary cursor (peak >= 23.5).
+  let mut expected_i = 0
+  let mut best_d = 1.0e9
+  let mut peak_i = 0
+  for i in 0..<ts1.length() {
+    let d = (ts1[i].1 + ts1[i].3 / 2.0 - gap_mid_y).abs()
+    if d < best_d {
+      best_d = d
+      expected_i = i
+    }
+    if ts1[i].2 > ts1[peak_i].2 { peak_i = i }
+  }
+  if peak_i != expected_i || ts1[peak_i].2 < 23.5 {
+    panic("compress: rail disengaged or missed tick \{expected_i} (got peak \{peak_i} w=\{dmath::format_double_shortest(ts1[peak_i].2)}, ly0=\{dmath::format_double_shortest(gap_mid_y - ry0)}, ly1=\{dmath::format_double_shortest(gap_mid_y - ry1)})")
+  }
+  // (2) Hover panel opens after hover_panel_open_ms without moving the cursor.
+  t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+  if outline_panel(t) is Option::None { panic("compress: hover panel must open after compression without moving cursor") }
+  // (3) Moving further inside the rail switches highlighted tick normally.
+  t.move_to(rx1 + rw1 / 2.0, ts1[10].1 + ts1[10].3 / 2.0)
+  t.run_for(ui::move_most_ms)
+  let ts2 = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+    r.0 >= rx1 && r.0 + r.2 <= rx1 + rw1 + 0.5 && r.1 >= ry1 && r.1 + r.3 <= ry1 + rh1 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts2, fn(a, b) { a.1.compare(b.1) })
+  let mut peak2 = 0
+  for i in 1..<ts2.length() {
+    if ts2[i].2 > ts2[peak2].2 { peak2 = i }
+  }
+  if peak2 != 10 || ts2[10].2 < 23.5 {
+    panic("compress: moving after compression must highlight tick 10 (got peak \{peak2} w=\{dmath::format_double_shortest(ts2[peak2].2)})")
+  }
+  if outline_faults(t) != [] { panic("compress: unexpected outline faults") }
 }
