@@ -138,19 +138,17 @@ fn ClientCore::evaluate_status_topic(self : ClientCore, id : Int64, topic : prot
 fn ClientCore::evaluate_lock_prompts_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let _ = topic
   let (prompts, asks) = self.lock_prompts_of_all()
-  let j = views::project_lock_prompts(prompts, [], self.rt.now())
-  let fs = match j {
-    base_codec::Json::Obj(xs) => xs.copy()
-    _ => []
-  }
-  base_codec::json_obj_set(fs, "asks", base_codec::json_arr(asks))
-  base_codec::json_obj_set(fs, "pendingApprovals", base_codec::json_arr(self.pending_approvals_of_all()))
-  Some(protocol::CoreEvent::Value(id, base_codec::json_obj(fs), None))
+  let pending = self.pending_approvals_of_all()
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::LockPrompts(core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of(views::project_lock_pairing(prompts, self.rt.now())),
+    asks: core_bus::Rows::of(asks),
+    pending_approvals: core_bus::Rows::of(pending),
+  })))
 }
 
 /// This core's own new devices showing their codes, of the workspaces it reads, and the asks of the vaults it manages
 /// and holds (`vaultAsks`).
-fn ClientCore::own_lock_prompts(self : ClientCore) -> (Array[views::LockPairingPromptInput], Array[base_codec::Json]) {
+fn ClientCore::own_lock_prompts(self : ClientCore) -> (Array[views::LockPairingPromptInput], Array[core_bus::TypedVaultKeyAsk]) {
   (self.own_pairing_prompts(), self.vault_asks_rows())
 }
 
@@ -162,11 +160,7 @@ fn ClientCore::own_pairing_prompts(self : ClientCore) -> Array[views::LockPairin
     let mut all_ok = !self.membership.is_unauthenticated() && !self.membership.is_session_invalidated()
     if all_ok {
       for j in 0..<pr.workspaces.length() {
-        let wj = pr.workspaces[j]
-        let wid = match wj {
-          base_codec::Json::Str(s) => s
-          _ => j_str(wj, "id")
-        }
+        let wid = pr.workspaces[j].id
         if wid.length() > 0 && !self.can_read_workspace(wid) {
           all_ok = false
           break

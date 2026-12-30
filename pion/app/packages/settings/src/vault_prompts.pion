@@ -1,6 +1,6 @@
 import "codec"
 import "collections"
-import "dmath"
+import "core_bus"
 import "sf"
 import "text"
 import "ui"
@@ -14,24 +14,15 @@ import "view"
 // once that device asks for that vault again with a later timestamp). Given the key on another device, it goes by itself.
 
 ///|
-/// Full-precision ask timestamp (`Double`, avoiding 32-bit `Int` narrowing on timestamps past 2038).
-fn key_ask_at(rv : Option[codec::Json]) -> Double {
-  match field(rv, "at") {
-    Some(codec::Json::Number(n, _)) => n
-    _ => 0.0
-  }
-}
-
-///|
 /// The asks put up here (a device, a vault and when it asked, `key_ask_of`), then put away: not put up again while the
 /// core has yet to drop them. The same device asking again (dated later) is put up again. What the core dropped is
 /// forgotten here too.
 // moved to 00_init_order.pion: key_asks_closed
 
 ///|
-fn key_ask_of(r : codec::Json) -> String {
-  let sub = text(Some(r), "sub")
-  let base = text(Some(r), "workspace") + " " + text(Some(r), "vault") + " " + text(Some(r), "device") + " " + dmath::format_double_shortest(key_ask_at(Some(r)))
+fn key_ask_of(r : core_bus::TypedVaultKeyAsk) -> String {
+  let sub = r.sub.unwrap_or("")
+  let base = r.workspace + " " + r.vault + " " + r.device + " " + r.at.to_string()
   if sub == "" { base } else { base + " " + sub }
 }
 
@@ -44,8 +35,11 @@ fn vault_prompts_reset() -> Unit {
 /// The latest device waiting on this one for a key, put up in a sheet when nothing else is (`free`: no sheet of the
 /// app's up): done as what it reads changes, over the pages (sfapp's signed_in_prompts).
 pub fn vault_prompts(core : Core, free : Bool) -> Unit {
-  let prompts = (core.topic)("lockPrompts", collections::ordered_map_new()).get().value
-  let asks = items(prompts, "asks")
+  let prompts = lock_prompts_now(core)
+  let asks : Array[core_bus::TypedVaultKeyAsk] = match prompts {
+    Some(lp) => lp.asks.items.to_array()
+    None => []
+  }
   if prompts is Some(_) {
     collections::arr_retain(key_asks_closed, fn(d) {
       for i in 0..<asks.length() {
@@ -57,7 +51,7 @@ pub fn vault_prompts(core : Core, free : Bool) -> Unit {
     })
 
   }
-  let mut waiting : Option[codec::Json] = Option::None
+  let mut waiting : Option[core_bus::TypedVaultKeyAsk] = Option::None
   for r in asks {
     if !key_asks_closed.contains(key_ask_of(r)) {
       waiting = Some(r)
@@ -74,20 +68,19 @@ pub fn vault_prompts(core : Core, free : Bool) -> Unit {
 /// The sheet of a device asking for a key: which device and which vault (its workspace named too), that giving it
 /// unlocks here once; 稍后 and 授权 (primary) in its foot. Gone by itself once that device has the key (given here or elsewhere) or
 /// asks no more. What it holds is nodes of the window's tree, made once as it opens (@sf.panel_nodes).
-pub fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
-  let rv = Some(r)
-  let ws = text(rv, "workspace")
-  let vault = text(rv, "vault")
-  let device = text(rv, "device")
-  let sub = text(rv, "sub")
-  let box = text(rv, "box")
+pub fn key_ask_sheet(core : Core, r : core_bus::TypedVaultKeyAsk) -> Unit {
+  let ws = r.workspace
+  let vault = r.vault
+  let device = r.device
+  let sub = r.sub.unwrap_or("")
+  let box = r.box.unwrap_or("")
   let ask = key_ask_of(r)
   // (put up once: closed by hand or by the core's drop alike, not again)
   key_asks_closed.push(ask)
   let on : Array[(String, String)] = [("workspace", ws), ("vault", vault), ("device", device)]
   if sub != "" { on.push(("sub", sub)) }
   if box != "" { on.push(("box", box)) }
-  let hide_fields : Array[(String, codec::Json)] = [("workspace", str(ws)), ("vault", str(vault)), ("device", str(device)), ("at", codec::Json::Number(key_ask_at(rv), Option::None))]
+  let hide_fields : Array[(String, codec::Json)] = [("workspace", str(ws)), ("vault", str(vault)), ("device", str(device)), ("at", codec::Json::Number(r.at.to_double(), Option::None))]
   if sub != "" { hide_fields.push(("sub", str(sub))) }
   let give_fields : Array[(String, codec::Json)] = [("workspace", str(ws)), ("vault", str(vault)), ("device", str(device))]
   if sub != "" { give_fields.push(("sub", str(sub))) }
@@ -114,17 +107,14 @@ pub fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
   }
   sf::panel_nodes(tr("web-pages.vault.promptTitle"), from=.Unanchored, gone=hide, foot=foot, fn(v, close) {
     // given the key elsewhere, or put away there: gone here too, as the core says so
-    prompt_goes(v, fn() { prompt_now(core, "asks", fn(x) { key_ask_of(x) == ask }) }, close)
-    let safe_mode = match field(rv, "safeMode") {
-      Some(codec::Json::False) => false
-      _ => true
-    }
-    let device_text = text(rv, "deviceText")
-    let dev_code = text(rv, "deviceCode")
-    let owner_name = text(rv, "ownerName")
-    let owner_email = text(rv, "ownerEmail")
+    prompt_goes(v, fn() { key_ask_now(core, fn(x) { key_ask_of(x) == ask }) }, close)
+    let safe_mode = r.safe_mode != Some(false)
+    let device_text = r.device_text
+    let dev_code = r.device_code.unwrap_or("")
+    let owner_name = r.owner_name.unwrap_or("")
+    let owner_email = r.owner_email.unwrap_or("")
     let owner_who = if owner_name != "" { owner_name } else { owner_email }
-    let is_own = flag(rv, "isOwnDevice")
+    let is_own = r.is_own_device == Some(true)
     // (a teammate's device asking for a workspace vault's key is never one of this person's trusted devices:
     // use ownerName -> ownerEmail -> generic non-self fallback, never falling back to promptBodyNoSafeMode)
     let body_key = if safe_mode {
@@ -136,11 +126,11 @@ pub fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
     } else {
       "web-pages.vault.promptBodyNoSafeMode"
     }
-    let at_text = text(rv, "atText")
+    let at_text = r.at_text
     let has_info = device_text != "" || dev_code != "" || owner_who != "" || at_text != ""
-    let has_items = field(rv, "vaultItems") is Some(codec::Json::Number(_, _))
-    let item_count = count(rv, "vaultItems")
-    let is_ws_vault = text(rv, "vaultScope") == "workspace"
+    let has_items = r.vault_items is Some(_)
+    let item_count = r.vault_items.unwrap_or(0L).to_string()
+    let is_ws_vault = r.vault_scope.unwrap_or("") == "workspace"
     v.box(fn(col) {
       sf::style_node(col, fn() { key_ask_column() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
       // Prominent verification card at top of body: variable-length device name & verification code stand out clearly
@@ -204,18 +194,18 @@ pub fn key_ask_sheet(core : Core, r : codec::Json) -> Unit {
         }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
         |> ignore
       }
-      sf::words_node(col, fn() { fill(body_key, [("vault", text(rv, "vaultName")), ("at", at_text), ("owner", owner_who)]) }, fn() {
+      sf::words_node(col, fn() { fill(body_key, [("vault", r.vault_name), ("at", at_text), ("owner", owner_who)]) }, fn() {
         key_ask_body
       }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
       |> ignore
       col.box(fn(scope_) {
         sf::style_node(scope_, fn() { key_ask_scope() }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")
-        sf::words_node(scope_, fn() { text(rv, "workspaceName") + " · " + text(rv, "vaultName") }, fn() { key_ask_where }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
+        sf::words_node(scope_, fn() { r.workspace_name + " · " + r.vault_name }, fn() { key_ask_where }, loc="src/sfapp/settings/vault_prompts.pion@stillfail") |> ignore
         sf::words_node(scope_, fn() {
           match (is_ws_vault, has_items) {
-            (true, true) => fill("web-pages.vault.promptScopeWorkspaceItems", [("n", item_count.to_string())])
+            (true, true) => fill("web-pages.vault.promptScopeWorkspaceItems", [("n", item_count)])
             (true, false) => tr("web-pages.vault.promptScopeWorkspace")
-            (false, true) => fill("web-pages.vault.promptScopePersonalItems", [("n", item_count.to_string())])
+            (false, true) => fill("web-pages.vault.promptScopePersonalItems", [("n", item_count)])
             (false, false) => tr("web-pages.vault.promptScopePersonal")
           }
         }, fn() { key_ask_body }, loc="src/sfapp/settings/vault_prompts.pion@stillfail")

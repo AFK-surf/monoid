@@ -296,9 +296,9 @@ pub struct LockPairingPromptInput {
   /// Whether the new device is the approver's own (`ownRequest`: asked into this person's own lock or only where it is
   /// theirs), so the page can say they are letting in a device of their own.
   pub own_request : Option[Bool]
-  pub handover_vaults : Array[base_codec::Json]
+  pub handover_vaults : Array[core_bus::TypedLockPromptVault]
   pub role_text : Option[String]
-  pub workspaces : Array[base_codec::Json]
+  pub workspaces : Array[core_bus::TypedLockPromptWorkspace]
   pub created_at : Int64
   pub until : Int64
   pub until_text : String
@@ -325,44 +325,56 @@ pub struct VaultKeyAskInput {
   pub dismissed : Bool
 }
 
-/// Project `lockPrompts` topic (`LockPromptsView`: `{ pairing, asks }`),
-/// strictly conforming to `client/core-ts/src/shapes/lock.ts LockPromptsView` and `shapes/vault.ts VaultKeyAsk`:
+/// Project live pairing prompts, dropping expired entries (`until <= now_ms`).
+pub fn project_lock_pairing(
+  pairing : Array[LockPairingPromptInput],
+  now_ms : Int64,
+) -> Array[core_bus::TypedLockPairing] {
+  let out : Array[core_bus::TypedLockPairing] = []
+  for i in 0..<pairing.length() {
+    let p = pairing[i]
+    if p.until <= now_ms {
+      continue
+    }
+    let handover_vaults = if p.handover_vaults.length() > 0 {
+      Some(core_bus::Rows::of(p.handover_vaults.copy()))
+    } else {
+      None
+    }
+    out.push(core_bus::TypedLockPairing::{
+      device: p.device,
+      name: p.name,
+      email: p.email,
+      kind: p.kind,
+      label: p.label,
+      code: p.code,
+      device_text: p.device_text,
+      device_code: p.device_code,
+      build: p.build,
+      own_request: p.own_request,
+      will_sign: p.will_sign,
+      handover_vaults,
+      role_text: p.role_text,
+      workspaces: core_bus::Rows::of(p.workspaces.copy()),
+      created_at: p.created_at,
+      time: None,
+      until: p.until,
+      until_text: p.until_text,
+    })
+  }
+  out
+}
+
+/// Project `lockPrompts` topic (`LockPromptsView`: `{ pairing, asks, pendingApprovals }`),
+/// strictly conforming to `shared/shapes/lock.ts LockPromptsView` and `shared/shapes/vault.ts VaultKeyAsk`:
 /// - Drops expired pairing prompts (`until <= now_ms`).
 /// - Drops dismissed vault key asks and sorts remaining asks newest-first (`at` desc).
 pub fn project_lock_prompts(
   pairing : Array[LockPairingPromptInput],
   asks : Array[VaultKeyAskInput],
   now_ms : Int64,
-) -> base_codec::Json {
-  let pairing_out : Array[base_codec::Json] = []
-  for i in 0..<pairing.length() {
-    let p = pairing[i]
-    if p.until <= now_ms {
-      continue
-    }
-    let pf : Array[(String, base_codec::Json)] = [
-      ("device", base_codec::json_str(p.device)),
-      ("name", base_codec::json_str(p.name)),
-      ("email", base_codec::json_str(p.email)),
-      ("kind", base_codec::json_str(p.kind)),
-      ("label", base_codec::json_str(p.label)),
-      ("code", base_codec::json_str(p.code)),
-      ("deviceText", base_codec::json_str(p.device_text)),
-      ("workspaces", base_codec::json_arr(p.workspaces)),
-      ("created_at", base_codec::json_int64(p.created_at)),
-      ("until", base_codec::json_int64(p.until)),
-      ("untilText", base_codec::json_str(p.until_text)),
-    ]
-    push_opt_str(pf, "deviceCode", p.device_code)
-    push_opt_str(pf, "build", p.build)
-    push_opt_bool(pf, "ownRequest", p.own_request)
-    push_opt_bool(pf, "willSign", p.will_sign)
-    if p.handover_vaults.length() > 0 {
-      pf.push(("handoverVaults", base_codec::json_arr(p.handover_vaults)))
-    }
-    push_opt_str(pf, "roleText", p.role_text)
-    pairing_out.push(base_codec::json_obj(pf))
-  }
+) -> core_bus::TypedLockPromptsView {
+  let pairing_out = project_lock_pairing(pairing, now_ms)
 
   let active_asks : Array[VaultKeyAskInput] = []
   for i in 0..<asks.length() {
@@ -380,35 +392,39 @@ pub fn project_lock_prompts(
     }
     active_asks[j + 1] = cur
   }
-  let asks_out : Array[base_codec::Json] = []
+  let asks_out : Array[core_bus::TypedVaultKeyAsk] = []
   for i in 0..<active_asks.length() {
     let a = active_asks[i]
-    let af : Array[(String, base_codec::Json)] = [
-      ("workspace", base_codec::json_str(a.workspace)),
-      ("workspaceName", base_codec::json_str(a.workspace_name)),
-      ("vault", base_codec::json_str(a.vault)),
-      ("vaultName", base_codec::json_str(a.vault_name)),
-      ("device", base_codec::json_str(a.device)),
-      ("deviceText", base_codec::json_str(a.device_text)),
-      ("at", base_codec::json_int64(a.at)),
-      ("atText", base_codec::json_str(a.at_text)),
-    ]
-    push_opt_str(af, "sub", a.sub)
-    push_opt_str(af, "box", a.box)
-    push_opt_str(af, "deviceCode", a.device_code)
-    push_opt_str(af, "ownerName", a.owner_name)
-    push_opt_str(af, "ownerEmail", a.owner_email)
-    push_opt_bool(af, "isOwnDevice", a.is_own_device)
-    push_opt_str(af, "vaultScope", a.vault_scope)
-    push_opt_int(af, "vaultItems", a.vault_items)
-    push_opt_bool(af, "safeMode", a.safe_mode)
-    asks_out.push(base_codec::json_obj(af))
+    let vault_items = match a.vault_items {
+      Some(n) if n >= 0 => Some(n.to_int64())
+      _ => None
+    }
+    asks_out.push(core_bus::TypedVaultKeyAsk::{
+      workspace: a.workspace,
+      workspace_name: a.workspace_name,
+      vault: a.vault,
+      vault_name: a.vault_name,
+      device: a.device,
+      sub: a.sub,
+      box: a.box,
+      device_text: a.device_text,
+      device_code: a.device_code,
+      owner_name: a.owner_name,
+      owner_email: a.owner_email,
+      is_own_device: a.is_own_device,
+      vault_scope: a.vault_scope,
+      vault_items,
+      safe_mode: a.safe_mode,
+      at: a.at,
+      at_text: a.at_text,
+    })
   }
 
-  base_codec::json_obj([
-    ("pairing", base_codec::json_arr(pairing_out)),
-    ("asks", base_codec::json_arr(asks_out)),
-  ])
+  core_bus::TypedLockPromptsView::{
+    pairing: core_bus::Rows::of(pairing_out),
+    asks: core_bus::Rows::of(asks_out),
+    pending_approvals: core_bus::Rows::of([]),
+  }
 }
 
 // ---------------------------------------------------------------------------

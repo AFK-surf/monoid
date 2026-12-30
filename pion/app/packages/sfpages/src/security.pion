@@ -53,7 +53,7 @@ pub fn security_node(v : view::View, core : settings::Core, here : () -> setting
   // (what the person's own trusted devices are at odds about, the core's `vaults`: said here too, where one looking
   // for 安全模式 looks, never on 密钥 alone: to people there is one safe mode)
   let vaults = fn() { (core.topic)("vaults", ({ let pairs : Array[(String, codec::Json)] = [("workspace", settings::str(ws()))]; collections::ordered_map_from_array(pairs) })).get() }
-  let prompts = fn() { (core.topic)("lockPrompts", collections::ordered_map_new()).get().value }
+  let prompts = fn() { settings::lock_prompts_now(core) }
   // (which of their blocks show, in one word that changes only as they do: the page's list reads this alone, so the
   // vaults coming, or changing in what is nothing to this page, never makes its blocks out again in one frame)
   let own_keys = signals::computed(fn(_) { own_devices_keys(vaults().value).join(",") }, same=fn(a, b) { a == b }, loc="src/sfpages/security.pion@stillfail")
@@ -700,26 +700,31 @@ fn pending_keys(l : Option[codec::Json], out : Array[String]) -> Unit {
 }
 
 ///|
-fn pending_approval_keys(p : Option[codec::Json], out : Array[String]) -> Unit {
-  let rows = settings::items(p, "pendingApprovals")
+fn pending_approval_keys(p : Option[core_bus::TypedLockPromptsView], out : Array[String]) -> Unit {
+  let rows = match p {
+    Some(lp) => lp.pending_approvals.items.to_array()
+    None => []
+  }
   if rows.length() > 0 {
     out.push("pending-approvals")
     for r in rows {
-      let id = settings::text(Some(r), "id")
-      if id != "" {
-        out.push("pending-approval:" + id)
+      if r.id != "" {
+        out.push("pending-approval:" + r.id)
       }
     }
   }
 }
 
 ///|
-fn pending_approval_row_node(parent : view::View, core : settings::Core, prompts : () -> Option[codec::Json], id : String) -> Unit {
-  let last : signals::Ref[(sf::CardPiece, Option[codec::Json])] = signals::ref_new((sf::CardPiece::CardWhole, Option::None))
+fn pending_approval_row_node(parent : view::View, core : settings::Core, prompts : () -> Option[core_bus::TypedLockPromptsView], id : String) -> Unit {
+  let last : signals::Ref[(sf::CardPiece, Option[core_bus::TypedLockPendingApproval])] = signals::ref_new((sf::CardPiece::CardWhole, Option::None))
   let now = fn() {
-    let rows = settings::items(prompts(), "pendingApprovals")
+    let rows = match prompts() {
+      Some(lp) => lp.pending_approvals.items.to_array()
+      None => []
+    }
     for j, r in rows {
-      if settings::text(Some(r), "id") == id {
+      if r.id == id {
         last.v = (sf::card_piece_of(j, rows.length()), Some(r))
       }
     }
@@ -729,13 +734,18 @@ fn pending_approval_row_node(parent : view::View, core : settings::Core, prompts
   sf::card_piece_node(parent, fn() { now().0 }, wide_card=true, wide_gap=sec_rows_gap, fn(k) {
     let pv = fn() { now().1 }
     let note = fn() {
-      let code = settings::text(pv(), "deviceCode")
-      let until = settings::text(pv(), "untilText")
-      if code != "" && until != "" { code + " · " + until } else if code != "" { code } else { until }
+      match pv() {
+        Some(r) => {
+          let code = r.device_code.unwrap_or("")
+          let until = r.until_text
+          if code != "" && until != "" { code + " · " + until } else if code != "" { code } else { until }
+        }
+        None => ""
+      }
     }
     sec_said_line_node(
       k,
-      fn() { settings::text(pv(), "deviceText") },
+      fn() { match pv() { Some(r) => r.device_text; None => "" } },
       fn() { "wait" },
       fn() { sf::theme().p.muted },
       note=note,
@@ -746,13 +756,13 @@ fn pending_approval_row_node(parent : view::View, core : settings::Core, prompts
           fn() {
             match signals::untracked(pv) {
               // (its approval under way: not asked again till it is answered)
-              Some(item) => if !settings::is_doing(core, ["lockPrompt.approvePending"], [("id", settings::text(Some(item), "id"))]) {
+              Some(item) => if !settings::is_doing(core, ["lockPrompt.approvePending"], [("id", item.id)]) {
                 settings::open_pending_approval(core, item)
               }
               None => ()
             }
           },
-          fn() { settings::is_doing(core, ["lockPrompt.approvePending"], [("id", settings::text(pv(), "id"))]) },
+          fn() { match pv() { Some(r) => settings::is_doing(core, ["lockPrompt.approvePending"], [("id", r.id)]); None => false } },
         )
       },
       acts_shown=fn() { pv() is Some(_) },

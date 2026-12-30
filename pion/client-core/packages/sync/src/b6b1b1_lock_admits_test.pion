@@ -456,6 +456,7 @@ test "b6b1b1 lock-admits [9]-[16]: newcomer first-device roleText, lockAdded not
   ]))
   ho_must(proto_str(ans9, "t") == Some("code"), "code shown for r9 across 2 workspaces")
   let pr9 = match w9.core.evaluate_lock_prompts_topic(1L, protocol::Topic::{ name: "lockPrompts", params: [] }) {
+    Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
     Some(protocol::CoreEvent::Value(_, j, _)) => base_codec::json_stringify(j)
     _ => ""
   }

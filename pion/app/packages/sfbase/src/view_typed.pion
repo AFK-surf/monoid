@@ -513,3 +513,8 @@ pub fn drive_browse_view(v : Option[codec::Json]) -> Option[core_bus::TypedDrive
 pub fn notify_view(v : Option[codec::Json]) -> Option[core_bus::TypedNotifyView] {
   match view_said("notify", v) { Some(core_bus::TypedView::Notify(x)) => Some(x); _ => Option::None }
 }
+
+/// What waits on this device from new devices (`lockPrompts`, sensitive, non-lasting) as its struct, from the native bus or JSON wire/fixture.
+pub fn lock_prompts_view(v : Option[codec::Json]) -> Option[core_bus::TypedLockPromptsView] {
+  match view_said("lockPrompts", v) { Some(core_bus::TypedView::LockPrompts(x)) => Some(x); _ => Option::None }
+}

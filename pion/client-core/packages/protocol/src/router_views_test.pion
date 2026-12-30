@@ -2183,3 +2183,84 @@ test "notify off-bus normalizes to Value + keyed/unkeyed Delta and View<->Null (
     _ => rv_must(false, "native bus must receive TypedView::Notify")
   }
 }
+
+test "router views: lockPrompts normalizes keyed and unkeyed to Value without view tag then Delta, and stays TypedView on native bus" {
+  rv_must(wire_delta_view("lockPrompts", false), "lockPrompts must normalize unkeyed")
+  rv_must(wire_delta_view("lockPrompts", true), "lockPrompts must normalize keyed")
+  let make_lp = fn(code : String, until_text : String) -> core_bus::TypedView {
+    core_bus::TypedView::LockPrompts(core_bus::TypedLockPromptsView::{
+      pairing: core_bus::Rows::of([
+        core_bus::TypedLockPairing::{
+          device: "dev-long-device-id-001",
+          name: "Lin Zhang",
+          email: "lin@example.com",
+          kind: "app",
+          label: "MacBook Pro 16",
+          code,
+          device_text: "MacBook Pro 16 · still.fail",
+          device_code: Some("K7M-4PX"),
+          build: Some("0.1.12345"),
+          own_request: Some(true),
+          will_sign: Some(true),
+          handover_vaults: Some(core_bus::Rows::of([
+            core_bus::TypedLockPromptVault::{ id: "v1", name: "Personal Vault", vault_scope: "personal", items: 5L, workspace: "ws1", workspace_name: "Studio" },
+          ])),
+          role_text: None,
+          workspaces: core_bus::Rows::of([
+            core_bus::TypedLockPromptWorkspace::{ id: "ws1", name: "Studio", emoji: Some("🌲"), icon: None },
+          ]),
+          created_at: 1700000000L,
+          time: None,
+          until: 1700000300000L,
+          until_text,
+        },
+      ]),
+      asks: core_bus::Rows::of([]),
+      pending_approvals: core_bus::Rows::of([]),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_lp("482915", "14:05 前有效")]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "lockPrompts" }, fn(_) { () })
+  let want_before = core_bus::view_text(cur[0]).1
+  let next_view = make_lp("731026", "14:10 前有效")
+  let want_after = core_bus::view_text(next_view).1
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"lockPrompts\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing lockPrompts wire response for id " + id.to_string())
+    }
+  }
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "lockPrompts unkeyed must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "lockPrompts unkeyed first frame mismatch: " + wire1)
+  cur[0] = next_view
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "unkeyed lockPrompts delta replay mismatch")
+    }
+    other => rv_must(false, "unkeyed lockPrompts expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  cur[0] = make_lp("482915", "14:05 前有效")
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "lockPrompts keyed must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "lockPrompts keyed first frame mismatch: " + wire2)
+  cur[0] = next_view
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=true lockPrompts delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true lockPrompts expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "lockPrompts", params: [] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::LockPrompts(v))) => rv_must(v.pairing.length() == 1 && v.pairing.items[0].code == "731026", "native lockPrompts mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::LockPrompts")
+  }
+}

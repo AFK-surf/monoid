@@ -416,7 +416,7 @@ test "multi-account B8b: the company's system item handled, and taken out throug
   cs.core.lock_pairing_prompts.push(views::LockPairingPromptInput::{
     device: "dev-c", name: "", email: "", kind: "app", label: "", code: "654321", device_text: "Company Mac", device_code: None,
     build: None, will_sign: None, own_request: None, handover_vaults: [], role_text: None,
-    workspaces: [base_codec::json_str(SL_WC)], created_at: 1700000000L, until: 9999999999999L, until_text: "",
+    workspaces: [core_bus::TypedLockPromptWorkspace::{ id: SL_WC, name: SL_WC, emoji: None, icon: None }], created_at: 1700000000L, until: 9999999999999L, until_text: "",
   })
   cs.core.refresh_topic_out("workspaceMarks")
   let _ = h.rt.run_ready()

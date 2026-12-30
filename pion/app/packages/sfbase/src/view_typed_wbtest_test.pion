@@ -1243,3 +1243,30 @@ test "notices_said_node cancels withdrawn secondary notifications from global no
   notice_host.v = prev_host
   if err != "" { panic(err) }
 }
+
+///|
+test "lock_prompts_view reads native mark and wire JSON, is sensitive and non-lasting, and rejects invalid shapes" {
+  let raw = "{\"pairing\":[{\"device\":\"dev-1\",\"name\":\"Lin\",\"email\":\"lin@example.com\",\"kind\":\"app\",\"label\":\"Pixel 9\",\"code\":\"482915\",\"deviceText\":\"Pixel 9\",\"workspaces\":[{\"id\":\"ws1\",\"name\":\"WS\"}],\"created_at\":100,\"until\":200,\"untilText\":\"14:05\"}],\"asks\":[],\"pendingApprovals\":[]}"
+  guard lock_prompts_view(Some(tt_codec(raw))) is Some(v) else { panic("lock_prompts_view json") }
+  if v.pairing.length() != 1 || v.pairing.items[0].code != "482915" { panic("lock_prompts_view fields") }
+  let empty_params : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  if topic_policy_keep_by("lockPrompts", codec::Json::Object(empty_params), true, true) != 0 || topic_policy_show_kept_by("lockPrompts", codec::Json::Object(empty_params), true, true) || topic_policy_lasting_by("lockPrompts", codec::Json::Object(empty_params), true) {
+    panic("lockPrompts must be sensitive non-lasting")
+  }
+  let mark = codec::Json::String("lockPrompts mark 1")
+  guard core_bus::view_read("lockPrompts", raw) is Some(view) else { panic("lockPrompts view_read") }
+  if !core_bus::view_is_sensitive(view) { panic("lockPrompts must be sensitive") }
+  guard dl_marked(mark, view, fn() { lock_prompts_view(Some(mark)) }) == Some(v) else { panic("lockPrompts native mark mismatch") }
+  let src_live : Source = Source::{ ..made_source(), topic_read: fn(_, _) { Topic::{ value: Some(mark), error: Option::None, version: 1 } }, reads_ahead: fn() { true } }
+  last_said_set([])
+  dl_marked(mark, view, fn() { read_topic_state(src_live, "lockPrompts", empty_params) |> ignore })
+  if last_said.v.length() != 0 { panic("sensitive lockPrompts entered last_said") }
+  for bad in [
+    "{}",
+    "{\"pairing\":null}",
+    "{\"pairing\":[],\"asks\":[{\"workspace\":\"w\",\"workspaceName\":\"W\",\"vault\":\"v\",\"vaultName\":\"V\",\"device\":\"d\",\"deviceText\":\"D\",\"vaultItems\":4294967296,\"at\":1,\"atText\":\"a\"}]}",
+  ] {
+    if lock_prompts_view(Some(tt_codec(bad))) is Some(_) { panic("invalid lockPrompts accepted: " + bad) }
+  }
+  if lock_prompts_view(Option::None) is Some(_) || lock_prompts_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

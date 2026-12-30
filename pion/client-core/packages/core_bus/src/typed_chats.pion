@@ -102,6 +102,7 @@ pub enum TypedView {
   LockLive(Bool)
   ShareIn(TypedShareInView)
   Notify(TypedNotifyView)
+  LockPrompts(TypedLockPromptsView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -652,6 +653,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::LockLive(x), TypedView::LockLive(y)) => x == y
     (TypedView::ShareIn(x), TypedView::ShareIn(y)) => x == y
     (TypedView::Notify(x), TypedView::Notify(y)) => x == y
+    (TypedView::LockPrompts(x), TypedView::LockPrompts(y)) => x == y
     _ => false
   }
 }
