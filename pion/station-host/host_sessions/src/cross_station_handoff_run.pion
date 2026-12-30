@@ -618,7 +618,7 @@ fn execute_cross_station_handoff_with(
       ("workspaceAnchor", anchor), ("chain", base_codec::json_arr(trimmed_chain)),
       ("originMessageCount", sql_db::int64_to_json(job.origin_message_count)),
       ("session", base_codec::json_obj(sess_fields)), ("threads", base_codec::json_arr(threads_json)),
-      ("reason", base_codec::json_str(job.reason)),
+      ("reason", base_codec::json_str(job.reason)), ("onlyForward", base_codec::json_bool(true)),
     ])
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_req = refused_said(prep_req, job.refused)
@@ -648,8 +648,8 @@ fn execute_cross_station_handoff_with(
     let target_session = field(prep_ans, "session")
     let target_link = field(prep_ans, "link")
     if target_session == "" { return called_off("target station returned invalid session key", "", to_id) }
-    // Phase 2: Atomic route switch with Fence 2 CAS (`expectedStation: job.here`), once its record says so.
-    let routing = record("routing", target_session, target_link)
+    // Phase 2: Atomic route switch with Fence 2 CAS (`expectedStation: job.here`), once its record says so, and what its target was asked.
+    let routing = with_key(record("routing", target_session, target_link), "asks", prep_req)
     if !handoff_write_json(out_path, routing) { return called_off(not_kept, "", to_id) }
     let mut route_err = ""
     for t in job.threads {

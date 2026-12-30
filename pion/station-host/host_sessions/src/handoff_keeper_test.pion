@@ -536,11 +536,16 @@ test "handoff_keeper: what is staged begins as the keeper says that one of its t
         }
       }
     })
-    for row in [("b b", "here"), ("b a", "here"), ("a b", "here"), ("b ?", "here"), ("a a", "elsewhere"), ("a ?", "untold"), ("? a", "untold")] {
+    // ("before ": its last station did not say that it takes no thread back)
+    for row in [
+      ("b b", "here"), ("b a", "here"), ("a b", "here"), ("b ?", "here"), ("a a", "elsewhere"), ("a ?", "untold"), ("? a", "untold"),
+      ("before b b", "here"), ("before b a", "untold"), ("before a b", "untold"), ("before b ?", "untold"), ("before a a", "elsewhere"), ("before a ?", "untold"),
+    ] {
       let threads : Array[(String, String)] = []
-      for ts in row.0.split(" ") { threads.push(("oc_1", ts)) }
+      for ts in row.0.split(" ") { if ts != "before" { threads.push(("oc_1", ts)) } }
       run_handoff_verify_prepared_job(HandoffVerifyPreparedJob::{
-        data: dir, here: "station-b", ws: "ws-1", session_key: "s-1", handoff_id: "h-1", connect: "feishu-1", threads: ImmArray::from_array(threads), stop: owner.stop, plane, box: owner.box,
+        data: dir, here: "station-b", ws: "ws-1", session_key: "s-1", handoff_id: "h-1", connect: "feishu-1", threads: ImmArray::from_array(threads),
+        only_forward: !row.0.starts_with("before "), stop: owner.stop, plane, box: owner.box,
       })
       let whose = match owner.box.try_recv() {
         Ok(Some(Request::HandoffPreparedVerified(_, _, all, none, _))) => if all { "here" } else if none { "elsewhere" } else { "untold" }

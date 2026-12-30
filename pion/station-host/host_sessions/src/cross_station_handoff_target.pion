@@ -66,7 +66,8 @@ fn handoff_submit_verify_prepared(db : sql_db::Db, data : String, owner : TurnOw
   for r in rows { threads.push((text_column(r, "channel"), text_column(r, "thread_ts"))) }
   owner.failover.handoff_verify_in_flight.set(session_key, true)
   if !pool.submit(Job::HandoffWork(HandoffPoolJob::VerifyPrepared(HandoffVerifyPreparedJob::{
-    data, here, ws, session_key, handoff_id: field(meta, "handoffId"), connect: cid, threads: ImmArray::from_array(threads), stop: owner.stop, plane, box: owner.box,
+    data, here, ws, session_key, handoff_id: field(meta, "handoffId"), connect: cid, threads: ImmArray::from_array(threads),
+    only_forward: prop(meta, "onlyForward") is Bool(true), stop: owner.stop, plane, box: owner.box,
   }))) {
     let _ = owner.failover.handoff_verify_in_flight.remove(session_key)
     return false
@@ -118,7 +119,7 @@ fn handoff_long_here(owner : TurnOwner, name : String) -> Bool {
 }
 
 /// Sessions-actor handler for `Request::HandoffPreparedVerified`, what became of hand-over `handoff_id`: activates ONLY
-/// when the chat is this station's (`is_here`: a platform's once one of its threads is routed here); cleans up ONLY when expired AND
+/// when the chat is this station's (`is_here`: a platform's by its threads' routes); cleans up ONLY when expired AND
 /// it is said not to be (`not_here`, P2-A), a platform's once its last station has had time to switch one too (`HANDOFF_SWITCHED_MS`).
 /// `answer`: what the origin of a chat that is this station's said of it. One that does not say what came for the chat meanwhile
 /// is of a station from before, whose own `activate` does: that is waited for a while, for begun without it the chat would
@@ -541,6 +542,7 @@ fn handoff_handle_prepare(
       ("activatedByOrigin", base_codec::json_bool(false)),
       ("receivedAt", sql_db::int64_to_json(now_ms)),
       ("reason", base_codec::json_str(reason)),
+      ("onlyForward", base_codec::json_bool(prop(request, "onlyForward") is Bool(true))),
       ("origin", base_codec::json_obj([
         ("station", base_codec::json_str(origin_station)),
         ("stationName", base_codec::json_str(origin_name)),

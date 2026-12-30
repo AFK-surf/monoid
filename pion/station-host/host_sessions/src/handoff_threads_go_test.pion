@@ -105,6 +105,17 @@ fn HgMove::looks(self : HgMove, w : World, engine : SessionEngine, owner : TurnO
   found.join(", then ")
 }
 
+/// st2 lets go of what it staged: their keeper said for all the time that it is good, and more, that its threads are not its.
+fn HgMove::lets_go(self : HgMove, w : World) -> Unit {
+  let owner = br_clock_owner(self.owner2, ActorClock::new(9000L, self.owner2.mono_ms() + HANDOFF_PREPARED_TTL_MS + HANDOFF_SWITCHED_MS))
+  let engine = r2_test_engine(self.there, owner.events)
+  let key = chr_text(self.st2.db, "SELECT key AS v FROM sessions", [])
+  let id = field(handoff_read_json(handoff_in_path(self.there, key)).unwrap_or(base_codec::json_null()), "handoffId")
+  scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, self.st2.db, owner, self.there, key, id, false, true) })
+  engine.close()
+  debug_assert(hg_has(self.st2.db) == "none: nothing", "let go of there: " + hg_has(self.st2.db))
+}
+
 /// s-1 goes to st2 with all its threads.
 fn HgMove::goes(self : HgMove, w : World, owner : TurnOwner) -> CrossStationHandoffOutcome {
   let routes = self.routes()
@@ -165,6 +176,11 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
     ("told there", "completed", "handed:ws1: nothing", "ws1: 2=two 3b 6c 4 7@ 8@"),
     // (nowhere, but a person stops its turn)
     ("its turn stopped", "completed", "handed:ws1: nothing", "ws1: 3b 6c 4 7@ 8@"),
+    // (nor there: it is held up before the first thread goes. The other station has no account for it at first)
+    ("let go of there", "1 left, then completed", "handed:ws1: nothing", "ws1: 2=two 3b 6c 4 7@ 8@"),
+    // (what was said there is gone with the chat that a person deleted, and no other is made of it: nor once that is not known there)
+    ("deleted there", "completed", "handed:ws1: nothing", "none: nothing"),
+    ("let go of there, a day ago", "completed", "handed:ws1: nothing", "none: nothing"),
   ] {
     let (stops, finds, here, there) = row
     let m = hg_move("stops")
@@ -188,6 +204,7 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
       fn(_ : String, _ : String, ts : String, station : String, from : String) -> Result[Unit, String] {
         if stops == "none switched" || stops == "called off" || (stops == "one switched" && ts == "om_1") { return Err("station is offline") }
         debug_assert(m.at.get(ts) == Some(from), "whose it was")
+        if stops.starts_with("let go of there") && m.at.get("om_1") == m.at.get("om_2") { m.lets_go(w) }
         m.at.set(ts, station)
         Ok(())
       },
@@ -202,8 +219,9 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
       let told = m.done(w, engine, owner, out)
       debug_assert(told.is_some() == (stops != "kept"), stops + ": told only once it is let go of here")
       if let Some(req) = told && stops != "let go of" {
-        debug_assert(m.asked(w, req).is_ok(), stops + ": told")
+        debug_assert(m.asked(w, req).is_ok() == !stops.starts_with("let go of there"), stops + ": told")
         if stops == "" { debug_assert(station_sys::unlink(handoff_out_path(m.dir, "s-1")), "settled") }
+        if stops == "deleted there" { for its in ["sessions", "thread_sessions", "deliveries", "letter_deliveries"] { jno_must_run(m.st2.db, "DELETE FROM " + its, []) } }
       }
     }
     if stops == "kept" {
@@ -212,9 +230,12 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
     }
     // (what came before it looks)
     if stops == "switched" || stops == "kept" { ho_happens(db, owner, "5 9@") }
-    let again = hs_owner(m.dir)
+    let again = br_clock_owner(hs_owner(m.dir), ActorClock::new(200000L + (if stops.ends_with("a day ago") { HANDOFF_ID_STALE_MS } else { 1L }), 1L))
     handoff_load_prepared_on_start(db, m.dir, again)
-    let found = m.looks(w, engine, again)
+    let full = if stops != "let go of there" { "" } else {
+      m.look(w, engine, again, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { if field(req, "method") == HANDOFF_PREPARE { Err("no account") } else { m.asked(w, req) } }) + ", then "
+    }
+    let found = full + m.looks(w, engine, again)
     debug_assert(found == finds, stops + ": it finds " + found)
     debug_assert(hg_has(db) == here && m.rec() is Null && !moving_here(again, "s-1"), stops + ": here: " + hg_has(db))
     debug_assert(hg_has(m.st2.db) == there, stops + ": there: " + hg_has(m.st2.db))

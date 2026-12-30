@@ -615,7 +615,7 @@ test "handoff_named: whose a thread is stays untold while where its connect is c
   let plane = match owner.failover.handoff_plane { Some(p) => p; None => panic("no plane") }
   let whose = fn(connect : String) -> String {
     run_handoff_verify_prepared_job(HandoffVerifyPreparedJob::{
-      data: dir, here: "station-b", ws: "ws-1", session_key: "s-1", handoff_id: "h-1", connect, threads: ImmArray::from_array([("oc_1", "om_1")]), stop: owner.stop, plane, box: owner.box,
+      data: dir, here: "station-b", ws: "ws-1", session_key: "s-1", handoff_id: "h-1", connect, threads: ImmArray::from_array([("oc_1", "om_1")]), only_forward: true, stop: owner.stop, plane, box: owner.box,
     })
     match owner.box.try_recv() {
       Ok(Some(Request::HandoffPreparedVerified(_, _, all, none, _))) => if all { "here" } else if none { "elsewhere" } else { "untold" }
