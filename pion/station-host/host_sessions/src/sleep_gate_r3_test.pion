@@ -1,0 +1,80 @@
+// Counterexample regression tests for sleep-gate checks placed before DB write transactions
+// in `job_schedules.pion` (`schedules_wait` + manual `trigger`) and `pending_turns.pion` (`deliver_pending`).
+
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+test "r3 sleep gate: schedules_wait and manual trigger refuse before advancing next_run_at or inserting job_runs" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = hs_dir("r3-sched-gate")
+  let store = hs_store(dir)
+  let db = store.db
+  let jobs = station_jobs::JobManager::new(
+    dir,
+    station_jobs::sys_fs(),
+    station_jobs::real_proc_backend(),
+    "",
+    fn(_ : String, _ : String) -> Unit {},
+    fn(_ : station_jobs::JobRecord) -> Unit {},
+  )
+  let plane = host_mesh::PlaneInbox::new()
+  plane.busy_sessions(0, 0, false)
+  let seq = plane.busy.activity_seq.load()
+  debug_assert(plane.busy.try_commit_sleep(seq, fn() { true }), "commit sleep gate")
+  let notices = InboxNotices::new()
+  notices.sleep_plane = Some(plane)
+
+  let t0 = 1797500000000L
+  let spec = "{\"kind\":\"every\",\"everyMs\":3600000,\"tz\":\"UTC\",\"mode\":\"command\"}"
+  jsz_seed_sched(db, "j_due", "live", spec, Some(t0 - 100L), command="echo hi", prompt="")
+
+  let wait_ms = schedules_wait(db, jobs, notices, t0)
+  js_must(wait_ms == SCHEDULE_RETRY_MS, "gated schedules_wait returns retry delay")
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE job_id='j_due'") == 0L, "no job_runs inserted while sleep committed")
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM jobs WHERE id='j_due' AND next_run_at=" + (t0 - 100L).to_string()) == 1L, "next_run_at unchanged while sleep committed")
+
+  let trig = schedule_manage(db, jobs, notices, "j_due", "trigger", base_codec::json_obj([]), t0)
+  match trig {
+    Err((code, _)) => js_must(code == 503, "manual trigger returns 503 while sleep committed")
+    Ok(_) => panic("expected manual trigger to fail with 503 while sleep committed")
+  }
+  js_must(aaa_count(db, "SELECT COUNT(*) AS n FROM job_runs WHERE job_id='j_due'") == 0L, "manual trigger wrote no job_runs")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "r3 sleep gate: deliver_pending defers before start_turn_for without calling fail_input or writing turns" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let dir = hs_dir("r3-pending-gate")
+  hs_config(dir, false, false)
+  let owner = wt_test_owner(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  plane.busy_sessions(0, 0, false)
+  let seq = plane.busy.activity_seq.load()
+  debug_assert(plane.busy.try_commit_sleep(seq, fn() { true }), "commit sleep gate")
+  owner.notices.sleep_plane = Some(plane)
+
+  let store = hs_store(dir)
+  let db = store.db
+  let eng = r2_test_engine(dir, owner.events)
+  let key = "chat:c-sleep-gate-pending"
+  let tid = csh_chat_seed_native(db, dir, key, "ws1", 1)
+  tc_say(db, key, tid, 2, "hello while sleeping")
+
+  scope(w, fn(s : Scope) -> Unit {
+    let res = deliver_pending(w, s, eng, db, owner, only_keys=Some([key]))
+    debug_assert(res.is_ok(), "deliver_pending defers cleanly")
+  })
+  debug_assert(!owner.failed_input.contains(key), "sleep gate never calls fail_input")
+  debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='" + key + "'") == 0L, "no turn row written while sleep committed")
+
+  eng.close()
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

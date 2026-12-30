@@ -215,14 +215,35 @@ fn spawn_mcp_job_start(
   port : Option[Int],
   watch : Bool,
   summary~ : String = "",
+  sleep_plane~ : Option[host_mesh::PlaneInbox] = None,
 ) -> base_codec::Json {
+  let gated = match sleep_plane {
+    Some(p) => {
+      if !p.try_begin_work() {
+        return text_result("the station is going to sleep; try again shortly", true)
+      }
+      true
+    }
+    None => false
+  }
   let req = station_jobs::JobStartRequest::{session:session,name:name,command:command,cwd:cwd,port:port,watch:watch,id:None,queued:false,screen:false,small:false,pipe_stdio:false}
-  let job = match jobs.start(req,now) { Ok(j) => j; Err(e) => return text_result(e,true) }
+  let job = match jobs.start(req,now) {
+    Ok(j) => j
+    Err(e) => {
+      if gated { match sleep_plane { Some(p) => p.end_begin_work(); None => () } }
+      return text_result(e,true)
+    }
+  }
   let saved = saved_job(job)
   match station_store::insert_job(db,saved) {
-    Err(e) => { let _ = jobs.stop(job.id,now,true); text_result(e.message,true) }
+    Err(e) => {
+      let _ = jobs.stop(job.id,now,true)
+      if gated { match sleep_plane { Some(p) => p.end_begin_work(); None => () } }
+      text_result(e.message,true)
+    }
     Ok(_) => {
       if summary != "" { let _ = job_runs::job_set_summary(db,job.id,summary) }
+      if gated { match sleep_plane { Some(p) => { p.note_job_running(); p.end_begin_work() }; None => () } }
       note_job_committed(jobs, job.id, prev_running=Some(false))
       text_result(base_codec::json_stringify(job_view_with(now,probe_ready,db,jobs.data_dir,job)),false)
     }
@@ -246,7 +267,7 @@ fn finish_mcp_job_start(
 ) -> base_codec::Json {
   match validate_mcp_job_start(db, rooms, session, port, cwd, owner=owner) {
     Some(err) => err
-    None => spawn_mcp_job_start(now, probe_ready, db, jobs, session, name, command, cwd, port, watch, summary=summary)
+    None => spawn_mcp_job_start(now, probe_ready, db, jobs, session, name, command, cwd, port, watch, summary=summary, sleep_plane=match owner { Some(o) => o.notices.sleep_plane; None => None })
   }
 }
 
@@ -767,7 +788,7 @@ fn job_tool_with(now : Int64, probe_ready : (Int) -> Bool, db : sql_db::Db, jobs
       schedule.pending_starts.push(PendingJobStart::Mcp(session, start.name.unwrap_or(""), command, cwd, port, watch, rpc_id, probe_ready, done, summary))
       return None
     }
-    return Some(spawn_mcp_job_start(now, probe_ready, db, jobs, session, start.name.unwrap_or(""), command, cwd, port, watch, summary=summary))
+    return Some(spawn_mcp_job_start(now, probe_ready, db, jobs, session, start.name.unwrap_or(""), command, cwd, port, watch, summary=summary, sleep_plane=match owner { Some(o) => o.notices.sleep_plane; None => None }))
   }
   let query = match JobLookup::from_json_value(args) { Ok(req) => req; Err(e) => return Some(text_result(e,true)) }
   let id = query.id

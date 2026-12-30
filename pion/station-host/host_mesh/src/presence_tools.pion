@@ -855,10 +855,10 @@ pub fn PresenceTools::handle_async(
       let cwd = match pt_allowed(home, data_dir, env_opt, protect_arr, raw_cwd) {
         Ok(v) => v
         Err(err_j) => {
-          release_pending_reservation(pending_mu)
-          let _ = inflight.fetch_add(-1)
           let msg = PlaneMessage::ToolProcessStarted(call_id, ws_gen, 0L, base_codec::json_stringify(err_j))
           let _ = inbox.input.send(move msg)
+          release_pending_reservation(pending_mu)
+          let _ = inflight.fetch_add(-1)
           return
         }
       }

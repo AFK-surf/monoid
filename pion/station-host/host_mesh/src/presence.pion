@@ -658,7 +658,7 @@ fn Plane::ask_new_kept_person_locks(self : Plane, secs : Int64) -> Unit {
   match self.client.ws_handle {
     Some(id) => {
       let asks = station_cloud::person_lock_asks_for_new_kept(self.client.store, self.synced_person_roots, secs.to_double())
-      for f in asks { self.queued.push(base_codec::json_stringify(f)) }
+      for f in asks { self.enqueue_cloud_text(base_codec::json_stringify(f)) }
       if asks.length() > 0 { self.send_next(id) }
     }
     None => ()
@@ -670,7 +670,7 @@ fn Plane::tell_plane_locks(self : Plane, secs : Int64) -> Unit {
   match self.client.ws_handle {
     Some(id) => {
       let frames = station_cloud::plane_tell(self.client.store, secs.to_double())
-      for f in frames { self.queued.push(base_codec::json_stringify(f)) }
+      for f in frames { self.enqueue_cloud_text(base_codec::json_stringify(f)) }
       if frames.length() > 0 { self.send_next(id) }
     }
     None => ()
@@ -684,7 +684,7 @@ fn Plane::ask_needed_person_locks(self : Plane, secs : Int64) -> Unit {
   match self.client.ws_handle {
     Some(id) => {
       let asks = station_cloud::person_lock_asks_for_needed(self.client.store, self.synced_person_roots, secs.to_double())
-      for f in asks { self.queued.push(base_codec::json_stringify(f)) }
+      for f in asks { self.enqueue_cloud_text(base_codec::json_stringify(f)) }
       if asks.length() > 0 { self.send_next(id) }
     }
     None => ()
@@ -757,9 +757,15 @@ fn is_work_reply_frame(text : String) -> Bool {
   typ == "tool_result" || typ == "org_rpc_reply"
 }
 
-fn Plane::queue_work_reply(self : Plane, text : String) -> Unit {
-  self.hub.pending_work_replies += 1
+fn Plane::enqueue_cloud_text(self : Plane, text : String) -> Unit {
+  if is_work_reply_frame(text) {
+    self.hub.pending_work_replies += 1
+  }
   self.queued.push(text)
+}
+
+fn Plane::queue_work_reply(self : Plane, text : String) -> Unit {
+  self.enqueue_cloud_text(text)
 }
 
 fn Plane::send_next(self : Plane,id : Int) -> Unit {
@@ -815,13 +821,13 @@ fn Plane::tick(self : Plane,now : Int64,secs : Int64) -> Unit {
       if self.person_lock_retries.has_armed() {
         // timer: failure retry backoff for transient Account DO person_lock.get errors
         let retry_frames = self.person_lock_retries.drain_due(self.client.store, now, secs.to_double())
-        for f in retry_frames { self.queued.push(base_codec::json_stringify(f)) }
+        for f in retry_frames { self.enqueue_cloud_text(base_codec::json_stringify(f)) }
         if retry_frames.length() > 0 { self.send_next(id) }
       }
       match self.client.on_ping_tick(secs) {
         Err(why) => self.disconnect(None,why,now,secs)
         Ok(frames) => {
-          for frame in frames { self.queued.push(frame) }
+          for frame in frames { self.enqueue_cloud_text(frame) }
           self.send_next(id)
           self.next=now+station_cloud::PING_MS
         }
@@ -857,7 +863,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           for kv in self.client.store.person_chains { self.synced_person_roots.set(kv.0, true) }
           for n in self.client.store.bound_needed(secs.to_double()) { self.synced_person_roots.set(n.1, true) }
           let asks = station_cloud::person_lock_asks_all(self.client.store, secs.to_double())
-          for f in asks { self.queued.push(base_codec::json_stringify(f)) }
+          for f in asks { self.enqueue_cloud_text(base_codec::json_stringify(f)) }
           if asks.length() > 0 { self.send_next(id) }
           self.emit_rig_revoke_event(RigRevokePlaneEvent::CloudOpened)
         }
@@ -932,7 +938,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
         // (the cloud's head none of this station's entries of that log: its whole asked once, person-sync.ts
         // `askWholeIfApart`)
         match self.person_lock_retries.whole_ask(applied.person_whole, now) {
-          Some(f) => self.queued.push(base_codec::json_stringify(f))
+          Some(f) => self.enqueue_cloud_text(base_codec::json_stringify(f))
           None => ()
         }
         match applied.person_retry {
@@ -997,7 +1003,7 @@ fn Plane::completed(self : Plane,w : Option[World],d : host_shim::ShellDone,now 
           }
           None => ()
         }
-        for f in applied.outbound { self.queued.push(base_codec::json_stringify(f)) }
+        for f in applied.outbound { self.enqueue_cloud_text(base_codec::json_stringify(f)) }
         if self.queued.length()>256 { self.disconnect(None,"presence send queue full",now,secs); return }
         if has_state {
           let (due, told, _) = self.inbox.schedule_due.lock()

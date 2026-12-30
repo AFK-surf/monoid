@@ -587,9 +587,10 @@ pub fn JobManager::owns_local_job(self : JobManager, id : String) -> Bool {
   self.active_by_job.contains(id) || self.draining_jobs.contains(id) || self.followed_jobs.contains(id)
 }
 
-/// Whether any scheduled command run is currently executing or draining/ending its process group.
+/// Whether any scheduled command run is currently executing, draining/ending its process group,
+/// or retained in `once_exited` awaiting completion retry.
 pub fn JobManager::has_active_once_runs(self : JobManager) -> Bool {
-  if !self.once_runs.is_empty() || !self.draining_once.is_empty() {
+  if !self.once_runs.is_empty() || !self.draining_once.is_empty() || !self.once_exited.is_empty() {
     return true
   }
   for g in self.once_ending.keys() {

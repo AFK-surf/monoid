@@ -35,6 +35,17 @@ fn Plane::pool_accept_inbound(
 }
 
 fn Plane::pool_accept_stream(self : Plane, q : Exchange, sid : Int64, now : Int64, secs : Int64) -> Unit {
+  if self.hub.sleep_committed || self.inbox.busy.is_sleep_committed() {
+    match self.net.pool.inbound.get(q.connection) {
+      Some(ic) => {
+        ic.accept_call_id = 0L
+        self.pool_arm_inbound_accept(ic, now)
+      }
+      None => ()
+    }
+    let _ = self.issue(mesh_door::direct_istream_reset(sid, 1))
+    return
+  }
   match self.net.pool.inbound.get(q.connection) {
     Some(ic) => {
       ic.accept_call_id = 0L
@@ -58,6 +69,7 @@ fn Plane::pool_accept_stream(self : Plane, q : Exchange, sid : Int64, now : Int6
         return
       }
       ic.in_flight += 1
+      self.inbox.busy.note_activity()
     }
     None => ()
   }
@@ -129,6 +141,7 @@ fn Plane::pool_release_inbound(self : Plane, q : Exchange, now : Int64) -> Bool 
     Some(ic) => {
       q.connection = -1L
       if ic.in_flight > 0 { ic.in_flight -= 1 }
+      if !q.background { self.inbox.busy.note_activity() }
       if ic.in_flight == 0 { ic.idle_since = now }
       true
     }

@@ -559,7 +559,7 @@ fn Running::steer(self : Running, line : String, now_ms : Int64) -> Bool { self.
 
 fn Running::try_steer(self : Running, line : String, now_ms : Int64) -> Bool { self.input.try_send(inbound_timed_line(line, now_ms)) }
 
-fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = [], begins~ : Option[PendingInput] = None) -> Result[Unit,String] {
+fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, row : Map[String,base_codec::Json], key : String, turn : String, given : String, compact : Bool, prior : Array[String] = [], preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])] = None, cmft_prepared : Option[CmftPrepared] = None, login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = [], begins~ : Option[PendingInput] = None, already_gated~ : Bool = false) -> Result[Unit,String] {
   let profile_id = text_column(row,"profile")
   disarm_waiting(owner, key)
   // (what is given in a turn says it already: deliver_pending)
@@ -576,7 +576,7 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   let _ = written_ids_begin(db, key, turn)
   // (a terminal is typed its prompt: it has no name there)
   let uuid = match begins { Some(p) if text_column(row, "runtime") == "claude" && !claude_tui_row(row) => written_id_for(db, key, turn, p, owner.wall_ms(w)); _ => "" }
-  let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long, mark: written_mark(turn, begins, first=true, uuid~) }, preplanned, None, login=login, failure~)
+  let started = start_runner_from_login(w, s, e, db, owner, LoginStart::{ row, key, turn, given, compact, prior, cmft_prepared, afresh_note, resume_id, plan_row, prompt, pending_long, mark: written_mark(turn, begins, first=true, uuid~) }, preplanned, None, login=login, failure~, already_gated=already_gated)
   if started.is_err() { owner.release_slot(key) }
   started
 }
@@ -585,18 +585,26 @@ fn start_runner(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
 // login once it is read (`kept`: the opening run it was held under, claude_handed.pion `wait_login_start`), whose
 // input, thread and trigger its caller set go on with the run made now.
 // `login`: its local Claude login as its caller looked at it already (deliver_pending), taken as it is, not read again.
-fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, st : LoginStart, preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])], kept : Option[Running], login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = []) -> Result[Unit,String] {
-  let gated = match owner.notices.sleep_plane {
-    Some(p) => {
-      if !p.try_begin_work() {
-        return Err("the station is going to sleep; try again shortly")
+fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, st : LoginStart, preplanned : Option[(station_drivers::DriverLaunchSpec, String, String, Array[String])], kept : Option[Running], login~ : Option[ClaudeLogin] = None, failure~ : Array[TurnFailKind] = [], already_gated~ : Bool = false) -> Result[Unit,String] {
+  let gated = if already_gated {
+    false
+  } else {
+    match owner.notices.sleep_plane {
+      Some(p) => {
+        if !p.try_begin_work() {
+          return Err("the station is going to sleep; try again shortly")
+        }
+        true
       }
-      true
+      None => false
     }
-    None => false
   }
   let res = start_runner_from_login_inner(w, s, e, db, owner, st, preplanned, kept, login=login, failure~)
-  if gated {
+  if already_gated {
+    if res.is_ok() {
+      match owner.notices.sleep_plane { Some(p) => p.note_turn_running(); None => () }
+    }
+  } else if gated {
     match owner.notices.sleep_plane {
       Some(p) => {
         if res.is_ok() { p.note_turn_running() }

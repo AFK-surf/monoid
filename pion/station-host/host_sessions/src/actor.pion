@@ -2063,29 +2063,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     None => continue
                   }
                   StartJobRaw(sess, name, cmd, cwd, port, watch) => {
-                    let gated = match plane {
-                      Some(p) => {
-                        if !p.try_begin_work() {
-                          let _ = done.send(reply(503, "{\"error\":\"the station is going to sleep; try again shortly\"}"))
-                          continue
-                        }
-                        true
-                      }
-                      None => false
-                    }
-                    let res = admin_start_job(w,db,jobs,schedule,owner,sess,name,cmd,cwd,port,watch,done)
-                    if gated {
-                      match plane {
-                        Some(p) => {
-                          if let Some(r) = res {
-                            if r.status == 200 { p.note_job_running() }
-                          }
-                          p.end_begin_work()
-                        }
-                        None => ()
-                      }
-                    }
-                    match res { Some(r) => r; None => continue }
+                    match admin_start_job(w,db,jobs,schedule,owner,sess,name,cmd,cwd,port,watch,done) { Some(r) => r; None => continue }
                   }
                   ListSessionJobs(sess) => {
                     let arr : Array[base_codec::Json] = []

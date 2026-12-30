@@ -34,21 +34,41 @@ test "has_active_once_runs reflects once_runs, draining_once, and active once_en
     Ok(c) => c
     Err(e) => panic(e)
   }
-  jm.once_runs.set(
-    1L,
-    OnceRun::{
-      job_id: "j-once",
-      child,
-      pgid: child.pid,
-      run_id: "r1",
-      prompt: "",
-      manual: false,
-      code: 0,
-      stop_deadline_at: None,
-      kill_failed: false,
-    },
-  )
+  let run = OnceRun::{
+    job_id: "j-once",
+    child,
+    pgid: child.pid,
+    run_id: "r1",
+    prompt: "",
+    manual: false,
+    code: 0,
+    stop_deadline_at: None,
+    kill_failed: false,
+  }
+  jm.once_runs.set(1L, run)
   debug_assert(jm.has_active_once_runs(), "once_runs keeps awake")
   let _ = jm.once_runs.remove(1L)
   debug_assert(!jm.has_active_once_runs(), "idle again after once_runs cleared")
+
+  // Draining once_run keeps awake until removed.
+  jm.draining_once.set(
+    child.pid,
+    DrainingOnceProc::{
+      job_id: run.job_id,
+      pgid: run.pgid,
+      child: run.child,
+      run,
+      deadline_ms: 999999L,
+      kill_failed: false,
+    },
+  )
+  debug_assert(jm.has_active_once_runs(), "draining_once keeps awake")
+  let _ = jm.draining_once.remove(child.pid)
+  debug_assert(!jm.has_active_once_runs(), "idle again after draining_once cleared")
+
+  // Retained once_exited awaiting retry keeps awake until drained.
+  jm.once_exited.push(run)
+  debug_assert(jm.has_active_once_runs(), "once_exited retry queue keeps awake")
+  jm.once_exited = []
+  debug_assert(!jm.has_active_once_runs(), "idle again after once_exited drained")
 }
