@@ -128,6 +128,9 @@ struct AdbState {
   deferred : Map[String, Int]
   /// The last stream opening noted in `deferred`: a read taken clears only the opening it began after.
   mut deferred_seq : Int
+  /// The stations whose grants were let go of as their authorization moved and not read since: read as their stream
+  /// opens, though nothing held here says one is live (`adb_owe_read`).
+  owed : Map[String, Bool]
 }
 
 fn AdbState::new() -> AdbState {
@@ -171,6 +174,7 @@ fn AdbState::new() -> AdbState {
     left_subs: Map::new(),
     deferred: Map::new(),
     deferred_seq: 0,
+    owed: Map::new(),
   }
 }
 
@@ -179,6 +183,7 @@ fn AdbState::clear_account(self : AdbState) -> Unit {
   self.buckets = form::OrderedMap::new()
   self.refreshing.clear()
   self.deferred.clear()
+  self.owed.clear()
   self.pending_revokes = []
   self.pending_checked = None
   self.old.clear()

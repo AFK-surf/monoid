@@ -94,3 +94,54 @@ test "adb asleep: the read a person's decision waits on asks the Hub to wake a s
   ad_must(hub.asks() == 2 && adb_str(ad_last_ask(hub.st), "op") == Some("grants"), "its grants read first: " + hub.st.seen.join(" | "))
   core.stop()
 }
+
+test "adb asleep: the grants let go of as a workspace's authorization moved while the station is asleep are read as its stream opens" {
+  let (rt, core, hub) = ad_asleep_env("adb-asleep-boundary", 225)
+  let station = ad_station()
+  // (read on P2P once: a request waits there)
+  core.station_stream_opened(station)
+  let _ = rt.run_ready()
+  let r1 = ad_grant("r1", station + "/c1", "pending", 1, [])
+  let answer = base_codec::json_stringify(base_codec::json_obj([("grants", base_codec::json_arr([r1])), ("signs", base_codec::json_bool(true))]))
+  ad_answer(hub.st, 200, answer)
+  ad_must(core.adb_grant_live(station) && !core.adb.deferred.contains(station), "held, nothing owed")
+  core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("hub"), Some("hub.example"))) })
+  hub.asleep = true
+  let _ = core.auth.bump_workspace(LW_WS)
+  let _ = rt.run_ready()
+  ad_must(hub.asleep && hub.woke.length() == 0, "not woken for it: " + hub.woke.join(", "))
+  ad_must(!core.adb_grant_live(station), "let go of here")
+  let before = hub.asks()
+  // (up again for something else)
+  hub.asleep = false
+  core.station_stream_opened(station, resumed=true)
+  let _ = rt.run_ready()
+  ad_must(hub.asks() == before + 1 && adb_str(ad_last_ask(hub.st), "op") == Some("grants"), "read as its stream opens: " + hub.st.seen.join(" | "))
+  ad_answer(hub.st, 200, answer)
+  ad_must(core.adb_grant_live(station), "the request is back")
+  // (read once: a later opening finds nothing owed)
+  ad_must(!core.adb.owed.contains(station) && !core.adb.deferred.contains(station), "nothing owed")
+  core.stop()
+}
+
+test "adb asleep: the grants kept on the device whose workspace's authorization moved as they were read are read as its stream opens" {
+  let (rt, core, hub) = ad_asleep_env("adb-asleep-kept", 226)
+  let station = ad_station()
+  core.set_station_way_reader(station, fn() -> Option[(Option[String], Option[String])] { Some((Some("hub"), Some("hub.example"))) })
+  hub.asleep = true
+  let kept = AdKept::new()
+  let r1 = ad_grant("r1", station + "/c1", "pending", 1, [])
+  let row = base_codec::json_obj([("sub", base_codec::json_str("u-alice")), ("grants", base_codec::json_arr([r1]))])
+  kept.kv.set(ADB_GRANTS_KEY, base_codec::json_stringify(base_codec::json_obj([(station, row)])))
+  kept.hold = true
+  core.set_adb_host(kept.host())
+  let _ = core.auth.bump_workspace(LW_WS)
+  kept.release()
+  let _ = rt.run_ready()
+  ad_must(hub.asleep && hub.asks() == 0 && !core.adb_grant_live(station), "not woken, nothing held: " + hub.woke.join(", "))
+  hub.asleep = false
+  core.station_stream_opened(station)
+  let _ = rt.run_ready()
+  ad_must(hub.asks() == 1 && adb_str(ad_last_ask(hub.st), "op") == Some("grants"), "read as its stream opens: " + hub.st.seen.join(" | "))
+  core.stop()
+}
