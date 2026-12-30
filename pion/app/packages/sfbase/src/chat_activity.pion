@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -51,38 +52,41 @@ pub fn activity_install(src : Source, message : String) -> Unit {
   activity_send(message)
 }
 
-fn activity_phase(watch : Option[codec::Json]) -> String {
-  let tone = settings::text(watch, "tone")
-  let state = settings::text(watch, "state")
-  if settings::text(watch, "offline") != "" || settings::text(watch, "reconnecting") != "" { return "unavailable" }
-  if tone == "wait" {
-    return match settings::text(watch, "requestKind") {
+fn activity_phase(w : core_bus::TypedChatWatchView) -> String {
+  if w.offline != "" || w.reconnecting != "" { return "unavailable" }
+  if w.tone == "wait" {
+    return match w.request_kind.unwrap_or("") {
       "approval" => "approval"
       "reply" => "reply"
       _ => "attention"
     }
   }
-  if state == "block" && tone != "busy" { return "attention" }
-  if state == "failed" || tone == "alert" { return "failed" }
-  if state == "run" || tone == "busy" { return "running" }
+  if w.state == "block" && w.tone != "busy" { return "attention" }
+  if w.state == "failed" || w.tone == "alert" { return "failed" }
+  if w.state == "run" || w.tone == "busy" { return "running" }
   "done"
 }
 
 // Explicit allowlist for the host. In particular, do not send stateText, activity or lastText.
 fn activity_reading(item : Option[codec::Json], watch : TopicState) -> Option[codec::Json] {
   if watch.waiting || !watch.is_confirmed() || watch.error.is_some() { return None }
-  let v = watch.value
   let row : Array[(String, codec::Json)] = [("id", settings::str(settings::text(item, "id")))]
-  if settings::flag(v, "authorized") && settings::flag(v, "exists") {
-    let phase = activity_phase(v)
+  if chat_watch_typed(watch) is Some(w) && w.authorized && w.exists {
+    let phase = activity_phase(w)
     row.push(("phase", settings::str(phase)))
-    if settings::field(v, "agents") is Some(agents) { row.push(("agents", agents)) }
-    row.push(("station", settings::str(settings::text(v, "station"))))
-    row.push(("session", settings::str(settings::text(v, "session"))))
-    let clock = if phase == "running" { "since" } else { "requestAt" }
-    row.push(("since", codec::Json::number(settings::number(v, clock))))
-    if settings::flag(item, "titles") && settings::flag(v, "preview") && phase != "unavailable" {
-      row.push(("title", settings::str(settings::text(v, "title"))))
+    if w.agents is Some(words) {
+      let pairs : Array[(String, codec::Json)] = []
+      for kv in words.items {
+        pairs.push((kv.0, settings::str(kv.1)))
+      }
+      row.push(("agents", settings::obj(pairs)))
+    }
+    row.push(("station", settings::str(w.station.unwrap_or(""))))
+    row.push(("session", settings::str(w.session.unwrap_or(""))))
+    let clock = if phase == "running" { w.since.to_double() } else { w.request_at.unwrap_or(0L).to_double() }
+    row.push(("since", codec::Json::number(clock)))
+    if settings::flag(item, "titles") && w.preview && phase != "unavailable" {
+      row.push(("title", settings::str(w.title)))
     }
   }
   Some(settings::obj(row))
@@ -118,9 +122,13 @@ pub fn activity_destination(src : Source) -> Option[(String, String)] {
   let watch = activity_watch(src, tap)
   if watch.error.is_some() { return Some(("", "")) }
   if watch.waiting || !watch.is_confirmed() { return None }
-  let st = settings::text(watch.value, "station")
-  let session = settings::text(watch.value, "session")
-  if !settings::flag(watch.value, "authorized") || !settings::flag(watch.value, "exists") || settings::workspace_of(st) != ws {
+  let w = match chat_watch_typed(watch) {
+    Some(x) => x
+    None => return Some(("", ""))
+  }
+  let st = w.station.unwrap_or("")
+  let session = w.session.unwrap_or("")
+  if !w.authorized || !w.exists || settings::workspace_of(st) != ws {
     return Some(("", ""))
   }
   Some((st, session))
@@ -153,8 +161,11 @@ fn activity_list(selection : Option[codec::Json]) -> Unit {
     let title = match activity_bridge.src {
       Some(src) => {
         let watch = activity_watch(src, Some(item))
-        if watch.is_confirmed() && !watch.waiting && settings::flag(watch.value, "authorized") && settings::flag(watch.value, "preview") {
-          settings::text(watch.value, "title")
+        if watch.is_confirmed() && !watch.waiting {
+          match chat_watch_typed(watch) {
+            Some(w) if w.authorized && w.preview => w.title
+            _ => ""
+          }
         } else { "" }
       }
       None => ""

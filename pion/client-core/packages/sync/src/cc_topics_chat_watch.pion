@@ -10,36 +10,28 @@ import "views"
 
 /// A watched chat of a workspace no account signed in here reaches: watched no more (`views.ts` `#chatWatch` of a
 /// `workspaceError`), what a phone's live notification is let go of by.
-pub fn chat_watch_refused() -> base_codec::Json {
-  chat_watch_empty(false, false, false)
+pub fn chat_watch_refused() -> core_bus::TypedChatWatchView {
+  core_bus::TypedChatWatchView::empty(false, false, false)
 }
 
-fn chat_watch_empty(authorized : Bool, exists : Bool, preview : Bool) -> base_codec::Json {
-  base_codec::json_obj([
-    ("authorized", base_codec::json_bool(authorized)),
-    ("exists", base_codec::json_bool(exists)),
-    ("preview", base_codec::json_bool(preview)),
-    ("title", base_codec::json_str("")),
-    ("state", base_codec::json_str("")),
-    ("tone", base_codec::json_str("")),
-    ("stateText", base_codec::json_str("")),
-    ("activity", base_codec::json_str("")),
-    ("lastText", base_codec::json_str("")),
-    ("lastMine", base_codec::json_bool(false)),
-    ("lastSeq", base_codec::json_int(0)),
-    ("since", base_codec::json_int(0)),
-    ("offline", base_codec::json_str("")),
-    ("reconnecting", base_codec::json_str("")),
-  ])
+fn watch_ms_i64(n : Double) -> Int64 {
+  if n.is_finite() && n > 0.0 && n <= 9007199254740991.0 {
+    n.floor().to_int64()
+  } else {
+    0L
+  }
 }
 
 /// A running agent's start time, or when it started to wait, as `present.ts` says it.
-fn watch_since(raw : session_state::RawSession) -> Double {
+fn watch_since(raw : session_state::RawSession) -> Int64 {
   let turn = present::cj_at(raw.as_json(), "lastTurn")
-  let started = present::pt_u64(base_codec::json_get(turn, "startedAt")).unwrap_or(0.0)
+  let started = watch_ms_i64(present::pt_u64(base_codec::json_get(turn, "startedAt")).unwrap_or(0.0))
   if session_state::is_session_waiting(raw) {
     match base_codec::json_get(turn, "endedAt") {
-      Some(base_codec::Json::Num(n, _)) if n > 0.0 => return n
+      Some(base_codec::Json::Num(n, _)) => {
+        let ended = watch_ms_i64(n)
+        if ended > 0L { return ended }
+      }
       _ => ()
     }
   }
@@ -118,7 +110,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   let st = self.membership.canonicalize(if raw_st.length() > 0 { raw_st } else { self.station }, fallback_ws=self.workspace)
   let empty = fn(authorized : Bool, exists : Bool, preview : Bool) -> Option[protocol::CoreEvent] {
     self.set_chat_watch_sources(topic, "", [])
-    Some(protocol::CoreEvent::Value(id, chat_watch_empty(authorized, exists, preview), None))
+    Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatWatch(core_bus::TypedChatWatchView::empty(authorized, exists, preview))))
   }
   let waiting = fn() -> Option[protocol::CoreEvent] {
     self.set_chat_watch_sources(topic, "", [])
@@ -223,20 +215,20 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
       ("thread", match row.thread { Some(th) => base_codec::json_int64(th); None => base_codec::Json::Null }),
     ]))
   }
-  let mut since = 0.0
+  let mut since = 0L
   // An alert can name any of a chat's agents. Keep one display row even when they finish
   // independently. The app hashes these keys locally and never puts them on the Lock Screen.
   let sessions = session_state::raw_sessions_of_row(raw)
-  let agents : Array[(String, base_codec::Json)] = []
+  let agents : Array[(String, String)] = []
   for session in sessions {
     let badge = session_state::badge_of_status(session_state::shown_status(session))
     if (sessions.length() > 1 || session.key() != routed_session) && session.key() != "" {
-      agents.push((session.key(), base_codec::json_str(badge.unwrap_or("done"))))
+      agents.push((session.key(), badge.unwrap_or("done")))
     }
     if badge != Some("run") { continue }
     let agent = session.as_json()
     let t = watch_since(session)
-    if t > 0.0 && (since == 0.0 || t < since) { since = t }
+    if t > 0L && (since == 0L || t < since) { since = t }
     if keys.length() < 3 {
       match present::cj_text(agent, "key") {
         Some(k) if k.length() > 0 && !keys.contains(k) => keys.push(k)
@@ -254,7 +246,7 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
     }
   }
 
-  let last_seq = match row.last { Some(l) => l.seq.to_double(); None => 0.0 }
+  let last_seq = match row.last { Some(l) => l.seq; None => 0L }
   let mut station_name = dest
   let mut online = true
   for brief in briefs {
@@ -280,28 +272,28 @@ fn ClientCore::evaluate_chat_watch_topic(self : ClientCore, id : Int64, topic : 
   ])
   let request = views::watch_request(row_tone, ask)
   let asked_at = match ask {
-    Some(ask) if request != "" => present::pt_u64(base_codec::json_get(present::cj_at(ask, "message"), "createdAt")).unwrap_or(0.0)
-    _ => 0.0
+    Some(ask) if request != "" => watch_ms_i64(present::pt_u64(base_codec::json_get(present::cj_at(ask, "message"), "createdAt")).unwrap_or(0.0))
+    _ => 0L
   }
-  Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
-    ("station", base_codec::json_str(dest)),
-    ("session", base_codec::json_str(routed_session)),
-    ("agents", base_codec::json_obj(agents)),
-    ("requestKind", base_codec::json_str(request)),
-    ("requestAt", base_codec::json_num(asked_at)),
-    ("authorized", base_codec::json_bool(true)),
-    ("exists", base_codec::json_bool(true)),
-    ("preview", base_codec::json_bool(preview)),
-    ("title", base_codec::json_str(if preview { row.title } else { "" })),
-    ("state", base_codec::json_str(row.state.unwrap_or(""))),
-    ("tone", base_codec::json_str(row.tone.unwrap_or(""))),
-    ("stateText", base_codec::json_str(if preview { state_text } else { "" })),
-    ("activity", base_codec::json_str(activity)),
-    ("lastText", base_codec::json_str(if preview { match row.last { Some(l) => l.preview; None => "" } } else { "" })),
-    ("lastMine", base_codec::json_bool(match row.last { Some(l) => match l.by { Some(b) => b.mine; None => false }; None => false })),
-    ("lastSeq", base_codec::json_num(last_seq)),
-    ("since", base_codec::json_num(since)),
-    ("offline", base_codec::json_str(offline)),
-    ("reconnecting", base_codec::json_str(reconnecting)),
-  ]), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatWatch(core_bus::TypedChatWatchView::{
+    station: Some(dest),
+    session: Some(routed_session),
+    request_kind: Some(request),
+    request_at: Some(asked_at),
+    agents: Some(core_bus::TypedWords::{ items: agents.take_imm() }),
+    authorized: true,
+    exists: true,
+    preview,
+    title: if preview { row.title } else { "" },
+    state: row.state.unwrap_or(""),
+    tone: row.tone.unwrap_or(""),
+    state_text: if preview { state_text } else { "" },
+    activity,
+    last_text: if preview { match row.last { Some(l) => l.preview; None => "" } } else { "" },
+    last_mine: match row.last { Some(l) => match l.by { Some(b) => b.mine; None => false }; None => false },
+    last_seq,
+    since,
+    offline,
+    reconnecting,
+  })))
 }

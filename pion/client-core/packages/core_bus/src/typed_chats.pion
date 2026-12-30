@@ -67,6 +67,7 @@ pub enum TypedView {
   PreviewLoad(TypedPreviewLoadView)
   Joinable(TypedJoinableView)
   ChatFeedback(TypedChatFeedbackView)
+  ChatWatch(TypedChatWatchView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -580,6 +581,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
     (TypedView::Joinable(x), TypedView::Joinable(y)) => x == y
     (TypedView::ChatFeedback(x), TypedView::ChatFeedback(y)) => x == y
+    (TypedView::ChatWatch(x), TypedView::ChatWatch(y)) => x == y
     _ => false
   }
 }
