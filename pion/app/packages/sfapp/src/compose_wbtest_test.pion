@@ -22,7 +22,9 @@ test "a draft as the core keeps it: its kept words read back into the field; wha
   sfbase::writing_text(src, w, "先看第三项")
   let w2 = sfbase::writing(src, "ws1/st1:s-c1")
   if !(w2.text.get() == "先看第三项") { panic("assert_eq failed at compose_wbtest.mbt:15") }
-  if !(settings::text(src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("ws1/st1:s-c1"))]; collections::ordered_map_from_array(pairs) })).get().value, "text") == "先看第三项") { panic("assert_eq failed at compose_wbtest.mbt:16") }
+  let comp_topic = src.topic("composer", ({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("ws1/st1:s-c1"))]; collections::ordered_map_from_array(pairs) })).get().value
+  guard sfbase::composer_view(comp_topic) is Some(cv) else { panic("expected typed composer view") }
+  if !(cv.text == "先看第三项") { panic("assert_eq failed at compose_wbtest.mbt:16") }
   if !(w2.ready.get()) { panic("assertion failed at compose_wbtest.mbt:17: expected true") }
 }
 
@@ -512,7 +514,8 @@ test "R2-E1 UI: chat.send returning cancelled restores taken draft, while outbox
   if send_calls.v != 1 || restore_calls.v != 1 {
     panic("expected chat.send=1 restore=1 for cancelled case, got send=" + send_calls.v.to_string() + " restore=" + restore_calls.v.to_string() + " trace=" + trace.join(" | "))
   }
-  let text1 = settings::text(src.topic("composer", comp_key).get().value, "text")
+  guard sfbase::composer_view(src.topic("composer", comp_key).get().value) is Some(cv1) else { panic("expected typed composer view") }
+  let text1 = cv1.text
   if text1 != "不能丢失的草稿" {
     panic("pre-outbox cancelled must restore draft text in core, got core=" + text1)
   }
@@ -524,7 +527,8 @@ test "R2-E1 UI: chat.send returning cancelled restores taken draft, while outbox
   if send_calls.v != 2 || restore_calls.v != 1 {
     panic("expected chat.send=2 restore=1 for outbox_kept case, got send=" + send_calls.v.to_string() + " restore=" + restore_calls.v.to_string() + " trace=" + trace.join(" | "))
   }
-  let text2 = settings::text(src.topic("composer", comp_key).get().value, "text")
+  guard sfbase::composer_view(src.topic("composer", comp_key).get().value) is Some(cv2) else { panic("expected typed composer view") }
+  let text2 = cv2.text
   if text2 != "" {
     panic("post-outbox outbox_kept must not restore duplicate draft, got core=" + text2)
   }

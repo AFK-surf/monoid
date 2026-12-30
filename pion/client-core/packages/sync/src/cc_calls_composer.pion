@@ -210,6 +210,10 @@ fn ClientCore::call_draft_put(self : ClientCore, _req : protocol::CoreRequest, i
     Some(v) => (v, None)
     None => (params, Some(self.rt))
   }
+  match ct_validate_draft(draft_val) {
+    Ok(()) => ()
+    Err(e) => return Some(protocol::CoreEvent::Err(id, e))
+  }
   // (what the draft held let go of as another takes its place: `putDraft`'s `release`)
   let was = self.composer_file_ids(draft_key_for(target_st, chat))
   match self.composers.put_draft(target_st, chat, draft_val, defer=defer) {
@@ -636,7 +640,13 @@ fn ClientCore::call_composer_quote(self : ClientCore, req : protocol::CoreReques
     Some(base_codec::Json::Bool(b)) => b
     _ => false
   }
-  let att = base_codec::json_get(params, "attachment")
+  let att = cm_opt_nonnull(params, "attachment")
+  match att {
+    Some(a) => if !ct_validate_attach_obj(a) {
+      return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_params", message: "invalid attachment" }))
+    }
+    None => ()
+  }
   let fid = proto_str(params, "fileId")
   let v = self.composers.quote(key, qj, qid, focus, attachment=att, file_id=fid)
   return self.composer_version_reply(id, key, v)
@@ -669,7 +679,10 @@ fn ClientCore::call_composer_attach(self : ClientCore, id : Int64, params : base
     Some(base_codec::Json::Arr(xs)) => xs
     _ => []
   }
-  self.composer_version_reply(id, key, self.composers.attach(key, files))
+  match self.composers.attach(key, files) {
+    Ok(ver) => self.composer_version_reply(id, key, Some(ver))
+    Err(e) => Some(protocol::CoreEvent::Err(id, e))
+  }
 }
 
 /// `composer.unquote`.

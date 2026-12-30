@@ -890,7 +890,7 @@ test "a chat going to another station follows the copy, wait, disconnect and han
   sfbase::writing_set_text(src, key, words)
   let core_text = fn() {
     let topic = src.topic("composer", collections::ordered_map_from_array([("key", codec::Json::String(key))])).get()
-    settings::text(topic.value, "text")
+    match sfbase::composer_view(topic.value) { Some(cv) => cv.text; Option::None => "" }
   }
   let check_draft = fn(expected : String) {
     let draft = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key))
@@ -975,7 +975,8 @@ test "a chat's move asked from the phone menu or while editing keeps the draft h
     let check_draft = fn(expected : String) {
       let w = page_draft()
       let topic = src.topic("composer", collections::ordered_map_from_array([("key", codec::Json::String(key))])).get()
-      if w.text.get() != expected || w.field.text() != expected || settings::text(topic.value, "text") != expected { panic("changed draft") }
+      guard sfbase::composer_view(topic.value) is Some(cv) else { panic("expected typed composer view") }
+      if w.text.get() != expected || w.field.text() != expected || cv.text != expected { panic("changed draft") }
     }
     check_draft(words)
     let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=2, loc="src/sfapp/station_move_wbtest.pion:request@stillfail")
@@ -1129,8 +1130,9 @@ fn check_remote_move(cold : Bool) -> Unit {
   let edited = collections::opt_unwrap(t.focused())
   let w = collections::opt_unwrap(collections::ordered_map_get_mapkey(sfbase::writings, key))
   let topic = src.topic("composer", collections::ordered_map_from_array([("key", codec::Json::String(key))])).get()
+  guard sfbase::composer_view(topic.value) is Some(cv) else { panic("expected typed composer view") }
   if edited.role != .TextField || !edited.value.contains("好") || utf16::replace_first(edited.value, old="好", new="") != words { panic("not editable on Cedar: " + edited.value) }
-  if w.text.get() != edited.value || w.field.text() != edited.value || settings::text(topic.value, "text") != edited.value { panic("draft mismatch") }
+  if w.text.get() != edited.value || w.field.text() != edited.value || cv.text != edited.value { panic("draft mismatch") }
   sffixture::fix_clock.v = Option::None
 }
 

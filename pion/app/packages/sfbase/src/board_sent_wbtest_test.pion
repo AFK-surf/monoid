@@ -185,6 +185,9 @@ test "writing_text defers composer.text while composer topic is Waiting and merg
     ("version", codec::Json::Number(1.0, Option::None)),
     ("quotes", codec::Json::Array([])),
     ("files", codec::Json::Array([])),
+    ("uploading", codec::Json::False),
+    ("ready", codec::Json::True),
+    ("starting", codec::Json::False),
   ]))
   comp_sig.set(Topic::{ value: Some(snap), error: Option::None, version: 1 })
   let mut sent_merged = false

@@ -1932,3 +1932,83 @@ test "router views: driveBrowse normalizes keyed and unkeyed to Value without vi
     _ => rv_must(false, "native bus must receive TypedView::DriveBrowse")
   }
 }
+
+test "router views: composer goes Value+Delta off-bus (keyed=false/true, no view tag) and stays TypedView::Composer in-process" {
+  let make_composer = fn(text : String, rev : Int64, version : Int64, content_rev : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::Composer(core_bus::TypedComposerView::{
+      text,
+      rev,
+      quotes: core_bus::Rows::of([
+        core_bus::TypedComposerQuote::{
+          id: "q1",
+          author: "Lin",
+          text: "quoted passage",
+          comment: "looks good",
+          ts: None,
+          role: Some("pdf"),
+          mark: Some("pdf:u/a.pdf|a.pdf|1\nw:0,0,0,1"),
+          own: None,
+        },
+      ]),
+      focus: None,
+      files: core_bus::Rows::of([]),
+      uploading: false,
+      ready: true,
+      starting: false,
+      error: None,
+      version,
+      draft_id: Some("draft-1"),
+      content_rev: Some(content_rev),
+      encoding: Some(1L),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_composer("hello world", 1L, 1L, 1L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "composer" }, fn(_) { () })
+  let want_before = "{\"text\":\"hello world\",\"rev\":1,\"quotes\":[{\"id\":\"q1\",\"author\":\"Lin\",\"text\":\"quoted passage\",\"comment\":\"looks good\",\"role\":\"pdf\",\"mark\":\"pdf:u/a.pdf|a.pdf|1\\nw:0,0,0,1\"}],\"files\":[],\"uploading\":false,\"ready\":true,\"starting\":false,\"version\":1,\"draftId\":\"draft-1\",\"contentRev\":1,\"encoding\":1}"
+  let want_after = "{\"text\":\"hello world updated\",\"rev\":2,\"quotes\":[{\"id\":\"q1\",\"author\":\"Lin\",\"text\":\"quoted passage\",\"comment\":\"looks good\",\"role\":\"pdf\",\"mark\":\"pdf:u/a.pdf|a.pdf|1\\nw:0,0,0,1\"}],\"files\":[],\"uploading\":false,\"ready\":true,\"starting\":false,\"version\":2,\"draftId\":\"draft-1\",\"contentRev\":2,\"encoding\":1}"
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"composer\",\"key\":\"ws1/st1:c1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing composer wire response for id " + id.to_string())
+    }
+  }
+  // unkeyed
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "composer unkeyed must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "composer unkeyed first frame mismatch: " + wire1)
+  cur[0] = make_composer("hello world updated", 2L, 2L, 2L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "composer unkeyed delta replay mismatch")
+    }
+    other => rv_must(false, "composer unkeyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed
+  cur[0] = make_composer("hello world", 1L, 1L, 1L)
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "composer keyed must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "composer keyed first frame mismatch: " + wire2)
+  cur[0] = make_composer("hello world updated", 2L, 2L, 2L)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "composer keyed delta replay mismatch")
+    }
+    other => rv_must(false, "composer keyed expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // native bus stays TypedView::Composer
+  whole_flag[0] = true
+  let params = [("key", base_codec::json_str("ws1/st1:c1"))]
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "composer", params }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Composer(v))) => {
+      rv_must(v.text == "hello world updated" && v.rev == 2L && v.version == 2L && v.content_rev == Some(2L), "native composer fields mismatch")
+    }
+    _ => rv_must(false, "native bus must receive TypedView::Composer")
+  }
+}

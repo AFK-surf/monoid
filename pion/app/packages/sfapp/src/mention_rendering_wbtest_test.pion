@@ -37,14 +37,14 @@ fn mention_chat(calls : Array[Made], queue : Array[() -> Unit], delay : Bool) ->
   let files : Array[codec::Json] = []
   if !delay {
     files.push(mention_obj([
-      ("id", codec::Json::String("path")), ("name", codec::Json::String("a.txt")),
+      ("id", codec::Json::String("path")), ("name", codec::Json::String("a.txt")), ("size", codec::Json::Number(0.0, Option::None)),
       ("ref", mention_obj([
         ("station", codec::Json::String("ws1/st1")), ("stationName", codec::Json::String("Studio")),
-        ("path", codec::Json::String("/a.txt")), ("mode", codec::Json::String("path")),
+        ("path", codec::Json::String("/a.txt")), ("dir", codec::Json::False), ("mode", codec::Json::String("path")),
       ])),
     ]))
     files.push(mention_obj([
-      ("id", codec::Json::String("page")), ("name", codec::Json::String("Page")),
+      ("id", codec::Json::String("page")), ("name", codec::Json::String("Page")), ("size", codec::Json::Number(0.0, Option::None)),
       ("link", mention_obj([("url", codec::Json::String("https://example.org/page")), ("title", codec::Json::String("Page"))])),
     ]))
   }
@@ -55,7 +55,9 @@ fn mention_chat(calls : Array[Made], queue : Array[() -> Unit], delay : Bool) ->
       ("draftId", codec::Json::String("draft-" + rev.v.to_string())), ("contentRev", number(content.v)),
       ("encoding", number(1)), ("quotes", codec::Json::Array([])),
       ("files", codec::Json::Array(if rev.v == 0 { files } else { [] })),
+      ("uploading", codec::Json::False),
       ("ready", if text.v != "" || (rev.v == 0 && !files.is_empty()) { codec::Json::True } else { codec::Json::False }),
+      ("starting", codec::Json::False),
     ])
   }
   let topic = signals::signal((1, draft()))
@@ -140,6 +142,11 @@ test "mention_s11: a core without a draft ID gets the original take while text i
     ("rev", codec::Json::Number(1.0, Option::None)),
     ("version", codec::Json::Number(1.0, Option::None)),
     ("encoding", codec::Json::Number(1.0, Option::None)),
+    ("quotes", codec::Json::Array([])),
+    ("files", codec::Json::Array([])),
+    ("uploading", codec::Json::False),
+    ("ready", codec::Json::True),
+    ("starting", codec::Json::False),
   ])
   let restarted = signals::ref_new(false)
   let src = sfbase::Source::{
@@ -204,7 +211,8 @@ test "mention_s11: same workspace send clears immediately and keeps the next dra
     if i == 4 {
       let w = sfbase::writing(src, "ws1/st1:s-c1")
       let previous = (src.topic_read)("composer", collections::ordered_map_from_array([("key", codec::Json::String(w.key))])).value
-      if w.pending.untracked() != 0 || settings::number(previous, "contentRev") != 2.0 || settings::text(previous, "text") != "" {
+      guard sfbase::composer_view(previous) is Some(prev_view) else { panic("expected typed composer view") }
+      if w.pending.untracked() != 0 || prev_view.content_rev != Some(2L) || prev_view.text != "" {
         panic("expected next text acknowledged while the take topic is still visible")
       }
     }
@@ -601,8 +609,11 @@ test "mention_s11: a changed attachment requires a visible fresh confirmation be
       ("files", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
         ("id", codec::Json::String("f-\{crev}")),
         ("name", codec::Json::String(fname)),
+        ("size", codec::Json::Number(0.0, Option::None)),
       ]))])),
+      ("uploading", codec::Json::False),
       ("ready", codec::Json::True),
+      ("starting", codec::Json::False),
     ]))
   }
   let empty = signals::ref_new(false)
@@ -1090,7 +1101,9 @@ test "mention_s11: clearing or escaping recalled outside message during chat.out
     ("encoding", codec::Json::Number(1.0, Option::None)),
     ("quotes", codec::Json::Array([])),
     ("files", codec::Json::Array([])),
+    ("uploading", codec::Json::False),
     ("ready", codec::Json::False),
+    ("starting", codec::Json::False),
   ]))))
   let src_esc = sfbase::Source::{
     ..raw_esc,
@@ -1181,8 +1194,11 @@ test "mention_s11: board card with a mention and attachment is taken only at dis
     ("files", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([
       ("id", codec::Json::String("f-b1")),
       ("name", codec::Json::String("a.png")),
+      ("size", codec::Json::Number(0.0, Option::None)),
     ]))])),
+    ("uploading", codec::Json::False),
     ("ready", codec::Json::True),
+    ("starting", codec::Json::False),
   ]))))
   let src = sfbase::Source::{
     ..raw,
@@ -2359,11 +2375,15 @@ fn mention_restart(scenario : String) -> Unit {
       if name != "composer" { return (base.topic_read)(name, params) }
       let current = generation.v == 2 && fresh.v
       let files = if current && scenario == "attachment" {
-        [mention_obj([("id", codec::Json::String("new-file"))])]
+        [mention_obj([("id", codec::Json::String("new-file")), ("name", codec::Json::String("new-file")), ("size", codec::Json::Number(0.0, Option::None))])]
       } else { [] }
       let draft = mention_obj([
         ("text", codec::Json::String(text)),
+        ("quotes", codec::Json::Array([])),
         ("files", codec::Json::Array(files)),
+        ("uploading", codec::Json::False),
+        ("ready", codec::Json::False),
+        ("starting", codec::Json::False),
         ("rev", codec::Json::Number(1.0, Option::None)),
         ("version", codec::Json::Number(1.0, Option::None)),
         ("draftId", codec::Json::String(if current && scenario == "downgrade" { "" } else { "d" })),

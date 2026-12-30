@@ -1,0 +1,478 @@
+// Zero-round-trip `TypedComposerView` projection for the `composer` topic (`shared/shapes/composer.ts`).
+// Uses raw-text-first exact `I54` parsing (rejecting decimals, scientific notation, and out-of-range integers).
+
+import "base_codec"
+import "core_bus"
+
+let CT_I54_MIN : Int64 = -9007199254740991L
+let CT_I54_MAX : Int64 = 9007199254740991L
+
+/// Parse a strict decimal integer string (optional `-`, digits only; no `.`, `e`, `E`, or `+`) within `I54`.
+fn ct_parse_exact_i54_repr(s : String) -> Option[Int64] {
+  let len = s.length()
+  if len == 0 { return None }
+  let mut i = 0
+  let neg = s.code_unit_at(0) == 45
+  if neg {
+    i = 1
+    if i >= len { return None }
+  }
+  let c0 = s.code_unit_at(i)
+  if c0 == 48 {
+    if i + 1 != len { return None }
+    return Some(0L)
+  }
+  if c0 < 49 || c0 > 57 { return None }
+  let mut acc = 0L
+  while i < len {
+    let c = s.code_unit_at(i)
+    if c < 48 || c > 57 { return None }
+    let d = (c - 48).to_int64()
+    if acc > (CT_I54_MAX - d) / 10L { return None }
+    acc = acc * 10L + d
+    i += 1
+  }
+  if neg {
+    if acc == 0L { Some(0L) } else { Some(0L - acc) }
+  } else {
+    Some(acc)
+  }
+}
+
+fn ct_json_i54(j : base_codec::Json) -> Option[Int64] {
+  match j {
+    base_codec::Json::Num(d, repr) => {
+      if repr.length() > 0 {
+        ct_parse_exact_i54_repr(repr)
+      } else if d.is_finite() && d == d.floor() && d >= -9007199254740991.0 && d <= 9007199254740991.0 {
+        Some(if d == 0.0 { 0L } else { d.to_int64() })
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}
+
+fn ct_opt_i54(j : base_codec::Json, k : String) -> Option[Int64] {
+  match base_codec::json_get(j, k) {
+    Some(v) => ct_json_i54(v)
+    None => None
+  }
+}
+
+fn ct_opt_str_strict(j : base_codec::Json, k : String) -> Result[Option[String], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Str(s)) => Ok(Some(s))
+    _ => Err(())
+  }
+}
+
+fn ct_opt_bool_strict(j : base_codec::Json, k : String) -> Result[Option[Bool], Unit] {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => Ok(None)
+    Some(base_codec::Json::Bool(b)) => Ok(Some(b))
+    _ => Err(())
+  }
+}
+
+fn ct_i54_in_range(n : Int64) -> Bool {
+  n >= CT_I54_MIN && n <= CT_I54_MAX
+}
+
+fn ct_att_of(
+  j : base_codec::Json,
+  fallback_name : Option[String] = None,
+  fallback_size : Option[Int64] = None,
+) -> Option[core_bus::TypedChatAttachment] {
+  match j {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let name = match base_codec::json_get(j, "name") {
+    None | Some(base_codec::Json::Null) => match fallback_name { Some(v) => v; None => return None }
+    Some(base_codec::Json::Str(v)) => v
+    _ => return None
+  }
+  let path = match cm_opt_str(j, "path") { Some(v) => v; None => return None }
+  let size = match base_codec::json_get(j, "size") {
+    None | Some(base_codec::Json::Null) => match fallback_size {
+      Some(v) => if ct_i54_in_range(v) { v } else { return None }
+      None => return None
+    }
+    Some(v) => match ct_json_i54(v) { Some(n) => n; None => return None }
+  }
+  let width = match base_codec::json_get(j, "width") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match ct_json_i54(v) { Some(n) => Some(n); None => return None }
+  }
+  let height = match base_codec::json_get(j, "height") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match ct_json_i54(v) { Some(n) => Some(n); None => return None }
+  }
+  let duration = match base_codec::json_get(j, "duration") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match ct_json_i54(v) { Some(n) => Some(n); None => return None }
+  }
+  let frames = match base_codec::json_get(j, "frames") {
+    None | Some(base_codec::Json::Null) => None
+    Some(v) => match ct_json_i54(v) { Some(n) => Some(n); None => return None }
+  }
+  let thumbhash = match ct_opt_str_strict(j, "thumbhash") { Ok(v) => v; Err(_) => return None }
+  let owner = match ct_opt_str_strict(j, "owner") { Ok(v) => v; Err(_) => return None }
+  let upload = match ct_opt_str_strict(j, "upload") { Ok(v) => v; Err(_) => return None }
+  let sub = match ct_opt_str_strict(j, "sub") { Ok(v) => v; Err(_) => return None }
+  let unsigned = match ct_opt_bool_strict(j, "unsigned") { Ok(v) => v; Err(_) => return None }
+  let join = match ct_opt_bool_strict(j, "join") { Ok(v) => v; Err(_) => return None }
+  let old_station = match ct_opt_bool_strict(j, "oldStation") { Ok(v) => v; Err(_) => return None }
+  let held = match ct_opt_bool_strict(j, "held") { Ok(v) => v; Err(_) => return None }
+  Some(core_bus::TypedChatAttachment::{
+    name,
+    path,
+    size,
+    width,
+    height,
+    thumbhash,
+    duration,
+    frames,
+    owner,
+    upload,
+    sub,
+    unsigned,
+    join,
+    old_station,
+    held,
+    pv: None,
+  })
+}
+
+fn ct_pasted_of(j : base_codec::Json) -> Option[core_bus::TypedPastedInfo] {
+  match j {
+    base_codec::Json::Obj(_) => ()
+    _ => return None
+  }
+  let preview = match cm_opt_str(j, "preview") { Some(v) => v; None => return None }
+  let characters = match ct_opt_i54(j, "characters") { Some(v) => v; None => return None }
+  let text = match ct_opt_str_strict(j, "text") { Ok(v) => v; Err(_) => return None }
+  Some(core_bus::TypedPastedInfo::{
+    preview,
+    characters,
+    text,
+  })
+}
+
+fn ct_ref_of(rf : ComposerRef) -> Option[core_bus::TypedComposerRef] {
+  if rf.mode != "path" && rf.mode != "file" { return None }
+  Some(core_bus::TypedComposerRef::{
+    station: rf.station,
+    station_name: rf.station_name,
+    path: rf.path,
+    dir: rf.dir,
+    mode: rf.mode,
+  })
+}
+
+fn ct_link_of(l : ComposerLink) -> core_bus::TypedComposerLink {
+  core_bus::TypedComposerLink::{ url: l.url, title: l.title, site: l.site }
+}
+
+fn ct_validate_opt_i54_field(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => true
+    Some(v) => ct_json_i54(v).is_some()
+  }
+}
+
+fn ct_validate_opt_i32_field(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) => true
+    Some(v) => match ct_json_i54(v) {
+      Some(n) => n >= -2147483648L && n <= 2147483647L
+      None => false
+    }
+  }
+}
+
+fn ct_validate_attach_obj(f : base_codec::Json) -> Bool {
+  if !ct_validate_opt_i54_field(f, "size") ||
+  !ct_validate_opt_i32_field(f, "width") ||
+  !ct_validate_opt_i32_field(f, "height") {
+    return false
+  }
+  ct_att_of(f).is_some()
+}
+
+fn ct_validate_add_file(fj : base_codec::Json, fname : String, fsize : Int64) -> Result[Unit, protocol::CoreError] {
+  match fj {
+    base_codec::Json::Obj(_) => ()
+    _ => return Ok(())
+  }
+  if ct_opt_str_strict(fj, "name").is_err() ||
+  !ct_validate_opt_i54_field(fj, "size") ||
+  !ct_validate_opt_i32_field(fj, "width") ||
+  !ct_validate_opt_i32_field(fj, "height") {
+    return Err(protocol::CoreError::{ code: "bad_params", message: "invalid attachment" })
+  }
+  match cm_opt_nonnull(fj, "done") {
+    Some(d) => if ct_att_of(d, fallback_name=Some(fname), fallback_size=Some(fsize)).is_none() {
+      return Err(protocol::CoreError::{ code: "bad_params", message: "invalid attachment" })
+    }
+    None => ()
+  }
+  match cm_opt_nonnull(fj, "pasted") {
+    Some(p) => if ct_pasted_of(p).is_none() {
+      return Err(protocol::CoreError::{ code: "bad_params", message: "invalid pasted metadata" })
+    }
+    None => ()
+  }
+  Ok(())
+}
+
+fn ct_validate_draft(value : base_codec::Json) -> Result[Unit, protocol::CoreError] {
+  match value {
+    base_codec::Json::Obj(_) => ()
+    _ => return Ok(())
+  }
+  match base_codec::json_get(value, "files") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        match xs[i] {
+          base_codec::Json::Obj(_) => if !ct_validate_attach_obj(xs[i]) {
+            return Err(protocol::CoreError::{ code: "bad_params", message: "invalid attachment" })
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(value, "waiting") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        let w = xs[i]
+        if cm_nonempty_str(w, "id").is_none() {
+          continue
+        }
+        if ct_opt_str_strict(w, "name").is_err() ||
+        !ct_validate_opt_i54_field(w, "size") ||
+        !ct_validate_opt_i32_field(w, "width") ||
+        !ct_validate_opt_i32_field(w, "height") {
+          return Err(protocol::CoreError::{ code: "bad_params", message: "invalid waiting attachment" })
+        }
+        match cm_opt_nonnull(w, "pasted") {
+          Some(p) => if ct_pasted_of(p).is_none() {
+            return Err(protocol::CoreError::{ code: "bad_params", message: "invalid pasted metadata" })
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  match base_codec::json_get(value, "paths") {
+    Some(base_codec::Json::Arr(xs)) => {
+      for i in 0..<xs.length() {
+        let pj = xs[i]
+        match base_codec::json_get(pj, "ref") {
+          Some(rj) => match (cm_nonempty_str(rj, "station"), cm_nonempty_str(rj, "path")) {
+            (Some(_), Some(_)) => {
+              if ct_opt_str_strict(pj, "name").is_err() || !ct_validate_opt_i54_field(pj, "size") {
+                return Err(protocol::CoreError::{ code: "bad_params", message: "invalid path attachment" })
+              }
+              match cm_opt_nonnull(pj, "done") {
+                Some(d) => {
+                  let pname = match cm_opt_str(pj, "name") { Some(n) => n; None => "" }
+                  let psize = cm_int64(pj, "size")
+                  if ct_att_of(d, fallback_name=Some(pname), fallback_size=Some(psize)).is_none() {
+                    return Err(protocol::CoreError::{ code: "bad_params", message: "invalid attachment" })
+                  }
+                }
+                None => ()
+              }
+            }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  Ok(())
+}
+
+fn ct_shown_file(f : ComposerFile, retryable : Bool = false) -> Option[core_bus::TypedComposerFile] {
+  if !ct_i54_in_range(f.size) { return None }
+  let sent = match f.sent {
+    Some(n) => if ct_i54_in_range(n) { Some(n) } else { return None }
+    None => None
+  }
+  let width = match f.width {
+    Some(w) => {
+      let n = w.to_int64()
+      if ct_i54_in_range(n) { Some(n) } else { return None }
+    }
+    None => None
+  }
+  let height = match f.height {
+    Some(h) => {
+      let n = h.to_int64()
+      if ct_i54_in_range(n) { Some(n) } else { return None }
+    }
+    None => None
+  }
+  let done = match f.done {
+    None | Some(base_codec::Json::Null) => None
+    Some(d) => match ct_att_of(d, fallback_name=Some(f.name), fallback_size=Some(f.size)) { Some(v) => Some(v); None => return None }
+  }
+  let pasted = match f.pasted {
+    None | Some(base_codec::Json::Null) => None
+    Some(p) => match ct_pasted_of(p) { Some(v) => Some(v); None => return None }
+  }
+  let file_ref = match f.ref_ {
+    Some(rf) => match ct_ref_of(rf) { Some(v) => Some(v); None => return None }
+    None => None
+  }
+  let link = match f.link {
+    Some(l) => Some(ct_link_of(l))
+    None => None
+  }
+  Some(core_bus::TypedComposerFile::{
+    id: f.id,
+    name: f.name,
+    size: f.size,
+    sent,
+    width,
+    height,
+    done,
+    error: f.error,
+    retryable: if retryable { Some(true) } else { None },
+    waits: if f.waits { Some(true) } else { None },
+    pasted,
+    file_ref,
+    link,
+  })
+}
+
+/// Project `TypedComposerView` directly from `ComposerState` without JSON round-tripping.
+fn ComposerManager::project_typed_value(self : ComposerManager, key : String, s : ComposerState) -> Option[core_bus::TypedComposerView] {
+  let rev = s.rev.to_int64()
+  let version = s.version.to_int64()
+  let content_rev = s.content_rev.to_int64()
+  let encoding = s.encoding.to_int64()
+  if !ct_i54_in_range(rev) || !ct_i54_in_range(version) || !ct_i54_in_range(content_rev) || !ct_i54_in_range(encoding) {
+    return None
+  }
+  let shown_text = self.shown_text_of(key, s)
+  let mut uploading = false
+  let mut has_failed = false
+  let shown_files : Array[core_bus::TypedComposerFile] = []
+  for i in 0..<s.files.length() {
+    let f = s.files[i]
+    let not_done = match f.done {
+      None | Some(base_codec::Json::Null) => true
+      _ => false
+    }
+    if not_done && f.error.is_none() && !f.waits && !is_named_file(f) {
+      uploading = true
+    }
+    if f.error.is_some() {
+      has_failed = true
+    }
+    if f.quote.is_none() {
+      match ct_shown_file(f, retryable=f.error.is_some() && (self.retryable_of)(f.id)) {
+        Some(tf) => shown_files.push(tf)
+        None => return None
+      }
+    }
+  }
+  let ready = (trim_ws_cm(shown_text).length() > 0 || s.files.length() > 0 || s.quotes.length() > 0) && !s.starting && !has_failed
+  let quotes_out : Array[core_bus::TypedComposerQuote] = []
+  for i in 0..<s.quotes.length() {
+    let q = s.quotes[i]
+    let mut own : Option[core_bus::TypedComposerFile] = None
+    for fi in 0..<s.files.length() {
+      match s.files[fi].quote {
+        Some(qid) => if qid == q.id {
+          let sf = s.files[fi]
+          own = match ct_shown_file(sf, retryable=sf.error.is_some() && (self.retryable_of)(sf.id)) {
+            Some(tf) => Some(tf)
+            None => return None
+          }
+          break
+        }
+        None => ()
+      }
+    }
+    quotes_out.push(core_bus::TypedComposerQuote::{
+      id: q.id,
+      author: q.author,
+      text: q.text,
+      comment: q.comment,
+      ts: q.ts,
+      role: q.role,
+      mark: q.mark,
+      own,
+    })
+  }
+  Some(core_bus::TypedComposerView::{
+    text: shown_text,
+    rev,
+    quotes: core_bus::Rows::of(quotes_out),
+    focus: s.focus,
+    files: core_bus::Rows::of(shown_files),
+    uploading,
+    ready,
+    starting: s.starting,
+    error: s.error,
+    version,
+    draft_id: Some(self.ensure_id(s)),
+    content_rev: Some(content_rev),
+    encoding: Some(encoding),
+  })
+}
+
+/// Outcome of reading a `composer` topic view: distinguishes transient SQLite read failures (`ReadErr`,
+/// which keep the subscription waiting until recovery) from malformed legacy stored data (`ShapeErr`, which
+/// preserves stored bytes and surfaces a recoverable error instead of hanging in `Waiting`).
+pub enum ComposerTypedRead {
+  Ready(core_bus::TypedComposerView)
+  ReadErr
+  ShapeErr(String)
+}
+
+/// Project `TypedComposerView` for the `composer` topic (`shapes/composer.ts`), distinguishing cold SQLite read
+/// failures (`ReadErr`) from malformed legacy stored records (`ShapeErr`).
+pub fn ComposerManager::try_typed_value_read(self : ComposerManager, key : String) -> ComposerTypedRead {
+  let (keys, resolved) = self.alias_keys_resolved(key)
+  let canon = keys[0]
+  match self.try_state_for_keys(keys, resolved, allow_uncommitted=true) {
+    Some(s) => {
+      if self.unseen_read_err.contains(canon) {
+        let _ = self.unseen_read_err.remove(canon)
+        if !self.telling {
+          self.telling = true
+          (self.on_tell)(keys)
+          self.telling = false
+        }
+      }
+      match self.project_typed_value(canon, s) {
+        Some(v) => ComposerTypedRead::Ready(v)
+        None => ComposerTypedRead::ShapeErr("composer draft contains invalid attachment or integer data")
+      }
+    }
+    None => {
+      self.unseen_read_err.set(canon, true)
+      ComposerTypedRead::ReadErr
+    }
+  }
+}
+
+/// Project `TypedComposerView` for the `composer` topic (`shapes/composer.ts`), returning `None` on read or shape error.
+pub fn ComposerManager::try_typed_value(self : ComposerManager, key : String) -> Option[core_bus::TypedComposerView] {
+  match self.try_typed_value_read(key) {
+    ComposerTypedRead::Ready(v) => Some(v)
+    ComposerTypedRead::ReadErr | ComposerTypedRead::ShapeErr(_) => None
+  }
+}

@@ -1,0 +1,118 @@
+// Unit tests for `TypedComposerView`: round-trip, key order, `None` omission, explicit `null`, `mark`, no `pv`,
+// duplicate-key rejections (incl. `null`-then-duplicate and `\uXXXX` escapes), strict `I54` integer rejections,
+// and `ComposerRefMode` validation.
+
+import "json"
+
+fn tc_expect_dup(raw : String, label : String) -> Unit {
+  let got : Result[TypedComposerView, json::DecodeError] = json::from_str(raw)
+  match got {
+    Err(e) if e.kind is json::DecodeErrorKind::Duplicate => ()
+    Err(e) => panic("expected Duplicate for " + label + ", got: " + e.to_string())
+    Ok(_) => panic("expected Duplicate for " + label + ", got Ok")
+  }
+}
+
+fn tc_expect_err(raw : String, label : String) -> Unit {
+  if view_read("composer", raw) is Some(_) {
+    panic("expected rejection for " + label + ": " + raw)
+  }
+}
+
+test "composer: empty, full, mark, no pv, I54 boundaries, optional omission, and explicit null" {
+  if !is_view_topic("composer") {
+    panic("composer must be a view topic")
+  }
+  let empty_raw = "{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}"
+  guard view_read("composer", empty_raw) is Some(TypedView::Composer(empty)) else {
+    panic("empty composer decode failed")
+  }
+  if view_is_sensitive(TypedView::Composer(empty)) {
+    panic("composer must not be sensitive")
+  }
+  let (en, et) = view_text(TypedView::Composer(empty))
+  if en != "composer" || et != empty_raw {
+    panic("empty composer wire mismatch: " + et)
+  }
+  let null_raw = "{\"text\":\"\",\"rev\":-0,\"quotes\":[],\"focus\":null,\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"error\":null,\"version\":0,\"draftId\":null,\"contentRev\":null,\"encoding\":null}"
+  guard view_read("composer", null_raw) is Some(TypedView::Composer(from_null)) else {
+    panic("explicit null composer decode failed")
+  }
+  if !same_view(Some(TypedView::Composer(from_null)), Some(TypedView::Composer(empty))) {
+    panic("explicit nulls and -0 must match minimal composer")
+  }
+  let full_raw = "{\"text\":\"hello\",\"rev\":9007199254740991,\"quotes\":[{\"id\":\"q1\",\"author\":\"a.pdf\",\"text\":\"p1\",\"comment\":\"fix\",\"ts\":\"12:00\",\"role\":\"pdf\",\"mark\":\"pdf:u/a.pdf|a.pdf|1\\nw:0,0,0,1\",\"own\":{\"id\":\"f0\",\"name\":\"shot.png\",\"size\":10,\"sent\":10,\"width\":100,\"height\":50,\"done\":{\"name\":\"shot.png\",\"path\":\"uploads/shot.png\",\"size\":10,\"width\":100,\"height\":50,\"thumbhash\":\"th\",\"duration\":500,\"frames\":12,\"owner\":\"s1\",\"upload\":\"u1\",\"sub\":\"acc1\",\"unsigned\":true,\"join\":false,\"oldStation\":true,\"held\":false},\"error\":\"retry me\",\"retryable\":true,\"waits\":false,\"pasted\":{\"preview\":\"hi\",\"characters\":2,\"text\":\"hi\"},\"ref\":{\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"path\":\"/tmp/x\",\"dir\":false,\"mode\":\"file\"},\"link\":{\"url\":\"https://example.com\",\"title\":\"Example\",\"site\":\"example.com\"}}}],\"focus\":\"q1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.bin\",\"size\":-9007199254740991,\"done\":{\"name\":\"a.bin\",\"path\":\"uploads/a.bin\",\"size\":0}}],\"uploading\":true,\"ready\":false,\"starting\":true,\"error\":\"oops\",\"version\":7,\"draftId\":\"draft-1\",\"contentRev\":3,\"encoding\":1}"
+  guard view_read("composer", full_raw) is Some(TypedView::Composer(full)) else {
+    panic("full composer decode failed")
+  }
+  let (fn_, ft) = view_text(TypedView::Composer(full))
+  if fn_ != "composer" || ft != full_raw {
+    panic("full composer wire mismatch:\ngot:  " + ft + "\nwant: " + full_raw)
+  }
+  if ft.contains("\"pv\"") {
+    panic("composer Attachment must not emit pv")
+  }
+  // `pv` on incoming Attachment JSON is ignored and not retained on the struct.
+  let with_pv = "{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f1\",\"name\":\"a\",\"size\":1,\"done\":{\"name\":\"a\",\"path\":\"p\",\"size\":1,\"pv\":\"deadbeef\"}}],\"uploading\":false,\"ready\":true,\"starting\":false,\"version\":1}"
+  guard view_read("composer", with_pv) is Some(TypedView::Composer(pv_v)) else {
+    panic("composer with pv should decode ignoring unknown pv")
+  }
+  match pv_v.files.items[0].done {
+    Some(att) => if att.pv.is_some() { panic("pv must not be retained") }
+    None => panic("missing done attachment")
+  }
+  // Explicit null in nested optional objects & fields decodes cleanly to None.
+  let nested_nulls = "{\"text\":\"\",\"rev\":0,\"quotes\":[{\"id\":\"q1\",\"author\":\"a\",\"text\":\"t\",\"comment\":\"c\",\"ts\":null,\"role\":null,\"mark\":null,\"own\":null}],\"files\":[{\"id\":\"f1\",\"name\":\"a\",\"size\":0,\"sent\":null,\"width\":null,\"height\":null,\"done\":null,\"error\":null,\"retryable\":null,\"waits\":null,\"pasted\":null,\"ref\":null,\"link\":null}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}"
+  guard view_read("composer", nested_nulls) is Some(TypedView::Composer(nn)) else {
+    panic("nested nulls failed")
+  }
+  let nn_wire = view_text(TypedView::Composer(nn)).1
+  if nn_wire.contains("null") {
+    panic("None optionals must be omitted on write: " + nn_wire)
+  }
+}
+
+test "composer: rejects duplicate keys (normal, null-then-dup, unicode escape) across all nested decoders" {
+  // Root: normal, null-then-dup, and \uXXXX escape collision.
+  tc_expect_dup("{\"text\":\"a\",\"text\":\"b\",\"rev\":0,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "root text dup")
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"focus\":null,\"focus\":\"q1\",\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "root focus null-then-dup")
+  tc_expect_dup("{\"\\u0074ext\":\"a\",\"text\":\"b\",\"rev\":0,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "root escaped text dup")
+  tc_expect_dup("{\"contentRev\":null,\"content\\u0052ev\":1,\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "root contentRev null-then-escaped-dup")
+  // Quote: normal, null-then-dup, escaped.
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[{\"id\":\"q\",\"id\":\"q2\",\"author\":\"a\",\"text\":\"t\",\"comment\":\"c\"}],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "quote id dup")
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[{\"id\":\"q\",\"author\":\"a\",\"text\":\"t\",\"comment\":\"c\",\"mark\":null,\"mark\":\"m\"}],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "quote mark null-then-dup")
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[{\"id\":\"q\",\"author\":\"a\",\"text\":\"t\",\"comment\":\"c\",\"own\":null,\"\\u006fwn\":null}],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "quote own null-then-escaped-dup")
+  // File: normal, null-then-dup, escaped.
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":1,\"sent\":null,\"sent\":1}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "file sent null-then-dup")
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":1,\"\\u0072ef\":null,\"ref\":null}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "file ref escaped-null-dup")
+  // Attachment (`done`): null-then-dup and escaped.
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":1,\"done\":{\"name\":\"n\",\"path\":\"p\",\"size\":1,\"width\":null,\"width\":2}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "att width null-then-dup")
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":1,\"done\":{\"name\":\"n\",\"path\":\"p\",\"size\":1,\"old\\u0053tation\":null,\"oldStation\":true}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "att oldStation escaped-null-dup")
+  // PastedInfo: null-then-dup and escaped.
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":1,\"pasted\":{\"preview\":\"p\",\"characters\":1,\"text\":null,\"\\u0074ext\":\"x\"}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "pasted text null-then-escaped-dup")
+  // ComposerRef: dup and escaped.
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":1,\"ref\":{\"station\":\"s\",\"stationName\":\"n\",\"path\":\"/p\",\"dir\":false,\"mode\":\"path\",\"\\u006dode\":\"file\"}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "ref mode escaped-dup")
+  // ComposerLink: null-then-dup and escaped.
+  tc_expect_dup("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":1,\"link\":{\"url\":\"u\",\"title\":null,\"\\u0074itle\":\"t\"}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "link title null-then-escaped-dup")
+}
+
+test "composer: rejects decimals, exponents, precision loss, out-of-I54, and invalid ref mode" {
+  let bad_nums = ["1.0", "1e2", "1.0000000000000001", "9007199254740992", "-9007199254740992"]
+  for n in bad_nums {
+    tc_expect_err("{\"text\":\"\",\"rev\":" + n + ",\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "rev=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":" + n + "}", "version=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0,\"contentRev\":" + n + "}", "contentRev=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0,\"encoding\":" + n + "}", "encoding=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":" + n + "}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "file.size=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":0,\"sent\":" + n + "}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "file.sent=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":0,\"width\":" + n + "}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "file.width=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":0,\"height\":" + n + "}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "file.height=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":0,\"pasted\":{\"preview\":\"p\",\"characters\":" + n + "}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "pasted.characters=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":0,\"done\":{\"name\":\"n\",\"path\":\"p\",\"size\":" + n + "}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "done.size=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":0,\"done\":{\"name\":\"n\",\"path\":\"p\",\"size\":0,\"duration\":" + n + "}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "done.duration=" + n)
+    tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":0,\"done\":{\"name\":\"n\",\"path\":\"p\",\"size\":0,\"frames\":" + n + "}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "done.frames=" + n)
+  }
+  tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[{\"id\":\"f\",\"name\":\"n\",\"size\":0,\"ref\":{\"station\":\"s\",\"stationName\":\"n\",\"path\":\"/p\",\"dir\":false,\"mode\":\"copy\"}}],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "invalid ref mode")
+  tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false}", "missing version")
+  tc_expect_err("{\"text\":\"\",\"rev\":0,\"quotes\":[{\"author\":\"a\",\"text\":\"t\",\"comment\":\"c\"}],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}", "missing quote id")
+}

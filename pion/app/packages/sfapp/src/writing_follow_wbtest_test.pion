@@ -13,7 +13,7 @@ import "view"
 ///|
 test "draft changes reach its readers without another page build" {
   fresh_app()
-  let initial : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("files", codec::Json::Array([])), ("quotes", codec::Json::Array([]))]))
+  let initial : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("files", codec::Json::Array([])), ("quotes", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
     value: Some(initial), error: Option::None, version: 1,
   })
@@ -29,7 +29,7 @@ test "draft changes reach its readers without another page build" {
   let marked = signals::ref_new(0)
   let watch = signals::watch(fn() { marked.v += 1 })
   watch.read(fn() { (w.text.get(), sfbase::writing_files(w).length()) }) |> ignore
-  let next : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second")), ("files", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("f1")), ("name", codec::Json::String("file.txt"))]))])), ("quotes", codec::Json::Array([]))]))
+  let next : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second")), ("files", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("f1")), ("name", codec::Json::String("file.txt")), ("size", codec::Json::Number(0.0, Option::None))]))])), ("quotes", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))
   topic.set(sfbase::Topic::{ value: Some(next), error: Option::None, version: 2 })
   if !(w.text.get() == "second") { panic("assert_eq failed at writing_follow_wbtest.mbt:39") }
   if !(w.field.text() == "second") { panic("assert_eq failed at writing_follow_wbtest.mbt:40") }
@@ -45,7 +45,7 @@ test "draft changes reach its readers without another page build" {
 test "a retained node reads the same draft without being made again" {
   fresh_app()
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let base = sfbase::made_source()
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(_, _) { topic.get() } }
@@ -61,7 +61,7 @@ test "a retained node reads the same draft without being made again" {
   })
   tree.frame(390.0, 844.0) |> ignore
   if !(collections::opt_unwrap(tree.drawn_of(collections::opt_unwrap(id.v))).words == "first") { panic("assert_eq failed at writing_follow_wbtest.mbt:68") }
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second"))]))), error: Option::None, version: 2 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 2 })
   tree.frame(390.0, 844.0) |> ignore
   if !(collections::opt_unwrap(tree.drawn_of(collections::opt_unwrap(id.v))).words == "second") { panic("assert_eq failed at writing_follow_wbtest.mbt:71") }
   if !(made.v == 1) { panic("assert_eq failed at writing_follow_wbtest.mbt:72") }
@@ -74,7 +74,7 @@ test "a retained node reads the same draft without being made again" {
 test "a shared draft follows the topic until its last owner leaves" {
   fresh_app()
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let base = sfbase::made_source()
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(_, _) { topic.get() } }
@@ -86,11 +86,11 @@ test "a shared draft follows the topic until its last owner leaves" {
   if !(physical_equal(w, collections::opt_unwrap(second.v))) { panic("assertion failed at writing_follow_wbtest.mbt:91: expected true") }
   leave_first()
   if !(topic.watched()) { panic("assertion failed at writing_follow_wbtest.mbt:93: expected true") }
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second"))]))), error: Option::None, version: 2 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 2 })
   if !(w.text.get() == "second") { panic("assert_eq failed at writing_follow_wbtest.mbt:95") }
   leave_second()
   if topic.watched() { panic("assertion failed at writing_follow_wbtest.mbt:97: expected false") }
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("third"))]))), error: Option::None, version: 3 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("third")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 3 })
   if !(w.text.get() == "second") { panic("assert_eq failed at writing_follow_wbtest.mbt:99") }
   sfbase::writings_reset()
 }
@@ -120,10 +120,10 @@ test "reading draft fields once outside the graph does not acquire another core 
 test "changing one draft slot leaves another slot following its draft" {
   fresh_app()
   let first : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let second : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let base = sfbase::made_source()
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(_, params) { if collections::ordered_map_get_mapkey(params, "key") == Some(codec::Json::String("first")) { first.get() } else { second.get() } } }
@@ -141,7 +141,7 @@ test "changing one draft slot leaves another slot following its draft" {
   chosen.set("second")
   if !(first.watched()) { panic("assertion failed at writing_follow_wbtest.mbt:155: expected true") }
   if !(second.watched()) { panic("assertion failed at writing_follow_wbtest.mbt:156: expected true") }
-  first.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("updated first"))]))), error: Option::None, version: 2 })
+  first.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("updated first")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 2 })
   if !(collections::opt_unwrap(kept.v).text.get() == "updated first") { panic("assert_eq failed at writing_follow_wbtest.mbt:158") }
   if !(collections::opt_unwrap(moved.v).text.get() == "second") { panic("assert_eq failed at writing_follow_wbtest.mbt:159") }
   leave_moved()
@@ -155,7 +155,7 @@ test "changing one draft slot leaves another slot following its draft" {
 test "a topic received during a pending draft action is adopted when the action finishes" {
   fresh_app()
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("starting", codec::Json::False)]))),
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("starting", codec::Json::False), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True)]))),
     error: Option::None, version: 1,
   })
   let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
@@ -167,7 +167,7 @@ test "a topic received during a pending draft action is adopted when the action 
   sfbase::writing_starting(src, w, true)
   if !(w.starting.get()) { panic("assertion failed at writing_follow_wbtest.mbt:181: expected true") }
   topic.set(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second")), ("starting", codec::Json::True), ("error", codec::Json::String("updated"))]))),
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second")), ("starting", codec::Json::True), ("error", codec::Json::String("updated")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True)]))),
     error: Option::None, version: 2,
   })
   if !(w.text.get() == "first") { panic("assert_eq failed at writing_follow_wbtest.mbt:186") }
@@ -184,7 +184,7 @@ test "a topic received during a pending draft action is adopted when the action 
 test "out-of-order draft answers cannot adopt a core version older than the latest ack" {
   fresh_app()
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("starting", codec::Json::False), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True)]))), error: Option::None, version: 1,
   })
   let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let base = sfbase::made_source(call=fn(_, _, done) { answers.push(done) })
@@ -193,13 +193,13 @@ test "out-of-order draft answers cannot adopt a core version older than the late
   let stop = signals::effect(fn() { w.starting.get() |> ignore }, loc="src/sfapp/writing_follow_wbtest.mbt:206:14-206:66@stillfail")
   sfbase::writing_starting(src, w, true)
   sfbase::writing_error(src, w, "local")
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("too old")), ("starting", codec::Json::False)]))), error: Option::None, version: 2 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("too old")), ("starting", codec::Json::False), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True)]))), error: Option::None, version: 2 })
   answers[1](Ok(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number((3).to_double(), Option::None))]))))
   answers[0](Ok(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number((2).to_double(), Option::None))]))))
   if !(w.starting.get()) { panic("assertion failed at writing_follow_wbtest.mbt:212: expected true") }
   if !(w.error.get() == "local") { panic("assert_eq failed at writing_follow_wbtest.mbt:213") }
   if !(w.text.get() == "first") { panic("assert_eq failed at writing_follow_wbtest.mbt:214") }
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("accepted")), ("starting", codec::Json::False)]))), error: Option::None, version: 3 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("accepted")), ("starting", codec::Json::False), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True)]))), error: Option::None, version: 3 })
   if w.starting.get() { panic("assertion failed at writing_follow_wbtest.mbt:216: expected false") }
   if !(w.text.get() == "accepted") { panic("assert_eq failed at writing_follow_wbtest.mbt:217") }
   stop()
@@ -210,7 +210,7 @@ test "out-of-order draft answers cannot adopt a core version older than the late
 test "a failed optimistic action adopts the unchanged core value again" {
   fresh_app()
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("starting", codec::Json::False), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True)]))), error: Option::None, version: 1,
   })
   let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
   let base = sfbase::made_source(call=fn(_, _, done) { answers.push(done) })
@@ -229,10 +229,10 @@ test "a failed optimistic action adopts the unchanged core value again" {
 test "drafts with the same key from different sources stay independent" {
   fresh_app()
   let first : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let second : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("second")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let base = sfbase::made_source()
   let src_a : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(_, _) { first.get() } }
@@ -242,7 +242,7 @@ test "drafts with the same key from different sources stay independent" {
   if physical_equal(a, b) { panic("assertion failed at writing_follow_wbtest.mbt:255: expected false") }
   let stop_a = signals::effect(fn() { a.text.get() |> ignore }, loc="src/sfapp/writing_follow_wbtest.mbt:256:16-256:64@stillfail")
   let stop_b = signals::effect(fn() { b.text.get() |> ignore }, loc="src/sfapp/writing_follow_wbtest.mbt:257:16-257:64@stillfail")
-  first.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("changed"))]))), error: Option::None, version: 2 })
+  first.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("changed")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 2 })
   if !(a.text.get() == "changed") { panic("assert_eq failed at writing_follow_wbtest.mbt:259") }
   if !(b.text.get() == "second") { panic("assert_eq failed at writing_follow_wbtest.mbt:260") }
   stop_a()
@@ -254,7 +254,7 @@ test "drafts with the same key from different sources stay independent" {
 test "core text does not echo as a user edit, but a field edit is sent once" {
   fresh_app()
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("first")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let calls : Array[String] = []
   let base = sfbase::made_source(call=fn(name, params, done) {
@@ -267,7 +267,7 @@ test "core text does not echo as a user edit, but a field edit is sent once" {
     let words = w.field.text()
     sfbase::writing_text(src, w, words)
   }, loc="src/sfapp/writing_follow_wbtest.mbt:279:14-282:5@stillfail")
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("from core"))]))), error: Option::None, version: 2 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("from core")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 2 })
   if !(w.field.text() == "from core") { panic("assert_eq failed at writing_follow_wbtest.mbt:284") }
   if !(calls == []) { panic("assert_eq failed at writing_follow_wbtest.mbt:285") }
   w.field.set("typed")
@@ -280,7 +280,7 @@ test "core text does not echo as a user edit, but a field edit is sent once" {
 test "a core revision with the same text does not discard an active composition" {
   new_run()
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("base"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("base")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let base = sfbase::made_source()
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(_, _) { topic.get() } }
@@ -299,7 +299,7 @@ test "a core revision with the same text does not discard an active composition"
   w.field.pick(4, 4)
   t.compose("candidate")
   if !(w.field.composed_said() == "basecandidate") { panic("assert_eq failed at writing_follow_wbtest.mbt:314") }
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("base"))]))), error: Option::None, version: 2 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("base")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 2 })
   if !(w.field.composed_said() == "basecandidate") { panic("assert_eq failed at writing_follow_wbtest.mbt:316: an unchanged core text must not cancel composition") }
   stop()
   sfbase::writings_reset()
@@ -309,7 +309,7 @@ test "a core revision with the same text does not discard an active composition"
 test "canceling composition adopts the latest deferred core words without an echo" {
   new_run()
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("base"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("base")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let calls : Array[String] = []
   let base = sfbase::made_source(call=fn(name, _, done) {
@@ -331,8 +331,8 @@ test "canceling composition adopts the latest deferred core words without an ech
   t.tap(50.0, 20.0)
   w.field.pick(4, 4)
   t.compose("candidate")
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("remote one")), ("focus", codec::Json::String("elsewhere"))]))), error: Option::None, version: 2 })
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("remote latest")), ("focus", codec::Json::String("elsewhere"))]))), error: Option::None, version: 3 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("remote one")), ("focus", codec::Json::String("elsewhere")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 2 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4008000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("remote latest")), ("focus", codec::Json::String("elsewhere")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 3 })
   if !(w.field.composing()) { panic("assertion failed at writing_follow_wbtest.mbt:349: expected true") }
   if !(w.field.composed_said() == "basecandidate") { panic("assert_eq failed at writing_follow_wbtest.mbt:350") }
   if !(w.text.get() == "base") { panic("assert_eq failed at writing_follow_wbtest.mbt:351") }
@@ -350,7 +350,7 @@ test "canceling composition adopts the latest deferred core words without an ech
 test "committing composition keeps the local words when a core update arrived during it" {
   new_run()
   let topic : signals::Signal[sfbase::Topic] = signals::signal(sfbase::Topic::{
-    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("base"))]))), error: Option::None, version: 1,
+    value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("base")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 1,
   })
   let calls : Array[String] = []
   let base = sfbase::made_source(call=fn(name, params, done) {
@@ -372,7 +372,7 @@ test "committing composition keeps the local words when a core update arrived du
   t.tap(50.0, 20.0)
   w.field.pick(4, 4)
   t.compose("candidate")
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("remote"))]))), error: Option::None, version: 2 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("remote")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 2 })
   if !(w.field.composed_said() == "basecandidate") { panic("assert_eq failed at writing_follow_wbtest.mbt:389") }
   t.ime_finish()
   if !(w.field.text() == "basecandidate") { panic("assert_eq failed at writing_follow_wbtest.mbt:391") }
@@ -380,7 +380,7 @@ test "committing composition keeps the local words when a core update arrived du
   if !(calls == ["basecandidate"]) { panic("assert_eq failed at writing_follow_wbtest.mbt:393") }
   if !(w.text.get() == "basecandidate") { panic("assert_eq failed at writing_follow_wbtest.mbt:394") }
   if !(w.field.text() == "basecandidate") { panic("assert_eq failed at writing_follow_wbtest.mbt:395") }
-  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("basecandidate"))]))), error: Option::None, version: 3 })
+  topic.set(sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("basecandidate")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)]))), error: Option::None, version: 3 })
   if !(w.field.text() == "basecandidate") { panic("assert_eq failed at writing_follow_wbtest.mbt:397: the acknowledged same revision must not restore the remote words") }
   stop()
   sfbase::writings_reset()
@@ -403,16 +403,16 @@ test "a core reset ends pending draft calls and adopts the restarted core's vers
     held.v = Some(w)
     w.starting.get() |> ignore
   }, loc="src/sfapp/writing_follow_wbtest.mbt:422:14-426:5@stillfail")
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before")), ("starting", codec::Json::False)])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before")), ("starting", codec::Json::False), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True)])))])))
   let w = collections::opt_unwrap(held.v)
   sfbase::writing_error(src, w, "set")
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("ok", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))])))])))
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before")), ("error", codec::Json::String("set"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before")), ("error", codec::Json::String("set")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   sfbase::writing_starting(src, w, true)
   if !(w.pending.get() == 1) { panic("assert_eq failed at writing_follow_wbtest.mbt:433") }
   client.reset()
   if !(w.pending.get() == 0) { panic("assert_eq failed at writing_follow_wbtest.mbt:435: a call on the old core cannot remain pending") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("after")), ("starting", codec::Json::False)])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("after")), ("starting", codec::Json::False), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True)])))])))
   if !(w.text.get() == "after") { panic("assert_eq failed at writing_follow_wbtest.mbt:437") }
   if w.starting.get() { panic("assertion failed at writing_follow_wbtest.mbt:438: expected false") }
   stop()
@@ -435,7 +435,7 @@ test "a closed draft does not reopen a real client subscription" {
   let held : signals::Ref[Option[sfbase::Writing]] = signals::ref_new(Option::None)
   let leave = signals::effect_scope(fn() { held.v = Some(sfbase::writing(src, "station:chat")) })
   let sub = collections::opt_unwrap(client.peek_topic("composer", params=params))
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("from core"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(sub.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("from core")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(collections::opt_unwrap(held.v).text.get() == "from core") { panic("assert_eq failed at writing_follow_wbtest.mbt:468") }
   sent.clear()
   leave()
@@ -465,7 +465,7 @@ test "a draft reopened after its last reader left follows a fresh core subscript
     w.text.get() |> ignore
   }, loc="src/sfapp/writing_follow_wbtest.mbt:498:22-502:5@stillfail")
   let first = collections::opt_unwrap(client.peek_topic("composer", params=params))
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before leaving"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before leaving")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   let w = collections::opt_unwrap(held.v)
   if !(w.field.text() == "before leaving") { panic("assert_eq failed at writing_follow_wbtest.mbt:509") }
   first_reader()
@@ -482,12 +482,12 @@ test "a draft reopened after its last reader left follows a fresh core subscript
   if !(first.id != second.id) { panic("assertion failed at writing_follow_wbtest.mbt:521: expected true") }
   if !(physical_equal(w, collections::opt_unwrap(held.v))) { panic("assertion failed at writing_follow_wbtest.mbt:522: reopening keeps the shared Writing") }
   if !(w.field.text() == "before leaving") { panic("assert_eq failed at writing_follow_wbtest.mbt:523: the old value stays until the new core reply") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("late old reply"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(first.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("late old reply")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.field.text() == "before leaving") { panic("assert_eq failed at writing_follow_wbtest.mbt:528") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("from reopened core"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("from reopened core")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.text.get() == "from reopened core") { panic("assert_eq failed at writing_follow_wbtest.mbt:533") }
   if !(w.field.text() == "from reopened core") { panic("assert_eq failed at writing_follow_wbtest.mbt:534") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("later update"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("later update")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.field.text() == "later update") { panic("assert_eq failed at writing_follow_wbtest.mbt:539") }
   second_reader()
   if !(sent.length() == 4) { panic("assert_eq failed at writing_follow_wbtest.mbt:541: each open has one subscribe and one final unsubscribe") }
@@ -515,7 +515,7 @@ test "reopening a draft preserves an acknowledged local edit until the core catc
     w.text.get() |> ignore
   }, loc="src/sfapp/writing_follow_wbtest.mbt:568:22-572:5@stillfail")
   let first = collections::opt_unwrap(client.peek_topic("composer", params=params))
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   let w = collections::opt_unwrap(held.v)
   w.field.set("local edit")
   sfbase::writing_text(src, w, "local edit")
@@ -534,10 +534,10 @@ test "reopening a draft preserves an acknowledged local edit until the core catc
   if !(first.id != second.id) { panic("assertion failed at writing_follow_wbtest.mbt:590: expected true") }
   if !(physical_equal(w, collections::opt_unwrap(held.v))) { panic("assertion failed at writing_follow_wbtest.mbt:591: expected true") }
   if !(w.field.text() == "local edit") { panic("assert_eq failed at writing_follow_wbtest.mbt:592") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("stale"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("stale")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.text.get() == "local edit") { panic("assert_eq failed at writing_follow_wbtest.mbt:597: an older snapshot must not undo an acknowledged edit") }
   if !(w.field.text() == "local edit") { panic("assert_eq failed at writing_follow_wbtest.mbt:598") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("local edit"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("local edit")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.text.get() == "local edit") { panic("assert_eq failed at writing_follow_wbtest.mbt:603") }
   second_reader()
   sfbase::writings_reset()
@@ -561,7 +561,7 @@ fn reopened_text_same_revision(ack_before_reopen : Bool) -> Unit {
     held.v = Some(w)
     w.text.get() |> ignore
   }, loc="src/sfapp/writing_follow_wbtest.mbt:628:22-632:5@stillfail")
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   let w = collections::opt_unwrap(held.v)
   w.field.set("local edit")
   sfbase::writing_text(src, w, "local edit")
@@ -576,16 +576,16 @@ fn reopened_text_same_revision(ack_before_reopen : Bool) -> Unit {
   }, loc="src/sfapp/writing_follow_wbtest.mbt:641:23-645:5@stillfail")
   let second = collections::opt_unwrap(client.peek_topic("composer", params=params))
   if !(w.pending.get() == (if ack_before_reopen { 0 } else { 1 })) { panic("assert_eq failed at writing_follow_wbtest.mbt:647") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !ack_before_reopen {
     client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("ok", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None))])))])))
   }
   if !(w.pending.get() == 0) { panic("assert_eq failed at writing_follow_wbtest.mbt:655") }
   let after_old = w.field.text()
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("local edit"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x401C000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("local edit")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.field.text() == "local edit") { panic("assert_eq failed at writing_follow_wbtest.mbt:661: the updated text does not advance the core revision") }
   if !(after_old == "local edit") { panic("assert_eq failed at writing_follow_wbtest.mbt:662: the old snapshot has the same revision as the local edit") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("a later core edit"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(second.id.to_double(), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("a later core edit")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.field.text() == "a later core edit") { panic("assert_eq failed at writing_follow_wbtest.mbt:667") }
   second_reader()
   sfbase::writings_reset()
@@ -615,7 +615,7 @@ test "a restarted core can replace a watched draft with a lower version" {
     held.v = Some(w)
     w.text.get() |> ignore
   }, loc="src/sfapp/writing_follow_wbtest.mbt:698:14-702:5@stillfail")
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   let w = collections::opt_unwrap(held.v)
   sfbase::writing_error(src, w, "local")
   client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x4000000000000000UL.reinterpret_as_int64()), Option::None)), ("ok", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4024000000000000UL.reinterpret_as_int64()), Option::None))])))])))
@@ -625,7 +625,7 @@ test "a restarted core can replace a watched draft with a lower version" {
   if !(w.pending.get() == 0) { panic("assert_eq failed at writing_follow_wbtest.mbt:710: a rejoin must finish calls that the previous core cannot answer") }
   if !(w.field.text() == "before") { panic("assert_eq failed at writing_follow_wbtest.mbt:711: the old value stays while the restarted core answers") }
   sfbase::writing(src, "new:ws1") |> ignore
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("after restart"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("after restart")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.field.text() == "after restart") { panic("assert_eq failed at writing_follow_wbtest.mbt:714") }
   stop()
   if !(collections::opt_unwrap(collections::arr_last(sent)).contains("\"unsubscribe\":true")) { panic("assertion failed at writing_follow_wbtest.mbt:716: expected true") }
@@ -638,7 +638,7 @@ test "a new draft does not adopt a retained value from before a core restart" {
   let client = core::Client::new(fn(_) { })
   let params = ({ let pairs = [("key", codec::Json::String("new:ws1"))]; collections::ordered_map_from_array(pairs) })
   let direct = client.subscribe("composer", params=params)
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("old core"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4022000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("old core")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   client.restarted()
   let base = sfbase::made_source()
   let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, topic_params) {
@@ -650,7 +650,7 @@ test "a new draft does not adopt a retained value from before a core restart" {
   let w = sfbase::writing(src, "new:ws1")
   if !(w.field.text() == "") { panic("assert_eq failed at writing_follow_wbtest.mbt:742: a new Writing has not seen the retained old value") }
   let stop = signals::effect(fn() { w.text.get() |> ignore }, loc="src/sfapp/writing_follow_wbtest.mbt:743:14-743:62@stillfail")
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("new core"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("new core")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.field.text() == "new core") { panic("assert_eq failed at writing_follow_wbtest.mbt:745: the new generation may reuse the old revision") }
   stop()
   client.unsubscribe(direct)
@@ -680,7 +680,7 @@ test "a restarted core waits for active composition to finish before replacing d
   }, loc="src/sfapp/writing_follow_wbtest.mbt:773:14-777:5@stillfail")
   let sub = collections::opt_unwrap(client.peek_topic("composer", params=({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String("ime-restart"))]; collections::ordered_map_from_array(pairs) })))
   let id = codec::Json::Number(sub.id.to_double(), Option::None)
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", id), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", id), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x4020000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("before")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   let w = collections::opt_unwrap(held.v)
   t.frame()
   t.tap(50.0, 20.0)
@@ -690,7 +690,7 @@ test "a restarted core waits for active composition to finish before replacing d
   if !(w.pending.get() == 1) { panic("assert_eq failed at writing_follow_wbtest.mbt:787") }
   client.restarted()
   if !(w.pending.get() == 0) { panic("assert_eq failed at writing_follow_wbtest.mbt:789") }
-  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", id), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("restarted"))])))])))
+  client.receive_json(codec::Json::Object(collections::ordered_map_from_array([("id", id), ("value", codec::Json::Object(collections::ordered_map_from_array([("version", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("rev", codec::Json::Number(Double::from_bits(0x3FF0000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("restarted")), ("quotes", codec::Json::Array([])), ("files", codec::Json::Array([])), ("uploading", codec::Json::False), ("ready", codec::Json::True), ("starting", codec::Json::False)])))])))
   if !(w.field.composed_said() == "beforemarked") { panic("assert_eq failed at writing_follow_wbtest.mbt:791") }
   t.compose("")
   if !(w.field.text() == "restarted") { panic("assert_eq failed at writing_follow_wbtest.mbt:793") }

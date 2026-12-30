@@ -131,6 +131,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::DrivePlace(_)) => "drivePlace;" + head.stringify()
     Some(core_bus::TypedView::Fonts(_)) => "fonts;" + head.stringify()
     Some(core_bus::TypedView::DriveBrowse(_)) => "driveBrowse;" + head.stringify()
+    Some(core_bus::TypedView::Composer(_)) => "composer;" + head.stringify()
     None => "untyped;" + head.stringify()
   }
 }
@@ -1837,6 +1838,38 @@ test "driveBrowse typed view: native view_mark head round-trips through typed_of
       }
     }
     _ => panic("driveBrowse not found by head")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "composer typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let params = collections::ordered_map_from_array([("key", codec::Json::String("ws1/st1:c1"))])
+  let cs = client.subscribe("composer", params=params)
+  let c_raw = "{\"text\":\"hello\",\"rev\":2,\"quotes\":[{\"id\":\"q1\",\"author\":\"Lin\",\"text\":\"quoted\",\"comment\":\"note\",\"role\":\"pdf\",\"mark\":\"pdf:u/a.pdf|a.pdf|1\\nw:0,0,0,1\"}],\"focus\":\"q1\",\"files\":[{\"id\":\"f1\",\"name\":\"a.png\",\"size\":42,\"sent\":42,\"width\":10,\"height\":20,\"done\":{\"name\":\"a.png\",\"path\":\"uploads/a.png\",\"size\":42,\"width\":10,\"height\":20}}],\"uploading\":false,\"ready\":true,\"starting\":false,\"version\":3,\"draftId\":\"draft-1\",\"contentRev\":2,\"encoding\":1}"
+  guard core_bus::view_read("composer", c_raw) is Some(core_bus::TypedView::Composer(c_snap)) else { panic("bad composer view") }
+  let c_mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(cs.id.to_int64(), core_bus::TypedView::Composer(c_snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(c_mark, Option::None) { panic("composer not taken") }
+  guard cs.value is Some(c_head) else { panic("no composer value") }
+  guard c_head is codec::Json::String(ctag) && ctag.starts_with("view ") else { panic("expected composer view_mark head") }
+  if tw_rows(cs.value) != "composer;" + c_head.stringify() { panic("tw_rows composer") }
+  match typed_of(c_head) {
+    Some(core_bus::TypedView::Composer(v)) => {
+      if !physical_equal(v, c_snap) || v.text != "hello" || v.rev != 2L || v.focus != Some("q1") || v.version != 3L || v.draft_id != Some("draft-1") || v.content_rev != Some(2L) || v.encoding != Some(1L) || v.quotes.items.length() != 1 || v.quotes.items[0].mark != Some("pdf:u/a.pdf|a.pdf|1\nw:0,0,0,1") || v.files.items.length() != 1 {
+        panic("composer mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Composer(v))
+      if tname != "composer" || wire != c_raw { panic("composer wire mismatch: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("composer", wire), Some(core_bus::TypedView::Composer(v))) {
+        panic("composer wire round-trip")
+      }
+    }
+    _ => panic("composer not found by head")
   }
   tw_off()
   serve_end()

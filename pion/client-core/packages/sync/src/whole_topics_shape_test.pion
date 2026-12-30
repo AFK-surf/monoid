@@ -2395,3 +2395,307 @@ test "driveBrowse as sent is DriveBrowseView: empty, columns with JS-ordered num
     }
   }
 }
+
+test "composer as sent is ComposerView: minimal, full with mark and nested structs, byte-for-byte vs as_shaped, and invalid rejections" {
+  let minimal = core_bus::TypedComposerView::{
+    text: "",
+    rev: 0L,
+    quotes: core_bus::Rows::of([]),
+    focus: None,
+    files: core_bus::Rows::of([]),
+    uploading: false,
+    ready: false,
+    starting: false,
+    error: None,
+    version: 0L,
+    draft_id: None,
+    content_rev: None,
+    encoding: None,
+  }
+  ans_is("ComposerView", "composer", core_bus::TypedView::Composer(minimal), "minimal", full=true)
+  let min_wire = core_bus::view_text(core_bus::TypedView::Composer(minimal)).1
+  let min_shaped = base_codec::json_stringify(present::as_shaped("ComposerView", cst_parse(min_wire)))
+  if min_wire != min_shaped {
+    panic("composer minimal byte-for-byte mismatch:\nwire:   " + min_wire + "\nshaped: " + min_shaped)
+  }
+  if min_wire.contains("focus") || min_wire.contains("error") || min_wire.contains("draftId") || min_wire.contains("contentRev") || min_wire.contains("encoding") {
+    panic("composer None optionals leaked: " + min_wire)
+  }
+  let own_file = core_bus::TypedComposerFile::{
+    id: "f0",
+    name: "shot.png",
+    size: 42L,
+    sent: Some(42L),
+    width: Some(100L),
+    height: Some(50L),
+    done: Some(core_bus::TypedChatAttachment::{
+      name: "shot.png",
+      path: "uploads/shot.png",
+      size: 42L,
+      width: Some(100L),
+      height: Some(50L),
+      thumbhash: Some("th"),
+      duration: Some(1000L),
+      frames: Some(24L),
+      owner: Some("s1"),
+      upload: Some("u1"),
+      sub: Some("acc1"),
+      unsigned: Some(true),
+      join: Some(false),
+      old_station: Some(true),
+      held: Some(false),
+      pv: None,
+    }),
+    error: Some("retry"),
+    retryable: Some(true),
+    waits: Some(false),
+    pasted: Some(core_bus::TypedPastedInfo::{ preview: "hi", characters: 2L, text: Some("hi") }),
+    file_ref: Some(core_bus::TypedComposerRef::{ station: "ws1/st1", station_name: "Willow", path: "/w/x", dir: false, mode: "file" }),
+    link: Some(core_bus::TypedComposerLink::{ url: "https://example.com", title: Some("Example"), site: Some("example.com") }),
+  }
+  let full = core_bus::TypedComposerView::{
+    text: "hello",
+    rev: 9007199254740991L,
+    quotes: core_bus::Rows::of([
+      core_bus::TypedComposerQuote::{
+        id: "q1",
+        author: "a.pdf",
+        text: "first page",
+        comment: "fix",
+        ts: Some("12:00"),
+        role: Some("pdf"),
+        mark: Some("pdf:uploads/a.pdf|a.pdf|1\nw:0,0,0,10"),
+        own: Some(own_file),
+      },
+    ]),
+    focus: Some("q1"),
+    files: core_bus::Rows::of([
+      core_bus::TypedComposerFile::{
+        id: "f1",
+        name: "a.bin",
+        size: 0L,
+        sent: None,
+        width: None,
+        height: None,
+        done: None,
+        error: None,
+        retryable: None,
+        waits: None,
+        pasted: None,
+        file_ref: None,
+        link: None,
+      },
+    ]),
+    uploading: true,
+    ready: false,
+    starting: true,
+    error: Some("err"),
+    version: 7L,
+    draft_id: Some("draft-1"),
+    content_rev: Some(3L),
+    encoding: Some(1L),
+  }
+  ans_is("ComposerView", "composer", core_bus::TypedView::Composer(full), "full", full=true)
+  let full_wire = core_bus::view_text(core_bus::TypedView::Composer(full)).1
+  let full_shaped = base_codec::json_stringify(present::as_shaped("ComposerView", cst_parse(full_wire)))
+  if full_wire != full_shaped {
+    panic("composer full byte-for-byte mismatch:\nwire:   " + full_wire + "\nshaped: " + full_shaped)
+  }
+  // Live ComposerManager::try_typed_value projection matches legacy try_value shaped via present::as_shaped byte-for-byte
+  // (quotes before focus, mark kept, and a real attachment).
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = cf_core(rt, sh, "composer-shape")
+  let key = CF_WS + "/maple:c1"
+  let _ = core.composers.text(key, "draft words")
+  let _ = core.composers.quote(key, cst_parse("{\"author\":\"a.pdf\",\"text\":\"p1\",\"role\":\"pdf\",\"mark\":\"pdf:u/a.pdf|a.pdf|1\\nw:0,0,0,1\"}"), "q1", true)
+  match core.composers.attach(key, [cst_parse("{\"name\":\"doc.pdf\",\"path\":\"/u/doc.pdf\",\"size\":128,\"width\":640,\"height\":480}")]) {
+    Ok(_) => ()
+    Err(e) => panic("expected attach ok: " + e.code)
+  }
+  let legacy_raw = match core.composers.try_value(key) {
+    Some(v) => v
+    None => panic("expected legacy ComposerView")
+  }
+  let legacy_shaped = base_codec::json_stringify(present::as_shaped("ComposerView", legacy_raw))
+  match core.composers.try_typed_value_read(key) {
+    ComposerTypedRead::Ready(proj) => {
+      ans_is("ComposerView", "composer", core_bus::TypedView::Composer(proj), "projected", full=true)
+      let proj_wire = core_bus::view_text(core_bus::TypedView::Composer(proj)).1
+      if proj_wire != legacy_shaped {
+        panic("composer projected byte-for-byte vs legacy as_shaped mismatch:\nwire:   " + proj_wire + "\nlegacy: " + legacy_shaped)
+      }
+      if proj.focus != Some("q1") || proj.quotes.items.length() != 1 || proj.quotes.items[0].mark != Some("pdf:u/a.pdf|a.pdf|1\nw:0,0,0,1") || proj.files.items.length() != 1 {
+        panic("composer projected missing focus/mark/file: " + proj_wire)
+      }
+    }
+    _ => panic("expected projected ComposerView")
+  }
+  // R1 P1-1: explicit null optional objects (`pasted: null`, `done: null`) do not collapse snapshots across add,
+  // draft.put, subscribe, refresh, and cold reopen.
+  let null_key = CF_WS + "/maple:c-null"
+  let null_add = core.handle_wire(
+    "{\"id\":101,\"call\":\"composer.add\",\"params\":{\"key\":\"" + null_key + "\",\"station\":\"" + CF_WS + "/maple\",\"files\":[{\"id\":\"fn1\",\"name\":\"a.txt\",\"size\":1,\"done\":{\"name\":\"a.txt\",\"path\":\"/u/a.txt\",\"size\":1},\"pasted\":null}]}}",
+  )
+  match null_add {
+    Some((t, _)) if t.contains("\"ok\":") => ()
+    _ => panic("composer.add with pasted:null failed")
+  }
+  match core.handle_wire("{\"id\":102,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + null_key + "\"}}") {
+    Some((t, _)) if t.contains("\"value\":") && t.contains("\"a.txt\"") && !t.contains("\"pasted\":null") => ()
+    other => panic("composer.add pasted:null subscribe failed: " + (match other { Some((t, _)) => t; None => "none" }))
+  }
+  let null_add_done = core.handle_wire(
+    "{\"id\":103,\"call\":\"composer.add\",\"params\":{\"key\":\"" + null_key + "\",\"station\":\"" + CF_WS + "/maple\",\"files\":[{\"id\":\"fn2\",\"name\":\"b.txt\",\"size\":1,\"done\":null,\"pasted\":null}]}}",
+  )
+  match null_add_done {
+    Some((t, _)) if t.contains("\"code\":\"unsupported\"") => ()
+    other => panic("composer.add with done:null and no bytes must hit upload branch: " + (match other { Some((t, _)) => t; None => "none" }))
+  }
+  let _ = core.drain_pending_wire_events()
+  let null_draft = core.handle_wire(
+    "{\"id\":104,\"call\":\"draft.put\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"chat\":\"c-null\",\"value\":{\"text\":\"keep\",\"quotes\":[],\"files\":[],\"waiting\":[{\"id\":\"fw1\",\"name\":\"w.txt\",\"size\":1,\"pasted\":null}]}}}",
+  )
+  match null_draft {
+    Some((t, _)) if t.contains("\"ok\":") => ()
+    other => panic("draft.put with waiting pasted:null failed: " + (match other { Some((t, _)) => t; None => "none" }))
+  }
+  let mut saw_null_refresh = false
+  for ev in core.drain_pending_wire_events() {
+    let s = ev.0
+    if s.contains("\"id\":102,") {
+      if !s.contains("\"keep\"") || !s.contains("\"w.txt\"") || s.contains("\"pasted\":null") {
+        panic("refresh pasted:null unexpected event: " + s)
+      }
+      saw_null_refresh = true
+    }
+  }
+  if !saw_null_refresh {
+    panic("draft.put pasted:null produced no live refresh event for sub 102")
+  }
+  match core.composers.try_typed_value_read(null_key) {
+    ComposerTypedRead::Ready(v) => if v.text != "keep" || v.files.items.length() != 1 || v.files.items[0].pasted.is_some() {
+      panic("draft.put pasted:null unexpected state")
+    }
+    _ => panic("draft.put pasted:null read failed")
+  }
+  // Cold reopen after dropping in-memory state.
+  core.composers.states.clear()
+  match core.composers.try_typed_value_read(null_key) {
+    ComposerTypedRead::Ready(v) => if v.text != "keep" || v.files.items.length() != 1 || v.files.items[0].pasted.is_some() {
+      panic("cold reopen pasted:null unexpected state")
+    }
+    _ => panic("cold reopen pasted:null read failed")
+  }
+  // R1 P1-2: invalid attachments fail with bad_params on write without corrupting the existing draft;
+  // legacy malformed stored rows surface ShapeErr (not permanent Waiting) and recover after valid draft.put.
+  let guard_key = CF_WS + "/maple:c-guard"
+  let _ = core.composers.text(guard_key, "before invalid")
+  for bad_call in [
+    "{\"id\":201,\"call\":\"composer.attach\",\"params\":{\"key\":\"" + guard_key + "\",\"files\":[{\"name\":\"a\",\"path\":\"/u/bad\",\"size\":1,\"width\":1.5}]}}",
+    "{\"id\":202,\"call\":\"composer.add\",\"params\":{\"key\":\"" + guard_key + "\",\"station\":\"" + CF_WS + "/maple\",\"files\":[{\"id\":\"fb\",\"name\":\"a\",\"size\":1,\"done\":{\"name\":\"a\",\"path\":\"/u/bad\",\"size\":1,\"width\":1.5}}]}}",
+    "{\"id\":203,\"call\":\"draft.put\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"chat\":\"c-guard\",\"value\":{\"text\":\"bad\",\"quotes\":[],\"files\":[{\"name\":\"a\",\"path\":\"/u/bad\",\"size\":1,\"width\":1.5}]}}}",
+    "{\"id\":204,\"call\":\"composer.quote\",\"params\":{\"key\":\"" + guard_key + "\",\"id\":\"qbad\",\"quote\":{\"author\":\"a\",\"text\":\"t\"},\"attachment\":{\"name\":\"a\",\"path\":\"/u/bad\",\"size\":1,\"width\":1.5}}}",
+  ] {
+    match core.handle_wire(bad_call) {
+      Some((t, _)) if t.contains("\"code\":\"bad_params\"") => ()
+      other => panic("expected bad_params for " + bad_call + ", got: " + (match other { Some((t, _)) => t; None => "none" }))
+    }
+  }
+  match core.composers.try_typed_value_read(guard_key) {
+    ComposerTypedRead::Ready(v) => if v.text != "before invalid" || v.files.items.length() != 0 {
+      panic("rejected writes mutated existing draft")
+    }
+    _ => panic("existing draft unreadable after rejected writes")
+  }
+  let _ = core.composers.text(guard_key, "after invalid")
+  match core.composers.try_typed_value_read(guard_key) {
+    ComposerTypedRead::Ready(v) => if v.text != "after invalid" { panic("subsequent valid edit did not refresh") }
+    _ => panic("subsequent valid edit failed")
+  }
+  // Seed legacy malformed row directly in SQLite: must emit Err("bad_draft") (not Waiting), keep raw DB row, and recover.
+  let bad_chat = "c-legacy-bad"
+  let bad_key = CF_WS + "/maple:" + bad_chat
+  let bad_raw = "{\"text\":\"legacy\",\"quotes\":[],\"files\":[{\"name\":\"a\",\"path\":\"/u/old\",\"size\":1,\"width\":1.5}]}"
+  let _ = store::put_draft(core.db, CF_WS + "/maple", bad_chat, bad_raw)
+  match core.handle_wire("{\"id\":205,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + bad_key + "\"}}") {
+    Some((t, _)) if t.contains("\"code\":\"bad_draft\"") => ()
+    other => panic("legacy malformed draft must emit bad_draft error instead of Waiting: " + (match other { Some((t, _)) => t; None => "none" }))
+  }
+  match store::get_draft(core.db, CF_WS + "/maple", bad_chat) {
+    sql::SqlResult::Ok(Some(raw)) if raw.json == bad_raw => ()
+    _ => panic("legacy malformed draft DB row was modified or lost")
+  }
+  let _ = core.drain_pending_wire_events()
+  let _ = core.handle_wire("{\"id\":206,\"call\":\"draft.put\",\"params\":{\"station\":\"" + CF_WS + "/maple\",\"chat\":\"" + bad_chat + "\",\"value\":{\"text\":\"recovered\",\"quotes\":[],\"files\":[]}}}")
+  let mut saw_recover = false
+  for ev in core.drain_pending_wire_events() {
+    let s = ev.0
+    if s.contains("\"id\":205,") && s.contains("\"value\":") && s.contains("\"recovered\"") {
+      saw_recover = true
+    }
+  }
+  if !saw_recover {
+    panic("legacy malformed draft subscription did not recover after valid draft.put")
+  }
+  // R1 P2-6: upload reply with only path backfills name/size before saving so cold reopen retains them.
+  let up_rt = effect::Runtime::new()
+  let up_st1 = ChStation::new()
+  let up_core = ch_core(up_rt, up_st1)
+  let up_st = ch_st("st1")
+  let up_key = up_st + ":c-up-backfill"
+  up_core.note_station_link(up_st, ConnectionState::Connected)
+  let added = fc_add(up_core, 301, up_key, up_st, "up1", "hello")
+  if !added.contains("\"ok\"") {
+    panic("upload backfill add failed: " + added)
+  }
+  let _ = up_rt.run_ready()
+  fc_answer(up_st1, "POST", "/uploads/parts?", 200, "{\"file\":{\"path\":\"/up/up1.txt\"}}")
+  let _ = up_rt.run_ready()
+  up_core.composers.states.clear()
+  match up_core.composers.try_typed_value_read(up_key) {
+    ComposerTypedRead::Ready(v) => {
+      if v.files.items.length() != 1 || v.files.items[0].name != "up1.txt" || v.files.items[0].size != 5L {
+        panic("cold reopen lost uploaded file name/size")
+      }
+      match v.files.items[0].done {
+        Some(d) => if d.name != "up1.txt" || d.size != 5L || d.path != "/up/up1.txt" {
+          panic("cold reopen done missing backfilled name/size")
+        }
+        None => panic("cold reopen missing done attachment")
+      }
+    }
+    _ => panic("cold reopen failed after upload backfill")
+  }
+  // Strict exact-integer parsing rejects decimals, exponents, and out-of-I54 reprs.
+  if ct_parse_exact_i54_repr("1.0").is_some() || ct_parse_exact_i54_repr("1e2").is_some() || ct_parse_exact_i54_repr("9007199254740992").is_some() {
+    panic("ct_parse_exact_i54_repr accepted invalid integer")
+  }
+  if ct_json_i54(base_codec::Json::Num(1.0, "1.0")).is_some() || ct_json_i54(base_codec::Json::Num(100.0, "1e2")).is_some() || ct_json_i54(base_codec::Json::Num(1.5, "")).is_some() {
+    panic("ct_json_i54 accepted decimal/exponent")
+  }
+  if ct_att_of(cst_parse("{\"name\":\"a\",\"path\":\"p\",\"size\":9007199254740992}")).is_some() {
+    panic("ct_att_of accepted out-of-I54 size")
+  }
+  if ct_att_of(cst_parse("{\"name\":\"a\",\"path\":\"p\",\"size\":1,\"unsigned\":\"yes\"}")).is_some() || ct_att_of(cst_parse("{\"name\":\"a\",\"path\":\"p\",\"size\":1,\"thumbhash\":123}")).is_some() {
+    panic("ct_att_of accepted wrong-typed optional field")
+  }
+  if ct_att_of(cst_parse("{\"path\":\"/up/had.mov\"}")).is_some() {
+    panic("ct_att_of accepted missing name/size without fallback")
+  }
+  match ct_att_of(cst_parse("{\"path\":\"/up/had.mov\"}"), fallback_name=Some("had.mov"), fallback_size=Some(42L)) {
+    Some(a) => if a.name != "had.mov" || a.path != "/up/had.mov" || a.size != 42L { panic("ct_att_of fallback mismatch") }
+    None => panic("ct_att_of rejected fallback name/size")
+  }
+  for bad in [
+    "{}",
+    "{\"text\":\"\",\"rev\":1.0,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}",
+    "{\"text\":\"\",\"rev\":1e2,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}",
+    "{\"text\":\"\",\"rev\":9007199254740992,\"quotes\":[],\"files\":[],\"uploading\":false,\"ready\":false,\"starting\":false,\"version\":0}",
+  ] {
+    if core_bus::view_read("composer", bad) is Some(_) {
+      panic("invalid composer accepted: " + bad)
+    }
+  }
+  sh.dispose()
+}

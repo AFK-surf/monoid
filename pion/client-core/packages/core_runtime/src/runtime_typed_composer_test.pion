@@ -1,0 +1,177 @@
+// Native typed-bus regression test for `composer` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+
+fn rtcm_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtcm_parse_frames(errs : Array[String], phase : String, watch_ids : Array[Int64]) -> (Array[core_bus::CoreBusFrame], Int) {
+  let out : Array[core_bus::CoreBusFrame] = []
+  let mut raw_hits = 0
+  for full in emitted_text().split("\n") {
+    if full.length() == 0 { continue }
+    if full.code_unit_at(0) == 1 {
+      let tab = full.index_of("\t")
+      let line = full.slice(0, if tab >= 0 { tab } else { full.length() })
+      match core_bus::parse_marker(line) {
+        Some((g, s, _, _)) => match core_bus::take(g, s) {
+          Some(f) => out.push(f)
+          None => errs.push(phase + ": missing bus frame for marker: " + line)
+        }
+        None => errs.push(phase + ": malformed bus marker: " + line)
+      }
+    } else {
+      match base_codec::json_parse(full) {
+        base_codec::JsonParseResult::Ok(j) => match base_codec::json_get(j, "id") {
+          Some(base_codec::Json::Num(d, _)) => {
+            let id = d.to_int64()
+            if d == d.floor() && watch_ids.contains(id) {
+              raw_hits += 1
+              errs.push(phase + ": unexpected raw JSON for id " + id.to_string() + ": " + full)
+            }
+          }
+          _ => ()
+        }
+        base_codec::JsonParseResult::Err(e) => errs.push(phase + ": malformed emitted line (" + e + "): " + full)
+      }
+    }
+  }
+  (out, raw_hits)
+}
+
+fn rtcm_take(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedComposerView], String) {
+  let out : Array[core_bus::TypedComposerView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Composer(v)) => out.push(v)
+      core_bus::CoreFrameKind::Typed(_, _) => other.write_string("t")
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Waiting(_) => other.write_string("w")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Unsubscribed(_, _) => other.write_string("u")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+fn rtcm_has_ok(frames : Array[core_bus::CoreBusFrame], id : Int64) -> Bool {
+  let mut oks = 0
+  let mut bad = 0
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Ok(_, _) => oks += 1
+      _ => bad += 1
+    }
+  }
+  oks == 1 && bad == 0
+}
+
+test "runtime: composer waits when unauthorized, goes whole and typed on the native bus, stays quiet when unchanged, and updates on draft edit" {
+  let errs : Array[String] = []
+  let empty_dir = "".to_bytes()
+  let prev_acct_st = unsafe { pion_core_accounts_read(bytes_data_ptr(empty_dir), empty_dir.length().to_int64()) }
+  let prev_acct_raw : Option[Bytes] = if prev_acct_st == 1 {
+    Some(unsafe { ptr_to_string(pion_core_accounts_data(), pion_core_accounts_len()) }.to_bytes())
+  } else {
+    None
+  }
+  let _ = empty_dir.length()
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let _ = h.rt.run_ready()
+  let _ = core_bus::enable(typed=true)
+  let key = IT_WS1 + "/" + IT_ST1 + ":s1"
+
+  // 1) Unauthorized (revoked) workspace key waits (total=1, 0 raw JSON, never Ok/Typed).
+  let _ = sess.core.membership.latch_purge("OTHERWS", ["OTHERWS/st9"])
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"composer\",\"key\":\"OTHERWS/st9:s1\"}}")
+  let _ = drain_and_emit(sess)
+  let (f0, r0) = rtcm_parse_frames(errs, "phase1", [201L])
+  let (u0, u0o) = rtcm_take(f0, 201L)
+  rtcm_check(errs, r0 == 0 && f0.length() == 1, "phase1 expected 1 bus frame and 0 raw JSON: total=" + f0.length().to_string() + " raw=" + r0.to_string())
+  rtcm_check(errs, u0.length() == 0 && u0o == "w", "unauthorized composer must wait: len=" + u0.length().to_string() + " other=" + u0o)
+
+  // 2) Authorized initial subscribe delivers 1 native TypedView::Composer frame (total=1, 0 raw JSON, no Ok).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":202,\"subscribe\":{\"topic\":\"composer\",\"key\":\"" + key + "\"}}")
+  let _ = drain_and_emit(sess)
+  let (f1, r1) = rtcm_parse_frames(errs, "phase2", [201L, 202L])
+  let (u1, u1o) = rtcm_take(f1, 201L)
+  let (c1, c1o) = rtcm_take(f1, 202L)
+  rtcm_check(errs, r1 == 0 && f1.length() == 1, "phase2 expected 1 bus frame and 0 raw JSON: total=" + f1.length().to_string() + " raw=" + r1.to_string())
+  rtcm_check(errs, u1.length() == 0 && u1o == "", "unauthorized id 201 must stay silent during id 202 subscribe: " + u1o)
+  rtcm_check(errs, c1.length() == 1 && c1o == "", "initial composer must emit 1 Typed frame: len=" + c1.length().to_string() + " other=" + c1o)
+  let mut init_ver = 0L
+  let mut init_cr = 0L
+  if c1.length() == 1 {
+    let v0 = c1[0]
+    init_ver = v0.version
+    rtcm_check(errs, v0.content_rev.is_some(), "initial composer must include contentRev")
+    init_cr = v0.content_rev.unwrap_or(-1L)
+    rtcm_check(errs, v0.text == "" && !v0.ready && !v0.uploading && !v0.starting && v0.quotes.length() == 0 && v0.files.length() == 0 && v0.draft_id.is_some(), "initial composer fields mismatch")
+  }
+
+  // 3) Unchanged refresh emits 0 frames across all active subscriptions.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "composer")
+  let _ = drain_and_emit(sess)
+  let (f2, r2) = rtcm_parse_frames(errs, "phase3", [201L, 202L])
+  let (u2, u2o) = rtcm_take(f2, 201L)
+  let (c2, c2o) = rtcm_take(f2, 202L)
+  rtcm_check(errs, r2 == 0 && f2.length() == 0, "phase3 expected 0 frames and 0 raw JSON: total=" + f2.length().to_string() + " raw=" + r2.to_string())
+  rtcm_check(errs, u2.length() == 0 && u2o == "" && c2.length() == 0 && c2o == "", "unchanged composer refresh must stay quiet")
+
+  // 4) Draft edit (`composer.text`) emits exactly 1 Ok(203) and 1 TypedView::Composer(202) (total=2, 0 raw JSON).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":203,\"call\":\"composer.text\",\"params\":{\"key\":\"" + key + "\",\"text\":\"draft update\",\"encoding\":1}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (f3, r3) = rtcm_parse_frames(errs, "phase4", [201L, 202L, 203L])
+  let (u3, u3o) = rtcm_take(f3, 201L)
+  let (c3, c3o) = rtcm_take(f3, 202L)
+  rtcm_check(errs, r3 == 0 && f3.length() == 2, "phase4 expected 2 bus frames and 0 raw JSON: total=" + f3.length().to_string() + " raw=" + r3.to_string())
+  rtcm_check(errs, rtcm_has_ok(f3, 203L), "composer.text RPC id 203 must return Ok")
+  rtcm_check(errs, u3.length() == 0 && u3o == "", "unauthorized id 201 must stay silent during edit: " + u3o)
+  rtcm_check(errs, c3.length() == 1 && c3o == "", "draft edit must emit exactly 1 Typed composer frame: len=" + c3.length().to_string() + " other=" + c3o)
+  if c3.length() == 1 {
+    let v1 = c3[0]
+    rtcm_check(errs, v1.content_rev.is_some(), "edited composer must include contentRev")
+    rtcm_check(errs, v1.text == "draft update" && v1.ready && v1.version == init_ver && v1.content_rev.unwrap_or(-1L) > init_cr && v1.encoding == Some(1L), "edited composer fields mismatch: text=" + v1.text + " ready=" + v1.ready.to_string() + " ver=" + v1.version.to_string() + "/" + init_ver.to_string() + " cr=" + v1.content_rev.unwrap_or(-1L).to_string() + "/" + init_cr.to_string() + " enc=" + v1.encoding.unwrap_or(-1L).to_string())
+  }
+
+  // Always restore session, simulated accounts file, global typed-bus, and output buffer before panicking.
+  stop_runtime_session(sess)
+  match prev_acct_raw {
+    Some(raw) => {
+      unsafe { pion_rt_test_accounts_set(bytes_data_ptr(raw), raw.length().to_int64()) }
+      let _ = raw.length()
+    }
+    None => {
+      let ed = "".to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(ed), ed.length().to_int64()) }
+      let _ = ed.length()
+    }
+  }
+  core_bus::disable()
+  set_current_session(None)
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}

@@ -1089,9 +1089,10 @@ fn ClientCore::evaluate_composer_topic(self : ClientCore, id : Int64, topic : pr
   if !self.can_read_draft_target(Some(key), "", "") {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  match self.composers.try_value(key) {
-    Some(v) => Some(protocol::CoreEvent::Value(id, v, None))
-    None => Some(protocol::CoreEvent::Waiting(id))
+  match self.composers.try_typed_value_read(key) {
+    ComposerTypedRead::Ready(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Composer(v)))
+    ComposerTypedRead::ReadErr => Some(protocol::CoreEvent::Waiting(id))
+    ComposerTypedRead::ShapeErr(msg) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "bad_draft", message: msg }))
   }
 }
 

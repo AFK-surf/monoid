@@ -1737,7 +1737,7 @@ pub fn seeded_draft(mode : String, key : String) -> codec::Json {
       _ => codec::Json::Null
     }
     "chat-quote" =>
-    codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("")), ("quotes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("author", codec::Json::String("Claude")), ("text", codec::Json::String("其余的行按估计的高度占位，滚到时再量真实高度")), ("comment", codec::Json::String("")), ("ts", codec::Json::String("ts3")), ("role", codec::Json::String("agent"))]))])), ("files", codec::Json::Array([]))]))
+    codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("")), ("quotes", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("")), ("author", codec::Json::String("Claude")), ("text", codec::Json::String("其余的行按估计的高度占位，滚到时再量真实高度")), ("comment", codec::Json::String("")), ("ts", codec::Json::String("ts3")), ("role", codec::Json::String("agent"))]))])), ("files", codec::Json::Array([]))]))
     _ => codec::Json::Null
   }
 }

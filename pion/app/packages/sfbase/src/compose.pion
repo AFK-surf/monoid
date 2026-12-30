@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "pixels"
@@ -478,11 +479,97 @@ pub fn writing(src : Source, key : String) -> Writing {
   w
 }
 
+fn cv_att_json(a : core_bus::TypedChatAttachment) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("name", codec::Json::String(a.name)),
+    ("path", codec::Json::String(a.path)),
+    ("size", codec::Json::Number(a.size.to_double(), Option::None)),
+  ])
+  match a.width { Some(n) => m.set("width", codec::Json::Number(n.to_double(), Option::None)); None => () }
+  match a.height { Some(n) => m.set("height", codec::Json::Number(n.to_double(), Option::None)); None => () }
+  match a.thumbhash { Some(s) => m.set("thumbhash", codec::Json::String(s)); None => () }
+  match a.duration { Some(n) => m.set("duration", codec::Json::Number(n.to_double(), Option::None)); None => () }
+  match a.frames { Some(n) => m.set("frames", codec::Json::Number(n.to_double(), Option::None)); None => () }
+  match a.owner { Some(s) => m.set("owner", codec::Json::String(s)); None => () }
+  match a.upload { Some(s) => m.set("upload", codec::Json::String(s)); None => () }
+  match a.sub { Some(s) => m.set("sub", codec::Json::String(s)); None => () }
+  match a.unsigned { Some(b) => m.set("unsigned", if b { codec::Json::True } else { codec::Json::False }); None => () }
+  match a.join { Some(b) => m.set("join", if b { codec::Json::True } else { codec::Json::False }); None => () }
+  match a.old_station { Some(b) => m.set("oldStation", if b { codec::Json::True } else { codec::Json::False }); None => () }
+  match a.held { Some(b) => m.set("held", if b { codec::Json::True } else { codec::Json::False }); None => () }
+  codec::Json::Object(m)
+}
+
+fn cv_pasted_json(p : core_bus::TypedPastedInfo) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("preview", codec::Json::String(p.preview)),
+    ("characters", codec::Json::Number(p.characters.to_double(), Option::None)),
+  ])
+  match p.text { Some(s) => m.set("text", codec::Json::String(s)); None => () }
+  codec::Json::Object(m)
+}
+
+fn cv_ref_json(rf : core_bus::TypedComposerRef) -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([
+    ("station", codec::Json::String(rf.station)),
+    ("stationName", codec::Json::String(rf.station_name)),
+    ("path", codec::Json::String(rf.path)),
+    ("dir", if rf.dir { codec::Json::True } else { codec::Json::False }),
+    ("mode", codec::Json::String(rf.mode)),
+  ]))
+}
+
+fn cv_link_json(l : core_bus::TypedComposerLink) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("url", codec::Json::String(l.url)),
+  ])
+  match l.title { Some(s) => m.set("title", codec::Json::String(s)); None => () }
+  match l.site { Some(s) => m.set("site", codec::Json::String(s)); None => () }
+  codec::Json::Object(m)
+}
+
+fn cv_file_json(f : core_bus::TypedComposerFile) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("id", codec::Json::String(f.id)),
+    ("name", codec::Json::String(f.name)),
+    ("size", codec::Json::Number(f.size.to_double(), Option::None)),
+  ])
+  match f.sent { Some(n) => m.set("sent", codec::Json::Number(n.to_double(), Option::None)); None => () }
+  match f.width { Some(n) => m.set("width", codec::Json::Number(n.to_double(), Option::None)); None => () }
+  match f.height { Some(n) => m.set("height", codec::Json::Number(n.to_double(), Option::None)); None => () }
+  match f.done { Some(d) => m.set("done", cv_att_json(d)); None => () }
+  match f.error { Some(s) => m.set("error", codec::Json::String(s)); None => () }
+  match f.retryable { Some(b) => m.set("retryable", if b { codec::Json::True } else { codec::Json::False }); None => () }
+  match f.waits { Some(b) => m.set("waits", if b { codec::Json::True } else { codec::Json::False }); None => () }
+  match f.pasted { Some(p) => m.set("pasted", cv_pasted_json(p)); None => () }
+  match f.file_ref { Some(rf) => m.set("ref", cv_ref_json(rf)); None => () }
+  match f.link { Some(l) => m.set("link", cv_link_json(l)); None => () }
+  codec::Json::Object(m)
+}
+
+fn cv_quote_json(q : core_bus::TypedComposerQuote) -> codec::Json {
+  let m : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([
+    ("id", codec::Json::String(q.id)),
+    ("author", codec::Json::String(q.author)),
+    ("text", codec::Json::String(q.text)),
+    ("comment", codec::Json::String(q.comment)),
+  ])
+  match q.ts { Some(s) => m.set("ts", codec::Json::String(s)); None => () }
+  match q.role { Some(s) => m.set("role", codec::Json::String(s)); None => () }
+  match q.mark { Some(s) => m.set("mark", codec::Json::String(s)); None => () }
+  match q.own { Some(o) => m.set("own", cv_file_json(o)); None => () }
+  codec::Json::Object(m)
+}
+
 ///|
 /// The core's value shown, unless the page has done something it has not answered yet; its own words (a new `rev`:
 /// read back, taken, put back, carried on) into the field.
 fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], version : Int, generation : Int, fresh : Bool, composing : Bool) -> Option[String] {
-  let d_id = settings::text(v, "draftId")
+  let cv_opt = composer_view(v)
+  let d_id = match cv_opt {
+    Some(cv) => cv.draft_id.unwrap_or("")
+    Option::None => ""
+  }
   if w.generation != generation {
     // A restarting client keeps the old value visible until the new core answers. Do not count that old revision as
     // the new core's: its first value can have the same revision but different contents.
@@ -504,16 +591,16 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
     // A fresh subscription has its own message count even within the same core lifetime.
     w.adopted = -1
   }
-  guard v is Some(codec::Json::Object(_)) else { return Option::None }
-  if w.core_sync != .Synced || w.pending.get() > 0 || settings::number(v, "version") < w.acked ||
-  (d_id != "" && d_id == w.acked_draft_id && settings::number(v, "contentRev") < w.acked_content_rev) ||
+  guard cv_opt is Some(cv) else { return Option::None }
+  if w.core_sync != .Synced || w.pending.get() > 0 || cv.version.to_double() < w.acked ||
+  (d_id != "" && d_id == w.acked_draft_id && cv.content_rev.unwrap_or(0L).to_double() < w.acked_content_rev) ||
   (w.adopted == version && (composing || w.composing_base is Option::None)) {
     return Option::None
   }
   w.adopted = version
   signals::start_batch()
-  let q_new = settings::items(v, "quotes")
-  let f_new = settings::items(v, "files")
+  let q_new = collections::arr_map(cv.quotes.items.to_array(), cv_quote_json)
+  let f_new = collections::arr_map(cv.files.items.to_array(), cv_file_json)
   let u_seq = collections::ordered_map_get_mapkey(writing_user_seq, key).unwrap_or(0)
   let from_user_seq = u_seq != w.seen_user_seq
   if from_user_seq {
@@ -535,11 +622,11 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
       _ => ()
     }
   }
-  w.focus.set(settings::text(v, "focus"))
-  w.starting.set(settings::flag(v, "starting"))
-  w.error.set(settings::text(v, "error"))
-  w.ready.set(settings::flag(v, "ready"))
-  w.uploading.set(settings::flag(v, "uploading"))
+  w.focus.set(cv.focus.unwrap_or(""))
+  w.starting.set(cv.starting)
+  w.error.set(cv.error.unwrap_or(""))
+  w.ready.set(cv.ready)
+  w.uploading.set(cv.uploading)
   // (what the draft holds moved past what the page had of it: its words, as the core has them, into the field, though
   // its `rev` did not move (words written in another window move only its content). The page's own writes leave
   // nothing to move: each answer brought `draft_id` and `content_rev` up to what it left, writing_ack)
@@ -549,18 +636,19 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
   if d_id != "" {
     w.draft_id = d_id
   }
-  match settings::field(v, "contentRev") {
-    Some(codec::Json::Number(cr, _)) => {
-      if cr != prev_cr {
+  match cv.content_rev {
+    Some(cr) => {
+      let cr_d = cr.to_double()
+      if cr_d != prev_cr {
         content_moved = true
       }
-      w.content_rev = cr
+      w.content_rev = cr_d
     }
-    _ => ()
+    Option::None => ()
   }
-  let rev = settings::number(v, "rev")
+  let rev = cv.rev.to_double()
   if rev != w.seen_rev || content_moved || (!composing && w.composing_base is Some(_)) {
-    let words = settings::text(v, "text")
+    let words = cv.text
     let field_ser = refs_serialized(key, w.field)
     if composing && field_ser != words {
       // Leave marked text alone. When it ends, a cancel adopts the latest core words; a committed edit keeps its own.
@@ -591,7 +679,7 @@ fn writing_adopt(key : String, w : WritingState, v : Option[codec::Json], versio
   let mut flush_words : Option[String] = Option::None
   if !composing && w.pending_before_adopt is Some(typed) {
     w.pending_before_adopt = Option::None
-    let base_words = settings::text(v, "text")
+    let base_words = cv.text
     let cur_ser = refs_serialized(key, w.field)
     let pending_now = if cur_ser != base_words && !collections::ordered_set_contains_mapkey(writing_recalled, key) {
       cur_ser

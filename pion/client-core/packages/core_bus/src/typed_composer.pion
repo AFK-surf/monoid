@@ -1,0 +1,804 @@
+// What is being written in a chat (`composer`, `shared/shapes/composer.ts` `ComposerView`), as the core makes it and
+// the app reads it, whole (`view_pipe.pion`). Zero `base_codec::Json`, zero match guards.
+// - Reuses `TypedComposerFile`, `TypedComposerLink`, `TypedComposerRef`, `TypedPastedInfo`, and `TypedChatAttachment`
+//   struct definitions (enforcing 15-field `Attachment` wire shape with no `pv`, exact `ComposerRefMode` `"path"|"file"`,
+//   and strict `I54` integer bounds `-9007199254740991..=9007199254740991` on all integer fields).
+// - Every hand-written decoder tracks an independent `seen` bitmap and rejects duplicate known keys (after JSON
+//   unescaping) with `r.duplicate_key()` before reading the value, including `null`-then-duplicate and `\uXXXX` escapes.
+// - Optional fields omit `None` on write and decode omitted or explicit `null` as `None`.
+// - Integer decoding calls `r.read_int_in` directly (rejects `1.0`, `1e2`, `1.0000000000000001`, and out-of-`I54`).
+
+import "json"
+
+pub let TC_I54_MIN : Int64 = -9007199254740991L
+pub let TC_I54_MAX : Int64 = 9007199254740991L
+
+#derive(Eq)
+pub struct TypedComposerQuote {
+  pub id : String
+  pub author : String
+  pub text : String
+  pub comment : String
+  pub ts : Option[String]
+  pub role : Option[String]
+  pub mark : Option[String]
+  pub own : Option[TypedComposerFile]
+}
+
+#derive(Eq)
+pub struct TypedComposerView {
+  pub text : String
+  pub rev : Int64
+  pub quotes : Rows[TypedComposerQuote]
+  pub focus : Option[String]
+  pub files : Rows[TypedComposerFile]
+  pub uploading : Bool
+  pub ready : Bool
+  pub starting : Bool
+  pub error : Option[String]
+  pub version : Int64
+  pub draft_id : Option[String]
+  pub content_rev : Option[Int64]
+  pub encoding : Option[Int64]
+}
+
+fn tc_write_opt_str(sb : StringBuilder, key : String, v : Option[String]) -> Unit {
+  match v {
+    Some(s) => {
+      sb.write_char(',')
+      sb.write_char('"')
+      sb.write_string(key)
+      sb.write_string("\":")
+      json::write_json_string(sb, s)
+    }
+    None => ()
+  }
+}
+
+fn tc_write_opt_i64(sb : StringBuilder, key : String, v : Option[Int64]) -> Unit {
+  match v {
+    Some(n) => {
+      sb.write_char(',')
+      sb.write_char('"')
+      sb.write_string(key)
+      sb.write_string("\":")
+      n.write_json(sb)
+    }
+    None => ()
+  }
+}
+
+fn tc_write_opt_bool(sb : StringBuilder, key : String, v : Option[Bool]) -> Unit {
+  match v {
+    Some(b) => {
+      sb.write_char(',')
+      sb.write_char('"')
+      sb.write_string(key)
+      sb.write_string("\":")
+      sb.write_string(if b { "true" } else { "false" })
+    }
+    None => ()
+  }
+}
+
+fn tc_write_att(sb : StringBuilder, a : TypedChatAttachment) -> Unit {
+  sb.write_string("{\"name\":")
+  json::write_json_string(sb, a.name)
+  sb.write_string(",\"path\":")
+  json::write_json_string(sb, a.path)
+  sb.write_string(",\"size\":")
+  a.size.write_json(sb)
+  tc_write_opt_i64(sb, "width", a.width)
+  tc_write_opt_i64(sb, "height", a.height)
+  tc_write_opt_str(sb, "thumbhash", a.thumbhash)
+  tc_write_opt_i64(sb, "duration", a.duration)
+  tc_write_opt_i64(sb, "frames", a.frames)
+  tc_write_opt_str(sb, "owner", a.owner)
+  tc_write_opt_str(sb, "upload", a.upload)
+  tc_write_opt_str(sb, "sub", a.sub)
+  tc_write_opt_bool(sb, "unsigned", a.unsigned)
+  tc_write_opt_bool(sb, "join", a.join)
+  tc_write_opt_bool(sb, "oldStation", a.old_station)
+  tc_write_opt_bool(sb, "held", a.held)
+  sb.write_char('}')
+}
+
+fn tc_write_pasted(sb : StringBuilder, p : TypedPastedInfo) -> Unit {
+  sb.write_string("{\"preview\":")
+  json::write_json_string(sb, p.preview)
+  sb.write_string(",\"characters\":")
+  p.characters.write_json(sb)
+  tc_write_opt_str(sb, "text", p.text)
+  sb.write_char('}')
+}
+
+fn tc_write_ref(sb : StringBuilder, rf : TypedComposerRef) -> Unit {
+  sb.write_string("{\"station\":")
+  json::write_json_string(sb, rf.station)
+  sb.write_string(",\"stationName\":")
+  json::write_json_string(sb, rf.station_name)
+  sb.write_string(",\"path\":")
+  json::write_json_string(sb, rf.path)
+  sb.write_string(",\"dir\":")
+  rf.dir.write_json(sb)
+  sb.write_string(",\"mode\":")
+  json::write_json_string(sb, rf.mode)
+  sb.write_char('}')
+}
+
+fn tc_write_link(sb : StringBuilder, l : TypedComposerLink) -> Unit {
+  sb.write_string("{\"url\":")
+  json::write_json_string(sb, l.url)
+  tc_write_opt_str(sb, "title", l.title)
+  tc_write_opt_str(sb, "site", l.site)
+  sb.write_char('}')
+}
+
+fn tc_write_file(sb : StringBuilder, f : TypedComposerFile) -> Unit {
+  sb.write_string("{\"id\":")
+  json::write_json_string(sb, f.id)
+  sb.write_string(",\"name\":")
+  json::write_json_string(sb, f.name)
+  sb.write_string(",\"size\":")
+  f.size.write_json(sb)
+  tc_write_opt_i64(sb, "sent", f.sent)
+  tc_write_opt_i64(sb, "width", f.width)
+  tc_write_opt_i64(sb, "height", f.height)
+  match f.done {
+    Some(d) => {
+      sb.write_string(",\"done\":")
+      tc_write_att(sb, d)
+    }
+    None => ()
+  }
+  tc_write_opt_str(sb, "error", f.error)
+  tc_write_opt_bool(sb, "retryable", f.retryable)
+  tc_write_opt_bool(sb, "waits", f.waits)
+  match f.pasted {
+    Some(p) => {
+      sb.write_string(",\"pasted\":")
+      tc_write_pasted(sb, p)
+    }
+    None => ()
+  }
+  match f.file_ref {
+    Some(rf) => {
+      sb.write_string(",\"ref\":")
+      tc_write_ref(sb, rf)
+    }
+    None => ()
+  }
+  match f.link {
+    Some(l) => {
+      sb.write_string(",\"link\":")
+      tc_write_link(sb, l)
+    }
+    None => ()
+  }
+  sb.write_char('}')
+}
+
+fn tc_write_quote(sb : StringBuilder, q : TypedComposerQuote) -> Unit {
+  sb.write_string("{\"id\":")
+  json::write_json_string(sb, q.id)
+  sb.write_string(",\"author\":")
+  json::write_json_string(sb, q.author)
+  sb.write_string(",\"text\":")
+  json::write_json_string(sb, q.text)
+  sb.write_string(",\"comment\":")
+  json::write_json_string(sb, q.comment)
+  tc_write_opt_str(sb, "ts", q.ts)
+  tc_write_opt_str(sb, "role", q.role)
+  tc_write_opt_str(sb, "mark", q.mark)
+  match q.own {
+    Some(o) => {
+      sb.write_string(",\"own\":")
+      tc_write_file(sb, o)
+    }
+    None => ()
+  }
+  sb.write_char('}')
+}
+
+fn tc_read_i54_key(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
+  json::at_key(r.read_int_in(TC_I54_MIN, TC_I54_MAX, "I54"), k)
+}
+
+fn tc_read_opt_i54_key(r : json::Reader, k : String) -> Result[Option[Int64], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(tc_read_i54_key(r, k)?)) }
+}
+
+fn tc_read_opt_str_key(r : json::Reader, k : String) -> Result[Option[String], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(r.read_string(), k)?)) }
+}
+
+fn tc_read_opt_bool_key(r : json::Reader, k : String) -> Result[Option[Bool], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(json::at_key(r.read_bool(), k)?)) }
+}
+
+fn tc_read_att(r : json::Reader) -> Result[TypedChatAttachment, json::DecodeError] {
+  r.begin_object()?
+  let mut seen = 0
+  let mut name : Option[String] = None
+  let mut path : Option[String] = None
+  let mut size : Option[Int64] = None
+  let mut width : Option[Int64] = None
+  let mut height : Option[Int64] = None
+  let mut thumbhash : Option[String] = None
+  let mut duration : Option[Int64] = None
+  let mut frames : Option[Int64] = None
+  let mut owner : Option[String] = None
+  let mut upload : Option[String] = None
+  let mut sub : Option[String] = None
+  let mut unsigned : Option[Bool] = None
+  let mut join : Option[Bool] = None
+  let mut old_station : Option[Bool] = None
+  let mut held : Option[Bool] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "name" => {
+        if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 1
+        name = Some(json::at_key(r.read_string(), k)?)
+      }
+      "path" => {
+        if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 2
+        path = Some(json::at_key(r.read_string(), k)?)
+      }
+      "size" => {
+        if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 4
+        size = Some(tc_read_i54_key(r, k)?)
+      }
+      "width" => {
+        if (seen & 8) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 8
+        width = tc_read_opt_i54_key(r, k)?
+      }
+      "height" => {
+        if (seen & 16) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 16
+        height = tc_read_opt_i54_key(r, k)?
+      }
+      "thumbhash" => {
+        if (seen & 32) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 32
+        thumbhash = tc_read_opt_str_key(r, k)?
+      }
+      "duration" => {
+        if (seen & 64) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 64
+        duration = tc_read_opt_i54_key(r, k)?
+      }
+      "frames" => {
+        if (seen & 128) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 128
+        frames = tc_read_opt_i54_key(r, k)?
+      }
+      "owner" => {
+        if (seen & 256) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 256
+        owner = tc_read_opt_str_key(r, k)?
+      }
+      "upload" => {
+        if (seen & 512) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 512
+        upload = tc_read_opt_str_key(r, k)?
+      }
+      "sub" => {
+        if (seen & 1024) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 1024
+        sub = tc_read_opt_str_key(r, k)?
+      }
+      "unsigned" => {
+        if (seen & 2048) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 2048
+        unsigned = tc_read_opt_bool_key(r, k)?
+      }
+      "join" => {
+        if (seen & 4096) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 4096
+        join = tc_read_opt_bool_key(r, k)?
+      }
+      "oldStation" => {
+        if (seen & 8192) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 8192
+        old_station = tc_read_opt_bool_key(r, k)?
+      }
+      "held" => {
+        if (seen & 16384) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 16384
+        held = tc_read_opt_bool_key(r, k)?
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+  let path = match path { Some(v) => v; None => return Err(r.missing_key("path")) }
+  let size = match size { Some(v) => v; None => return Err(r.missing_key("size")) }
+  Ok(TypedChatAttachment::{
+    name,
+    path,
+    size,
+    width,
+    height,
+    thumbhash,
+    duration,
+    frames,
+    owner,
+    upload,
+    sub,
+    unsigned,
+    join,
+    old_station,
+    held,
+    pv: None,
+  })
+}
+
+fn tc_read_pasted(r : json::Reader) -> Result[TypedPastedInfo, json::DecodeError] {
+  r.begin_object()?
+  let mut seen = 0
+  let mut preview : Option[String] = None
+  let mut characters : Option[Int64] = None
+  let mut text : Option[String] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "preview" => {
+        if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 1
+        preview = Some(json::at_key(r.read_string(), k)?)
+      }
+      "characters" => {
+        if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 2
+        characters = Some(tc_read_i54_key(r, k)?)
+      }
+      "text" => {
+        if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 4
+        text = tc_read_opt_str_key(r, k)?
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let preview = match preview { Some(v) => v; None => return Err(r.missing_key("preview")) }
+  let characters = match characters { Some(v) => v; None => return Err(r.missing_key("characters")) }
+  Ok(TypedPastedInfo::{ preview, characters, text })
+}
+
+fn tc_read_ref(r : json::Reader) -> Result[TypedComposerRef, json::DecodeError] {
+  r.begin_object()?
+  let mut seen = 0
+  let mut station : Option[String] = None
+  let mut station_name : Option[String] = None
+  let mut path : Option[String] = None
+  let mut dir : Option[Bool] = None
+  let mut mode : Option[String] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "station" => {
+        if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 1
+        station = Some(json::at_key(r.read_string(), k)?)
+      }
+      "stationName" => {
+        if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 2
+        station_name = Some(json::at_key(r.read_string(), k)?)
+      }
+      "path" => {
+        if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 4
+        path = Some(json::at_key(r.read_string(), k)?)
+      }
+      "dir" => {
+        if (seen & 8) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 8
+        dir = Some(json::at_key(r.read_bool(), k)?)
+      }
+      "mode" => {
+        if (seen & 16) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 16
+        let m = json::at_key(r.read_string(), k)?
+        if m != "path" && m != "file" {
+          return Err(json::key_error(r.type_error("ComposerRefMode"), k))
+        }
+        mode = Some(m)
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let station = match station { Some(v) => v; None => return Err(r.missing_key("station")) }
+  let station_name = match station_name { Some(v) => v; None => return Err(r.missing_key("stationName")) }
+  let path = match path { Some(v) => v; None => return Err(r.missing_key("path")) }
+  let dir = match dir { Some(v) => v; None => return Err(r.missing_key("dir")) }
+  let mode = match mode { Some(v) => v; None => return Err(r.missing_key("mode")) }
+  Ok(TypedComposerRef::{ station, station_name, path, dir, mode })
+}
+
+fn tc_read_link(r : json::Reader) -> Result[TypedComposerLink, json::DecodeError] {
+  r.begin_object()?
+  let mut seen = 0
+  let mut url : Option[String] = None
+  let mut title : Option[String] = None
+  let mut site : Option[String] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "url" => {
+        if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 1
+        url = Some(json::at_key(r.read_string(), k)?)
+      }
+      "title" => {
+        if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 2
+        title = tc_read_opt_str_key(r, k)?
+      }
+      "site" => {
+        if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 4
+        site = tc_read_opt_str_key(r, k)?
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let url = match url { Some(v) => v; None => return Err(r.missing_key("url")) }
+  Ok(TypedComposerLink::{ url, title, site })
+}
+
+fn tc_read_file(r : json::Reader) -> Result[TypedComposerFile, json::DecodeError] {
+  r.begin_object()?
+  let mut seen = 0
+  let mut id : Option[String] = None
+  let mut name : Option[String] = None
+  let mut size : Option[Int64] = None
+  let mut sent : Option[Int64] = None
+  let mut width : Option[Int64] = None
+  let mut height : Option[Int64] = None
+  let mut done : Option[TypedChatAttachment] = None
+  let mut error : Option[String] = None
+  let mut retryable : Option[Bool] = None
+  let mut waits : Option[Bool] = None
+  let mut pasted : Option[TypedPastedInfo] = None
+  let mut file_ref : Option[TypedComposerRef] = None
+  let mut link : Option[TypedComposerLink] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "id" => {
+        if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 1
+        id = Some(json::at_key(r.read_string(), k)?)
+      }
+      "name" => {
+        if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 2
+        name = Some(json::at_key(r.read_string(), k)?)
+      }
+      "size" => {
+        if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 4
+        size = Some(tc_read_i54_key(r, k)?)
+      }
+      "sent" => {
+        if (seen & 8) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 8
+        sent = tc_read_opt_i54_key(r, k)?
+      }
+      "width" => {
+        if (seen & 16) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 16
+        width = tc_read_opt_i54_key(r, k)?
+      }
+      "height" => {
+        if (seen & 32) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 32
+        height = tc_read_opt_i54_key(r, k)?
+      }
+      "done" => {
+        if (seen & 64) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 64
+        done = if r.take_null() { None } else { Some(json::at_key(tc_read_att(r), k)?) }
+      }
+      "error" => {
+        if (seen & 128) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 128
+        error = tc_read_opt_str_key(r, k)?
+      }
+      "retryable" => {
+        if (seen & 256) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 256
+        retryable = tc_read_opt_bool_key(r, k)?
+      }
+      "waits" => {
+        if (seen & 512) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 512
+        waits = tc_read_opt_bool_key(r, k)?
+      }
+      "pasted" => {
+        if (seen & 1024) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 1024
+        pasted = if r.take_null() { None } else { Some(json::at_key(tc_read_pasted(r), k)?) }
+      }
+      "ref" => {
+        if (seen & 2048) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 2048
+        file_ref = if r.take_null() { None } else { Some(json::at_key(tc_read_ref(r), k)?) }
+      }
+      "link" => {
+        if (seen & 4096) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 4096
+        link = if r.take_null() { None } else { Some(json::at_key(tc_read_link(r), k)?) }
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+  let name = match name { Some(v) => v; None => return Err(r.missing_key("name")) }
+  let size = match size { Some(v) => v; None => return Err(r.missing_key("size")) }
+  Ok(TypedComposerFile::{
+    id,
+    name,
+    size,
+    sent,
+    width,
+    height,
+    done,
+    error,
+    retryable,
+    waits,
+    pasted,
+    file_ref,
+    link,
+  })
+}
+
+fn tc_read_quote(r : json::Reader) -> Result[TypedComposerQuote, json::DecodeError] {
+  r.begin_object()?
+  let mut seen = 0
+  let mut id : Option[String] = None
+  let mut author : Option[String] = None
+  let mut text : Option[String] = None
+  let mut comment : Option[String] = None
+  let mut ts : Option[String] = None
+  let mut role : Option[String] = None
+  let mut mark : Option[String] = None
+  let mut own : Option[TypedComposerFile] = None
+  while r.next_key()? {
+    let k = r.key()
+    match k {
+      "id" => {
+        if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 1
+        id = Some(json::at_key(r.read_string(), k)?)
+      }
+      "author" => {
+        if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 2
+        author = Some(json::at_key(r.read_string(), k)?)
+      }
+      "text" => {
+        if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 4
+        text = Some(json::at_key(r.read_string(), k)?)
+      }
+      "comment" => {
+        if (seen & 8) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 8
+        comment = Some(json::at_key(r.read_string(), k)?)
+      }
+      "ts" => {
+        if (seen & 16) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 16
+        ts = tc_read_opt_str_key(r, k)?
+      }
+      "role" => {
+        if (seen & 32) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 32
+        role = tc_read_opt_str_key(r, k)?
+      }
+      "mark" => {
+        if (seen & 64) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 64
+        mark = tc_read_opt_str_key(r, k)?
+      }
+      "own" => {
+        if (seen & 128) != 0 { return Err(r.duplicate_key()) }
+        seen = seen | 128
+        own = if r.take_null() { None } else { Some(json::at_key(tc_read_file(r), k)?) }
+      }
+      _ => r.skip_value()?
+    }
+  }
+  let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+  let author = match author { Some(v) => v; None => return Err(r.missing_key("author")) }
+  let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+  let comment = match comment { Some(v) => v; None => return Err(r.missing_key("comment")) }
+  Ok(TypedComposerQuote::{ id, author, text, comment, ts, role, mark, own })
+}
+
+fn tc_read_quote_rows(r : json::Reader) -> Result[Rows[TypedComposerQuote], json::DecodeError] {
+  r.begin_array()?
+  let out : Array[TypedComposerQuote] = []
+  while r.next_element()? {
+    let idx = out.length()
+    out.push(json::at_index(tc_read_quote(r), idx)?)
+  }
+  Ok(Rows::of(out))
+}
+
+fn tc_read_file_rows(r : json::Reader) -> Result[Rows[TypedComposerFile], json::DecodeError] {
+  r.begin_array()?
+  let out : Array[TypedComposerFile] = []
+  while r.next_element()? {
+    let idx = out.length()
+    out.push(json::at_index(tc_read_file(r), idx)?)
+  }
+  Ok(Rows::of(out))
+}
+
+pub impl json::WriteJson for TypedComposerQuote {
+  fn write_json(self : TypedComposerQuote, sb : StringBuilder) -> Unit {
+    tc_write_quote(sb, self)
+  }
+}
+
+pub impl json::FromJson for TypedComposerQuote {
+  fn read_json(r : json::Reader) -> Result[TypedComposerQuote, json::DecodeError] {
+    tc_read_quote(r)
+  }
+}
+
+pub impl json::WriteJson for TypedComposerView {
+  fn write_json(self : TypedComposerView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"text\":")
+    json::write_json_string(sb, self.text)
+    sb.write_string(",\"rev\":")
+    self.rev.write_json(sb)
+    sb.write_string(",\"quotes\":[")
+    for i in 0..<self.quotes.items.length() {
+      if i > 0 { sb.write_char(',') }
+      tc_write_quote(sb, self.quotes.items[i])
+    }
+    sb.write_char(']')
+    tc_write_opt_str(sb, "focus", self.focus)
+    sb.write_string(",\"files\":[")
+    for i in 0..<self.files.items.length() {
+      if i > 0 { sb.write_char(',') }
+      tc_write_file(sb, self.files.items[i])
+    }
+    sb.write_string("],\"uploading\":")
+    self.uploading.write_json(sb)
+    sb.write_string(",\"ready\":")
+    self.ready.write_json(sb)
+    sb.write_string(",\"starting\":")
+    self.starting.write_json(sb)
+    tc_write_opt_str(sb, "error", self.error)
+    sb.write_string(",\"version\":")
+    self.version.write_json(sb)
+    tc_write_opt_str(sb, "draftId", self.draft_id)
+    tc_write_opt_i64(sb, "contentRev", self.content_rev)
+    tc_write_opt_i64(sb, "encoding", self.encoding)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedComposerView {
+  fn read_json(r : json::Reader) -> Result[TypedComposerView, json::DecodeError] {
+    r.begin_object()?
+    let mut seen = 0
+    let mut text : Option[String] = None
+    let mut rev : Option[Int64] = None
+    let mut quotes : Option[Rows[TypedComposerQuote]] = None
+    let mut focus : Option[String] = None
+    let mut files : Option[Rows[TypedComposerFile]] = None
+    let mut uploading : Option[Bool] = None
+    let mut ready : Option[Bool] = None
+    let mut starting : Option[Bool] = None
+    let mut error : Option[String] = None
+    let mut version : Option[Int64] = None
+    let mut draft_id : Option[String] = None
+    let mut content_rev : Option[Int64] = None
+    let mut encoding : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "text" => {
+          if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 1
+          text = Some(json::at_key(r.read_string(), k)?)
+        }
+        "rev" => {
+          if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 2
+          rev = Some(tc_read_i54_key(r, k)?)
+        }
+        "quotes" => {
+          if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 4
+          quotes = Some(json::at_key(tc_read_quote_rows(r), k)?)
+        }
+        "focus" => {
+          if (seen & 8) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 8
+          focus = tc_read_opt_str_key(r, k)?
+        }
+        "files" => {
+          if (seen & 16) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 16
+          files = Some(json::at_key(tc_read_file_rows(r), k)?)
+        }
+        "uploading" => {
+          if (seen & 32) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 32
+          uploading = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "ready" => {
+          if (seen & 64) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 64
+          ready = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "starting" => {
+          if (seen & 128) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 128
+          starting = Some(json::at_key(r.read_bool(), k)?)
+        }
+        "error" => {
+          if (seen & 256) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 256
+          error = tc_read_opt_str_key(r, k)?
+        }
+        "version" => {
+          if (seen & 512) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 512
+          version = Some(tc_read_i54_key(r, k)?)
+        }
+        "draftId" => {
+          if (seen & 1024) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 1024
+          draft_id = tc_read_opt_str_key(r, k)?
+        }
+        "contentRev" => {
+          if (seen & 2048) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 2048
+          content_rev = tc_read_opt_i54_key(r, k)?
+        }
+        "encoding" => {
+          if (seen & 4096) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 4096
+          encoding = tc_read_opt_i54_key(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    let rev = match rev { Some(v) => v; None => return Err(r.missing_key("rev")) }
+    let quotes = match quotes { Some(v) => v; None => return Err(r.missing_key("quotes")) }
+    let files = match files { Some(v) => v; None => return Err(r.missing_key("files")) }
+    let uploading = match uploading { Some(v) => v; None => return Err(r.missing_key("uploading")) }
+    let ready = match ready { Some(v) => v; None => return Err(r.missing_key("ready")) }
+    let starting = match starting { Some(v) => v; None => return Err(r.missing_key("starting")) }
+    let version = match version { Some(v) => v; None => return Err(r.missing_key("version")) }
+    Ok(TypedComposerView::{
+      text,
+      rev,
+      quotes,
+      focus,
+      files,
+      uploading,
+      ready,
+      starting,
+      error,
+      version,
+      draft_id,
+      content_rev,
+      encoding,
+    })
+  }
+}

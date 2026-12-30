@@ -5,6 +5,14 @@ test "composer drops the previous core revision before a pending write defers ad
   writings_reset()
   let w = writing(made_source(), "ws1/st1:restart")
   let draft = codec::Json::Object(collections::ordered_map_from_array([
+    ("text", codec::Json::String("")),
+    ("rev", codec::Json::Number(0.0, Option::None)),
+    ("quotes", codec::Json::Array([])),
+    ("files", codec::Json::Array([])),
+    ("uploading", codec::Json::False),
+    ("ready", codec::Json::False),
+    ("starting", codec::Json::False),
+    ("version", codec::Json::Number(1.0, Option::None)),
     ("draftId", codec::Json::String("d")),
     ("contentRev", codec::Json::Number(7.0, Option::None)),
   ]))
@@ -42,6 +50,11 @@ test "composer ignores delayed equal-version text and empty take topics after ty
       ("contentRev", codec::Json::Number(rev, Option::None)),
       ("rev", codec::Json::Number(version, Option::None)),
       ("text", codec::Json::String(text)),
+      ("quotes", codec::Json::Array([])),
+      ("files", codec::Json::Array([])),
+      ("uploading", codec::Json::False),
+      ("ready", if text != "" { codec::Json::True } else { codec::Json::False }),
+      ("starting", codec::Json::False),
     ]))
   }
   let original = snapshot("a", 1.0, 1.0, "first")

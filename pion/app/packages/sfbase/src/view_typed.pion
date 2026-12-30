@@ -85,6 +85,11 @@ pub fn drive_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedDriveView
   match view_said("drive", v) { Some(core_bus::TypedView::Drive(x)) => Some(x); _ => Option::None }
 }
 
+/// What is being written in a chat (`composer`), none while not answered or malformed.
+pub fn composer_view(v : Option[codec::Json]) -> Option[core_bus::TypedComposerView] {
+  match view_said("composer", v) { Some(core_bus::TypedView::Composer(x)) => Some(x); _ => Option::None }
+}
+
 /// What was said in a chat besides words (`chatThings`), none while not answered.
 pub fn chat_things_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatThingsView] {
   match view_said("chatThings", v) { Some(core_bus::TypedView::ChatThings(x)) => Some(x); _ => Option::None }

@@ -994,9 +994,17 @@ fn ClientCore::composer_upload(
                 Some(sz) => Some(sz)
                 None => self.composers.size_of(id)
               }
-              let file = match sz_opt {
+              let file_w = match sz_opt {
                 Some((w, h)) => j_set_field(j_set_field(raw_file, "width", base_codec::json_int(w)), "height", base_codec::json_int(h))
                 None => raw_file
+              }
+              let file_n = match base_codec::json_get(file_w, "name") {
+                None | Some(base_codec::Json::Null) => j_set_field(file_w, "name", base_codec::json_str(name))
+                _ => file_w
+              }
+              let file = match base_codec::json_get(file_n, "size") {
+                None | Some(base_codec::Json::Null) => j_set_field(file_n, "size", base_codec::json_int64(size))
+                _ => file_n
               }
               match self.drive_kept.upload_noted(id) {
                 Some(noted) => self.drive_kept.note_upload(id, j_set_field(j_set_field(noted, "done", file), "station", base_codec::json_str(st)))

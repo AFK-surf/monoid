@@ -45,7 +45,7 @@ fn rev_obj(pairs : Array[(String, codec::Json)]) -> codec::Json {
 fn RevCore::value(self : RevCore) -> codec::Json {
   let files : Array[codec::Json] = []
   for i in 0..<self.files {
-    files.push(rev_obj([("id", codec::Json::String("f" + i.to_string())), ("name", codec::Json::String("f" + i.to_string() + ".txt"))]))
+    files.push(rev_obj([("id", codec::Json::String("f" + i.to_string())), ("name", codec::Json::String("f" + i.to_string() + ".txt")), ("size", rev_num(0))]))
   }
   rev_obj([
     ("text", codec::Json::String(self.text)),
@@ -56,7 +56,9 @@ fn RevCore::value(self : RevCore) -> codec::Json {
     ("encoding", rev_num(1)),
     ("quotes", codec::Json::Array([])),
     ("files", codec::Json::Array(files)),
+    ("uploading", codec::Json::False),
     ("ready", if self.text != "" || self.files > 0 { codec::Json::True } else { codec::Json::False }),
+    ("starting", codec::Json::False),
   ])
 }
 
