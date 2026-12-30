@@ -38,8 +38,9 @@ struct SessionEngine {
 // use `station_store::try_now_db` (`PRAGMA busy_timeout = 0`).
 let HOST_DB_BUSY_TIMEOUT_MS : Int = 5000
 
-// A short-lived writer's connection (vault cards, sign-ins): its commits leave the log to the resident writer and the
-// checkpoint worker (`sql_db::WRITER_WAL_PRAGMAS`).
+// A short-lived writer's connection (vault cards, sign-ins, chats opened on other stations): it waits for the store as
+// long as the resident writer does (under load another writer may hold it for over a second), and its commits leave the
+// log to that writer and the checkpoint worker (`sql_db::WRITER_WAL_PRAGMAS`).
 fn attach_host_db(path : String) -> Result[sql_db::Db, sql_db::SqlError] {
   match sql_db::Db::attach(path, HOST_DB_BUSY_TIMEOUT_MS) {
     Ok(db) => {
