@@ -350,7 +350,7 @@ fn MoveHandle::move_rest(
         Err(e) => { host_upkeep::connect_asking_end(data,id); return failed_item("connects",item,e) }
       }
     }
-    let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),ask_fn,tell_of(plane),stations_in(plane,ws),awaiting=awaiting_keys,persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }))
+    let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),ask_fn,tell_of(plane),stations_in(plane,ws),awaiting=awaiting_keys,persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }),on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }))
     host_upkeep::connect_asking_end(data,id)
     // (its socket here closed, the other's opened: each station runs what its config.json says now)
     if box.send(Request::ConnectsChanged) { wake() }
@@ -473,7 +473,7 @@ fn MoveHandle::move_non_routed_connects(
       return (failed_item("connects", item, "connect " + id + " is moving already"), false)
     }
     self.set("moving", base_codec::json_obj([("module", base_codec::json_str("connects")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(field(c, "name"))), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-    let r = host_upkeep::connect_move(w, data, here, home, id, to, there, stopped.get(id), ask_fn, tell_of(plane), stations_in(plane, ws), awaiting=awaiting_keys, persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }))
+    let r = host_upkeep::connect_move(w, data, here, home, id, to, there, stopped.get(id), ask_fn, tell_of(plane), stations_in(plane, ws), awaiting=awaiting_keys, persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }), on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }))
     host_upkeep::connect_asking_end(data, id)
     if box.send(Request::ConnectsChanged) { wake() }
     match r {
@@ -676,7 +676,7 @@ fn settle_connects(w : World, data : String, plane : host_mesh::PlaneInbox, box 
   if here == "" { return }
   let pending_plugins = host_upkeep::moves_kept_plugins(w, data, peer)
   let lang = host_upkeep::config_lang(w,data)
-  let went = host_upkeep::settle_connect_moves(w,data,here,peer,fn(to : String, ws : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),fn(ws : String) -> Array[String] { stations_in(plane,ws) },whole=Some(whole),order=order,persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }))
+  let went = host_upkeep::settle_connect_moves(w,data,here,peer,fn(to : String, ws : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),fn(ws : String) -> Array[String] { stations_in(plane,ws) },whole=Some(whole),order=order,persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }),on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }))
   if went {
     cleanup_settled_plugin_moves(data, pending_plugins)
     host_plugins::connects_changed()

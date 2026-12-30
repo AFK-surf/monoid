@@ -503,13 +503,20 @@ pub fn plugin_connect_threads(data : String, here : String, home : String, ws : 
   let links_col = match db.has_column("threads", "links") { Ok(true) => "MAX(COALESCE(t.links,''))"; _ => "''" }
   let rows = db.all("SELECT t.channel AS channel, t.thread_ts AS thread_ts, COALESCE(MAX(h.station),?2) AS station, " + links_col + " AS links FROM thread_sessions s JOIN threads t ON t.id=s.thread JOIN sessions x ON x.key=s.session LEFT JOIN handed_over h ON h.session=s.session WHERE s.connect=?1 AND COALESCE(x.ws,?4)=?3 GROUP BY t.channel, t.thread_ts UNION ALL SELECT channel, thread_ts, station, '' AS links FROM connect_threads WHERE connect=?5",[base_codec::json_str("plugin:" + id),base_codec::json_str(here),base_codec::json_str(ws),base_codec::json_str(home),base_codec::json_str(route_id)])
   let msg_rows = db.all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect=?1",[base_codec::json_str(msg_route_id)])
+  let local_msg_rows = db.all("SELECT t.channel AS channel, e.ts AS message_ts, t.thread_ts AS thread_ts FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions s ON s.thread=t.id JOIN sessions x ON x.key=s.session WHERE s.connect=?1 AND COALESCE(x.ws,?4)=?3 AND e.kind='message' AND e.ts != '' ORDER BY e.at DESC LIMIT 2000",[base_codec::json_str("plugin:" + id),base_codec::json_str(here),base_codec::json_str(ws),base_codec::json_str(home)])
   db.close()
   let out : Array[base_codec::Json] = []
   let seen : Map[String,Bool] = Map::new()
+  let seen_msg : Map[String,Bool] = Map::new()
   let push_thread = fn(ch : String, ts : String, st : String) -> Unit {
     if ch == "" || ts == "" || seen.contains(ch + "\n" + ts) { return }
     seen.set(ch + "\n" + ts, true)
     if st != to { out.push(base_codec::json_obj([("channel",base_codec::json_str(ch)),("threadTs",base_codec::json_str(ts)),("station",base_codec::json_str(st))])) }
+  }
+  let push_msg = fn(ch : String, mts : String, routed : String) -> Unit {
+    if ch == "" || mts == "" || routed == "" || seen_msg.contains(ch + "\n" + mts) { return }
+    seen_msg.set(ch + "\n" + mts, true)
+    out.push(base_codec::json_obj([("kind",base_codec::json_str("msg")),("channel",base_codec::json_str(ch)),("messageTs",base_codec::json_str(mts)),("routedTs",base_codec::json_str(routed))]))
   }
   match rows {
     Ok(rs) => {
@@ -529,9 +536,15 @@ pub fn plugin_connect_threads(data : String, here : String, home : String, ws : 
       match msg_rows {
         Ok(mrs) => {
           for mr in mrs {
-            let (ch,mts,routed) = (text_of(mr,"channel"),text_of(mr,"thread_ts"),text_of(mr,"station"))
-            if ch == "" || mts == "" || routed == "" { continue }
-            out.push(base_codec::json_obj([("kind",base_codec::json_str("msg")),("channel",base_codec::json_str(ch)),("messageTs",base_codec::json_str(mts)),("routedTs",base_codec::json_str(routed))]))
+            push_msg(text_of(mr,"channel"), text_of(mr,"thread_ts"), text_of(mr,"station"))
+          }
+        }
+        Err(_) => ()
+      }
+      match local_msg_rows {
+        Ok(lrs) => {
+          for lr in lrs {
+            push_msg(text_of(lr,"channel"), text_of(lr,"message_ts"), text_of(lr,"thread_ts"))
           }
         }
         Err(_) => ()
@@ -738,9 +751,13 @@ pub fn directory_yields(w : World, data : String, here : String, home : String, 
 
 // Connect `id` of this station's yields to `winner` (workspace.ts `#yieldTo`): gone from config.json, its threads and
 // its move kept here let go; not while a move of it to that very station settles it. True: it was let go.
-pub fn connect_yield(w : World, data : String, id : String, winner : base_codec::Json) -> Result[Bool,String] {
+pub fn connect_yield(w : World, data : String, id : String, winner : base_codec::Json, wait_ms~ : Int = 5000) -> Result[Bool,String] {
   match entry_of(w,data,id)? { None => return Ok(false); Some(_) => () }
   for m in moves_kept(w,data,"") { if m.id == id && m.to == jstr(winner,"holder") && !jtrue(winner,"removed") { return Ok(false) } }
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=wait_ms) {
+    Ok(db) => { let r = db.run("DELETE FROM connect_threads WHERE connect=?1",[base_codec::json_str(id)]); db.close(); match r { Err(e) => return Err(e.message); Ok(_) => () } }
+    Err(e) => return Err(e.message)
+  }
   io_eprintln(w,"connects: connect " + id + (if jtrue(winner,"removed") { " was removed on another station" } else { " is held by " + short_id(jstr(winner,"holder")) + " now" }) + ": let go here")
   update_config(w,data,fn(fields : Array[(String,base_codec::Json)]) -> Result[Bool,String] {
     let list = match base_codec::json_obj_get(fields,"connects") { Some(Arr(a)) => a; _ => return Ok(false) }
@@ -750,9 +767,9 @@ pub fn connect_yield(w : World, data : String, id : String, winner : base_codec:
     base_codec::json_obj_set(fields,"connects",base_codec::json_arr(kept))
     Ok(true)
   })?
-  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
-    Ok(db) => { let r = db.run("DELETE FROM connect_threads WHERE connect=?1",[base_codec::json_str(id)]); db.close(); match r { Err(e) => return Err(e.message); Ok(_) => () } }
-    Err(e) => return Err(e.message)
+  match sql_db::Db::attach(data + "/stillfail.db",wait_ms=wait_ms) {
+    Ok(db) => { let r = db.run("DELETE FROM connect_threads WHERE connect=?1",[base_codec::json_str(id)]); db.close(); match r { Err(e) => io_eprintln(w,"connects: post-yield connect_threads cleanup skipped for " + id + ": " + e.message); Ok(_) => () } }
+    Err(e) => io_eprintln(w,"connects: post-yield connect_threads cleanup skipped for " + id + ": " + e.message)
   }
   done_moving(w,data,id)
   Ok(true)

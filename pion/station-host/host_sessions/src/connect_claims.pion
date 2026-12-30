@@ -199,12 +199,22 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
         }
       }
       Ok(false) => {
-        if plugin_pre_remote is Some(true) { let _ = remote_connect_forget(data, id) }
-        match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+        if local_connect_entry(data, id).is_some() {
+          if plugin_pre_remote is Some(true) { let _ = remote_connect_forget(data, id) }
+          match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+        } else {
+          match plugin_plan { Some(plan) => { let _ = complete_plugin_delete_cleanup(w, plan) }; None if field(entry,"kind") == "plugin" => cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false); None => () }
+          any = true
+        }
       }
       Err(e) => {
-        if plugin_pre_remote is Some(true) { let _ = remote_connect_forget(data, id) }
-        match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+        if local_connect_entry(data, id).is_some() {
+          if plugin_pre_remote is Some(true) { let _ = remote_connect_forget(data, id) }
+          match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+        } else {
+          match plugin_plan { Some(plan) => { let _ = complete_plugin_delete_cleanup(w, plan) }; None if field(entry,"kind") == "plugin" => cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false); None => () }
+          any = true
+        }
         io_eprintln(w,"connects: a connect another station holds now not let go here: " + e)
         if failed == "" { failed = e }
       }
@@ -684,7 +694,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
             }
             // `/connects/drain` moves only connects (chats stay on this station), so `awaiting` is intentionally empty
             // (matching Node `station/src/connects/workspace.ts:2334`).
-            let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws),persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }))
+            let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws),persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }),on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }))
             host_upkeep::connect_asking_end(data,id)
             match r {
               Ok(_) => { cleanup_moved_plugin_media(data, ws, c); moved.push(base_codec::json_str(id)); self.dir_changed() }

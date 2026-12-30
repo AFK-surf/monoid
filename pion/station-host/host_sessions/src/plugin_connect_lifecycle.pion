@@ -718,3 +718,14 @@ pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_
   host_plugins::connects_changed()
   host_plugins::claims_changed()
 }
+
+/// True only for host-generated fallback plugin message ids (`"p-"` + 32 lowercase hex chars).
+fn is_plugin_fallback_msg_ts(ts : String) -> Bool {
+  if ts.length() != 34 || !ts.starts_with("p-") { return false }
+  let bs = ts.to_bytes()
+  for i in 2..<34 {
+    let b = bs[i].to_int()
+    if !((b >= 48 && b <= 57) || (b >= 97 && b <= 102)) { return false }
+  }
+  true
+}

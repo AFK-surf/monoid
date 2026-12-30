@@ -558,10 +558,19 @@ fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_co
       }
     }
     return match db.all(
-      "SELECT station, thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2 LIMIT 2",
+      "SELECT station, thread_ts FROM connect_threads WHERE connect=?1 AND channel=?2",
       [base_codec::json_str(route_id), base_codec::json_str(ev.channel)],
     ) {
-      Ok(rs) if rs.length() == 1 => (text_column(rs[0], "station"), text_column(rs[0], "thread_ts"))
+      Ok(rs) if rs.length() > 0 => {
+        let first_st = text_column(rs[0], "station")
+        let mut pick_ts = text_column(rs[0], "thread_ts")
+        let mut same = first_st != ""
+        for r in rs {
+          if text_column(r, "station") != first_st { same = false; break }
+          if text_column(r, "thread_ts") == ev.thread_ts { pick_ts = ev.thread_ts }
+        }
+        if same { (first_st, pick_ts) } else { none }
+      }
       _ => none
     }
   }

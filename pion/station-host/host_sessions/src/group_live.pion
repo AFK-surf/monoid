@@ -803,7 +803,7 @@ fn group_notify_live(
       let eff_ws = text_column(r, "eff_ws")
       let eff_trigger_ts = if surface.starts_with("plugin:") {
         match trigger_ts {
-          Some(ts) if ts.starts_with("p-") => {
+          Some(ts) if is_plugin_fallback_msg_ts(ts) => {
             let ext = station_store::thread_links_external_msg_id(text_column(r, "links"), ts)
             if ext != "" { Some(ext) } else { Some("") }
           }

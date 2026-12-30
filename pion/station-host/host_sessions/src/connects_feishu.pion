@@ -242,6 +242,7 @@ fn move_connect(w : World, job : MemberConnects, asker : Asker, id : String, inp
     tell_of(plane),
     stations_in(plane,ws),
     persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }),
+    on_cleanup=Some(fn(cws, cpid, cid) { cleanup_settled_plugin_moves(data, [(cws, cpid, cid)]) }),
   )
   match moved {
     Ok(_) => {

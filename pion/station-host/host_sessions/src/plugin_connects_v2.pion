@@ -726,7 +726,7 @@ fn plugin_card_pressed(
   let ans = if ans_items.length() == 1 { ans_items[0] } else { ans_display }
   // Closing options (`action: "close"`) keep the existing close_card transaction.
   if ans_items.length() == 1 && match_close_card_option(card, ans_items[0], None) is Some(_) {
-    return match close_card_in_tx_db_matched(db, tid, n, ans_items[0], ev.author, now_ms, None, hooks=hooks, told=told) {
+    return match close_card_in_tx_db_matched(db, tid, n, ans_items[0], ev.author, now_ms, None, hooks=hooks, told=told, check_closed_after=true) {
       Ok((closed_by, _, _)) => {
         if closed_by != "" { plugin_card_answered(db, home_ws, tid, n, ans_items[0]) }
         closed_by != ""

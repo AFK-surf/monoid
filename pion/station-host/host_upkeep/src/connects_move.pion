@@ -241,7 +241,7 @@ fn text_of(r : Map[String,base_codec::Json], k : String) -> String { match sql_d
 // `profiles`: the logins moved there, by their ids here and there (`mapped_of`): the one it is bound to (`bind.profile`)
 // named as that station names it; one neither here nor known there stops it. `drained`: the secret it had as this
 // station stopped it taking messages (`connect_fingerprint`), the one it must still have to be taken as drained.
-pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], drained : Option[String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String], awaiting~ : Array[String] = [], persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None) -> Result[Unit,String] {
+pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], drained : Option[String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String], awaiting~ : Array[String] = [], persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None, on_cleanup~ : Option[(String,String,String) -> Unit] = None) -> Result[Unit,String] {
   let entry = match entry_of(w,data,id)? { Some(e) => e; None => return Err("unknown connect " + id) }
   let ws = connect_ws(entry,home)
   let transfer = match random_token() { Ok(t) => t; Err(e) => return Err(e) }
@@ -255,7 +255,7 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
     if k.to != to { return Err("this connect's move to another station is not settled yet: it goes once that station answers") }
     match ask(holds_request(ws,id,here,entry,k.transfer)) {
       Ok(a) => match held_of(a) {
-        Yes => return handed_off(w,data,here,k,tell,others,takes_threads(a),persist_remote=persist_remote)
+        Yes => return handed_off(w,data,here,k,tell,others,takes_threads(a),persist_remote=persist_remote,on_cleanup=on_cleanup)
         No => done_moving(w,data,id)
         Unproven => return Err("the station it went to does not say it took this very hand-over: its move stays under way")
       }
@@ -307,7 +307,7 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   // (a station from before takes the connect and says nothing of its Feishu part: the one copy stays here)
   let threads_taken = threads_part is None || (base_codec::json_get(answer,"feishuThreadsTaken") is Some(Bool(true)))
   if !threads_taken { io_eprintln(w,"connects: the station connect " + id + " moved to did not say it took where its Feishu chats' words go: kept here") }
-  handed_off(w,data,here,m,tell,others,threads_taken,persist_remote=persist_remote)
+  handed_off(w,data,here,m,tell,others,threads_taken,persist_remote=persist_remote,on_cleanup=on_cleanup)
 }
 
 /// Builds the remote-connect descriptor for an explicit `kind: "plugin"` entry being moved out or yielded.
@@ -351,7 +351,7 @@ fn persist_moved_plugin_remote_raw(data : String, id : String, to : String, desc
 // What ends a connect's move here once the other took it (workspace.ts `handedOff`): its entry dropped, its threads
 // the other's, the other stations told, the move no longer kept.
 // `drop_threads`: the other took its Feishu part (or none was sent, or it proved this very hand-over), so it goes here.
-fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell : (String,base_codec::Json) -> Unit, others : Array[String], drop_threads : Bool, persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None) -> Result[Unit,String] {
+fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell : (String,base_codec::Json) -> Unit, others : Array[String], drop_threads : Bool, persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None, on_cleanup~ : Option[(String,String,String) -> Unit] = None) -> Result[Unit,String] {
   // (the directory says the other holds it, in the term it was given, before its entry goes from here: never taken for a
   // delete; the taker tells it, a station pushing only claims it holds)
   match entry_of(w,data,m.id)? {
@@ -390,6 +390,9 @@ fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell :
     if p == m.to { continue }
     tell(p,base_codec::json_obj([("method",base_codec::json_str("connect.moved")),("workspace",base_codec::json_str(m.ws)),("connect",known_of(m.id,here)),("station",base_codec::json_str(m.to))]))
   }
+  if m.kind == "plugin" {
+    match on_cleanup { Some(f) => f(m.ws,m.plugin_id,m.id); None => () }
+  }
   done_moving(w,data,m.id)
   Ok(())
 }
@@ -414,6 +417,7 @@ pub fn connect_move_paused(
   tell : (String,base_codec::Json) -> Unit,
   others : Array[String],
   persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None,
+  on_cleanup~ : Option[(String,String,String) -> Unit] = None,
 ) -> Result[Unit,(Int,String)] {
   let before = match entry_of(w,data,id) { Ok(Some(e)) => e; Ok(None) => return Err((404,"unknown connect " + id)); Err(e) => return Err((500,e)) }
   let was_enabled = !(base_codec::json_get(before,"enabled") is Some(Bool(false)))
@@ -447,7 +451,7 @@ pub fn connect_move_paused(
     return Err((409,"connect " + id + " was changed as it was to move: move it again"))
   }
   let print = entry_print(latest)
-  let moved = connect_move(w,data,here,home,id,to,profiles,Some(print),ask,tell,others,persist_remote=persist_remote)
+  let moved = connect_move(w,data,here,home,id,to,profiles,Some(print),ask,tell,others,persist_remote=persist_remote,on_cleanup=on_cleanup)
   resume()
   connect_asking_end(data,id)
   match moved {
@@ -618,7 +622,7 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
 // True: one was settled (gone, or here again to run).
 // `whole`: whether the directory of the station a move went to came whole just now (connect_directory.pion): one that
 // says it holds it not settles nothing until it did, since it may have moved it on to a third station (H→S lost, S→T).
-pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None, order~ : SettleOrder = SettleOrder::new(), persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None) -> Bool {
+pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None, order~ : SettleOrder = SettleOrder::new(), persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None, on_cleanup~ : Option[(String,String,String) -> Unit] = None) -> Bool {
   let mut went = false
   let round = order.round("connects")
   // (one asked of a station that does not answer never keeps the others from being asked: settle_order.pion)
@@ -632,7 +636,7 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
     }
     // (held there: its end here done, again where a stop cut it short (each step done once); not: it never moved)
     if holds {
-      match handed_off(w,data,here,m,tell,others(m.ws),threads_taken,persist_remote=persist_remote) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
+      match handed_off(w,data,here,m,tell,others(m.ws),threads_taken,persist_remote=persist_remote,on_cleanup=on_cleanup) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
     } else {
       match whole { Some(f) if !f(m.to) => continue; _ => () }
       // (and the directory here says so too: one it says another holds, or removed, is let go, never run again here;
@@ -641,7 +645,31 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
       match directory_get(w,data,m.ws,jstr(known,"id"),jstr(known,"origin")) {
         Some(c) if jstr(c,"holder") != here || jtrue(c,"removed") => {
           if jstr(c,"holder") == m.to && !jtrue(c,"removed") { continue }
-          match connect_yield(w,data,m.id,c) { Ok(_) => { done_moving(w,data,m.id); went = true }; Err(e) => io_eprintln(w,"connects: a connect another station holds not let go yet: " + e) }
+          if !jtrue(c,"removed") && jstr(c,"holder") != here && jstr(entry,"kind") == "plugin" {
+            match moved_plugin_remote_described(m.ws,entry) {
+              Some(desc) => {
+                let pr = match persist_remote {
+                  Some(f) => f(m.id,m.ws,jstr(c,"holder"),desc)
+                  None => persist_moved_plugin_remote_raw(data,m.id,jstr(c,"holder"),desc)
+                }
+                match pr {
+                  Ok(_) => ()
+                  Err(e) => { io_eprintln(w,"connects: a yielded plugin remote route not kept yet: " + e); continue }
+                }
+              }
+              None => ()
+            }
+          }
+          match connect_yield(w,data,m.id,c) {
+            Ok(_) => {
+              if m.kind == "plugin" {
+                match on_cleanup { Some(f) => f(m.ws,m.plugin_id,m.id); None => () }
+              }
+              done_moving(w,data,m.id)
+              went = true
+            }
+            Err(e) => io_eprintln(w,"connects: a connect another station holds not let go yet: " + e)
+          }
           continue
         }
         _ => ()
