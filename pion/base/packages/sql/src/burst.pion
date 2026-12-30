@@ -686,7 +686,7 @@ pub fn Burst::in_soon_tx[T](
     SqlResult::Err(e) => {
       if self.db.soon_open {
         if self.db.soon_losses != losses_before || self.db.full_error.is_some() || !(self.db.in_transaction() is SqlResult::Ok(true)) {
-          self.db.do_rollback_soon()
+          self.db.do_rollback_soon(force_loss=self.db.soon_losses == losses_before)
         } else if !self.borrowed && (self.db.tx_tainted || self.db.read_only || !was_soon_open) {
           self.db.do_rollback_soon()
         }

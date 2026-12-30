@@ -279,14 +279,17 @@ test "jobs survive a rollback, a savepoint rolled back, a raw write, a detail pu
   jte_must(jte_split(db, "k") == Some("[{\"id\":\"a\",\"n\":2}]"), "rolled back")
   jte_must(jte_apply(db, "k", ("in", "{\"id\":\"a\",\"n\":3}")), "after rollback, it changes again")
   // savepoint rolled back
-  let _ = jte_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
-    jte_ok(b.exec("SAVEPOINT jte"))
-    jte_must(jte_ok(store::session_detail_job_in_burst(b, JTE_ST, "k", jte_json("{\"id\":\"a\",\"n\":4}"))), "in savepoint")
-    jte_ok(b.exec("ROLLBACK TO SAVEPOINT jte"))
-    jte_ok(b.exec("RELEASE SAVEPOINT jte"))
+  let schedule = fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = jte_ok(db.in_soon_tx(schedule, fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let sp = sql::Burst::new(db)
+    jte_ok(sp.begin())
+    jte_must(jte_ok(store::session_detail_job_in_burst(sp, JTE_ST, "k", jte_json("{\"id\":\"a\",\"n\":4}"))), "in savepoint")
+    sp.rollback()
+    jte_must(jte_split(db, "k") == Some("[{\"id\":\"a\",\"n\":3}]"), "savepoint restored")
     jte_must(jte_ok(store::session_detail_job_in_burst(b, JTE_ST, "k", jte_json("{\"id\":\"a\",\"n\":4}"))), "after the savepoint, it changes again")
     sql::SqlResult::Ok(())
   }))
+  jte_ok(db.flush_soon())
   jte_must(jte_split(db, "k") == Some("[{\"id\":\"a\",\"n\":4}]"), "savepoint")
   // raw write
   let _ = jte_ok(db.run("UPDATE session_detail_jobs SET jobs = '[{\"id\":\"a\",\"n\":5}]' WHERE key = 'k'"))

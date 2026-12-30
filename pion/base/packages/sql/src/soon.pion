@@ -84,7 +84,7 @@ pub fn Sql::in_soon_tx[T](
     }
     SqlResult::Err(e) => {
       if self.soon_open && self.soon_batches == batch_before {
-        self.do_rollback_soon()
+        self.do_rollback_soon(force_loss=self.soon_losses == losses_before && self.full_error.is_some())
       }
       SqlResult::Err(e)
     }
@@ -125,9 +125,9 @@ pub fn Sql::rollback_soon(self : Sql) -> Unit {
   self.do_rollback_soon()
 }
 
-fn Sql::do_rollback_soon(self : Sql) -> Unit {
+fn Sql::do_rollback_soon(self : Sql, force_loss : Bool = false) -> Unit {
   if self.closed { return }
-  let count_loss = self.soon_write_count > 0
+  let count_loss = force_loss || self.soon_write_count > 0
   self.soon_open = false
   self.soon_write_count = 0
   self.soon_before_commit.clear()

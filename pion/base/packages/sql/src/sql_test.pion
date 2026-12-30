@@ -3188,6 +3188,48 @@ test "unified tx guards: empty batch soon_losses skips true empty and counts ree
   if d_wm.soon_rollback_count() != 2L {
     panic("INSERT ... RETURNING via all() inside soon batch must bump soon_losses on rollback")
   }
+  // 6) SQLITE_FULL inside a savepoint while the driver stays in-transaction still bumps soon_losses once
+  //    even after Burst::rollback() restores soon_write_count to 0; auto-rollback also bumps exactly once.
+  for auto_rb in [false, true] {
+    let rt_f = effect::Runtime::new()
+    let in_tx_f = [false]
+    let sh_f = shell::Shell::stood_in(
+      rt_f,
+      fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+      fn(op : String, args : base_codec::Json) -> shell::AskResult {
+        if op == "sql.open" { return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))])) }
+        if op == "sql.inTransaction" { return shell::AskResult::Ok(base_codec::json_bool(in_tx_f[0])) }
+        let stmt = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+        if op == "sql.exec" {
+          if stmt == "BEGIN IMMEDIATE" { in_tx_f[0] = true }
+          if stmt == "COMMIT" || stmt == "ROLLBACK" { in_tx_f[0] = false }
+          return shell::AskResult::Ok(base_codec::json_obj([]))
+        }
+        if op == "sql.run" && stmt.contains("full_sp") {
+          if auto_rb { in_tx_f[0] = false }
+          return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_FULL: injected" })
+        }
+        shell::AskResult::Ok(base_codec::json_int(1))
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    let d_fb = unwrap_sql(Sql::open(sh_f, "ug_sp_full_burst"))
+    let r_fb = Burst::new(d_fb).in_soon_tx(schedule, fn(b : Burst) -> SqlResult[Int] {
+      b.run("INSERT INTO full_sp VALUES (1)")
+    })
+    if r_fb is SqlResult::Ok(_) || d_fb.has_soon_open() || d_fb.soon_rollback_count() != 1L || in_tx_f[0] {
+      panic("Burst::in_soon_tx SQLITE_FULL must roll back and bump soon_losses once (auto_rb=" + auto_rb.to_string() + ")")
+    }
+    let d_fs = unwrap_sql(Sql::open(sh_f, "ug_sp_full_sql"))
+    let r_fs = d_fs.in_soon_tx(schedule, fn(_ : Burst) -> SqlResult[Int] {
+      Burst::new(d_fs).in_tx(fn(sp : Burst) -> SqlResult[Int] {
+        sp.run("INSERT INTO full_sp VALUES (2)")
+      })
+    })
+    if r_fs is SqlResult::Ok(_) || d_fs.has_soon_open() || d_fs.soon_rollback_count() != 1L || in_tx_f[0] {
+      panic("Sql::in_soon_tx inner-savepoint SQLITE_FULL must roll back and bump soon_losses once (auto_rb=" + auto_rb.to_string() + ")")
+    }
+  }
 }
 
 test "unified tx guards r3: in_fresh_tx scoping, probe check, and auto-rollback revocation" {
