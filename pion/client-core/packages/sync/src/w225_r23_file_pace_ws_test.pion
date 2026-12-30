@@ -193,6 +193,7 @@ test "w225 file_kept_total_held: hit, write, missing-losses, ROLLBACK observer, 
   // 6. stood_in mid-write handle swap in keep_file and mid-step write in file_kept_trim_step skip caching.
   let mode = [""]
   let fired = [false]
+  let trim_rejected = [false]
   let core_cell : Array[Option[ClientCore]] = [None]
   let swap_cell : Array[Option[sql::Sql]] = [None]
   let (shm, dbm) = w225s_open_stood_in(rt, "w225s-fk-mid", fn(_b, op, args) -> Unit {
@@ -209,7 +210,12 @@ test "w225 file_kept_total_held: hit, write, missing-losses, ROLLBACK observer, 
       mode[0] = ""
       fired[0] = true
       match core_cell[0] {
-        Some(c) => w225s_exec_one(c.db, "INSERT INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES (?, 'sx', 'extra.png', 'thumb', 'image/png', 8, 1, 'BBBBBBBB')", params=[base_codec::json_str(pow_address(1))], what="mid trim insert")
+        Some(c) =>
+        match c.db.run("INSERT INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES (?, 'sx', 'extra.png', 'thumb', 'image/png', 8, 1, 'BBBBBBBB')", params=[base_codec::json_str(pow_address(1))]) {
+          sql::SqlResult::Err(e) if e.message.contains("settling") => trim_rejected[0] = true
+          sql::SqlResult::Err(e) => panic("w225_r23_file_pace_ws_test: unexpected trim_write err: " + e.message)
+          sql::SqlResult::Ok(_) => panic("w225_r23_file_pace_ws_test: trim_write must be rejected while settling")
+        }
         None => ()
       }
     }
@@ -233,15 +239,17 @@ test "w225 file_kept_total_held: hit, write, missing-losses, ROLLBACK observer, 
   cm.db = dbm
   let _ = w225s_ok(dbm.flush_soon(), "flush after keep_swap")
 
-  // Verify trim_step detects post-closure / pre-hold write (COMMIT hook mutates file_kept).
+  // Verify COMMIT hook re-entrant write is rejected while settling, then a post-commit write invalidates total held.
   dbm.row_caches.remove(FILE_KEPT_TOTAL_CACHE)
   mode[0] = "trim_write"
   fired[0] = false
+  trim_rejected[0] = false
   let _ = cm.file_kept_trim_step(None, FILE_KEPT_EVICT_SLICE)
-  w225s_must(fired[0], "trim_write hook fired")
-  w225s_must(file_kept_total_held(dbm).is_none(), "post-commit write in trim_step skips holding stale total")
+  w225s_must(fired[0] && trim_rejected[0], "trim_write hook fired and rejected while settling")
   let stale_snap = store::DbGuard::new(["file_kept"])
   let _ = stale_snap.settle(dbm)
+  w225s_exec_one(dbm, "INSERT INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES (?, 'sx', 'extra.png', 'thumb', 'image/png', 8, 1, 'BBBBBBBB')", params=[base_codec::json_str(pow_address(1))], what="post trim insert")
+  w225s_must(file_kept_total_held(dbm).is_none(), "post-commit write invalidates total held")
   dbm.row_caches.remove(FILE_KEPT_TOTAL_CACHE)
   w225s_exec_one(dbm, "DELETE FROM file_kept WHERE name = 'extra.png'", what="drop extra.png")
   file_kept_total_hold(dbm, stale_snap, 999L)
@@ -480,6 +488,7 @@ test "w225 ProfileRowsKept: hit, stale, ROLLBACK, collision, read-only stamp, an
   // 6. stood_in mid-read handle swap and input mutations during profile_station_parts_of.
   let mode = [""]
   let fired = [false]
+  let trim_rejected = [false]
   let core_cell : Array[Option[ClientCore]] = [None]
   let swap_cell : Array[Option[sql::Sql]] = [None]
   let (shm, dbm) = w225s_open_stood_in(rt, "w225s-pr-mid", fn(_b, op, args) -> Unit {
