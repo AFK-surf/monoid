@@ -40,6 +40,13 @@ fn Burst::expected_owner(self : Burst) -> ExpectedOwner {
   }
 }
 
+fn Burst::expected_sp_id(self : Burst) -> Int64 {
+  match self.savepoint {
+    Some(_) => self.savepoint_id
+    None => 0L
+  }
+}
+
 /// Initialize a newly opened connection in one synchronous transaction. Inner bursts own savepoints.
 pub fn Sql::initialize[T](self : Sql, f : () -> SqlResult[T]) -> SqlResult[T] {
   if self.closed || self.read_only || self.settling || self.undo_depth > 0 || owner_is_active(self.tx_owner) || self.initializing {
@@ -148,17 +155,19 @@ pub fn Sql::in_fresh_tx[T](self : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult
 }
 
 fn Sql::abort_plain_settle(self : Sql, owner : TxOwner, b : Burst) -> Unit {
+  let mut rb_failed_in_tx = false
   if owner_same(self.tx_owner, owner) && !self.driver_closed {
     match self.on_write { Some(cb) => cb("ROLLBACK"); None => () }
     if owner_same(self.tx_owner, owner) && !self.driver_closed {
       let asked = self.driver_exec("ROLLBACK")
       if asked is shell::AskResult::Err(e) {
         let _ : SqlResult[Unit] = self.failed(e, check_tx=false)
+        rb_failed_in_tx = self.keep_fatal_if_still_in_tx(owner)
       }
     }
   }
-  if owner_same(self.tx_owner, owner) {
-    self.tx_owner = TxOwner::Idle
+  if rb_failed_in_tx || owner_same(self.tx_owner, owner) {
+    if !rb_failed_in_tx { self.tx_owner = TxOwner::Idle }
     self.savepoint_owners.clear()
     self.host_sp_stack.clear()
     self.savepoint_undo.clear()
@@ -188,13 +197,19 @@ pub fn Burst::in_host_tx[T](db : Sql, f : (Burst) -> SqlResult[T]) -> SqlResult[
   if db.read_only { return SqlResult::Err(shell::ShellError::{ message: "sql handle read-only" }) }
   if db.settling { return SqlResult::Err(shell::ShellError::{ message: "sql transaction settling" }) }
   if db.undo_depth > 0 { return SqlResult::Err(shell::ShellError::{ message: "sql write refused during savepoint undo" }) }
+  let entry_owner = db.tx_owner
+  if !owner_is_active(entry_owner) {
+    return SqlResult::Err(shell::ShellError::{ message: "no active host transaction" })
+  }
+  let entry_gen = owner_gen(entry_owner)
   db.host_sp_seq += 1L
   let host_sp_id = db.host_sp_seq
   let sp_name = if db.host_sp_stack.length() == 0 { "host_step" } else { "host_step_" + host_sp_id.to_string() }
-  if db.exec_now("SAVEPOINT " + sp_name, internal_sp=true) is SqlResult::Err(e) { return SqlResult::Err(e) }
+  if db.exec_now("SAVEPOINT " + sp_name, expected=ExpectedOwner::Match(entry_owner), internal_sp=true) is SqlResult::Err(e) { return SqlResult::Err(e) }
+  if !owner_same(db.tx_owner, entry_owner) || owner_gen(db.tx_owner) != entry_gen {
+    return SqlResult::Err(shell::ShellError::{ message: "host transaction changed" })
+  }
   db.host_sp_stack.push(host_sp_id)
-  let entry_owner = db.tx_owner
-  let entry_gen = owner_gen(entry_owner)
   let b = Burst::in_step(db)
   let res = f(b)
   b.retired = true
@@ -378,9 +393,9 @@ pub fn Burst::exec(self : Burst, sql : String) -> SqlResult[Unit] {
     SqlResult::Err(e) => SqlResult::Err(e)
     SqlResult::Ok(_) =>
     if owner_is_managed(self.db.tx_owner) {
-      self.db.exec_now(sql, expected=self.expected_owner())
+      self.db.exec_now(sql, expected=self.expected_owner(), expected_sp_id=self.expected_sp_id())
     } else {
-      self.db.exec_statement(sql, false, expected=self.expected_owner())
+      self.db.exec_statement(sql, false, expected=self.expected_owner(), expected_sp_id=self.expected_sp_id())
     }
   }
 }
@@ -391,9 +406,9 @@ pub fn Burst::exec_table(self : Burst, table : String, sql : String) -> SqlResul
     SqlResult::Err(e) => SqlResult::Err(e)
     SqlResult::Ok(_) =>
     if owner_is_managed(self.db.tx_owner) {
-      self.db.exec_now(sql, new_table=table, expected=self.expected_owner())
+      self.db.exec_now(sql, new_table=table, expected=self.expected_owner(), expected_sp_id=self.expected_sp_id())
     } else {
-      self.db.exec_statement(sql, false, new_table=table, expected=self.expected_owner())
+      self.db.exec_statement(sql, false, new_table=table, expected=self.expected_owner(), expected_sp_id=self.expected_sp_id())
     }
   }
 }
@@ -404,16 +419,20 @@ pub fn Burst::run(self : Burst, sql : String, params : Array[base_codec::Json] =
     SqlResult::Err(e) => SqlResult::Err(e)
     SqlResult::Ok(_) =>
     if owner_is_managed(self.db.tx_owner) {
-      self.db.run_now(sql, params, expected=self.expected_owner())
+      self.db.run_now(sql, params, expected=self.expected_owner(), expected_sp_id=self.expected_sp_id())
     } else {
-      self.db.run_checked(sql, params, self.expected_owner())
+      self.db.run_checked(sql, params, self.expected_owner(), expected_sp_id=self.expected_sp_id())
     }
   }
 }
 
 pub fn Burst::all(self : Burst, sql : String, params : Array[base_codec::Json] = []) -> SqlResult[Array[Array[base_codec::Json]]] {
   if self.retired { return SqlResult::Err(self.retired_err()) }
-  self.db.all_checked(sql, params, self.expected_owner())
+  let k = classify_stmt(sql)
+  if !(k is StmtKind::ReadOnly) && !(k is StmtKind::WalCheckpoint) {
+    if self.begin() is SqlResult::Err(e) { return SqlResult::Err(e) }
+  }
+  self.db.all_checked(sql, params, self.expected_owner(), expected_sp_id=self.expected_sp_id())
 }
 
 pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
@@ -435,7 +454,8 @@ pub fn Burst::commit(self : Burst) -> SqlResult[Unit] {
         return SqlResult::Err(shell::ShellError::{ message: "savepoint already closed: " + sp })
       }
       let exp = self.expected_owner()
-      match self.db.exec_now("RELEASE SAVEPOINT " + sp, expected=exp, internal_sp=true) {
+      let sp_id = self.savepoint_id
+      match self.db.exec_now("RELEASE SAVEPOINT " + sp, expected=exp, internal_sp=true, expected_sp_id=sp_id) {
         SqlResult::Err(e) => {
           self.rollback()
           SqlResult::Err(e)
@@ -546,8 +566,8 @@ pub fn Burst::rollback(self : Burst) -> Unit {
       if !owner_same(self.db.tx_owner, exp) { self.swept = true; return }
       let watermark = self.db.savepoint_owners[idx].1
       let rolled = idx + 1
-      let undo = match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp, expected=ExpectedOwner::Match(exp), internal_sp=true) {
-        SqlResult::Ok(_) => self.db.exec_now("RELEASE SAVEPOINT " + sp, expected=ExpectedOwner::Match(exp), allow_settle=true, internal_sp=true)
+      let undo = match self.db.exec_now("ROLLBACK TO SAVEPOINT " + sp, expected=ExpectedOwner::Match(exp), internal_sp=true, expected_sp_id=id) {
+        SqlResult::Ok(_) => self.db.exec_now("RELEASE SAVEPOINT " + sp, expected=ExpectedOwner::Match(exp), allow_settle=true, internal_sp=true, expected_sp_id=id)
         err => err
       }
       if undo is SqlResult::Err(e) {

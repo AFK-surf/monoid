@@ -172,17 +172,19 @@ fn Sql::do_rollback_soon(self : Sql, force_loss : Bool = true) -> Unit {
     self.soon_losses += 1L
     loss_counted = true
   }
+  let mut rb_failed_in_tx = false
   if !self.driver_closed && owner_same(self.tx_owner, owner) {
     match self.on_write { Some(f) => f("ROLLBACK"); None => () }
     if !self.driver_closed && owner_same(self.tx_owner, owner) {
       let asked = self.driver_exec("ROLLBACK")
       if asked is shell::AskResult::Err(e) {
         let _ : SqlResult[Unit] = self.failed(e, check_tx=false)
+        rb_failed_in_tx = self.keep_fatal_if_still_in_tx(owner)
       }
     }
   }
-  if owner_same(self.tx_owner, owner) {
-    self.tx_owner = TxOwner::Idle
+  if rb_failed_in_tx || owner_same(self.tx_owner, owner) {
+    if !rb_failed_in_tx { self.tx_owner = TxOwner::Idle }
     self.savepoint_owners.clear()
     self.host_sp_stack.clear()
     self.soon_write_count = 0L

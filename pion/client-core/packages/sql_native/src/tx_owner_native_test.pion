@@ -206,3 +206,122 @@ test "tx_owner_native P1/P2: fatal gen isolation across savepoint rollback and h
   let _ = ok(sql::delete_db(r.sh, "acct"))
   r.done()
 }
+
+// R4 on real SQLite: P0 bare MultiStmt settling, P1-1 lazy Burst all/query_each DML, P1-2 bare sp MultiStmt,
+// P1-3 failed MultiStmt gen bump, P1-4 host_tx guards, P1-5 savepoint observer rollback, P1-6 ro observer rollback, P1-7 bare fatal.
+test "tx_owner_native R4: all Astra blind-review cases on real SQLite disk" {
+  let r = rig("-txo-r4")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES (0, 'base')"))
+
+  // Item 1 [P0]: Bare MultiStmt settling blocks re-entrant COMMIT during on_write.
+  let _ = ok(db.exec("BEGIN"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES (1, 'rb')"))
+  let p0_seen = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK; BEGIN" && !p0_seen[0] {
+      p0_seen[0] = true
+      must(db.exec("COMMIT") is sql::SqlResult::Err(_), "reentrant COMMIT blocked during bare MultiStmt")
+    }
+  })
+  let _ = ok(db.exec("ROLLBACK; BEGIN"))
+  db.observe_writes(fn(_ : String) -> Unit {})
+  must(p0_seen[0], "p0 observer fired")
+  let _ = ok(db.exec("ROLLBACK"))
+
+  // Item 2 [P1-1]: Idle Burst::in_tx starting with b.all / b.query_each INSERT ... RETURNING rolls back on Err.
+  let r2a = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let rows = ok(b.all("INSERT INTO t (k, v) VALUES (2, 'ghost-all') RETURNING k"))
+    must(rows.length() == 1, "b.all RETURNING row visible")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort b.all" })
+  })
+  must(r2a is sql::SqlResult::Err(_), "b.all DML burst returned Err")
+  let r2b = sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let got = [0]
+    ok(b.query_each("INSERT INTO t (k, v) VALUES (3, 'ghost-qe') RETURNING k", [], fn(row : sql::SqlRow) -> Bool {
+      got[0] = row.col_int(0)
+      true
+    }))
+    must(got[0] == 3, "b.query_each RETURNING row visible")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort b.query_each" })
+  })
+  must(r2b is sql::SqlResult::Err(_), "b.query_each DML burst returned Err")
+
+  // Item 3 [P1-2]: Bare BEGIN + "SAVEPOINT s; INSERT ...; RELEASE s" keeps tx_owner active Bare.
+  let _ = ok(db.exec("BEGIN"))
+  let _ = ok(db.exec("SAVEPOINT s; INSERT INTO t (k, v) VALUES (4, 'taint'); RELEASE s"))
+  must(ok(db.in_transaction()), "still inside outer BEGIN")
+  db.set_read_only(true)
+  db.set_read_only(false)
+  must(db.exec("COMMIT") is sql::SqlResult::Err(_), "tainted outer BEGIN rejected")
+  must(!ok(db.in_transaction()), "outer BEGIN rolled back")
+
+  // Item 4 [P1-3]: Failed bare MultiStmt "ROLLBACK; BEGIN; SELECT * FROM missing" bumps tx_gen.
+  let _ = ok(db.exec("BEGIN"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES (5, 'old')"))
+  let stale = sql::Burst::in_step(db)
+  must(db.exec("ROLLBACK; BEGIN; SELECT * FROM missing") is sql::SqlResult::Err(_), "missing table failed")
+  must(ok(db.in_transaction()), "replacement tx still active")
+  must(stale.run("INSERT INTO t (k, v) VALUES (6, 'stale')") is sql::SqlResult::Err(_), "stale Burst::in_step rejected")
+  let _ = ok(db.exec("ROLLBACK"))
+
+  // Item 5 [P1-4]: Burst::in_host_tx inside Bare blocks COMMIT and rolls back only host_step on Err.
+  let _ = ok(db.exec("BEGIN"))
+  let hres = sql::Burst::in_host_tx(db, fn(hb : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = ok(hb.run("INSERT INTO t (k, v) VALUES (7, 'host-rb')"))
+    must(hb.db.exec("COMMIT") is sql::SqlResult::Err(_), "COMMIT blocked inside host_step")
+    sql::SqlResult::Err(shell::ShellError::{ message: "abort host_step" })
+  })
+  must(hres is sql::SqlResult::Err(_), "host_step aborted")
+  must(ok(db.in_transaction()), "outer BEGIN intact")
+  let _ = ok(db.exec("COMMIT"))
+
+  // Item 6 [P1-5]: on_write rolling back Burst savepoint inside Soon prevents INSERT from leaking into Soon.
+  let _ = ok(db.run_soon("INSERT INTO t (k, v) VALUES (8, 'outer')", [], txon_sched()))
+  let sp = sql::Burst::new(db)
+  ok(sp.begin())
+  let sp_seen = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt.contains("leak-sp") && !sp_seen[0] { sp_seen[0] = true; sp.rollback() }
+  })
+  must(sp.run("INSERT INTO t (k, v) VALUES (9, 'leak-sp')") is sql::SqlResult::Err(_), "savepoint observer rollback blocked write")
+  db.observe_writes(fn(_ : String) -> Unit {})
+  must(sp_seen[0], "sp observer fired")
+  ok(db.flush_soon())
+
+  // Item 7 [P1-6]: on_write leaving read_only = true on bare COMMIT and RELEASE physically rolls back.
+  for stmt in ["COMMIT", "RELEASE sp_ro_obs"] {
+    let _ = ok(db.exec(if stmt == "COMMIT" { "BEGIN" } else { "SAVEPOINT sp_ro_obs" }))
+    let _ = ok(db.run(if stmt == "COMMIT" { "INSERT INTO t (k, v) VALUES (10, 'ro-cm')" } else { "INSERT INTO t (k, v) VALUES (11, 'ro-rl')" }))
+    let seen = [false]
+    db.observe_writes(fn(s : String) -> Unit {
+      if s == stmt && !seen[0] { seen[0] = true; db.set_read_only(true) }
+    })
+    must(db.exec(stmt) is sql::SqlResult::Err(_), "read-only observer rollback on " + stmt)
+    db.observe_writes(fn(_ : String) -> Unit {})
+    must(seen[0] && !ok(db.in_transaction()), "idle after read-only observer rollback on " + stmt)
+    db.set_read_only(false)
+  }
+
+  // Item 8 [P1-7]: Bare COMMIT / RELEASE after swallowed SQLITE_FULL rolls back and preserves full_error.
+  let pc = sql::col_int(ok(db.all("PRAGMA page_count"))[0], 0)
+  let _ = ok(db.exec("PRAGMA max_page_count = " + pc.to_string()))
+  for stmt in ["COMMIT", "RELEASE sp_fatal"] {
+    let _ = ok(db.exec(if stmt == "COMMIT" { "BEGIN" } else { "SAVEPOINT sp_fatal" }))
+    let _ = ok(db.run(if stmt == "COMMIT" { "INSERT INTO t (k, v) VALUES (12, 'fat-cm')" } else { "INSERT INTO t (k, v) VALUES (13, 'fat-rl')" }))
+    must(db.run("INSERT INTO t (k, v) VALUES (14, zeroblob(65536))") is sql::SqlResult::Err(_), "expected SQLITE_FULL")
+    let cres = db.exec(stmt)
+    must(cres is sql::SqlResult::Err(_), "fatal bare " + stmt + " must roll back")
+    must(db.full_error.is_some() && !ok(db.in_transaction()), "idle and full_error preserved after fatal " + stmt)
+  }
+  let _ = ok(db.exec("PRAGMA max_page_count = 10000"))
+  db.close()
+
+  let db2 = ok(sql::Sql::open(r.sh, "acct"))
+  let rows = ok(db2.all("SELECT k FROM t ORDER BY k"))
+  must(rows.length() == 2 && sql::col_int(rows[0], 0) == 0 && sql::col_int(rows[1], 0) == 8, "only rows 0 and 8 persisted")
+  db2.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}

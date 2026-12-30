@@ -314,6 +314,39 @@ fn multi_stmt_has_kind(sql : String, only_commit : Bool) -> Bool {
   }
 }
 
+fn is_commit_or_release(sql : String, kind : StmtKind) -> Bool {
+  (kind is StmtKind::TxCommit) || (kind is StmtKind::Release) || ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, true))
+}
+
+fn is_bare_settle_stmt(owner : TxOwner, sql : String, kind : StmtKind, allow_settle : Bool, internal_sp : Bool) -> Bool {
+  !allow_settle && !internal_sp && (owner is TxOwner::Bare(_)) &&
+  ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release) ||
+    ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, false)))
+}
+
+/// Handle a failed physical `ROLLBACK`: keep a fresh fatal `Bare` owner if SQLite is still in a tx.
+fn Sql::keep_fatal_if_still_in_tx(self : Sql, expected : TxOwner) -> Bool {
+  if !self.driver_closed && owner_same(self.tx_owner, expected) && (self.probe_tx_open() is SqlResult::Ok(Some(true))) {
+    let keep_taint = self.is_tx_tainted()
+    let g = self.enter_tx(fn(n : Int64) -> TxOwner { TxOwner::Bare(n) })
+    self.tx_fatal_gen = g
+    if keep_taint { self.tx_tainted_gen = g }
+    return true
+  }
+  false
+}
+
+/// On a failed multi-statement tx-control call, bump `tx_gen` if the driver still holds a tx.
+fn Sql::note_failed_multi_ctrl(self : Sql, sql : String, kind : StmtKind, is_run : Bool, ro_before : Int64, err_msg : String) -> Bool {
+  let multi_ctrl = (if is_run { sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql)) } else { kind is StmtKind::MultiStmt }) && multi_stmt_has_kind(sql, false)
+  if multi_ctrl && ((self.tx_owner is TxOwner::Idle) || (self.tx_owner is TxOwner::Bare(_))) && !self.closed && !err_msg.starts_with(shell::ASK_PREEMPTED) && !(self.probe_tx_open() is SqlResult::Ok(Some(false))) {
+    let keep_taint = (self.tx_owner is TxOwner::Bare(_)) && self.is_tx_tainted()
+    self.enter_bare_tx(ro_before)
+    if keep_taint { self.taint_current_tx() }
+  }
+  multi_ctrl
+}
+
 fn should_flush_soon_before_exec(sql : String) -> Bool {
   match classify_stmt(sql) {
     StmtKind::TxBegin => true
@@ -377,13 +410,13 @@ fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_mult
       match sql_scan_stmts(sql) {
         None => self.enter_bare_tx(ro_before)
         Some(stmts) => {
-          let mut sim_open = owner_is_active(self.tx_owner); let mut sp_open = 0; let mut reentered = false; let mut saw_rel = false
+          let mut outer_tx = owner_is_active(self.tx_owner); let mut sim_open = outer_tx; let mut sp_open = 0; let mut reentered = false; let mut saw_rel = false
           for sp in stmts {
             match classify_span(sql, sp.0, sp.1) {
-              StmtKind::TxBegin => { sim_open = true; reentered = true }
+              StmtKind::TxBegin => { sim_open = true; outer_tx = true; reentered = true }
               StmtKind::Savepoint => { if !sim_open { reentered = true }; sim_open = true; sp_open += 1 }
-              StmtKind::Release => { saw_rel = true; if sp_open > 0 { sp_open -= 1; if sp_open == 0 { sim_open = false } } }
-              StmtKind::TxCommit | StmtKind::TxRollback => { sim_open = false; sp_open = 0 }
+              StmtKind::Release => { saw_rel = true; if sp_open > 0 { sp_open -= 1; if !outer_tx && sp_open == 0 { sim_open = false } } }
+              StmtKind::TxCommit | StmtKind::TxRollback => { sim_open = false; outer_tx = false; sp_open = 0 }
               _ => ()
             }
           }
@@ -406,6 +439,7 @@ fn Sql::classify_and_gate(
   is_query : Bool,
   allow_settle : Bool = false,
   internal_sp : Bool = false,
+  expected_sp_id : Int64 = 0L,
 ) -> GateAction {
   let kind = classify_stmt(sql); let is_pure_read = kind is StmtKind::ReadOnly
   if self.closed && !(allow_settle && !self.driver_closed && (kind is StmtKind::TxRollback)) { return GateAction::Reject("sql handle closed") }
@@ -418,7 +452,10 @@ fn Sql::classify_and_gate(
       return GateAction::Reject(if owner_is_soon(exp) { "deferred batch rolled back" } else { "sql transaction owner changed" })
     }
   }
-  if owner_is_managed(self.tx_owner) && !allow_settle {
+  if expected_sp_id > 0L && self.find_savepoint_owner(expected_sp_id) < 0 {
+    return GateAction::Reject("savepoint already closed")
+  }
+  if (owner_is_managed(self.tx_owner) || self.host_sp_stack.length() > 0 || self.sp_depth() > 0) && !allow_settle {
     if kind is StmtKind::TxBegin || kind is StmtKind::TxCommit || kind is StmtKind::TxRollback ||
     ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, false)) {
       return GateAction::Reject("unmanaged transaction control in managed transaction")
@@ -427,17 +464,17 @@ fn Sql::classify_and_gate(
       return GateAction::Reject("cannot manipulate managed savepoint")
     }
   }
-  let bare_commit = (self.tx_owner is TxOwner::Bare(_)) && !allow_settle &&
-  ((kind is StmtKind::TxCommit) || (kind is StmtKind::Release) || ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, true)))
+  let bare_commit = (self.tx_owner is TxOwner::Bare(_)) && !internal_sp && is_commit_or_release(sql, kind)
   if self.read_only {
     if is_pure_read { return GateAction::Proceed(kind) }
-    if allow_settle { return if kind is StmtKind::TxRollback || (internal_sp && (kind is StmtKind::Release)) { GateAction::Proceed(kind) } else { GateAction::Reject("sql handle read-only") } }
     if bare_commit { return GateAction::RollbackAndErr("sql handle read-only") }
+    if allow_settle { return if kind is StmtKind::TxRollback || (internal_sp && (kind is StmtKind::Release)) { GateAction::Proceed(kind) } else { GateAction::Reject("sql handle read-only") } }
     if kind is StmtKind::TxCommit || kind is StmtKind::TxBegin || kind is StmtKind::Savepoint || (kind is StmtKind::Release) { return GateAction::Reject("sql handle read-only") }
     if (kind is StmtKind::TxRollback || kind is StmtKind::RollbackTo) &&
     (owner_is_active(self.tx_owner) || self.sp_depth() > 0) { return GateAction::Proceed(kind) }
     return if is_query { GateAction::Reject("sql handle read-only") } else { GateAction::SkipOk }
   }
+  if bare_commit && self.tx_fatal_gen == owner_gen(self.tx_owner) { return GateAction::RollbackAndErr("sql transaction hit fatal error") }
   if bare_commit && self.is_tx_tainted() { return GateAction::RollbackAndErr("sql transaction tainted read-only") }
   GateAction::Proceed(kind)
 }

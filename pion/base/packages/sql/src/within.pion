@@ -99,7 +99,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
   let ro_before = self.ro_epoch
   let mut settle_bare = false
   if !is_pure_read && !is_ckpt {
-    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
+    settle_bare = is_bare_settle_stmt(self.tx_owner, q, kind, false, false)
     if settle_bare { self.settling = true }
     match self.on_write { Some(f) => f(q); None => () }
     let kind2 = match self.classify_and_gate(q, ExpectedOwner::Any, true, allow_settle=settle_bare) {
@@ -117,12 +117,6 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
         return Within::Failed(shell::ShellError::{ message: msg })
       }
       GateAction::Proceed(k) => k
-    }
-    if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
-      self.settling = false
-      let msg = if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" }
-      let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
-      return Within::Failed(shell::ShellError::{ message: msg })
     }
     if !is_tx_control_kind(kind2) {
       self.generation += 1L
@@ -145,7 +139,8 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
   match res {
     SqlResult::Err(e) => {
       let w : Within[Array[Array[base_codec::Json]]] = within_of(e)
-      if !settle_bare && !(w is Within::Out(_)) && !(w is Within::Refused(_)) {
+      let multi_ctrl = (kind is StmtKind::MultiStmt) && multi_stmt_has_kind(q, false)
+      if (!settle_bare || multi_ctrl) && !(w is Within::Out(_)) && !(w is Within::Refused(_)) {
         self.note_within_error(q, false)
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
@@ -224,7 +219,7 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
     GateAction::Proceed(k) => k
   }
   let ro_before = self.ro_epoch
-  let settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
+  let settle_bare = is_bare_settle_stmt(self.tx_owner, sql, kind, false, false)
   if settle_bare { self.settling = true }
   if !(kind is StmtKind::WalCheckpoint) {
     match self.on_write { Some(f) => f(sql); None => () }
@@ -245,12 +240,6 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
     }
     GateAction::Proceed(k) => k
   }
-  if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
-    self.settling = false
-    let msg = if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" }
-    let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
-    return Within::Failed(shell::ShellError::{ message: msg })
-  }
   let is_ckpt = kind2 is StmtKind::WalCheckpoint
   if !is_ckpt {
     self.generation += 1L
@@ -270,10 +259,11 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
   match asked {
     shell::AskResult::Err(e) => {
       let w : Within[Int] = within_of(e)
+      let multi_ctrl = (kind2 is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, false)
       match w {
         Within::Out(_) => if !settle_bare { self.rolled_back() }
         Within::Refused(_) => ()
-        _ => if !settle_bare { self.note_within_error(sql, true) }
+        _ => if !settle_bare || multi_ctrl { self.note_within_error(sql, true) }
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       w
@@ -380,7 +370,7 @@ pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) ->
         self.maybe_finish_close()
         Within::Failed(match body {
           SqlResult::Err(e) => e
-          SqlResult::Ok(_) => shell::ShellError::{ message: if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" } }
+          SqlResult::Ok(_) => shell::ShellError::{ message: if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else if self.is_tx_tainted() { "sql transaction tainted read-only" } else if self.tx_fatal_gen == gen { "sql transaction hit fatal error" } else { "sql transaction rolled back" } }
         })
       }
     }

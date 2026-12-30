@@ -448,17 +448,20 @@ fn Sql::emit_dead_soon_rollback(self : Sql, soon_batch : Int64) -> Unit {
 fn Sql::rollback_tainted_bare[T](self : Sql, msg : String) -> SqlResult[T] {
   match self.tx_owner {
     TxOwner::Bare(gen) => {
+      let owner = TxOwner::Bare(gen)
       self.settling = true
       if !self.closed && !self.driver_closed {
         match self.on_write { Some(f) => f("ROLLBACK"); None => () }
       }
-      if !self.driver_closed && owner_same(self.tx_owner, TxOwner::Bare(gen)) {
+      let mut rb_failed_in_tx = false
+      if !self.driver_closed && owner_same(self.tx_owner, owner) {
         let asked = self.driver_exec("ROLLBACK")
         if asked is shell::AskResult::Err(e) {
           let _ : SqlResult[Unit] = self.failed(e, check_tx=false)
+          rb_failed_in_tx = self.keep_fatal_if_still_in_tx(owner)
         }
       }
-      if owner_same(self.tx_owner, TxOwner::Bare(gen)) {
+      if !rb_failed_in_tx && owner_same(self.tx_owner, owner) {
         self.tx_owner = TxOwner::Idle
         self.savepoint_owners.clear()
         self.host_sp_stack.clear()
@@ -589,6 +592,7 @@ fn Sql::exec_statement(
   new_table : String = "",
   expected : ExpectedOwner = ExpectedOwner::Any,
   internal_sp : Bool = false,
+  expected_sp_id : Int64 = 0L,
 ) -> SqlResult[Unit] {
   // Flush an idle top-level Soon batch before BEGIN / non-managed SAVEPOINT / non-ending MultiStmt.
   if (expected is ExpectedOwner::Any) && owner_is_soon(self.tx_owner) && !self.closed && !self.settling && self.undo_depth == 0 && !self.read_only &&
@@ -599,23 +603,23 @@ fn Sql::exec_statement(
     }
   }
   // Reject disallowed/settling/undo/unmanaged-control statements BEFORE touching soon batch state or timers.
-  match self.classify_and_gate(sql, expected, false, internal_sp=internal_sp) {
+  match self.classify_and_gate(sql, expected, false, internal_sp=internal_sp, expected_sp_id=expected_sp_id) {
     GateAction::Reject(msg) => return SqlResult::Err(shell::ShellError::{ message: msg })
     GateAction::SkipOk => return SqlResult::Ok(())
     GateAction::RollbackAndErr(msg) => return self.rollback_tainted_bare(msg)
     GateAction::Proceed(kind) => {
       if self.sp_depth() > 0 || self.in_soon_depth > 0 || self.host_sp_stack.length() > 0 || (owner_is_managed(self.tx_owner) && !owner_is_soon(self.tx_owner)) {
-        return self.exec_now(sql, index_ddl=index_ddl, new_table~, expected=expected, internal_sp=internal_sp)
+        return self.exec_now(sql, index_ddl=index_ddl, new_table~, expected=expected, internal_sp=internal_sp, expected_sp_id=expected_sp_id)
       }
       if owner_is_soon(self.tx_owner) {
         return match self.flush_soon() {
-          SqlResult::Ok(_) => self.exec_now(sql, index_ddl=index_ddl, settle_soon=true, new_table~, expected=expected, internal_sp=internal_sp)
+          SqlResult::Ok(_) => self.exec_now(sql, index_ddl=index_ddl, settle_soon=true, new_table~, expected=expected, internal_sp=internal_sp, expected_sp_id=expected_sp_id)
           SqlResult::Err(e) => SqlResult::Err(e)
         }
       }
       let bump_loss = (kind is StmtKind::TxRollback) && !self.read_only
       if bump_loss { self.soon_losses += 1L }
-      self.exec_now(sql, index_ddl=index_ddl, settle_soon=false, new_table~, expected=expected, internal_sp=internal_sp)
+      self.exec_now(sql, index_ddl=index_ddl, settle_soon=false, new_table~, expected=expected, internal_sp=internal_sp, expected_sp_id=expected_sp_id)
     }
   }
 }
@@ -630,15 +634,16 @@ fn Sql::exec_now(
   expected : ExpectedOwner = ExpectedOwner::Any,
   allow_settle : Bool = false,
   internal_sp : Bool = false,
+  expected_sp_id : Int64 = 0L,
 ) -> SqlResult[Unit] {
-  let kind = match self.classify_and_gate(sql, expected, false, allow_settle=allow_settle, internal_sp=internal_sp) {
+  let kind = match self.classify_and_gate(sql, expected, false, allow_settle=allow_settle, internal_sp=internal_sp, expected_sp_id=expected_sp_id) {
     GateAction::Reject(msg) => return SqlResult::Err(shell::ShellError::{ message: msg })
     GateAction::SkipOk => return SqlResult::Ok(())
     GateAction::RollbackAndErr(msg) => return self.rollback_tainted_bare(msg)
     GateAction::Proceed(k) => k
   }
   let ro_before = self.ro_epoch
-  let settle_bare = !allow_settle && (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
+  let settle_bare = is_bare_settle_stmt(self.tx_owner, sql, kind, allow_settle, internal_sp)
   if settle_bare { self.settling = true }
   if !(kind is StmtKind::WalCheckpoint) {
     match self.on_write { Some(f) => f(sql); None => () }
@@ -650,7 +655,7 @@ fn Sql::exec_now(
       SqlResult::Err(e) => return SqlResult::Err(e)
     }
   }
-  let kind2 = match self.classify_and_gate(sql, expected, false, allow_settle=allow_settle || settle_bare, internal_sp=internal_sp) {
+  let kind2 = match self.classify_and_gate(sql, expected, false, allow_settle=allow_settle || settle_bare, internal_sp=internal_sp, expected_sp_id=expected_sp_id) {
     GateAction::Reject(msg) => {
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       return SqlResult::Err(shell::ShellError::{ message: msg })
@@ -664,10 +669,6 @@ fn Sql::exec_now(
       return self.rollback_tainted_bare(msg)
     }
     GateAction::Proceed(k) => k
-  }
-  if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
-    self.settling = false
-    return self.rollback_tainted_bare(if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" })
   }
   let is_tx_ctrl = is_tx_control_kind(kind2)
   let is_ckpt = kind2 is StmtKind::WalCheckpoint
@@ -683,11 +684,9 @@ fn Sql::exec_now(
   match asked {
     shell::AskResult::Err(e) => {
       if trimming { self.any_table_gen += 1L }
-      if !settle_bare && (self.tx_owner is TxOwner::Idle) && (kind2 is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, false) {
-        self.enter_bare_tx(ro_before)
-      }
+      let multi_ctrl = self.note_failed_multi_ctrl(sql, kind2, false, ro_before, e.message)
       if index_ddl && !e.message.starts_with(shell::ASK_PREEMPTED) { self.watches.clear() }
-      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release))
+      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release) || multi_ctrl)
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
@@ -710,19 +709,19 @@ pub fn Sql::run(self : Sql, sql : String, params : Array[base_codec::Json] = [])
   self.run_checked(sql, params, ExpectedOwner::Any)
 }
 
-fn Sql::run_checked(self : Sql, sql : String, params : Array[base_codec::Json], expected : ExpectedOwner) -> SqlResult[Int] {
-  match self.classify_and_gate(sql, expected, false) {
+fn Sql::run_checked(self : Sql, sql : String, params : Array[base_codec::Json], expected : ExpectedOwner, expected_sp_id : Int64 = 0L) -> SqlResult[Int] {
+  match self.classify_and_gate(sql, expected, false, expected_sp_id=expected_sp_id) {
     GateAction::Reject(msg) => return SqlResult::Err(shell::ShellError::{ message: msg })
     GateAction::SkipOk => return SqlResult::Ok(0)
     GateAction::RollbackAndErr(msg) => return self.rollback_tainted_bare(msg)
     GateAction::Proceed(_) => ()
   }
   if self.sp_depth() > 0 || self.in_soon_depth > 0 || self.host_sp_stack.length() > 0 {
-    return self.run_now(sql, params, expected=expected)
+    return self.run_now(sql, params, expected=expected, expected_sp_id=expected_sp_id)
   }
   let had_soon = owner_is_soon(self.tx_owner)
   let soon_batch = self.soon_batches
-  match self.run_now(sql, params, expected=expected) {
+  match self.run_now(sql, params, expected=expected, expected_sp_id=expected_sp_id) {
     SqlResult::Ok(n) =>
     match self.flush_soon() {
       SqlResult::Ok(_) => SqlResult::Ok(n)
@@ -737,11 +736,11 @@ fn Sql::run_checked(self : Sql, sql : String, params : Array[base_codec::Json], 
   }
 }
 
-fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json], expected : ExpectedOwner = ExpectedOwner::Any) -> SqlResult[Int] {
+fn Sql::run_now(self : Sql, sql : String, params : Array[base_codec::Json], expected : ExpectedOwner = ExpectedOwner::Any, expected_sp_id : Int64 = 0L) -> SqlResult[Int] {
   if self.use_native {
-    self.run_ask(sql, [], Some(params_of_json(params)), expected=expected)
+    self.run_ask(sql, [], Some(params_of_json(params)), expected=expected, expected_sp_id=expected_sp_id)
   } else {
-    self.run_ask(sql, params, None, expected=expected)
+    self.run_ask(sql, params, None, expected=expected, expected_sp_id=expected_sp_id)
   }
 }
 
@@ -751,20 +750,21 @@ fn Sql::run_ask(
   params : Array[base_codec::Json],
   typed : Option[Array[SqlParam]],
   expected : ExpectedOwner = ExpectedOwner::Any,
+  expected_sp_id : Int64 = 0L,
 ) -> SqlResult[Int] {
-  let kind = match self.classify_and_gate(sql, expected, false) {
+  let kind = match self.classify_and_gate(sql, expected, false, expected_sp_id=expected_sp_id) {
     GateAction::Reject(msg) => return SqlResult::Err(shell::ShellError::{ message: msg })
     GateAction::SkipOk => return SqlResult::Ok(0)
     GateAction::RollbackAndErr(msg) => return self.rollback_tainted_bare(msg)
     GateAction::Proceed(k) => k
   }
   let ro_before = self.ro_epoch
-  let settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
+  let settle_bare = is_bare_settle_stmt(self.tx_owner, sql, kind, false, false)
   if settle_bare { self.settling = true }
   if !(kind is StmtKind::WalCheckpoint) {
     match self.on_write { Some(f) => f(sql); None => () }
   }
-  let kind2 = match self.classify_and_gate(sql, expected, false, allow_settle=settle_bare) {
+  let kind2 = match self.classify_and_gate(sql, expected, false, allow_settle=settle_bare, expected_sp_id=expected_sp_id) {
     GateAction::Reject(msg) => {
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       return SqlResult::Err(shell::ShellError::{ message: msg })
@@ -778,10 +778,6 @@ fn Sql::run_ask(
       return self.rollback_tainted_bare(msg)
     }
     GateAction::Proceed(k) => k
-  }
-  if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
-    self.settling = false
-    return self.rollback_tainted_bare(if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" })
   }
   let is_tx_ctrl = is_tx_control_kind(kind2)
   let is_ckpt = kind2 is StmtKind::WalCheckpoint
@@ -799,10 +795,8 @@ fn Sql::run_ask(
   }
   match asked {
     shell::AskResult::Err(e) => {
-      if !settle_bare && (self.tx_owner is TxOwner::Idle) && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql)) && multi_stmt_has_kind(sql, false) {
-        self.enter_bare_tx(ro_before)
-      }
-      let res : SqlResult[Int] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release))
+      let multi_ctrl = self.note_failed_multi_ctrl(sql, kind2, true, ro_before, e.message)
+      let res : SqlResult[Int] = self.failed(e, check_tx=!settle_bare || (kind2 is StmtKind::Release) || multi_ctrl)
       if settle_bare { self.settling = false; self.maybe_finish_close() }
       res
     }
@@ -869,12 +863,13 @@ fn Sql::all_checked(
   sql : String,
   params : Array[base_codec::Json],
   expected : ExpectedOwner,
+  expected_sp_id : Int64 = 0L,
 ) -> SqlResult[Array[Array[base_codec::Json]]] {
   if self.closed { return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" }) }
   if self.settling { return SqlResult::Err(shell::ShellError::{ message: "sql transaction settling" }) }
   match self.trace_reads { Some(trace) => trace(sql); None => () }
   let q = self.as_built(sql)
-  let kind = match self.classify_and_gate(q, expected, true) {
+  let kind = match self.classify_and_gate(q, expected, true, expected_sp_id=expected_sp_id) {
     GateAction::Reject(msg) => return SqlResult::Err(shell::ShellError::{ message: msg })
     GateAction::SkipOk => return SqlResult::Ok([])
     GateAction::RollbackAndErr(msg) => return self.rollback_tainted_bare(msg)
@@ -885,10 +880,10 @@ fn Sql::all_checked(
   let ro_before = self.ro_epoch
   let mut settle_bare = false
   if !is_pure_read && !is_ckpt {
-    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback) || (kind is StmtKind::Release))
+    settle_bare = is_bare_settle_stmt(self.tx_owner, q, kind, false, false)
     if settle_bare { self.settling = true }
     match self.on_write { Some(f) => f(q); None => () }
-    let kind2 = match self.classify_and_gate(q, expected, true, allow_settle=settle_bare) {
+    let kind2 = match self.classify_and_gate(q, expected, true, allow_settle=settle_bare, expected_sp_id=expected_sp_id) {
       GateAction::Reject(msg) => {
         if settle_bare { self.settling = false; self.maybe_finish_close() }
         return SqlResult::Err(shell::ShellError::{ message: msg })
@@ -902,10 +897,6 @@ fn Sql::all_checked(
         return self.rollback_tainted_bare(msg)
       }
       GateAction::Proceed(k) => k
-    }
-    if settle_bare && ((kind2 is StmtKind::TxCommit) || (kind2 is StmtKind::Release)) && (self.read_only || self.is_tx_tainted()) {
-      self.settling = false
-      return self.rollback_tainted_bare(if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" })
     }
     if !is_tx_control_kind(kind2) {
       self.generation += 1L
