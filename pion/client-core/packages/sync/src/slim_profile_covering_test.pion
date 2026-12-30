@@ -1,8 +1,10 @@
 // `slim_profile_part_sql` covering shortcut via `profile_item_key (key, address, ord, digest)` on real SQLite
 // (`sqlite_shell`): verifies `COVERING INDEX profile_item_key` query plan, default unshort-circuited SQL parity,
-// all four handle states (writable, read-only, failed write transaction rollback, unverified/legacy v2),
-// boundary cases (`n=0`, `n=1`, `n=40`, empty/wrong key, missing `n-1`, hole `ord=2`, OOB/non-integer `ord`,
-// `station.made` non-(2,-2), `station_part_profiles` rename/update, `n > 4096` / `INT64_MAX`), `PART_SLIM_OK`
+// all four handle states (writable, read-only, failed write transaction rollback, unverified `profile_item`;
+// fresh read-only reopen of a legacy v2 DB clears `verified_tables` per `schema.pion:1014-1016` and is tested in
+// `views/src/profile_item_covering_test.pion`), boundary cases (`n=0`, `n=1`, `n=40`, `n=4096`, empty/wrong key,
+// missing `ord=0`/`n-1`, hole `ord=2`, OOB/non-integer `ord`, `station.made` non-(2,-2), `station_part_profiles`
+// rename/update, `n > 4096` / `INT64_MAX`), `PART_SLIM_OK`
 // cold vs warm behavior, and end-to-end `ClientCore::chat_profile_parsed` wiring via `views::profile_rows_key`.
 
 import "base_codec"
@@ -49,7 +51,7 @@ fn spc_assert_covering_plan(db : sql::Sql, stmt : String, address : String, id :
   let path = base_codec::json_str("$." + base_codec::json_stringify(base_codec::json_str(id)))
   let params = [base_codec::json_str(address), path, base_codec::json_str(id), base_codec::json_str(key)]
   let rows = pcb_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params~))
-  let mut saw_pi = false
+  let mut pi_cover = 0
   let mut saw_pid = false
   let all_details : Array[String] = []
   for row in rows {
@@ -57,11 +59,11 @@ fn spc_assert_covering_plan(db : sql::Sql, stmt : String, address : String, id :
     all_details.push(d)
     spc_must(!d.contains("TEMP B-TREE"), label + ": temp b-tree: " + d)
     spc_must(!d.starts_with("SCAN ") || d.starts_with("SCAN (subquery") || d == "SCAN CONSTANT ROW", label + ": unexpected scan: " + d)
-    if d.contains("COVERING INDEX profile_item_key (key=? AND address=?") { saw_pi = true }
+    if d.contains("COVERING INDEX profile_item_key (key=? AND address=? AND ord>? AND ord<?)") { pi_cover = pi_cover + 1 }
     if d.starts_with("SEARCH sp ") && d.contains("USING INDEX station_profile_pid (address=? AND pid=?)") { saw_pid = true }
   }
   let joined = all_details.join(" / ")
-  spc_must(saw_pi, label + ": expected COVERING INDEX profile_item_key, got: " + joined)
+  spc_must(pi_cover == 2, label + ": expected 2 COVERING INDEX profile_item_key seeks, got " + pi_cover.to_string() + ": " + joined)
   spc_must(saw_pid, label + ": expected station_profile_pid seek, got: " + joined)
 }
 
@@ -94,21 +96,22 @@ fn spc_assert_base_sql_no_pi(sh : sqlite_shell::SqliteShell, from : Int, label :
   spc_must(!stmt.contains("profile_item"), label + ": unexpectedly referenced profile_item: " + stmt)
 }
 
-fn spc_readonly_reopen(sh : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
-  let ro_shell = shell::Shell::stood_in(
-    effect::Runtime::new(),
-    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
-    fn(op : String, args : base_codec::Json) -> shell::AskResult {
-      if op == "sql.exec" || op == "sql.run" || op == "sql.begin" || op == "sql.commit" || op == "sql.batch" || op == "sql.run_typed" || op == "sql.tx" {
-        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_READONLY: attempt to write a readonly database" })
-      }
-      sh.answer(op, args)
-    },
-    fn(n : Int) -> Bytes { Bytes::new(n) },
-  )
-  let opened = pcb_ok(store::open_account_db(ro_shell, name))
-  opened.db.set_read_only(true)
-  opened.db
+fn spc_ran_with_params(sh : sqlite_shell::SqliteShell, from : Int, pick : (String) -> Bool) -> (String, Array[base_codec::Json]) {
+  for i in from..<sh.ran.length() {
+    if pick(sh.ran[i]) {
+      spc_must(i < sh.ran_params.length(), "missing ran_params at " + i.to_string())
+      return (sh.ran[i], sh.ran_params[i])
+    }
+  }
+  panic("slim profile covering: no matching statement ran")
+}
+
+fn spc_param_str(params : Array[base_codec::Json], idx : Int, label : String) -> String {
+  spc_must(idx < params.length(), label + ": missing param index " + idx.to_string())
+  match params[idx] {
+    base_codec::Json::Str(v) => v
+    _ => panic("slim profile covering: " + label + " param " + idx.to_string() + " is not a string")
+  }
 }
 
 test "slim profile covering: query plan, four states, PART_SLIM_OK cold vs warm, and chat_profile_parsed wiring" {
@@ -124,7 +127,7 @@ test "slim profile covering: query plan, four states, PART_SLIM_OK cold vs warm,
   spc_must(cold.1 && cold.0 == base_ref.0, "writable cold hit matches reference")
   let stmt = ssr_ran(sh, at_cold, fn(s : String) -> Bool { s.contains("FROM station_part_profiles") })
   spc_must(ssr_part_reads(sh, at_cold) == 1 && ssr_slot_reads(sh, at_cold) == 0, "writable cold reads part once")
-  spc_must(ssr_count(stmt, "FROM profile_item pi") == 1 && ssr_count(stmt, "FROM station_profile spb") == 4, "shortcut wraps original bounds")
+  spc_must(ssr_count(stmt, "FROM profile_item pi") == 2 && ssr_count(stmt, "FROM station_profile spb") == 4, "shortcut probes covering endpoints plus spb bounds")
   spc_must(stmt.contains("s9.made IN (2,-2)"), "cold_slim_ok preserved")
   spc_assert_covering_plan(db, stmt, "ws/a", "p-35", key, "writable cold")
 
@@ -142,7 +145,8 @@ test "slim profile covering: query plan, four states, PART_SLIM_OK cold vs warm,
   spc_must(def_got.1 && def_got.0 == def_ref.0, "default empty key matches ref")
   spc_assert_base_sql_no_pi(sh, at_def, "default empty key")
 
-  // State 2: read-only handle never uses PART_SLIM_OK and hits covering index on every read.
+  // State 2: verified handle switched to read-only skips PART_SLIM_OK and hits covering index on every read.
+  // A fresh read-only reopen clears verified_tables per schema.pion:1014-1016 and falls back to raw_bounds (see State 4a).
   db.set_read_only(true)
   let at_ro = sh.ran.length()
   let ro_hit = spc_assert_matches_base(db, "ws/a", "p-20", key, "read-only p-20")
@@ -176,7 +180,8 @@ test "slim profile covering: query plan, four states, PART_SLIM_OK cold vs warm,
   let post_stmt = ssr_ran(sh, at_post_tx, fn(s : String) -> Bool { s.contains("FROM station_part_profiles") && s.contains("profile_item") })
   spc_assert_covering_plan(c_tx.db, post_stmt, "ws/a", "p-7", key_tx, "post-rollback")
 
-  // State 4a: verified_tables.contains("profile_item") == false skips shortcut.
+  // State 4: verified_tables.contains("profile_item") == false (also true on fresh read-only reopen per
+  // schema.pion:1014-1016; legacy v2 migration is covered in views/src/profile_item_covering_test.pion) skips shortcut.
   let (c_uv, _, key_uv) = spc_seed_n(rt, sh, "spc-unverified", 40)
   c_uv.db.verified_tables.remove("profile_item")
   let uv_ref = spc_read(c_uv.db, "ws/ref", "p-15", "")
@@ -185,28 +190,32 @@ test "slim profile covering: query plan, four states, PART_SLIM_OK cold vs warm,
   spc_must(uv_got.1 && uv_got.0 == uv_ref.0, "unverified matches ref")
   spc_assert_base_sql_no_pi(sh, at_uv, "unverified profile_item")
 
-  // State 4b: legacy v2 DB (missing item_put_oob/item_set_oob) opened read-only stays unverified.
-  let (c_v2, _, key_v2) = spc_seed_n(rt, sh, "spc-v2", 10)
-  let _ = pcb_ok(c_v2.db.exec("DROP TRIGGER profile_item_item_put; DROP TRIGGER profile_item_item_set; DROP TRIGGER IF EXISTS profile_item_item_put_oob; DROP TRIGGER IF EXISTS profile_item_item_set_oob; CREATE TRIGGER profile_item_item_put AFTER INSERT ON station_profile BEGIN DELETE FROM profile_item WHERE address = new.address AND ord = new.ord; END; CREATE TRIGGER profile_item_item_set AFTER UPDATE ON station_profile BEGIN DELETE FROM profile_item WHERE address = old.address AND ord = old.ord; DELETE FROM profile_item WHERE address = new.address AND ord = new.ord; END;"))
-  mt_run(c_v2.db, "INSERT OR REPLACE INTO meta(key,value) VALUES ('kept profile_item','2')")
-  let v2_ro = spc_readonly_reopen(sh, "spc-v2")
-  spc_must(!v2_ro.verified_tables.contains("profile_item"), "legacy v2 read-only must not verify profile_item")
-  let v2_ref = spc_read(v2_ro, "ws/ref", "p-5", "")
-  let at_v2 = sh.ran.length()
-  let v2_got = spc_read(v2_ro, "ws/a", "p-5", key_v2)
-  spc_must(v2_got.1 && v2_got.0 == v2_ref.0, "legacy v2 matches ref")
-  spc_assert_base_sql_no_pi(sh, at_v2, "legacy v2 read-only")
-  v2_ro.close()
-
-  // End-to-end ClientCore::chat_profile_parsed passes views::profile_rows_key(core.lang).
+  // End-to-end ClientCore::chat_profile_parsed binds views::profile_rows_key(core.lang) as ?4, and switching lang
+  // passes the new language key without reading the previous language's profile_item rows.
   let (c_cc, _, _) = spc_seed_n(rt, sh, "spc-cc", 40)
+  c_cc.lang = "en"
+  let en_key = views::profile_rows_key(c_cc.lang)
+  spc_must(spc_pi_key_count(c_cc, "ws/a", en_key) == 40, "en rows cached in profile_item")
   c_cc.db.set_read_only(true)
   let at_cc = sh.ran.length()
   let parsed = c_cc.chat_profile_parsed("ws/a", "p-18")
   spc_must(present::cj_text(parsed, "id") == Some("p-18"), "chat_profile_parsed returned p-18")
-  let cc_stmt = ssr_ran(sh, at_cc, fn(s : String) -> Bool { s.contains("FROM station_part_profiles") })
+  let (cc_stmt, cc_params) = spc_ran_with_params(sh, at_cc, fn(s : String) -> Bool { s.contains("FROM station_part_profiles") })
   spc_must(cc_stmt.contains("profile_item"), "chat_profile_parsed enabled covering shortcut")
-  spc_assert_covering_plan(c_cc.db, cc_stmt, "ws/a", "p-18", views::profile_rows_key(c_cc.lang), "chat_profile_parsed")
+  spc_must(cc_params.length() == 4 && spc_param_str(cc_params, 3, "chat_profile_parsed en") == en_key, "chat_profile_parsed bound en key as ?4")
+  spc_assert_covering_plan(c_cc.db, cc_stmt, "ws/a", "p-18", en_key, "chat_profile_parsed en")
+
+  let zh_key = views::profile_rows_key("zh")
+  spc_must(zh_key != en_key, "zh key differs from en key")
+  spc_must(spc_pi_key_count(c_cc, "ws/a", zh_key) == 0, "no zh rows cached in profile_item")
+  c_cc.lang = "zh"
+  let at_zh = sh.ran.length()
+  let parsed_zh = c_cc.chat_profile_parsed("ws/a", "p-19")
+  spc_must(present::cj_text(parsed_zh, "id") == Some("p-19"), "chat_profile_parsed zh returned p-19 via fallback")
+  let (cc_zh_stmt, cc_zh_params) = spc_ran_with_params(sh, at_zh, fn(s : String) -> Bool { s.contains("FROM station_part_profiles") })
+  spc_must(cc_zh_stmt.contains("profile_item"), "chat_profile_parsed zh kept covering shortcut")
+  spc_must(cc_zh_params.length() == 4 && spc_param_str(cc_zh_params, 3, "chat_profile_parsed zh") == zh_key, "chat_profile_parsed bound zh key as ?4")
+  spc_assert_covering_plan(c_cc.db, cc_zh_stmt, "ws/a", "p-19", zh_key, "chat_profile_parsed zh")
   c_cc.db.set_read_only(false)
   sh.dispose()
 }
@@ -241,19 +250,28 @@ test "slim profile covering: boundary matrix, OOB triggers, cold_slim_ok, rename
   spc_must(g_wk_zh.1 && g_wk_bogus.1 && g_wk_zh.0 == spc_read(c_wk.db, "ws/ref", "p-19", "").0, "wrong keys match ref")
   spc_must(spc_pi_key_count(c_wk, "ws/a", key_wk) == 40, "profile_item intact")
 
-  // Missing slot n-1 falls back to overview.
+  // Missing slot 0 falls back through OR to raw_bounds and returns overview.
+  let (c_first, _, key_first) = spc_seed_n(rt, sh, "spc-first", 40)
+  mt_run(c_first.db, "DELETE FROM station_profile WHERE address = 'ws/a' AND ord = 0")
+  spc_must(spc_pi_count(c_first, "ws/a") == 39, "missing ord=0 dropped slot from profile_item")
+  let g_first = spc_assert_matches_base(c_first.db, "ws/a", "p-10", key_first, "missing ord=0")
+  spc_must(!g_first.1, "missing ord=0 falls back to overview")
+
+  // Missing slot n-1 falls back through OR to raw_bounds and returns overview.
   let (c_last, _, key_last) = spc_seed_n(rt, sh, "spc-last", 40)
   mt_run(c_last.db, "DELETE FROM station_profile WHERE address = 'ws/a' AND ord = 39")
   spc_must(spc_pi_count(c_last, "ws/a") == 39, "missing n-1 dropped slot from profile_item")
   let g_last = spc_assert_matches_base(c_last.db, "ws/a", "p-10", key_last, "missing n-1")
   spc_must(!g_last.1, "missing n-1 falls back to overview")
 
-  // Interior hole (delete ord=2) drops slot 2 from profile_item so count(*)=39 < 40 falls through to raw_bounds.
+  // Interior hole (delete ord=2) drops slot 2 from profile_item while endpoints 0 and n-1 stand; both the
+  // covering endpoint check and raw_bounds accept the station (ok=1) and return identical slot results.
   let (c_hole, _, key_hole) = spc_seed_n(rt, sh, "spc-hole", 40)
   mt_run(c_hole.db, "DELETE FROM station_profile WHERE address = 'ws/a' AND ord = 2")
   spc_must(spc_pi_count(c_hole, "ws/a") == 39, "hole dropped ord=2 from profile_item")
-  let _ = spc_assert_matches_base(c_hole.db, "ws/a", "p-10", key_hole, "hole ord=2 p-10")
-  let _ = spc_assert_matches_base(c_hole.db, "ws/a", "p-2", key_hole, "hole ord=2 p-2")
+  let g_hole_10 = spc_assert_matches_base(c_hole.db, "ws/a", "p-10", key_hole, "hole ord=2 p-10")
+  let g_hole_2 = spc_assert_matches_base(c_hole.db, "ws/a", "p-2", key_hole, "hole ord=2 p-2")
+  spc_must(g_hole_10.1 && g_hole_2 == (Some(""), true), "hole matches raw_bounds endpoint semantics")
 
   // OOB INSERT/UPDATE (negative, >=n, REAL, TEXT, BLOB) clear profile_item via v3 triggers and match baseline.
   let oob_stmts : Array[(String, String)] = [
@@ -295,6 +313,28 @@ test "slim profile covering: boundary matrix, OOB triggers, cold_slim_ok, rename
   mt_run(c_mv.db, "UPDATE station_part_profiles SET address = 'ws/moved' WHERE address = 'ws/a'")
   spc_must(spc_pi_count(c_mv, "ws/a") == 0 && spc_pi_count(c_mv, "ws/moved") == 0, "spp rename cleared profile_item")
   let _ = spc_assert_matches_base(c_mv.db, "ws/moved", "p-5", key_mv, "spp rename moved")
+
+  // n = 4096 exercises the covering endpoint shortcut at scale (hit, hole, missing tail, OOB ord=4096).
+  let (c_4k, _, key_4k) = spc_seed_n(rt, sh, "spc-4096", 4096)
+  c_4k.db.set_read_only(true)
+  let at_4k = sh.ran.length()
+  let g_4k_mid = spc_assert_matches_base(c_4k.db, "ws/a", "p-2048", key_4k, "n=4096 p-2048")
+  let g_4k_end = spc_assert_matches_base(c_4k.db, "ws/a", "p-4095", key_4k, "n=4096 p-4095")
+  let g_4k_miss = spc_assert_matches_base(c_4k.db, "ws/a", "p-missing", key_4k, "n=4096 p-missing")
+  spc_must(g_4k_mid.1 && g_4k_end.1 && g_4k_miss == (Some(""), true), "n=4096 hits match base")
+  let stmt_4k = ssr_ran(sh, at_4k, fn(s : String) -> Bool { s.contains("FROM station_part_profiles") && s.contains("profile_item") })
+  spc_assert_covering_plan(c_4k.db, stmt_4k, "ws/a", "p-2048", key_4k, "n=4096")
+  c_4k.db.set_read_only(false)
+  mt_run(c_4k.db, "DELETE FROM station_profile WHERE address = 'ws/a' AND ord = 2")
+  let g_4k_hole = spc_assert_matches_base(c_4k.db, "ws/a", "p-2048", key_4k, "n=4096 hole ord=2")
+  spc_must(g_4k_hole.1, "n=4096 hole matches raw_bounds endpoint semantics")
+  mt_run(c_4k.db, "DELETE FROM station_profile WHERE address = 'ws/a' AND ord = 4095")
+  let g_4k_tail = spc_assert_matches_base(c_4k.db, "ws/a", "p-2048", key_4k, "n=4096 missing tail")
+  spc_must(!g_4k_tail.1, "n=4096 missing tail falls back to overview")
+  mt_run(c_4k.db, "INSERT INTO station_profile(address,ord,json) VALUES ('ws/a',4096,'{}')")
+  spc_must(spc_pi_count(c_4k, "ws/a") == 0, "n=4096 OOB insert cleared profile_item")
+  let g_4k_oob = spc_assert_matches_base(c_4k.db, "ws/a", "p-2048", key_4k, "n=4096 OOB ord=4096")
+  spc_must(!g_4k_oob.1, "n=4096 OOB fails closed to overview")
 
   // Large counts (> 4096 and INT64_MAX) never overflow or error.
   for big in ["4097", "9223372036854775807"] {
