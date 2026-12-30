@@ -15,11 +15,16 @@ export const choice = style({
   display: "flex", alignItems: "flex-start", gap: "10px", padding: "10px 12px", borderRadius: vars.rCard,
   border: `1px solid ${vars.line}`, background: vars.canvas, cursor: "default", textAlign: "left",
   selectors: {
-    "&:hover": { background: vars.hover },
+    "&:hover:not(:has(input:disabled))": { background: vars.hover },
     "&:has(input:checked)": { borderColor: vars.accent, background: vars.accentBg },
   },
+});
+export const chosen = style({
+  display: "flex", alignItems: "flex-start", gap: "10px", padding: "10px 12px", borderRadius: vars.rCard,
+  border: `1px solid ${vars.line}`, background: vars.canvas, cursor: "default", textAlign: "left",
 });
 export const radio = style({ margin: "3px 0 0", accentColor: vars.accent, flex: "none" });
 export const choiceText = style({ display: "grid", gap: "2px", minWidth: 0 });
 export const choiceName = style({ fontSize: vars.textUi, fontWeight: "500", color: vars.text, overflowWrap: "anywhere" });
+export const choiceDisabledName = style({ color: vars.subtle });
 export const choiceMeta = style({ fontSize: vars.textMeta, color: vars.muted, overflowWrap: "anywhere" });

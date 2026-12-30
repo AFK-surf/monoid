@@ -481,7 +481,7 @@ fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : ()
     ]
     // (offered only by a station with the Comma connect)
     if offers("comma") {
-      out.push(("comma", "Comma", sf::t("web-pages.connect.comma.note")))
+      out.push(("comma", sf::t("web-pages.connect.comma.name"), sf::t("web-pages.connect.comma.note")))
     }
     // (offered only by a station with the group connect)
     if offers("group") {

@@ -169,6 +169,7 @@ test("a notice clicked skips all standalone non-app pages and opens a window whe
     page("https://app.example/login", true, true),
     page("https://app.example/auth/callback?code=1", false, false),
     page("https://app.example/connect/station", false, false),
+    page("https://app.example/connect/comma", false, false),
     page("https://app.example/slack/installed", false, false),
     page("https://app.example/l4es/connected", false, false),
     page("https://app.example/vault/oauth", false, false),

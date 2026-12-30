@@ -16,6 +16,6 @@ globalStyle(`${page} > *`, { flexShrink: 0, maxWidth: "100%" });
 globalStyle(`${page} > :first-child`, { marginTop: "auto" });
 globalStyle(`${page} > :last-child`, { marginBottom: "auto" });
 export const illus = style({ display: "block", maxWidth: "100%", height: "auto" });
-export const title = style({ margin: "8px 0 0", fontSize: vars.textTitle, fontWeight: "600" });
+export const title = style({ margin: "8px 0 0", fontSize: vars.textTitle, fontWeight: "600", selectors: { "&:focus": { outline: "none" } } });
 export const lead = style({ margin: "0", color: vars.muted, maxWidth: "30em" });
 export const actions = style({ display: "flex", flexWrap: "wrap", justifyContent: "center", gap: "8px", marginTop: "4px" });

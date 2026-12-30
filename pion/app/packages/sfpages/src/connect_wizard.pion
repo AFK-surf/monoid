@@ -67,7 +67,7 @@ fn cw_platforms(targets : Array[codec::Json], offers : (String) -> Array[String]
     ("feishu", sf::t("web-pages.connect.feishu.name"), sf::t(if has("feishu") { "web-pages.connect.feishu.feishuNote" } else { "web-pages.connect.feishu.update" })),
   ]
   if has("comma") {
-    out.push(("comma", "Comma", sf::t("web-pages.connect.comma.note")))
+    out.push(("comma", sf::t("web-pages.connect.comma.name"), sf::t("web-pages.connect.comma.note")))
   }
   if has("group") {
     out.push(("group", sf::t("web-pages.connect.group.name"), sf::t("web-pages.connect.group.note")))

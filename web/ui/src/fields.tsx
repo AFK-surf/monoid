@@ -35,7 +35,7 @@ export function ErrorLine({ children, className }: { children: ComponentChildren
   return <p className={join(controlsCss.fieldError, className)} role="alert">{children}</p>;
 }
 
-export type Choice<T extends string> = { value: T; label: ComponentChildren; meta?: ComponentChildren };
+export type Choice<T extends string> = { value: T; label: ComponentChildren; meta?: ComponentChildren; disabled?: boolean };
 
 /** One of a few to pick, each a card of its own (what it is, and under it what tells it apart), the picked one lit. */
 export function RadioChoices<T extends string>({ name, value, onChange, options, label, disabled = false }: {
@@ -45,13 +45,25 @@ export function RadioChoices<T extends string>({ name, value, onChange, options,
     <fieldset className={css.choices} disabled={disabled} aria-label={label}>
       {options.map((o) => (
         <label key={o.value} className={css.choice}>
-          <input className={css.radio} type="radio" name={name} value={o.value} checked={value === o.value} onChange={() => onChange(o.value)} />
+          <input className={css.radio} type="radio" name={name} value={o.value} checked={value === o.value} disabled={disabled || o.disabled} onChange={() => onChange(o.value)} />
           <span className={css.choiceText}>
-            <span className={css.choiceName}>{o.label}</span>
+            <span className={join(css.choiceName, (disabled || o.disabled) && css.choiceDisabledName)}>{o.label}</span>
             {o.meta !== undefined && o.meta !== null && o.meta !== false && <span className={css.choiceMeta}>{o.meta}</span>}
           </span>
         </label>
       ))}
     </fieldset>
+  );
+}
+
+/** A single decided option, matching `RadioChoices` card geometry without a radio circle, hover background, or checked accent. */
+export function Chosen({ label, meta, disabled = false }: { label: ComponentChildren; meta?: ComponentChildren; disabled?: boolean }) {
+  return (
+    <div className={css.chosen} aria-disabled={disabled || undefined}>
+      <span className={css.choiceText}>
+        <span className={join(css.choiceName, disabled && css.choiceDisabledName)}>{label}</span>
+        {meta !== undefined && meta !== null && meta !== false && <span className={css.choiceMeta}>{meta}</span>}
+      </span>
+    </div>
   );
 }

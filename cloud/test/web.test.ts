@@ -57,6 +57,52 @@ test("a console's request to add a station lets only a listed console in its for
   assert.doesNotMatch(csp(await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/connect/station?refused=1`), listed, files)), /console\.example/);
 });
 
+test("a Comma for Teams connect page allows only listed origins or ?signed=1, and refuses others", async () => {
+  const listed = { ...env, CONNECT_COMMA_ORIGINS: "https://teams.bridge.surf, https://teams-staging.bridge.surf, http://localhost:3000" };
+  const ask = (back: string) => new Request(`${env.PUBLIC_ORIGIN}/connect/comma?return=${encodeURIComponent(back)}&name=Acme`);
+  const seen: string[] = [];
+  const webFiles = (request: Request): Response => {
+    seen.push(new URL(request.url).pathname);
+    return files(request);
+  };
+
+  for (const ok of ["https://teams.bridge.surf", "https://teams-staging.bridge.surf/onboarding/team", "http://localhost:3000/onboarding"]) {
+    const answer = await serveWeb(ask(ok), listed, webFiles);
+    assert.equal(answer.status, 200, ok);
+    assert.equal(answer.headers.get("cross-origin-opener-policy"), null, ok);
+  }
+  assert.deepEqual(seen, ["/web", "/web", "/web"]);
+
+  // Sign-in landing page (?signed=1 with no return) renders directly without redirect.
+  const signed = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/connect/comma?signed=1`), listed, webFiles);
+  assert.equal(signed.status, 200);
+  // Already refused (?refused=1 with no return) renders directly without redirect loop.
+  const refusedPage = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/connect/comma?refused=1`), listed, webFiles);
+  assert.equal(refusedPage.status, 200);
+
+  // Unlisted, missing, non-HTTPS non-localhost, credentialed, or malformed return redirects to ?refused=1.
+  const badUrls = [
+    `${env.PUBLIC_ORIGIN}/connect/comma`,
+    `${env.PUBLIC_ORIGIN}/connect/comma?signed=1&return=${encodeURIComponent("https://evil.example")}`,
+    `${env.PUBLIC_ORIGIN}/connect/comma?return=${encodeURIComponent("https://evil.example")}`,
+    `${env.PUBLIC_ORIGIN}/connect/comma?return=${encodeURIComponent("http://teams.bridge.surf")}`,
+    `${env.PUBLIC_ORIGIN}/connect/comma?return=${encodeURIComponent("javascript:alert(1)")}`,
+    `${env.PUBLIC_ORIGIN}/connect/comma?return=${encodeURIComponent("https://user:pass@teams.bridge.surf")}`,
+    `${env.PUBLIC_ORIGIN}/connect/comma?return=not-a-url`,
+  ];
+  for (const raw of badUrls) {
+    const refused = await serveWeb(new Request(raw), listed, files);
+    assert.equal(refused.status, 302, raw);
+    assert.equal(refused.headers.get("location"), `${env.PUBLIC_ORIGIN}/connect/comma?refused=1`, raw);
+  }
+
+  // Even if an insecure http:// non-localhost origin is misconfigured in env, it is refused.
+  const insecureEnv = { ...env, CONNECT_COMMA_ORIGINS: "http://teams.bridge.surf" };
+  assert.equal((await serveWeb(ask("http://teams.bridge.surf"), insecureEnv, files)).status, 302);
+  // Listing none refuses all return requests.
+  assert.equal((await serveWeb(ask("https://teams.bridge.surf"), env, files)).status, 302);
+});
+
 test("the test channel's pages say its name, for monoid's (app.monoid.zone) as for still.fail's: the word, never a host or an address", () => {
   const monoid = PRODUCTS[0]!.product;
   assert.equal(betaNamed("monoid · the app", monoid), "monoid.zone · the app");

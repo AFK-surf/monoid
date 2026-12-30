@@ -15,8 +15,12 @@ import { betaOrigin, publicOrigins } from "./compat.ts";
 import { productOf, type Product } from "../../client/i18n/brand.ts";
 import { strictTransport } from "./hsts.ts";
 
-/** `CONNECT_CONSOLES`: the consoles a station is connected for (`/connect/station`, below), their origins comma-separated. */
-export type WebEnv = { ASSETS: Fetcher; PUBLIC_ORIGIN: string; PUBLIC_ORIGIN_ALIASES?: string; BETA_ORIGIN?: string; CONNECT_CONSOLES?: string };
+/** `CONNECT_CONSOLES`: the consoles a station is connected for (`/connect/station`, below), their origins comma-separated.
+ * `CONNECT_COMMA_ORIGINS`: the Comma for Teams origins allowed to open `/connect/comma`, comma-separated. */
+export type WebEnv = {
+  ASSETS: Fetcher; PUBLIC_ORIGIN: string; PUBLIC_ORIGIN_ALIASES?: string; BETA_ORIGIN?: string;
+  CONNECT_CONSOLES?: string; CONNECT_COMMA_ORIGINS?: string;
+};
 
 /** Where a page asked for on an old host has moved to, or null when it is served here. */
 export function moved(request: Request, env: Omit<WebEnv, "ASSETS">): Response | null {
@@ -69,9 +73,9 @@ function unkept(file: Response): Response {
  * The web's pages of their own, apart from the app (index.html: the app's, web/vite.config.ts), which web.html answers
  * (web/src/main.tsx): signing in (/login, and /auth/callback it comes back to), Slack sending back an app a station
  * made, L4ES sending back a manager who connected a workspace's compute, a service sending back a person who signed in to it for their vault, a console asking for a machine's station
- * to be added (/connect/station), and a station's web service on a page of its own. Every other page is the app's.
+ * to be added (/connect/station), Comma for Teams connecting a station (/connect/comma), and a station's web service on a page of its own. Every other page is the app's.
  */
-const WEB_PAGES = /^\/(login|auth\/callback|slack\/installed|l4es\/connected|vault\/oauth|connect\/station|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
+const WEB_PAGES = /^\/(login|auth\/callback|slack\/installed|l4es\/connected|vault\/oauth|connect\/station|connect\/comma|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
 
 /** The file that answers `request`: web.html (at /web, as Cloudflare serves a page's .html) for one of WEB_PAGES. */
 function fileOf(request: Request): Request {
@@ -302,11 +306,43 @@ export function connectConsole(request: Request, env: Pick<WebEnv, "CONNECT_CONS
   return listed.includes(to.origin) && to.href === `${to.origin}/connect/station` ? to.origin : null;
 }
 
-/** A request to add a station that names a console not listed: the page again without it, which says so and sends nothing. */
-function connectRefused(request: Request, env: Pick<WebEnv, "CONNECT_CONSOLES">): Response | null {
+/**
+ * A Comma for Teams site's request to connect a workspace's station (`web/src/pages/connect-comma.tsx`): only an origin
+ * listed in `CONNECT_COMMA_ORIGINS` (using `https://`, or an explicitly listed `http://localhost:*` / `http://127.0.0.1:*`
+ * for local development) is accepted. Null for any other page or origin.
+ */
+export function connectCommaOrigin(request: Request, env: Pick<WebEnv, "CONNECT_COMMA_ORIGINS">): string | null {
   const url = new URL(request.url);
-  if (url.pathname.replace(/\/+$/, "") !== "/connect/station" || !url.searchParams.has("return") || connectConsole(request, env) !== null) return null;
-  return Response.redirect(`${url.origin}/connect/station?refused=1`, 302);
+  if (url.pathname.replace(/\/+$/, "") !== "/connect/comma") return null;
+  const back = url.searchParams.get("return");
+  if (back === null) return null;
+  let to: URL;
+  try {
+    to = new URL(back);
+  } catch {
+    return null;
+  }
+  if (to.username || to.password) return null;
+  const secure = to.protocol === "https:" || (to.protocol === "http:" && (to.hostname === "localhost" || to.hostname === "127.0.0.1"));
+  if (!secure) return null;
+  const listed = (env.CONNECT_COMMA_ORIGINS ?? "").split(",").map((o) => o.trim()).filter(Boolean);
+  return listed.includes(to.origin) ? to.origin : null;
+}
+
+/** A request to add a station or connect Comma that names an unlisted origin: the page again with `?refused=1`, which says so and sends nothing. */
+function connectRefused(request: Request, env: Pick<WebEnv, "CONNECT_CONSOLES" | "CONNECT_COMMA_ORIGINS">): Response | null {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, "");
+  if (path === "/connect/station") {
+    if (!url.searchParams.has("return") || connectConsole(request, env) !== null) return null;
+    return Response.redirect(`${url.origin}/connect/station?refused=1`, 302);
+  }
+  if (path === "/connect/comma") {
+    if ((url.searchParams.get("signed") === "1" || url.searchParams.has("refused")) && !url.searchParams.has("return")) return null;
+    if (connectCommaOrigin(request, env) !== null) return null;
+    return Response.redirect(`${url.origin}/connect/comma?refused=1`, 302);
+  }
+  return null;
 }
 
 const APP_CSP = ["object-src 'none'", "base-uri 'none'", "form-action 'self' https://accounts.google.com", "frame-ancestors 'none'"].join("; ");

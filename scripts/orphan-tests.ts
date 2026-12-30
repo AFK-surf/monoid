@@ -46,6 +46,7 @@ const WITHOUT: Record<string, string> = {
   "station/side/vault-e2e.ts": BY_HAND + "a dev cloud and the iroh dev relay",
   "test/e2e-local-cleanup.test.mjs": "macOS alone (it skips elsewhere), and no Mac job runs the root's tests",
   "web/test/connect.test.mjs": BY_HAND + "Chromium at CHROMIUM_PATH",
+  "web/test/connect-comma.test.mjs": BY_HAND + "Chromium at CHROMIUM_PATH",
 };
 
 export type Pick = { by: string; takes: string; says: string };
