@@ -702,36 +702,18 @@ pub let TRANSCRIPT_EVICT_CHUNK : Int = 256
 pub fn transcript_evict_chunk_state(db : sql::Sql, st : String, key : String, limit : Int = TRANSCRIPT_EVICT_CHUNK) -> sql::SqlResult[Int] {
   let cap = if limit < 1 { 1 } else { limit }
   let p = [sql::SqlParam::Text(st), sql::SqlParam::Text(key)]
-  // (by the primary key alone: `(station, session, i)`)
-  // (each number as its column says it: the one bound back is the one read)
-  let rows = match rows_typed(db, "SELECT i FROM transcript WHERE station = ? AND session = ? ORDER BY i LIMIT ?", [p[0], p[1], sql::SqlParam::Int(cap + 1)], fn(r : sql::SqlRow) -> sql::SqlParam {
-    match r.col_opt_text(0) {
-      Some(t) => sql::SqlParam::Text(t)
-      None =>
-      if r.col_is_null(0) {
-        sql::SqlParam::Null
-      } else if r.col_double(0) == r.col_int64(0).to_double() {
-        sql::SqlParam::Int64(r.col_int64(0))
-      } else {
-        sql::SqlParam::Double(r.col_double(0))
-      }
-    }
-  }) {
+  match room_any(db, "SELECT 1 FROM transcript WHERE station = ? AND session = ? LIMIT 1", p) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Ok(false) => return sql::SqlResult::Ok(0)
+    sql::SqlResult::Ok(true) => ()
   }
-  if rows.length() == 0 {
-    return sql::SqlResult::Ok(0)
-  }
-  match db.run_typed("INSERT INTO log_use (kind, station, id, evicted) VALUES ('transcript', ?, ?, 1) ON CONFLICT (kind, station, id) DO UPDATE SET evicted = 1 WHERE log_use.evicted IS NOT 1", params=p) {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
-  }
-  let more = rows.length() > cap
-  let hi = if more { rows[cap - 1] } else { rows[rows.length() - 1] }
-  match db.run_typed("DELETE FROM transcript WHERE station = ? AND session = ? AND i <= ?", params=[p[0], p[1], hi]) {
+  match db.run_typed(SQL_TRANSCRIPT_MARK_EVICTED, params=p) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(_) => () }
+  let deleted = match db.run_typed(SQL_TRANSCRIPT_DROP_CHUNK, params=[p[0], p[1], sql::SqlParam::Int(cap)]) { sql::SqlResult::Err(e) => return sql::SqlResult::Err(e); sql::SqlResult::Ok(n) => n }
+  if deleted == 0 { return sql::SqlResult::Ok(0) }
+  if deleted < cap { return sql::SqlResult::Ok(1) }
+  match room_any(db, "SELECT 1 FROM transcript WHERE station = ? AND session = ? LIMIT 1", p) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(if more { 2 } else { 1 })
+    sql::SqlResult::Ok(more) => sql::SqlResult::Ok(if more { 2 } else { 1 })
   }
 }
 

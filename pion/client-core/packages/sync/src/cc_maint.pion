@@ -608,7 +608,10 @@ fn ClientCore::maint_ended(self : ClientCore, t : MaintTask, spec : store::Maint
   }
   if t.job is MaintJob::Keep && outcome != "done" {
     match self.maint.keep {
-      Some(r) => if r.epoch == self.transcripts.epoch { self.transcripts.room.keeping = false; self.maint.keep = None }
+      Some(r) => {
+        if r.epoch == self.transcripts.epoch { self.transcripts.room.keeping = false }
+        self.maint.keep = None
+      }
       None => ()
     }
   }
@@ -1245,7 +1248,7 @@ fn ClientCore::transcript_keep_part(self : ClientCore, b : Option[sql::Budget]) 
     match page {
       None => {
         run.scan_after = None; run.scan_cand.clear(); run.scan_n = store::TRANSCRIPT_SCAN_PAGE
-        if !run.recounted { run.recounted = true; self.maint_count_logs(); return store::MaintStepped::More(true) }
+        if !run.recounted { run.recounted = true; run.begun = false; run.left = None; self.maint_count_logs(); return store::MaintStepped::More(true) }
         return store::maint_failed(shell::ShellError::{ message: "log_bytes uncounted" })
       }
       Some((rows, next_after, has_more)) => {

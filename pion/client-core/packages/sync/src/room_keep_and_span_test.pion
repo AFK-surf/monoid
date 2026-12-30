@@ -133,7 +133,7 @@ test "a part out of its step's budget is tried again at half as many: never roll
   let half = rk_steps_of(store::TRANSCRIPT_EVICT_CHUNK / 2)
   rk_must(half < whole, "half as many take fewer steps: " + half.to_string() + " < " + whole.to_string())
   // (a budget a whole part runs out of and half of one does not)
-  let b = Some(sql::budget(steps=Some(whole - 1L)))
+  let b = Some(sql::budget(steps=Some((whole + half) / 2L)))
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = rk_past_room(rt, s)
@@ -274,7 +274,8 @@ test "a room step rolled back lets every held span go; let go of a part a step, 
   core.set_transcript_room(Some(1L))
   core.maint_keep(core.transcripts.epoch)
   let whole = rk_steps_of(store::TRANSCRIPT_EVICT_CHUNK)
-  let b = Some(sql::budget(steps=Some(whole - 1L)))
+  let half = rk_steps_of(store::TRANSCRIPT_EVICT_CHUNK / 2)
+  let b = Some(sql::budget(steps=Some((whole + half) / 2L)))
   let mut reads = 0
   let mut outs = 0
   let mut steps = 0
@@ -404,7 +405,7 @@ test "room keep: 4001 zero-byte prefix rows advance by raw PK without starvation
   rk_run(db, "INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('transcript', '')")
   rk_run(
     db,
-    "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 4001) INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', ?, 'p' || printf('%04d', i), 0 FROM r",
+    "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 4000) INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', ?, 'p' || printf('%04d', i), 0 FROM r",
     params=[base_codec::json_str(DL_ST)],
   )
   rk_run(db, "INSERT INTO transcript (station, session, i, json) VALUES (?, 'z_real', 0, '{\"kind\":\"text\",\"text\":\"payload\"}')", params=[base_codec::json_str(DL_ST)])
@@ -433,10 +434,10 @@ test "room keep: anomalous BLOB key at page end fails cleanly, releases keeping,
   rk_run(db, "INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('transcript', '')")
   rk_run(
     db,
-    "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 255) INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', ?, 'k' || printf('%03d', i), 10 FROM r",
+    "WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 253) INSERT INTO log_bytes (tbl, station, id, bytes) SELECT 'transcript', ?, 'k' || printf('%03d', i), 10 FROM r",
     params=[base_codec::json_str(DL_ST)],
   )
-  // BLOB sorts after TEXT in SQLite, landing at row 256 (end of page 1).
+  // 254 k000..k253 + 1 t_ok = 255 TEXT rows; BLOB X'41' sorts after TEXT, landing at exact row 256.
   rk_run(db, "INSERT INTO log_bytes (tbl, station, id, bytes) VALUES ('transcript', ?, X'41', 10)", params=[base_codec::json_str(DL_ST)])
   rk_run(db, "INSERT INTO transcript (station, session, i, json) VALUES (?, 't_ok', 0, '{\"kind\":\"text\",\"text\":\"ok\"}')", params=[base_codec::json_str(DL_ST)])
   let sync_res = store::transcripts_by_use(db, 10)
@@ -526,10 +527,65 @@ test "room keep: ghost log_bytes row is never marked evicted in DB, memory, or g
   core.maint_keep(core.transcripts.epoch)
   let _ = core.maint_run()
   let db_ev = rk_int(db, "SELECT coalesce(max(evicted), 0) FROM log_use WHERE kind = 'transcript' AND station = ? AND id = 'ghost'", params=[base_codec::json_str(DL_ST)])
+  let gk = tk(DL_ST, "ghost")
   rk_must(db_ev == 0L, "ghost DB log_use.evicted remains 0")
+  rk_must(!core.transcripts.room.evicted.contains(gk) && !core.transcripts.room.evicted_checked.contains(gk), "ghost memory maps untouched before lookup")
   rk_must(!core.transcript_evicted(DL_ST, "ghost"), "ghost memory transcript_evicted is false")
-  rk_must(!core.transcripts.room.gone.contains(tk(DL_ST, "ghost")), "ghost not recorded in room.gone")
+  rk_must(!core.transcripts.room.gone.contains(gk), "ghost not recorded in room.gone")
   rk_must(core.transcripts.room.gone.contains(tk(DL_ST, "real")), "real transcript still evicted")
+  s.dispose()
+}
+
+test "room keep: 257 BLOB i rows evict cleanly in two rounds without spinning" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  let db = core.db
+  rk_run(db, "INSERT OR IGNORE INTO log_bytes_done (tbl, station) VALUES ('transcript', '')")
+  rk_run(
+    db,
+    "WITH RECURSIVE r(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM r WHERE n < 256) INSERT INTO transcript (station, session, i, json) SELECT ?, 'blob_i', CAST(printf('%03d', n) AS BLOB), '{\"kind\":\"text\",\"text\":\"b\"}' FROM r",
+    params=[base_codec::json_str(DL_ST)],
+  )
+  rk_must(rk_int(db, "SELECT count(*) FROM transcript WHERE station = ? AND session = 'blob_i'", params=[base_codec::json_str(DL_ST)]) == 257L, "257 blob_i rows seeded")
+  core.set_transcript_room(Some(1L))
+  core.maint_keep(core.transcripts.epoch)
+  rk_must(core.transcript_keep_part(None) is store::MaintStepped::More(true), "round 1 leaves 1 row")
+  rk_must(rk_int(db, "SELECT count(*) FROM transcript WHERE station = ? AND session = 'blob_i'", params=[base_codec::json_str(DL_ST)]) == 1L, "1 row left after round 1")
+  rk_must(core.transcript_keep_part(None) is store::MaintStepped::More(false), "round 2 finishes")
+  rk_must(rk_int(db, "SELECT count(*) FROM transcript WHERE station = ? AND session = 'blob_i'", params=[base_codec::json_str(DL_ST)]) == 0L, "all 257 rows deleted")
+  rk_must(core.maint.keep.is_none() && core.transcripts_let_go() == [tk(DL_ST, "blob_i")], "evicted once and finished")
+  s.dispose()
+}
+
+test "room keep: recount recovery re-checks transcripts_used and avoids evicting when only whole DB exceeds cap" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = rk_core(rt, s)
+  let db = core.db
+  // Whole DB > 1024 bytes via meta padding, while transcript itself is only 25 bytes (<= 1024).
+  rk_run(db, "INSERT OR REPLACE INTO meta (key, value) VALUES ('pad', printf('%04096d', 0))")
+  rk_run(db, "INSERT INTO transcript (station, session, i, json) VALUES (?, 'short', 0, '{\"kind\":\"text\",\"text\":\"ok\"}')", params=[base_codec::json_str(DL_ST)])
+  rk_run(db, "DELETE FROM log_bytes")
+  rk_run(db, "DELETE FROM log_bytes_done")
+  rk_run(db, "CREATE TRIGGER fail_log_done BEFORE INSERT ON log_bytes_done BEGIN SELECT RAISE(FAIL, 'disk I/O error'); END")
+  core.set_transcript_room(Some(1024L))
+  core.transcripts.room.keeping = true
+  core.maint_keep(core.transcripts.epoch)
+  core.maint.begun = true
+  let _ = core.maint_turn(rt.now(), None, false)
+  if core.maint_last_step_name() == "log.bytes:again" {
+    let _ = core.maint_turn(rt.now(), None, false)
+  }
+  rk_must(core.maint_last_step_name() == "log.bytes", "initial log.bytes failed")
+  let _ = core.maint_turn(rt.now(), None, false)
+  rk_must(core.maint_last_step_name() == "room.keep" && core.maint_has("log.bytes"), "room.keep scheduled recount")
+  rk_run(db, "DROP TRIGGER fail_log_done")
+  let _ = core.maint_run()
+  rk_must(store::transcripts_counted(db), "recounted after recovery")
+  rk_must(store::db_used(db) > 1024L && store::transcripts_used(db).unwrap_or(9999L) <= 1024L, "whole DB > cap while transcript <= cap")
+  rk_must(rk_int(db, "SELECT count(*) FROM transcript") == 1L, "short transcript not evicted")
+  rk_must(!core.transcripts.room.keeping && core.maint.keep.is_none(), "room.keep ended cleanly")
   s.dispose()
 }
 
