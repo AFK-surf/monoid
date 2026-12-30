@@ -7,7 +7,7 @@
 //     without N single-row SELECTs, `settle(..., chat_writes=0, kept_writes=0)` preserves it; a writable burst turned
 //     read-only, closed, or rolled back invalidates and clears cleanly.
 //   - `HotChatRows::take`: mid-query concurrent writes, rollbacks, read-only transitions, or handle swaps during
-//     `kept_again` / `named_again` SQL reads skip writing stale generations while returning the fetched row.
+//     `kept_again` / `named_again` SQL reads skip writing stale generations and return `None` so callers fall back to fresh reads.
 //   - `HotChatRows::advance_other_station`: advances `texts.carry` even when `held=false`; advances `guard_` on same
 //     physical handle and epoch when `held=true`; refuses handle swaps, rollbacks, and `chat_tag` bumps.
 //   - `SharedMarksMemo` & `marks_read_held`: warm hit, `advance_other_station` (same handle allowed, swap/rollback
@@ -649,15 +649,16 @@ test "r23 station_chat_hot: HotChatRows::advance_other_station handles unheld te
   hot.advance_other_station(db1, c1, c2)
   rch_must(hot.guard_.gen_at(0) == c2 && hot.guard_.is_current(db1), "held advance_other_station carries guard_")
 
-  // Colliding db2 handle: guard_ does not advance.
+  // Colliding db2 handle while held=true: neither guard_ nor db1's texts advance.
   rch_align(db1, db2, "chat")
   rch_align(db1, db2, "chat_tag")
   hot.mark(db1)
   let cb = rch_gen(db1, "chat")
+  ot.written = Some((db1.id, 0, 0L, cb, db1.soon_rollback_count()))
   rch_bump(db2, "chat")
   let ca = rch_gen(db2, "chat")
   hot.advance_other_station(db2, cb, ca)
-  rch_must(hot.guard_.gen_at(0) == cb, "colliding db2 rejected")
+  rch_must(hot.guard_.gen_at(0) == cb && ot.written == Some((db1.id, 0, 0L, cb, db1.soon_rollback_count())), "colliding db2 rejected without carrying texts")
 
   // chat_tag bump: guard_ does not advance.
   rch_bump(db1, "chat_tag")
@@ -778,4 +779,209 @@ test "r23 station_chat_hot: SharedMarksMemo and marks_read_held guard hits, carr
   db_cell[0] = None
   sh_cell[0] = None
   sh.dispose()
+}
+
+test "r23 station_chat_hot: R3 cross-writes, writable burst_named, cold switch_db, nested reentrancy, drop_id, and ro absent" {
+  let rt = effect::Runtime::new()
+  let mode : Array[Int] = [0]
+  let armed : Array[Bool] = [false]
+  let hits : Array[Int] = [0]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let alt_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let hot_cell : Array[Option[HotChatRows]] = [None]
+  let memo_cell : Array[Option[SharedMarksMemo]] = [None]
+  let (sh, db) = rch_open_stood_in(rt, "rch-r3", fn(_b : sqlite_shell::SqliteShell, op : String, args : base_codec::Json) -> Unit {
+    if !armed[0] || op != "sql.all" { return }
+    let q = rch_sql_of(args)
+    match mode[0] {
+      1 => {
+        if !q.contains("SELECT key, state IS NOT NULL FROM chat_row") { return }
+        armed[0] = false
+        hits[0] += 1
+        guard db_cell[0] is Some(cur) else { return }
+        rch_seed_opened_named(cur, TS_ST, "c1")
+      }
+      2 => {
+        if !q.contains("FROM chat_opened_named WHERE station=?1 AND req_id=?2") { return }
+        armed[0] = false
+        hits[0] += 1
+        guard db_cell[0] is Some(cur) else { return }
+        rch_seed_chat_row(cur, TS_ST, "c1", "k2")
+      }
+      3 => {
+        if !q.contains("FROM json_each(") { return }
+        armed[0] = false
+        hits[0] += 1
+        guard core_cell[0] is Some(c) && alt_cell[0] is Some(alt) else { return }
+        c.events.switch_db(alt)
+      }
+      4 => {
+        if !q.contains("SELECT 1 FROM chat_opened_named WHERE station = ? LIMIT 1") { return }
+        armed[0] = false
+        hits[0] += 1
+        guard db_cell[0] is Some(cur) && hot_cell[0] is Some(h) else { return }
+        rch_seed_opened_named(cur, TS_ST, "c_inner")
+        let inner = h.has_opened_named(cur, TS_ST)
+        rch_must(inner, "nested has_opened_named sees inserted row")
+      }
+      5 => {
+        if !q.contains("CROSS JOIN shared_mark") { return }
+        armed[0] = false
+        hits[0] += 1
+        guard db_cell[0] is Some(cur) && memo_cell[0] is Some(m) else { return }
+        rch_seed_mark(cur, TS_ST, "pin", "k_in", "inner-v")
+        let inner = rch_ok(marks_read_held(m, sql::Burst::new(cur), TS_ST, [rch_mark_pair("pin", "k_in")]), "nested marks_read_held")
+        rch_must(inner.get("pin:k_in") == Some("inner-v"), "nested marks_read_held reads inner-v")
+      }
+      _ => ()
+    }
+  })
+  let alt_sh = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(alt_sh, "rch-r3-alt")
+  let alt_db = rch_ok(store::open_account_db(alt_sh.sh, "rch-r3-alt"), "open alt").db
+  let core = ClientCore::new(CO_WS, TS_ST, rt, db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  let _ = core.membership.bind_station(CO_WS, TS_ST)
+  let _ = store::upsert_workspace(core.db, CO_WS, co_workspace(), confirmed=Some(1000L))
+  let _ = store::upsert_station_doc(core.db, TS_ST, "overview", kd_overview("v1"), confirmed=Some(1000L))
+  core.events.viewer_email = "m0@example.com"
+  core.events.shared_viewer = Some(SharedViewer::{ me: "m0@example.com", selves: ["m0@example.com"], hidden_known: true, muted_known: true })
+  core.events.marks_pending = false
+  let _ = rch_ok(core.events.apply_sse_batch([csh_shared(csh_row(0, 1, "init", "running")), csh_shared(csh_row(1, 1, "init", "idle"))]), "seed chats")
+  let hot = core.events.rd.hot_chats
+  let memo = SharedMarksMemo::new()
+  let b = sql::Burst::new(db)
+  db_cell[0] = Some(db)
+  alt_cell[0] = Some(alt_db)
+  core_cell[0] = Some(core)
+  hot_cell[0] = Some(hot)
+  memo_cell[0] = Some(memo)
+
+  // P1-1 case 1: kept_again=true, named_again=false; concurrent chat_opened_named insert during chat_row read.
+  rch_seed_chat_row(db, TS_ST, "c1", "k1")
+  let row1 = match rch_ok(read_chat_alone(db, TS_ST, 0, "c1", core.events.old_columns()), "read c1") {
+    Some(r) => r
+    None => panic("r23_station_chat_hot_guards_test: missing c1")
+  }
+  hot.clear_rows()
+  hot.mark(db)
+  hot.put(0, "c1", Some(row1), rch_gen(db, "chat_row") - 1L, rch_gen(db, "chat_opened_named"))
+  mode[0] = 1
+  armed[0] = true
+  let cw1 = rch_ok(hot.take(b, TS_ST, 0, "c1", core.events.old_columns()), "cross-write 1 direct take")
+  rch_must(cw1.is_none(), "cross-write 1 direct take returns None")
+  let _ = rch_ok(core.events.apply_sse_batch([csh_shared(csh_row(1, 1, "init", "idle"))]), "cross-write 1 replay")
+  let cw1_fresh = rch_ok(read_chat_alone(db, TS_ST, 0, "c1", core.events.old_columns()), "cross-write 1 fresh")
+  rch_must(cw1_fresh is Some(r) && r.opened_id_kept, "cross-write 1 fresh read sees opened_id_kept=true")
+  // Also via no-op apply_sse_batch starting from warm stale kept_gen and current named_gen.
+  let _ = rch_ok(db.run("DELETE FROM chat_opened_named", params=[]), "clear opened_named for batch cw1")
+  hot.clear_rows()
+  hot.mark(db)
+  hot.put(0, "c1", Some(ChatExistingRow::{ ..row1, opened_id_kept: false, opened_id_any: false }), rch_gen(db, "chat_row") - 1L, rch_gen(db, "chat_opened_named"))
+  mode[0] = 1
+  armed[0] = true
+  let _ = rch_ok(core.events.apply_sse_batch([csh_shared(csh_row(1, 1, "init", "idle"))]), "cross-write 1 batch")
+  let cw1_after = rch_ok(hot.take(b, TS_ST, 0, "c1", core.events.old_columns()), "cross-write 1 after batch")
+  rch_must(cw1_after is Some(Some(r)) && r.opened_id_kept, "cross-write 1 batch fallback caches opened_id_kept=true")
+
+  // P1-1 case 2: named_again=true, kept_again=false; concurrent chat_row k1->k2 update during opened_flags read.
+  rch_seed_chat_row(db, TS_ST, "c1", "k1")
+  let row2 = match rch_ok(read_chat_alone(db, TS_ST, 0, "c1", core.events.old_columns()), "read c1 k1") {
+    Some(r) => r
+    None => panic("r23_station_chat_hot_guards_test: missing c1 k1")
+  }
+  hot.clear_rows()
+  hot.mark(db)
+  hot.put(0, "c1", Some(row2), rch_gen(db, "chat_row"), rch_gen(db, "chat_opened_named") - 1L)
+  mode[0] = 2
+  armed[0] = true
+  let cw2 = rch_ok(hot.take(b, TS_ST, 0, "c1", core.events.old_columns()), "cross-write 2 direct take")
+  rch_must(cw2.is_none(), "cross-write 2 direct take returns None")
+  // Also via no-op apply_sse_batch.
+  rch_seed_chat_row(db, TS_ST, "c1", "k1")
+  hot.clear_rows()
+  hot.mark(db)
+  hot.put(0, "c1", Some(row2), rch_gen(db, "chat_row"), rch_gen(db, "chat_opened_named") - 1L)
+  mode[0] = 2
+  armed[0] = true
+  let _ = rch_ok(core.events.apply_sse_batch([csh_shared(csh_row(1, 1, "init", "idle"))]), "cross-write 2 batch")
+  let cw2_after = rch_ok(hot.take(b, TS_ST, 0, "c1", core.events.old_columns()), "cross-write 2 after batch")
+  rch_must(cw2_after is Some(Some(r)) && r.kept_key == Some("k2"), "cross-write 2 batch fallback caches k2")
+
+  // Discriminating burst_named test on a writable handle (no read-only toggle; only chat_opened_named bumps).
+  hot.clear_rows()
+  let w_told = rch_parsed_events(2)
+  let arch_ev = csh_shared(csh_row(0, 20, "arch", "idle", more=",\"archived\":true"))
+  w_told.push(Some(ParsedSseEvent::{ ev: arch_ev, payload: Some(cue_json(arch_ev.data)) }))
+  let _ = core.events.hot_burst_begin(b, w_told, false)
+  rch_must(hot.stands(db) && hot.burst.is_some() && !hot.burst_ro, "writable burst armed")
+  rch_bump(db, "chat_opened_named")
+  let bn_take = rch_ok(hot.take(b, TS_ST, 1, "c0", core.events.old_columns()), "take after writable named bump")
+  rch_must(bn_take.is_none() && hot.burst.is_none(), "writable burst_named mismatch drops burst")
+  core.events.rd.end_hot_burst()
+
+  // P2-1: cold hot_burst_begin (had_rows=false) with mid-read switch_db clears and never backfills old db.
+  hot.clear_rows()
+  rch_must(hot.rows.length() == 0, "cold before switch_db")
+  mode[0] = 3
+  armed[0] = true
+  let _ = core.events.hot_burst_begin(b, rch_parsed_events(3), false)
+  rch_must(!hot.held && hot.rows.length() == 0 && hot.burst.is_none() && hot.db_handle.is_none(), "cold switch_db prevents backfilling old db")
+  core.events.switch_db(db)
+
+  // P2-2: nested reentrant has_opened_named does not let outer overwrite inner's fresh cache.
+  let _ = rch_ok(db.run("DELETE FROM chat_opened_named", params=[]), "clear opened_named before nested")
+  hot.opened_db_handle = None
+  hot.opened_guard.clear()
+  hot.opened_has = false
+  mode[0] = 4
+  armed[0] = true
+  let outer_named = hot.has_opened_named(db, TS_ST)
+  rch_must(!outer_named && hot.opened_has && hot.opened_guard.is_current(db), "outer has_opened_named keeps inner fresh cache")
+
+  // P2-2: nested reentrant marks_read_held does not overwrite or clear inner's fresh cache.
+  let _ = rch_ok(marks_read_held(memo, b, TS_ST, [rch_mark_pair("pin", "k1")]), "warm memo before nested")
+  mode[0] = 5
+  armed[0] = true
+  let outer_marks = rch_ok(marks_read_held(memo, b, TS_ST, [rch_mark_pair("pin", "k_in")]), "outer marks_read_held")
+  rch_must(outer_marks.get("pin:k_in").is_none() && memo.marks.get("pin:k_in") == Some(Some("inner-v")) && memo.guard_.is_current(db), "outer marks_read_held preserves inner fresh cache")
+
+  // HotChatRows::drop_id removes both archived=0 and archived=1 while preserving other rows.
+  hot.clear_rows()
+  hot.mark(db)
+  let gn = rch_gen(db, "chat_opened_named")
+  let gr = rch_gen(db, "chat_row")
+  hot.put(0, "c1", Some(row2), gr, gn)
+  hot.put(1, "c1", Some(row2), gr, gn)
+  hot.put(0, "c2", Some(row2), gr, gn)
+  hot.drop_id("c1")
+  rch_must(!hot.rows.contains(hot_key(0, "c1")) && !hot.rows.contains(hot_key(1, "c1")) && hot.rows.contains(hot_key(0, "c2")) && hot.order.length() == 1, "drop_id removes c1 across archive keys only")
+
+  // Read-only known-absent row yields Some(None) once, then None on duplicate take.
+  hot.clear_rows()
+  db.set_read_only(true)
+  let ro_told = [
+    Some(ParsedSseEvent::{ ev: csh_shared(csh_row(0, 20, "r0", "running")), payload: Some(cue_json(csh_row(0, 20, "r0", "running"))) }),
+    Some(ParsedSseEvent::{ ev: csh_shared(csh_row(77, 20, "miss", "idle")), payload: Some(cue_json(csh_row(77, 20, "miss", "idle"))) }),
+  ]
+  let _ = core.events.hot_burst_begin(b, ro_told, false)
+  let abs1 = rch_ok(hot.take(b, TS_ST, 0, "c77", core.events.old_columns()), "first ro take absent")
+  let abs2 = rch_ok(hot.take(b, TS_ST, 0, "c77", core.events.old_columns()), "duplicate ro take absent")
+  rch_must(abs1 is Some(None) && abs2.is_none(), "ro known-absent returns Some(None) once then None")
+  core.events.rd.end_hot_burst()
+  db.set_read_only(false)
+
+  rch_must(hits[0] == 7, "all 7 R3 hooks fired, got " + hits[0].to_string())
+  db_cell[0] = None
+  alt_cell[0] = None
+  core_cell[0] = None
+  hot_cell[0] = None
+  memo_cell[0] = None
+  core.events.dispose()
+  core.stop()
+  db.close()
+  alt_db.close()
+  sh.dispose()
+  alt_sh.dispose()
 }

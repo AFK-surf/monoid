@@ -450,5 +450,13 @@ test "keyed cache: DbGuard allow_read_only is opt-in, preserved by copy/for_tabl
   db.close()
   rc_must(!g_ro.is_current(db) && g_ro.settle(db) is DbSettle::Unusable, "close invalidates")
 
+  // On a trusted handle, require_trusted=true + allow_read_only=true succeeds while writable and rejects read-only.
+  let db_t = rc_open(m1, trusted=true)
+  let g_t_ro = DbGuard::new(["workspace", "draft"], require_trusted=true, allow_read_only=true)
+  rc_must(g_t_ro.settle(db_t) is DbSettle::Reset && g_t_ro.is_current(db_t), "trusted allow_read_only settles while writable")
+  db_t.set_read_only(true)
+  rc_must(!g_t_ro.is_current(db_t) && g_t_ro.settle(db_t) is DbSettle::Unusable, "trusted allow_read_only rejects read-only")
+  db_t.close()
+
   m1.dispose()
 }

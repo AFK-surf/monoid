@@ -49,11 +49,13 @@ struct HotChatRows {
   guard_ : store::DbGuard
   probe_guard : store::DbGuard
   burst_pre_guard : store::DbGuard
+  mut burst_epoch : Int64
   mut burst_ro : Bool
   mut burst_named : Int64
   mut opened_db_handle : Option[sql::Sql]
   opened_guard : store::DbGuard
   opened_probe : store::DbGuard
+  mut opened_epoch : Int64
   mut opened_station : String
   mut opened_has : Bool
   // OpenedText.written belongs to one database handle, both table generations and the rollback count.
@@ -67,29 +69,7 @@ struct HotChatRows {
 }
 
 fn HotChatRows::new() -> HotChatRows {
-  HotChatRows::{
-    texts: OpenedTexts::new(),
-    db_handle: None,
-    guard_: store::DbGuard::new(["chat", "chat_tag"], require_trusted=false, allow_read_only=true),
-    probe_guard: store::DbGuard::new(["chat", "chat_tag", "chat_row", store::CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true),
-    burst_pre_guard: store::DbGuard::new(["chat", "chat_tag", "chat_row", store::CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true),
-    burst_ro: false,
-    burst_named: -1L,
-    opened_db_handle: None,
-    opened_guard: store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false),
-    opened_probe: store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false),
-    opened_station: "",
-    opened_has: true,
-    rows: Map::new(),
-    order: [],
-    told: Map::new(),
-    sidecars: store::DbKeyedCache::new(["shared_sidecar"], max_entries=HOT_CHAT_ROWS_MAX, require_trusted=true),
-    json_diffs: Map::new(),
-    burst: None,
-    burst_kept: -1L,
-    kept: false,
-    held: false,
-  }
+  HotChatRows::{ texts: OpenedTexts::new(), db_handle: None, guard_: store::DbGuard::new(["chat", "chat_tag"], require_trusted=false, allow_read_only=true), probe_guard: store::DbGuard::new(["chat", "chat_tag", "chat_row", store::CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true), burst_pre_guard: store::DbGuard::new(["chat", "chat_tag", "chat_row", store::CHAT_OPENED_NAMED], require_trusted=false, allow_read_only=true), burst_epoch: 0L, burst_ro: false, burst_named: -1L, opened_db_handle: None, opened_guard: store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false), opened_probe: store::DbGuard::new([store::CHAT_OPENED_NAMED], require_trusted=false), opened_epoch: 0L, opened_station: "", opened_has: true, rows: Map::new(), order: [], told: Map::new(), sidecars: store::DbKeyedCache::new(["shared_sidecar"], max_entries=HOT_CHAT_ROWS_MAX, require_trusted=true), json_diffs: Map::new(), burst: None, burst_kept: -1L, kept: false, held: false }
 }
 
 // A chat trigger can only delete targets. An empty station stays empty
@@ -101,11 +81,13 @@ fn HotChatRows::has_opened_named(self : HotChatRows, db : sql::Sql, station : St
     return self.opened_has
   }
   let pre_ok = !(self.opened_probe.settle(db) is store::DbSettle::Unusable)
+  self.opened_epoch += 1L
+  let my_epoch = self.opened_epoch
   match store::row_typed(db, "SELECT 1 FROM chat_opened_named WHERE station = ? LIMIT 1", [sql::SqlParam::Text(station)], fn(_ : sql::SqlRow) -> Bool { true }) {
     sql::SqlResult::Err(_) => true
     sql::SqlResult::Ok(found) => {
       let has = found.is_some()
-      if pre_ok && !db.is_read_only() && self.opened_probe.is_current(db) && !(self.opened_guard.settle(db) is store::DbSettle::Unusable) {
+      if pre_ok && self.opened_epoch == my_epoch && !db.is_read_only() && self.opened_probe.is_current(db) && !(self.opened_guard.settle(db) is store::DbSettle::Unusable) {
         self.opened_db_handle = Some(db)
         self.opened_station = station
         self.opened_has = has
@@ -120,6 +102,8 @@ fn HotChatRows::clear_rows(self : HotChatRows) -> Unit {
   self.burst_kept = -1L
   self.burst_named = -1L
   self.burst_ro = false
+  self.burst_pre_guard.clear()
+  self.burst_epoch += 1L
   self.rows.clear()
   self.order.clear()
   self.told.clear()
@@ -391,12 +375,14 @@ fn HotChatRows::put(self : HotChatRows, archived : Int, id : String, row : Optio
 /// nothing, and what is held is let go of as it is next looked at.
 fn HotChatRows::advance_other_station(self : HotChatRows, db : sql::Sql, before : Int64, after : Int64) -> Unit {
   if db.is_read_only() || db.is_closed() || before >= after || self.burst.is_some() { return }
+  let same = self.db_handle is Some(d) && physical_equal(d, db)
+  if self.held && !same { return }
   if self.probe_guard.settle(db) is store::DbSettle::Unusable { return }
   let chat_now = self.probe_guard.gen_at(0)
   let tag_now = self.probe_guard.gen_at(1)
   if chat_now != after { return }
   self.texts.carry(db.id, true, "", before, after, db.soon_rollback_count())
-  if self.held && !self.burst_ro && (self.db_handle is Some(d) && physical_equal(d, db)) &&
+  if self.held && !self.burst_ro && same &&
   self.guard_.same_epoch(db) && self.guard_.gen_at(0) == before &&
   self.guard_.gen_at(1) == tag_now && self.kept == db.verified_tables.contains("chat_row") {
     let _ = self.guard_.carry(db, 0, before, after)
@@ -518,8 +504,7 @@ fn HotChatRows::take(self : HotChatRows, b : sql::Burst, station : String, archi
     self.clear_rows()
     return sql::SqlResult::Ok(None)
   }
-  let gens_ok = (!kept_again || self.probe_guard.gen_at(2) == kept_now) &&
-  (!named_again || self.probe_guard.gen_at(3) == named_now)
+  let gens_ok = self.probe_guard.gen_at(2) == kept_now && self.probe_guard.gen_at(3) == named_now
   if !gens_ok || !self.rows.contains(key) {
     return sql::SqlResult::Ok(None)
   }
@@ -751,16 +736,11 @@ struct SharedMarksMemo {
   guard_ : store::DbGuard
   probe_guard : store::DbGuard
   read_pre_guard : store::DbGuard
+  mut read_epoch : Int64
 }
 
 fn SharedMarksMemo::new() -> SharedMarksMemo {
-  SharedMarksMemo::{
-    marks: Map::new(),
-    db_handle: None,
-    guard_: store::DbGuard::new(["shared_mark"], require_trusted=false),
-    probe_guard: store::DbGuard::new(["shared_mark"], require_trusted=false),
-    read_pre_guard: store::DbGuard::new(["shared_mark"], require_trusted=false),
-  }
+  SharedMarksMemo::{ marks: Map::new(), db_handle: None, guard_: store::DbGuard::new(["shared_mark"], require_trusted=false), probe_guard: store::DbGuard::new(["shared_mark"], require_trusted=false), read_pre_guard: store::DbGuard::new(["shared_mark"], require_trusted=false), read_epoch: 0L }
 }
 
 fn SharedMarksMemo::clear(self : SharedMarksMemo) -> Unit {
@@ -768,6 +748,7 @@ fn SharedMarksMemo::clear(self : SharedMarksMemo) -> Unit {
   self.db_handle = None
   self.guard_.clear()
   self.read_pre_guard.clear()
+  self.read_epoch += 1L
 }
 
 /// `shared_mark` of `db` written from `before` to `after` by another station's burst alone (`mirror_in_tx`: every
@@ -825,6 +806,8 @@ fn marks_read_held(memo : SharedMarksMemo, b : sql::Burst, station : String, pai
     return sql::SqlResult::Ok(found)
   }
   let pre_ok = !(memo.read_pre_guard.settle(b.db) is store::DbSettle::Unusable)
+  memo.read_epoch += 1L
+  let my_epoch = memo.read_epoch
   match shared_marks_in_burst(b, station, keys=Some(rest)) {
     sql::SqlResult::Err(e) => {
       memo.clear()
@@ -832,6 +815,7 @@ fn marks_read_held(memo : SharedMarksMemo, b : sql::Burst, station : String, pai
     }
     sql::SqlResult::Ok(read) => {
       let can_cache = pre_ok &&
+      memo.read_epoch == my_epoch &&
       !b.db.is_read_only() &&
       memo.read_pre_guard.is_current(b.db) &&
       (memo.db_handle is Some(d) && physical_equal(d, b.db)) &&
@@ -849,7 +833,7 @@ fn marks_read_held(memo : SharedMarksMemo, b : sql::Burst, station : String, pai
         }
         if keep { memo.marks.set(key, v) }
       }
-      if !can_cache {
+      if !can_cache && memo.read_epoch == my_epoch {
         memo.clear()
       }
       sql::SqlResult::Ok(found)
@@ -1019,11 +1003,15 @@ fn StationEvents::hot_burst_begin(self : StationEvents, b : sql::Burst, told : A
   if cold.length() < 2 { return held }
   let was_ro = b.db.is_read_only()
   let had_rows = hot.rows.length() > 0
-  let pre_ok = !(hot.burst_pre_guard.settle(b.db) is store::DbSettle::Unusable)
+  hot.burst_epoch += 1L
+  let my_epoch = hot.burst_epoch
+  let pre_ok = physical_equal(self.db, b.db) && !(hot.burst_pre_guard.settle(b.db) is store::DbSettle::Unusable)
   match self.chat_rows_known_in_burst(b, cold) {
     sql::SqlResult::Err(_) => hot.clear()
     sql::SqlResult::Ok(known) => {
       let ok = pre_ok &&
+      hot.burst_epoch == my_epoch &&
+      physical_equal(self.db, b.db) &&
       !b.db.is_closed() &&
       b.db.is_read_only() == was_ro &&
       hot.burst_pre_guard.is_current(b.db) &&
