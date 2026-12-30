@@ -548,6 +548,7 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
   }
   // (its decoder's wait, as it stands: let go as another is set or it is settled)
   let stall : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
+  let stall_for : signals::Ref[Option[ui::NativeView]] = signals::ref_new(Option::None)
   let waiting = fn() {
     pv_first_told.get() |> ignore
     match collections::ordered_map_get_mapkey(pv_first, id) {
@@ -555,13 +556,27 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
       Option::None => None
     }
   }
-  v.reacts(fn() { collections::opt_map(waiting(), fn(n) { (n.grabs_told(), n.state()) }) }, fn(told) {
+  v.reacts(fn() { collections::opt_map(waiting(), fn(n) { (n.grabs_told(), n.state(), n.shown()) }) }, fn(told) {
     guard told is Some(_) && collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) else { return }
     match n.grabbed() {
       Some(png) => first_settled(f, n, id, name, png)
       Option::None =>
       if n.state() < 0 && !n.grabbing() {
         first_settled(f, n, id, name, "".to_bytes())
+      } else if ui::platform() == 4 {
+        if n.shown() && !n.grabbing() {
+          pv_first_arm(v, id)
+        }
+        if !(stall_for.v is Some(prev) && physical_equal(prev, n)) {
+          stall_for.v = Some(n)
+          (stall.v)()
+          let start_ms = if n.decode_since() >= 0.0 { n.decode_since() } else { v.cause_at() }
+          stall.v = v.at_moment(start_ms + player::media_decode_wait_ms, fn() {
+            if f.view is Some(m) && physical_equal(m, n) {
+              first_settled(f, n, id, name, "".to_bytes())
+            }
+          }, loc="src/sfbase/viewer.pion@stillfail")
+        }
       } else if n.state() == 2 && n.decode_since() >= 0.0 {
         (stall.v)()
         stall.v = v.at_moment(n.decode_since() + player::media_decode_wait_ms, fn() {
@@ -4518,8 +4533,11 @@ fn pv_first_unshown(id : String) -> Unit {
 /// Arming per mounted node guarantees a second node still triggers the grab if the first unmounts before `at_moment`.
 fn pv_first_arm(v : view::View, id : String) -> Unit {
   if collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) && !n.grabbing() {
+    if ui::platform() == 4 && !n.shown() {
+      return
+    }
     v.at_moment(v.cause_at(), fn() {
-      if collections::ordered_map_get_mapkey(pv_first, id) is Some(cur) && cur.view is Some(m) && physical_equal(m, n) && !n.grabbing() {
+      if collections::ordered_map_get_mapkey(pv_first, id) is Some(cur) && cur.view is Some(m) && physical_equal(m, n) && !n.grabbing() && (ui::platform() != 4 || n.shown()) {
         n.grab_frame(0.0)
       }
     }, loc="src/sfbase/viewer.pion@stillfail")

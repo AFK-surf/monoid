@@ -668,3 +668,29 @@ test "poster: try_qlmanage_poster_in marks unknown when sips fails after qlmanag
     panic("expected ok=false and unknown=true when sips fails after png")
   }
 }
+
+test "poster: post-make IoError from directory created at poster_path returns 503 instead of 404" (w : World) {
+  station_sys::set_world(w)
+  let data = scratch("poster-postmake-ioerr")
+  let thumbs = data + "/thumbs"
+  let film = data + "/clip.mp4"
+  let target = poster_path_for(film, thumbs)
+  debug_assert(station_sys::mkdir_p(thumbs), "thumbs")
+  debug_assert(station_sys::write_file_mode(film, "film".to_bytes(), 420, false), "film")
+  let work = video_fixture_work_on(
+    w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L,
+    fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("ENOENT: unused") },
+    run_bytes=fn(_args : Array[String], _ms : Int) -> Result[Bytes, String] {
+      debug_assert(station_sys::mkdir_p(target), "dir at poster path")
+      Err("exit 1")
+    },
+  )
+  let inbox = host_mesh::PlaneInbox::new()
+  let ask = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 107L, inbox)
+  run_session_poster_with(work, film, thumbs, ask)
+  let (st, _) = sw_take_reply(inbox, 107L)
+  clone_rm_rf(data)
+  if st != 503 {
+    panic("expected 503 when post-make poster_cache_state sees IoError, got " + st.to_string())
+  }
+}

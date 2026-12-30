@@ -1022,6 +1022,171 @@ test "small video first frame decode failure shows retry and clicking retry re-g
   run_small_video_first_frame_retry("m:2/q:0", Ok((codec::Json::Null, Option::None)), Bytes::new(0))
 }
 
+test "web small video waits for shown before grabbing first frame, survives sibling unmount, and retries after empty grab" {
+  sfbase::file_viewer_reset()
+  let images = sfbase::ChatImages::new()
+  let replies : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let show_a = signals::signal(false)
+  let show_b = signals::signal(false)
+  let video = sfbase::Attachment::{ ..video_one(), size: sfbase::big_file / 8.0, thumbhash: "" }
+  let file_key = "st/ag/" + video.path
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+    images.poster(station, owner, name, fn(_params, done) { replies.push(done) })
+  }, read_going: fn(_, _, _, _) { } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      ui::old_views_here(c)
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore
+      let col = v.box(fn(c) { c.width(.Is(Some(390.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail").padding(.Is((0.0, 200.0, 0.0, 0.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let popup = v.box(fn(p) { p.over(.Is(true), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      col.show(at_once=true, fn() { show_a.get() }, fn(box_a) {
+        message_files_node(box_a, src, tips, files_place(), fn() { [video] }, fn() { false }, fn() { Option::None }, fn() { "m:1/f" })
+      }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      col.show(at_once=true, fn() { show_b.get() }, fn(box_b) {
+        message_files_node(box_b, src, tips, files_place(), fn() { [video] }, fn() { false }, fn() { Option::None }, fn() { "m:2/q:0" })
+      }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=4, finish=true, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  let grab_count = fn() {
+    collections::arr_filter(t.views(), fn(l) { l.starts_with("control ") && l.ends_with(" 21 0") }).length()
+  }
+  show_a.set(true)
+  show_b.set(true)
+  t.run_for(ui::move_most_ms)
+  // Pre-seed player 1 as metadata-only (shown=false) so the fake host matches Web before loadeddata.
+  t.set_player(1, duration=42000.0, shown=false)
+  let miss = Ok((codec::Json::Null, Option::None))
+  (replies[0])(miss)
+  t.draw()
+  let n1 = 1
+  if !collections::arr_iter(t.views()).any(fn(l) { l.starts_with("open 1 ") }) {
+    panic("expected first hidden player view 1 to open")
+  }
+  t.run_for(ui::move_most_ms)
+  if grab_count() != 0 {
+    panic("web video must not send grab_frame before shown=true, got \{grab_count()}")
+  }
+  if !(collections::ordered_map_get_mapkey(sfbase::pv_first, file_key) is Some(f) && f.view is Some(_)) {
+    panic("web hidden player must stay open while waiting for shown=true")
+  }
+  // Unmount one sibling; remaining sibling still triggers exactly one grab when shown=true arrives.
+  show_a.set(false)
+  t.run_for(ui::move_most_ms)
+  if grab_count() != 0 {
+    panic("unmounting sibling must not trigger grab_frame before shown=true")
+  }
+  t.set_player(n1, duration=42000.0, shown=true)
+  t.run_for(ui::move_most_ms)
+  if grab_count() != 1 {
+    panic("expected exactly 1 grab_frame after shown=true, got \{grab_count()}")
+  }
+  if !t.view_said("{\"still\":{\"view\":\{n1}},\"b\":\"\"}") {
+    panic("empty first frame reply on web")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let retry = sf::t("common.retry")
+  if t.all(.ProgressBar).length() != 0 || t.query(.Button, label=retry) is Option::None {
+    panic("web empty first frame must stop spinner and offer retry")
+  }
+  // Retry: new hidden player waits for shown=true before sending second grab_frame.
+  t.click(.Button, label=retry)
+  t.draw()
+  if replies.length() < 2 {
+    panic("expected retry poster request on web")
+  }
+  t.set_player(2, duration=42000.0, shown=false)
+  (replies[1])(miss)
+  t.draw()
+  let n2 = 2
+  if !collections::arr_iter(t.views()).any(fn(l) { l.starts_with("open 2 ") }) {
+    panic("expected retry hidden player view 2 to open")
+  }
+  t.run_for(ui::move_most_ms)
+  if grab_count() != 1 {
+    panic("web retry player must not send grab_frame before shown=true, got \{grab_count()}")
+  }
+  t.set_player(n2, duration=42000.0, shown=true)
+  t.run_for(ui::move_most_ms)
+  if grab_count() != 2 {
+    panic("expected 2 total grab_frame calls after retry shown=true, got \{grab_count()}")
+  }
+  if !t.view_said("{\"still\":{\"view\":\{n2}},\"b\":\"\{pv_hex(pv_png())}\"}") {
+    panic("valid retry first frame reply on web")
+  }
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  if t.all(.ProgressBar).length() != 0 || t.query(.Button, label=retry) is Some(_) || pv_seen(t).length() != 1 {
+    panic("web retried first frame must render cleanly with no retry button or spinner")
+  }
+}
+
+test "web small video first frame times out when never shown and offers retry" {
+  sfbase::file_viewer_reset()
+  let images = sfbase::ChatImages::new()
+  let replies : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let shown = signals::signal(false)
+  let video = sfbase::Attachment::{ ..video_one(), size: sfbase::big_file / 8.0, thumbhash: "" }
+  let file_key = "st/ag/" + video.path
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+    images.poster(station, owner, name, fn(_params, done) { replies.push(done) })
+  }, read_going: fn(_, _, _, _) { } }
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      ui::old_views_here(c)
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore
+      let col = v.box(fn(c) { c.width(.Is(Some(390.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail").padding(.Is((0.0, 200.0, 0.0, 0.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let popup = v.box(fn(p) { p.over(.Is(true), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { if shown.get() { [video] } else { [] } }, fn() { false }, fn() { Option::None }, fn() { "m:1/f" })
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=4, finish=true, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  shown.set(true)
+  t.run_for(ui::move_most_ms)
+  t.set_player(1, duration=42000.0, shown=false)
+  (replies[0])(Ok((codec::Json::Null, Option::None)))
+  t.draw()
+  let n1 = 1
+  if !collections::arr_iter(t.views()).any(fn(l) { l.starts_with("open 1 ") }) {
+    panic("expected stalled web player view 1 to open")
+  }
+  if collections::arr_iter(t.views()).any(fn(l) { l.starts_with("control 1 21 0") }) {
+    panic("stalled web player must not grab before shown=true")
+  }
+  // player::media_decode_wait_ms is 20000.0; advancing past it must close the stalled web player and offer retry.
+  t.advance(20050.0)
+  t.frame_at(t.time())
+  t.draw()
+  if !(t.views().contains("close \{n1}")) {
+    panic("expected stalled web first-frame player to close after timeout")
+  }
+  if !(collections::ordered_map_get_mapkey(sfbase::pv_first, file_key) is Some(f) && f.view is Option::None && f.picture == "!") {
+    panic("expected pv_first entry to settle as failed after web timeout")
+  }
+  if t.all(.ProgressBar).length() != 0 || t.query(.Button, label=sf::t("common.retry")) is Option::None {
+    panic("expected retry button and no spinner after web first-frame timeout")
+  }
+}
+
 ///|
 test "a tall picture of a chat made as nodes, cut from its top in its box: the viewer flies from its top and back there" {
   let tall = files_one("pic.png", width=200.0, height=4000.0)
