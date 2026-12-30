@@ -1416,6 +1416,7 @@ pub fn Viewer::let_go(self : Viewer) -> Unit {
     _ => ()
   }
   self.set_close_phase(ClosePhase::Leaving)
+  pv_pending_start.remove(self.serial)
   match self.media {
     Some(m) => {
       m.close()
@@ -2319,6 +2320,11 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
         let m = sf::new_media("preview-media/" + v.serial.to_string())
         let start = if v.start_at > 0.0 { v.start_at } else { 0.0 }
         v.start_at = -1.0
+        if start > 0.0 {
+          pv_pending_start.set(v.serial, start)
+        } else {
+          pv_pending_start.remove(v.serial)
+        }
         m.open(player::MediaTrack::{
           name: v.file.name,
           mime: v.mime,
@@ -2542,7 +2548,7 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
         // and existing pv_frames left untouched)
         Some(_) if self.tree_way.untracked() && now < self.tree_way_end.untracked() => self.tree_film_back(now)
         Some(n) if n.here() && n.shown() && !n.grabbing() => {
-          if (self.start_at > 0.0 || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended() {
+          if (self.start_pending(n) || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended() {
             // (closed before the player loaded duration / seeked to its saved position: leave pv_frames untouched)
             self.tree_film_back(now)
           } else {
@@ -3898,7 +3904,7 @@ pub fn Viewer::still(self : Viewer, src : Source) -> String {
   }
   pv_frame_track(self.id())
   if self.draft_id() is Option::None {
-    src.images.track(poster_image_id(self.station, self.key, self.name))
+    src.images.keep_tracked(poster_image_id(self.station, self.key, self.name))
   }
   match collections::ordered_map_get_mapkey(pv_frames, self.id()) {
     // (where it was left kept with no frame of it: what shows of it as before)
@@ -3965,7 +3971,11 @@ fn left_from(n : ui::NativeView) -> Double {
 /// start, its still.
 fn keep_left_at_ms(id : String, at : Double) -> Unit {
   if at > 0.0 {
-    pv_frame_keep(id, "", at)
+    let keep = match collections::ordered_map_get_mapkey(pv_frames, id) {
+      Some((cur, _)) if cur != "" => cur
+      _ => ""
+    }
+    pv_frame_keep(id, keep, at)
   } else if collections::ordered_map_get_mapkey(pv_frames, id) is Some((was, _)) {
     pv_frames.remove(id)
     pv_frames_used.remove(id)
@@ -3974,9 +3984,25 @@ fn keep_left_at_ms(id : String, at : Double) -> Unit {
   }
 }
 
+fn pv_start_reached(serial : Int) -> Unit {
+  pv_pending_start.remove(serial)
+}
+
+fn Viewer::start_pending(self : Viewer, n : ui::NativeView) -> Bool {
+  let started = match self.media { Some(m) => m.started(), Option::None => false }
+  if started && (n.ended() || n.position() > 0.0) {
+    pv_pending_start.remove(self.serial)
+    return false
+  }
+  self.start_at > 0.0 || match collections::ordered_map_get_mapkey(pv_pending_start, self.serial) {
+    Some(s) => s > 0.0
+    Option::None => false
+  }
+}
+
 fn Viewer::keep_left_at(self : Viewer) -> Unit {
   guard self.chat_file() && self.shown_kind() == Some(KVideo) && self.view() is Some(n) else { return }
-  if !n.shown() || ((self.start_at > 0.0 || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended()) {
+  if !n.shown() || ((self.start_pending(n) || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended()) {
     return
   }
   keep_left_at_ms(self.id(), left_from(n))
@@ -4191,6 +4217,7 @@ pub fn file_viewer_reset() -> Unit {
   pv_frames_used.clear()
   pv_frames_tick.v = 0
   pv_frames_gone.clear()
+  pv_pending_start.clear()
   pv_first_clear()
   pv_first_used.clear()
   pv_first_shown.clear()
@@ -4264,7 +4291,7 @@ fn video_still_known(src : Source, station : String, owner : String, a : Attachm
   if told {
     pv_frame_track(thumb)
     if !a.path.starts_with("draft:") {
-      src.images.track(poster_image_id(station, owner, base_name(a.path)))
+      src.images.keep_tracked(poster_image_id(station, owner, base_name(a.path)))
     }
   }
   match collections::ordered_map_get_mapkey(pv_frames, thumb) {

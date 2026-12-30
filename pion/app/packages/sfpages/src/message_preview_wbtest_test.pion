@@ -368,10 +368,95 @@ test "a video of a chat made as nodes played to its end and closed: opened again
     Option::None => ()
   }
   let t = pv_chat(fn() { [video_one()] })
-  if !(match pv_left_after(t, 3200.0) { Some((_, n)) if n == 3200.0 => true, _ => false }) { panic("assertion failed at message_preview_wbtest.mbt:371: expected true") }
-  match pv_left_after(t, 0.0) {
+  let (saved_k, saved_at) = match pv_left_after(t, 3200.0) {
+    Some((k, n)) if n == 3200.0 => (k, n)
+    _ => panic("assertion failed at message_preview_wbtest.mbt:371: expected true")
+  }
+  // Reopen at saved 3200ms, load duration while still at 0.0 before initial seek lands: keep saved frame & position.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let id = collections::opt_unwrap(sfbase::viewer.get()).id()
+  let n = pv_player(t)
+  t.set_player(n, position=0.0, duration=42000.0, ended=false)
+  t.draw()
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, id) {
+    Some((k, at)) if k == saved_k && at == saved_at => ()
+    _ => panic("reopened video closed before initial seek must preserve pv_frames")
+  }
+  // Reopen at saved 3200ms, advance to 3200ms (initial seek finished), then scrub back to 0.0 and close: clears pv_frames.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n2 = pv_player(t)
+  t.set_player(n2, position=3200.0, duration=42000.0, ended=false)
+  t.draw()
+  t.set_player(n2, position=0.0, duration=42000.0, ended=false)
+  t.draw()
+  t.back()
+  t.view_said("{\"still\":{\"view\":\{n2}},\"b\":\"\{pv_hex(pv_png())}\"}") |> ignore
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, id) {
     Some((_, at)) => { if !(at == 0.0) { panic("assert_eq failed at message_preview_wbtest.mbt:373") } }
     Option::None => ()
+  }
+}
+
+test "video preview keeps existing grabbed frame on subsequent empty grab, decode failure, or abort when left_at > 0" {
+  let t = pv_chat(fn() { [video_one()] })
+  // First close grabs a valid frame at 3200ms.
+  let saved = match pv_left_after(t, 3200.0) {
+    Some((k, at)) if k != "" && at == 3200.0 => k
+    _ => panic("expected initial grabbed frame at 3200ms")
+  }
+  let keys = collections::ordered_map_keys_iter(sfbase::pv_frames).to_array()
+  let id = if keys.length() > 0 { keys[0] } else { "st/s1/clip.mp4" }
+  // 1) Empty grab at 5100ms preserves existing frame key while updating position.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n1 = pv_player(t)
+  t.set_player(n1, position=5100.0, duration=42000.0, ended=false)
+  t.draw()
+  t.back()
+  t.view_said("{\"still\":{\"view\":\{n1}},\"b\":\"\"}") |> ignore
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, id) {
+    Some((k, at)) if k == saved && at == 5100.0 => ()
+    _ => panic("empty grab must preserve existing frame key")
+  }
+  // 2) abort_close_wait during Grabbing at 6400ms preserves existing frame key while updating position.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n2 = pv_player(t)
+  t.set_player(n2, position=6400.0, duration=42000.0, ended=false)
+  t.draw()
+  t.back()
+  let v2 = collections::opt_unwrap(sfbase::pv_leaving.get())
+  v2.abort_close_wait(t.time())
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, id) {
+    Some((k, at)) if k == saved && at == 6400.0 => ()
+    _ => panic("abort_close_wait must preserve existing frame key")
+  }
+  // 3) Decode failure at 7200ms preserves existing frame key while updating position.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n3 = pv_player(t)
+  t.set_player(n3, position=7200.0, duration=42000.0, ended=false)
+  t.draw()
+  t.back()
+  t.view_said("{\"still\":{\"view\":\{n3}},\"b\":\"\{pv_hex(pv_png())}\"}") |> ignore
+  let v3 = collections::opt_unwrap(sfbase::pv_leaving.get())
+  v3.left_with_frame(t.time())
+  v3.left_with_picture(false, t.time())
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, id) {
+    Some((k, at)) if k == saved && at == 7200.0 => ()
+    _ => panic("decode failure must preserve existing frame key")
   }
 }
 

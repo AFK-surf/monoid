@@ -451,6 +451,72 @@ test "4H-16a station.poster: retries 503/429/408 with backoff, fails after 3 att
   let _ = rt.run_ready()
   ch_must(st1.count("GET", path4) == 1, "authGen change stopped retry")
   ch_must(bc_s(ch_later(core, 24)).contains("\"error\""), "authGen change answered error")
+
+  // 5. 408 retries with default backoff and recovers.
+  let q5 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"t408.mp4\"}"
+  let path5 = "/sessions/s1/poster?name=t408.mp4"
+  ch_must(ch_call(core, 25, "station.poster", q5).is_none(), "408 starts async")
+  let _ = rt.run_ready()
+  st1.answer("GET", path5, 408, "{\"error\":\"timeout\"}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path5) == 1, "408 waits before retry")
+  let _ = rt.advance(250)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path5) == 2, "408 retried after 250ms")
+  st1.answer("GET", path5, 200, "JPEG-408")
+  let _ = rt.run_ready()
+  ch_must(bc_s(ch_later(core, 25)).contains("\"type\":\"image/jpeg\""), "408 recovered")
+
+  // 6. 429 honors Retry-After clamped to 250..=3000 ms (both large and small values).
+  let q6 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"ra.mp4\"}"
+  let path6 = "/sessions/s1/poster?name=ra.mp4"
+  ch_must(ch_call(core, 26, "station.poster", q6).is_none(), "429 Retry-After starts async")
+  let _ = rt.run_ready()
+  st1.answer("GET", path6, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "9")])
+  let _ = rt.run_ready()
+  let _ = rt.advance(2999)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path6) == 1, "Retry-After=9 clamped to 3000ms waits past 2999ms")
+  let _ = rt.advance(1)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path6) == 2, "Retry-After=9 fires at 3000ms")
+  st1.answer("GET", path6, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "0")])
+  let _ = rt.run_ready()
+  let _ = rt.advance(249)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path6) == 2, "Retry-After=0 clamped to 250ms waits past 249ms")
+  let _ = rt.advance(1)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path6) == 3, "Retry-After=0 fires at 250ms")
+  st1.answer("GET", path6, 200, "JPEG-RA")
+  let _ = rt.run_ready()
+  ch_must(bc_s(ch_later(core, 26)).contains("\"type\":\"image/jpeg\""), "Retry-After recovered")
+
+  // 7. Transient host network failure retries and recovers; interrupted does not retry.
+  let q7 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"net.mp4\"}"
+  let path7 = "/sessions/s1/poster?name=net.mp4"
+  ch_must(ch_call(core, 27, "station.poster", q7).is_none(), "network fail starts async")
+  let _ = rt.run_ready()
+  st1.fail("GET", path7, "connection reset by peer")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path7) == 1, "network fail waits before retry")
+  let _ = rt.advance(250)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path7) == 2, "network fail retried after 250ms")
+  st1.answer("GET", path7, 200, "JPEG-NET")
+  let _ = rt.run_ready()
+  ch_must(bc_s(ch_later(core, 27)).contains("\"type\":\"image/jpeg\""), "network fail recovered")
+
+  let q8 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"intr.mp4\"}"
+  let path8 = "/sessions/s1/poster?name=intr.mp4"
+  ch_must(ch_call(core, 28, "station.poster", q8).is_none(), "interrupted starts async")
+  let _ = rt.run_ready()
+  st1.fail("GET", path8, "interrupted")
+  let _ = rt.run_ready()
+  let _ = rt.advance(3000)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path8) == 1, "interrupted must not retry")
+  ch_must(bc_s(ch_later(core, 28)).contains("\"error\""), "interrupted answered error")
 }
 
 test "4H-16a composer.picture: none of a file not in the draft, pasted, or not kept here" {

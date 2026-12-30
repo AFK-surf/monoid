@@ -17,6 +17,7 @@ struct PosterWork {
   run : (Array[String], Int) -> Result[String, String]
   hash : (String, Int) -> Option[String]
   thumb : (String, String, Int) -> Option[String]
+  wait_done : (host_runtime::CancelToken, host_runtime::CancelToken) -> Bool
 }
 
 fn poster_work(w : World, stop : host_runtime::CancelToken, flight : PosterFlight, deadline : Int64) -> PosterWork {
@@ -36,6 +37,9 @@ fn poster_work(w : World, stop : host_runtime::CancelToken, flight : PosterFligh
       let answer = image_thumb_meta(path, thumbs, fd, ms)
       host_runtime::unsubscribe(w, stop, fd)
       answer
+    },
+    wait_done: fn(done : host_runtime::CancelToken, cancel : host_runtime::CancelToken) -> Bool {
+      host_runtime::wait_for_done(w, done, cancel)
     },
   }
 }

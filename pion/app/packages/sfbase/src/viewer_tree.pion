@@ -2589,6 +2589,20 @@ fn viewer_player(n : view::View, src : Source, vw : Viewer, sides : () -> (Doubl
             vw.vzoom.natural(nw, nh, at=at)
           }
         })
+        // (mark the saved start position as reached once the player reports progress past 0.0 or ends, so a later
+        // scrub back to 0.0 can clear pv_frames while an unfinished initial seek at 0.0 keeps them intact)
+        s.reacts(fn() {
+          let started = match vw.media { Some(m) => m.started(), Option::None => false }
+          match vw.view() {
+            Some(n) => (started, n.position(), n.ended())
+            Option::None => (started, 0.0, false)
+          }
+        }, fn(info) {
+          let (started, pos, ended) = info
+          if started && (pos > 0.0 || ended) {
+            pv_start_reached(vw.serial)
+          }
+        })
         let on_share = if shares_out() && !vw.view_only() { Some(fn() { vw.ask_share() }) } else { Option::None }
         sf::player_node(s, m, vw.player_file(), stage, copy_video?=vw.video_copy_action(src), share?=on_share, back_label=fn() { vw.desk_back(src) }, on_back=fn() { vw.shut_tree() }, still=fn() { if vw.shown_kind() == Some(KVideo) { vw.still(src) } else { "" } }, flying=fn() { tree_flies() }, going=fn() {
           vw.said_flying()
