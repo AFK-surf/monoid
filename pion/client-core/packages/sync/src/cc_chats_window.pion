@@ -114,16 +114,13 @@ fn ChatsWindows::forget(self : ChatsWindows, key : String) -> Unit {
 }
 
 fn cw_true(t : protocol::Topic, k : String) -> Bool {
-  match t.param(k) {
-    Some(base_codec::Json::Bool(true)) => true
-    _ => false
-  }
+  t.param_bool(k).unwrap_or(false)
 }
 
 fn cw_str_or_null(t : protocol::Topic, k : String) -> base_codec::Json {
-  match t.param(k) {
-    Some(base_codec::Json::Str(s)) => base_codec::json_str(s)
-    _ => base_codec::json_null()
+  match t.param_str(k) {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::json_null()
   }
 }
 
@@ -142,10 +139,7 @@ pub fn chats_window_key(list : protocol::Topic) -> String {
     base_codec::json_bool(cw_true(list, "unclassified")),
     cw_str_or_null(list, "tag"),
     base_codec::json_str(
-      match list.param("groupBy") {
-        Some(base_codec::Json::Str("arc")) => "arc"
-        _ => "time"
-      },
+      if list.param_str("groupBy") == Some("arc") { "arc" } else { "time" },
     ),
   ]))
 }
@@ -215,10 +209,7 @@ pub fn ClientCore::set_chats_window(self : ClientCore, list : protocol::Topic, r
   }
   self.chats_windows.scopes.set(
     key,
-    match list.param("scope") {
-      Some(base_codec::Json::Str(s)) => s
-      _ => ""
-    },
+    list.param_str("scope").unwrap_or(""),
   )
   // A first subscription reads the stored size. A queued refresh would read the same page again.
   if !self.chats_window_held(key) {
@@ -283,7 +274,7 @@ fn ClientCore::chats_window_fold(self : ClientCore, topic : protocol::Topic, ws_
   // (only a list shown or already kept: a read nothing holds keeps no window, and one never told never pins the untold)
   let kept = self.chats_windows.rows.contains(key) || self.chats_windows.bases.contains(key)
   if !kept && !for_sub && !self.chats_window_held(key) { return }
-  self.chats_windows.scopes.set(key, match topic.param("scope") { Some(base_codec::Json::Str(s)) => s; _ => ws_scope })
+  self.chats_windows.scopes.set(key, topic.param_str("scope").unwrap_or(ws_scope))
   // (a make that read nothing, a kept answer, says no rows: what was made before stands)
   if pg.first_made > 0 { self.chats_windows.made.set(key, pg.first_made) }
   // (every group collapsed at or since the window was told: opening one again after collapsing it adds nothing more)
