@@ -483,6 +483,24 @@ test("first-party Rust production files scan only #[cfg(test)] / #[cfg(all(test,
     waits("#[cfg(test)] fn f() -> Arr<{ 1 }> { std::thread::sleep(d); }\nfn prod() { std::thread::sleep(d); }", prod),
     1,
   );
+  // Nested generics inside a control-flow turbofish and standalone blocks following if/else bodies.
+  assert.equal(
+    waits("#[cfg(test)] if Result::<Option<u8>, ()>::Ok(None).is_ok() { std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(waits("#[cfg(test)] if flag { return; }\n{ std::thread::sleep(d); }", prod), 0);
+  assert.equal(
+    waits("#[cfg(test)] if { cond() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if let Some(x) = { get() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
+  assert.equal(
+    waits("#[cfg(test)] if flag { return; } else if { cond() } { std::thread::sleep(d); }\n{ std::thread::sleep(d); }", prod),
+    1,
+  );
   // Parameter / field attributes balance generics and stop at `,` without bleeding into production code.
   assert.equal(
     waits(

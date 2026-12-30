@@ -416,11 +416,13 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
     (sawUnsafeOrAsync && toks[h]?.kind === "punct" && toks[h]?.text === "{") ||
     (!sawQual && toks[start]?.kind === "punct" && toks[start]?.text === "{");
   const isCtrl = lead === "if" || lead === "while" || lead === "match" || lead === "for";
-  const ctrlContPunct = new Set(["{", ".", "?", "=", "!", "&", "|", "+", "-", "*", "/", "<", ">"]);
+  const condStartWords = new Set(["if", "while", "match", "in", "unsafe", "async", "const"]);
+  const condStartPunct = new Set(["=", "!", "&", "|", "+", "-", "*", "/", "<", ">"]);
   let paren = 0;
   let bracket = 0;
   let brace = 0;
   let angle = 0;
+  let inCondBlock = false;
   let allowElse = lead === "if";
   for (let j = start; j < toks.length; j++) {
     const t = toks[j]!;
@@ -433,21 +435,26 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
     else if (t.text === "]") {
       if (paren === 0 && bracket === 0 && brace === 0) return j - 1;
       if (bracket > 0) bracket--;
-    } else if (t.text === "{") brace++;
-    else if (t.text === "}") {
+    } else if (t.text === "{") {
+      if (isCtrl && paren === 0 && bracket === 0 && brace === 0) {
+        const prev = toks[j - 1];
+        inCondBlock = Boolean(
+          prev &&
+            ((prev.kind === "word" && condStartWords.has(prev.text)) ||
+              (prev.kind === "punct" && condStartPunct.has(prev.text))),
+        );
+      }
+      brace++;
+    } else if (t.text === "}") {
       if (paren === 0 && bracket === 0 && brace === 0) return j - 1;
       if (brace > 0) {
         brace--;
         if (brace === 0 && paren === 0 && bracket === 0 && angle === 0 && isBlock) {
-          const next = toks[j + 1];
-          if (
-            isCtrl &&
-            next &&
-            ((next.kind === "punct" && ctrlContPunct.has(next.text)) ||
-              (lead === "for" && next.kind === "word" && next.text === "in"))
-          ) {
+          if (inCondBlock) {
+            inCondBlock = false;
             continue;
           }
+          const next = toks[j + 1];
           if (allowElse && next?.kind === "word" && next.text === "else") {
             if (toks[j + 2]?.kind === "word" && toks[j + 2]?.text === "if") {
               allowElse = true;
@@ -466,7 +473,7 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
         const next = toks[j + 1]?.text;
         const prev = toks[j - 1]?.text;
         const isTurbofish = prev === ":" && toks[j - 2]?.text === ":";
-        if (next !== "=" && next !== "<" && prev !== "<" && (!isCtrl || isTurbofish)) angle++;
+        if (next !== "=" && next !== "<" && prev !== "<" && (!isCtrl || angle > 0 || isTurbofish)) angle++;
       } else if (t.text === ">") {
         const prev = toks[j - 1]?.text;
         if (angle > 0 && prev !== "-" && prev !== "=") angle--;
