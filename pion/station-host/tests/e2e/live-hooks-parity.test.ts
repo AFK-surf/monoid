@@ -328,8 +328,11 @@ test("a whole station: the plane's models read at once, config.json and cloud.js
   assert.equal(reusedJson.ok, true, reused.body);
   assert.equal(reusedJson.pid, rj.pid, `subsequent replica.export reused live respawned exporter: ${reused.body}`);
   process.kill(rj.pid, "SIGKILL");
-  await new Promise((r) => setTimeout(r, 150));
-  const recovered = await ask(door, "/parts/ask/replica.export", { body: {} });
+  // (the station names the killed one until the system has ended it: how long that takes is the machine's)
+  const recovered = await given("the station's word of the killed exporter's end", async () => {
+    const r = await ask(door, "/parts/ask/replica.export", { body: {} });
+    return r.status !== 200 || JSON.parse(r.body).pid !== rj.pid ? r : null;
+  }, a.err);
   assert.equal(recovered.status, 200, recovered.body);
   const recoveredJson = JSON.parse(recovered.body);
   assert.ok(recoveredJson.ok === true && typeof recoveredJson.pid === "number" && recoveredJson.pid > 0 && recoveredJson.pid !== rj.pid, `Ensure recovered after exporter crash with fresh pid: ${recovered.body}`);
