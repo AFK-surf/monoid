@@ -7,6 +7,7 @@ import "host_runtime"
 import "host_shim"
 import "http"
 import "net"
+import "readops_views"
 import "station_common"
 import "station_sessions_host"
 import "sql_db"
@@ -914,7 +915,8 @@ fn MemberEvents::in_vault(self : MemberEvents, viewer : host_mesh::Viewer, vid :
   }
 }
 
-// Whether a viewer sees the session, thread, job or workspace `of` names (seen.ts).
+// Whether a viewer sees the session, thread, job or workspace `of` names (seen.ts). Another station's task has no
+// session here: its workspace's members see it, as its session's key says (`remote_ws`).
 fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base_codec::Json) -> Bool {
   match base_codec::json_get(of,"ws") { Some(ws) => return sees_ws(viewer,ws); None => () }
   match base_codec::json_get(of,"thread") {
@@ -923,6 +925,7 @@ fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base
   }
   match base_codec::json_get(of,"session") {
     Some(Str(key)) => {
+      if let Some(ws) = readops_views::remote_ws(key) { return ws == viewer.workspace }
       match self.samples.session_ws.get(key) {
         Some(ws) => return sees_ws(viewer, ws)
         None => {
@@ -946,7 +949,7 @@ fn MemberEvents::sees(self : MemberEvents, viewer : host_mesh::Viewer, of : base
 }
 
 // Cache the join result, never a viewer's decision. A missing thread belongs to home.
-// A missing job reaches nobody. A failed lookup must not count as either result.
+// A missing job, or one of a session gone from here, reaches nobody. A failed lookup must not count as either result.
 let EVENT_WS_LIMIT : Int = 4096
 
 fn MemberEvents::sees_thread(self : MemberEvents, viewer : host_mesh::Viewer, id : Int64) -> Bool {
@@ -991,8 +994,11 @@ fn MemberEvents::sees_job(self : MemberEvents, viewer : host_mesh::Viewer, id : 
       None => ()
     }
   }
-  let found = match self.db.first("SELECT s.ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1", [base_codec::json_str(id)]) {
-    Ok(Some(row)) => Some(sql_db::row_val(row, "ws"))
+  let found = match self.db.first("SELECT j.session_key, s.key AS here, s.ws FROM jobs j LEFT JOIN sessions s ON s.key=j.session_key WHERE j.id=?1", [base_codec::json_str(id)]) {
+    Ok(Some(row)) => match sql_db::row_val(row, "here") {
+      Null => match readops_views::remote_ws(text_column(row, "session_key")) { Some(ws) => Some(base_codec::json_str(ws)); None => None }
+      _ => Some(sql_db::row_val(row, "ws"))
+    }
     Ok(None) => None
     Err(_) => return false
   }
