@@ -5,8 +5,10 @@
 // and nothing taken of an answer once the account moved or the workspace's permissions are being confirmed again.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "i18n"
+import "json"
 import "sql"
 import "store"
 
@@ -26,9 +28,9 @@ fn gi_shown_of(core : ClientCore, id : Int) -> base_codec::Json {
   ch_at(ch_topic(core, id, "{\"topic\":\"workspaceWays\",\"workspace\":\"" + CH_WS + "\"}"), ["gitIdentity"])
 }
 
-/// What the page shows now, read without showing it again (a page shown again carries the stations it wants).
-fn gi_now(core : ClientCore, path : String) -> String {
-  ch_text(core.gi_shown(CH_WS), [path])
+/// What the page shows now, read strongly typed without showing it again (a page shown again carries the stations it wants).
+fn gi_now(core : ClientCore) -> core_bus::TypedGitIdentityShown {
+  core.gi_shown(CH_WS)
 }
 
 /// `/v1/me` naming a relay of still.fail's, so the `workspaceWays` topic is said.
@@ -80,7 +82,7 @@ test "gitIdentity.setMine: kept in one write, carried to each station reached, t
   st2.answer("GET", "/git-identities", 200, "{\"me\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"updatedAt\":5000}}")
   let _ = rt.run_ready()
   ch_must(st2.count("PUT", "/git-identities") == 0 && gi_kept(core).contains("\"owed\":[\"st3\"]"), "matched: " + gi_kept(core))
-  let shown = base_codec::json_stringify(core.gi_shown(CH_WS))
+  let shown = json::to_string(core.gi_shown(CH_WS))
   ch_must(shown == "{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[],\"error\":\"\",\"seq\":3}", "the page: " + shown)
   ch_must(ch_text(ch_topic(core, 2, "{\"topic\":\"workspaceWays\",\"workspace\":\"" + CH_WS + "\"}"), ["gitIdentity", "gitName"]) == "Lin", "said in workspaceWays")
   // Oak's stream opens: read, written, and as a station from before (404) named and owed nothing
@@ -94,7 +96,7 @@ test "gitIdentity.setMine: kept in one write, carried to each station reached, t
   st3.answer("PUT", "/git-identities", 404, "{\"error\":\"no route PUT /git-identities\"}")
   let _ = rt.run_ready()
   ch_must(gi_kept(core).contains("\"pending\":null") && gi_kept(core).contains("\"outdated\":[\"st3\"]") && gi_kept(core).contains("\"owed\":[]"), "all done: " + gi_kept(core))
-  ch_must(gi_now(core, "outdated") == "[\"Oak\"]", "Oak named: " + gi_now(core, "outdated"))
+  ch_must(gi_now(core).outdated.items == ["Oak"], "Oak named: " + json::to_string(gi_now(core)))
 }
 
 test "gitIdentity: a clear made elsewhere carried on, never undone; an offline edit loses to a newer station write; the newest station time wins" {
@@ -176,29 +178,29 @@ test "gitIdentity: refusals said before anything is kept; a station's 403 said a
   let _ = rt.run_ready()
   st1.answer("PUT", "/git-identities", 403, "{\"error\":\"forbidden\"}")
   let _ = rt.run_ready()
-  ch_must(gi_kept(core).contains("\"pending\":null") && gi_now(core, "error").length() > 0, "403 said, the edit let go: " + gi_now(core, "error"))
+  ch_must(gi_kept(core).contains("\"pending\":null") && gi_now(core).error.length() > 0, "403 said, the edit let go: " + gi_now(core).error)
   // a failed read said; retry lets it go and carries again
   let retry = ch_ok(core, 11, "gitIdentity.retry", ws + "}")
-  ch_must(ch_s(retry, "seq") == "3" && gi_now(core, "error") == "", "retry clears the error: " + base_codec::json_stringify(retry))
+  ch_must(ch_s(retry, "seq") == "3" && gi_now(core).error == "", "retry clears the error: " + base_codec::json_stringify(retry))
   let _ = rt.run_ready()
   st1.answer("GET", "/git-identities", 500, "{\"error\":\"busy\"}")
   let _ = rt.run_ready()
-  ch_must(gi_now(core, "error").length() > 0, "a 500 said")
+  ch_must(gi_now(core).error.length() > 0, "a 500 said")
   let _ = ch_ok(core, 14, "gitIdentity.retry", ws + "}")
   let _ = rt.run_ready()
-  ch_must(st1.count("GET", "/git-identities") == 3 && gi_now(core, "error") == "", "read again")
+  ch_must(st1.count("GET", "/git-identities") == 3 && gi_now(core).error == "", "read again")
   // a station from before reading (404): named, owed nothing, its error none
   st1.answer("GET", "/git-identities", 404, "{\"error\":\"no route GET /git-identities\"}")
   let _ = rt.run_ready()
-  ch_must(gi_kept(core).contains("\"outdated\":[\"st1\"]") && gi_now(core, "outdated") == "[\"Maple\"]" && gi_now(core, "error") == "", "from before: " + gi_kept(core))
+  ch_must(gi_kept(core).contains("\"outdated\":[\"st1\"]") && gi_now(core).outdated.items == ["Maple"] && gi_now(core).error == "", "from before: " + gi_kept(core))
   // an error is the account's: let go of with it
   let _ = ch_ok(core, 15, "gitIdentity.retry", ws + "}")
   let _ = rt.run_ready()
   st1.answer("GET", "/git-identities", 502, "{\"error\":\"bad gateway\"}")
   let _ = rt.run_ready()
-  ch_must(gi_now(core, "error").length() > 0, "said")
+  ch_must(gi_now(core).error.length() > 0, "said")
   core.clear_account_scoped_runtime_state()
-  ch_must(gi_now(core, "error") == "", "let go of with the account")
+  ch_must(gi_now(core).error == "", "let go of with the account")
 }
 
 test "gitIdentity: nothing taken of an answer once the account moved or its permissions are confirmed again; one carry of a station at a time" {

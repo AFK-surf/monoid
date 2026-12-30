@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates" || name == "releases" || name == "sttSession" || name == "chatSubchats" || name == "terminalCard" || name == "adbCard" || name == "status" || name == "imageNear" || name == "screenCard" || name == "connection" || name == "boardDrafts" || name == "messagePeek" || name == "workspaceWays"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -110,6 +110,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Connection(v) => ("connection", json::to_string(v))
     TypedView::BoardDrafts(v) => ("boardDrafts", json::to_string(v))
     TypedView::MessagePeek(v) => ("messagePeek", json::to_string(v))
+    TypedView::WorkspaceWays(v) => ("workspaceWays", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -225,6 +226,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "connection" => read_as(text, fn(v : TypedConnectionView) -> TypedView { TypedView::Connection(v) }, unread)
     "boardDrafts" => read_as(text, fn(v : TypedBoardDraftsView) -> TypedView { TypedView::BoardDrafts(v) }, unread)
     "messagePeek" => read_as(text, fn(v : TypedMessagePeekView) -> TypedView { TypedView::MessagePeek(v) }, unread)
+    "workspaceWays" => read_as(text, fn(v : TypedWorkspaceWaysView) -> TypedView { TypedView::WorkspaceWays(v) }, unread)
     _ => None
   }
 }

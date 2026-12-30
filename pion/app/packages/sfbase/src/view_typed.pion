@@ -368,3 +368,8 @@ pub fn board_drafts_view(v : Option[codec::Json]) -> Option[core_bus::TypedBoard
 pub fn message_peek_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedMessagePeekView] {
   match view_said("messagePeek", v) { Some(core_bus::TypedView::MessagePeek(x)) => Some(x); _ => Option::None }
 }
+
+/// How a workspace's members' devices reach its stations (`workspaceWays`, live) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn workspace_ways_view(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceWaysView] {
+  match view_said("workspaceWays", v) { Some(core_bus::TypedView::WorkspaceWays(x)) => Some(x); _ => Option::None }
+}

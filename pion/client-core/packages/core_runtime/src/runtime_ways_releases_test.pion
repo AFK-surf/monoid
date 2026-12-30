@@ -3,6 +3,7 @@
 // the account's), and the `workspaceWays` topic said again through the host's send as the workspace's settings change
 // and as the ways its stations keep are kept in the account's database, none once the workspace is taken away.
 
+import "core_bus"
 import "sync"
 import "views"
 
@@ -62,4 +63,67 @@ test "runtime: workspaceWays said again as the workspace's settings change and a
   unsafe { pion_rt_test_emitted_clear() }
   send(h, sess, "{\"id\":94,\"subscribe\":{\"topic\":\"workspaceWays\",\"workspace\":\"" + IT_WS1 + "\"}}")
   rwr_must(emitted("\"id\":94,\"value\"") == 0 && emitted("team.example.org") == 0, "taken away: " + emitted_text())
+}
+
+test "runtime: workspaceWays goes whole and typed on the bus, updates when only gitIdentity.seq changes, and stays quiet when unchanged" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let _ = core_bus::enable(typed=true)
+  let take_ww = fn(id : Int64) -> (Array[core_bus::TypedWorkspaceWaysView], String) {
+    let views : Array[core_bus::TypedWorkspaceWaysView] = []
+    let other = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::WorkspaceWays(v)) => views.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        core_bus::CoreFrameKind::Ok(_, _) => ()
+        _ => other.write_string("?")
+      }
+    }
+    (views, other.to_string())
+  }
+  // 1) Initial subscribe delivers native TypedView::WorkspaceWays (never Value/Delta).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":95,\"subscribe\":{\"topic\":\"workspaceWays\",\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  let (init_v, init_o) = take_ww(95L)
+  rwr_must(init_v.length() == 1 && init_o == "", "initial workspaceWays must be one Typed frame: " + init_o)
+  let v0 = init_v[0]
+  guard v0.git_identity is Some(gi0) else { panic("missing initial gitIdentity") }
+  rwr_must(v0.off == 0L && !v0.agy_file_input && gi0.git_name == "" && gi0.git_email == "", "initial fields mismatch")
+  // 2) Refresh with no state change emits nothing.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "workspaceWays")
+  let _ = drain_and_emit(sess)
+  let (same_v, same_o) = take_ww(95L)
+  rwr_must(same_v.length() == 0 && same_o == "", "unchanged workspaceWays must not re-push: " + same_o)
+  // 3) Changing only gitIdentity.seq (clearMine on already-empty identity) re-emits TypedView::WorkspaceWays.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":96,\"call\":\"gitIdentity.clearMine\",\"params\":{\"workspace\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  let (upd_v, upd_o) = take_ww(95L)
+  rwr_must(upd_v.length() == 1 && upd_o == "", "seq-only update must emit one Typed frame: " + upd_o)
+  let v1 = upd_v[0]
+  guard v1.git_identity is Some(gi1) else { panic("missing updated gitIdentity") }
+  rwr_must(
+    v1.ways == v0.ways && v1.off == v0.off && v1.off_label == v0.off_label && v1.agy_file_input == v0.agy_file_input &&
+    gi1.git_name == gi0.git_name && gi1.git_email == gi0.git_email && gi1.outdated == gi0.outdated &&
+    gi1.error == gi0.error && gi1.personal_name == gi0.personal_name && gi1.personal_email == gi0.personal_email &&
+    gi1.seq == gi0.seq + 1L,
+    "only gitIdentity.seq should advance",
+  )
+  // 4) Subsequent refresh with no further change stays silent.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "workspaceWays")
+  let _ = drain_and_emit(sess)
+  let (same2_v, same2_o) = take_ww(95L)
+  rwr_must(same2_v.length() == 0 && same2_o == "", "unchanged workspaceWays after seq bump must stay quiet: " + same2_o)
+  core_bus::disable()
 }

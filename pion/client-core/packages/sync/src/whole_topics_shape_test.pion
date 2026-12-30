@@ -1544,3 +1544,71 @@ test "messagePeek as sent is MessagePeek: with time, without time, and boundary 
     if core_bus::view_read("messagePeek", bad) is Some(_) { panic("invalid messagePeek accepted: " + bad) }
   }
 }
+
+test "workspaceWays as sent is WorkspaceWaysView: full, omitted/null optionals, agyFileInput default/null rejection, and off/seq integer bounds" {
+  let sent = fn(v : core_bus::TypedWorkspaceWaysView, what : String, want : String) {
+    ans_is("WorkspaceWaysView", "workspaceWays", core_bus::TypedView::WorkspaceWays(v), what, full=true)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::WorkspaceWays(v))
+    if tname != "workspaceWays" || wire != want {
+      panic("workspaceWays wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  let full = core_bus::TypedWorkspaceWaysView::{
+    ways: core_bus::Rows::of([
+      core_bus::TypedWayRow::{ id: "https://tokyo.relay.example.com/", kind: "relay", name: "Tokyo", own: false, by: None, on: true },
+      core_bus::TypedWayRow::{ id: "https://own.example.net/", kind: "relay", name: "own.example.net", own: true, by: Some("Ash"), on: true },
+      core_bus::TypedWayRow::{ id: "lan", kind: "lan", name: "", own: false, by: None, on: false },
+    ]),
+    off: 1L,
+    off_label: "1 off",
+    git_identity: Some(core_bus::TypedGitIdentityShown::{
+      git_name: "Lin",
+      git_email: "lin@example.com",
+      outdated: core_bus::Rows::of(["Oak"]),
+      error: "",
+      seq: 4L,
+      personal_name: Some("Lin P"),
+      personal_email: Some("p@example.com"),
+    }),
+    agy_file_input: true,
+  }
+  sent(full, "full", "{\"ways\":[{\"id\":\"https://tokyo.relay.example.com/\",\"kind\":\"relay\",\"name\":\"Tokyo\",\"own\":false,\"on\":true},{\"id\":\"https://own.example.net/\",\"kind\":\"relay\",\"name\":\"own.example.net\",\"own\":true,\"by\":\"Ash\",\"on\":true},{\"id\":\"lan\",\"kind\":\"lan\",\"name\":\"\",\"own\":false,\"on\":false}],\"off\":1,\"offLabel\":\"1 off\",\"gitIdentity\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Oak\"],\"error\":\"\",\"seq\":4,\"personalName\":\"Lin P\",\"personalEmail\":\"p@example.com\"},\"agyFileInput\":true}")
+  let minimal = core_bus::TypedWorkspaceWaysView::{
+    ways: core_bus::Rows::of([]),
+    off: 0L,
+    off_label: "All on",
+    git_identity: None,
+    agy_file_input: false,
+  }
+  sent(minimal, "minimal", "{\"ways\":[],\"off\":0,\"offLabel\":\"All on\",\"agyFileInput\":false}")
+  // Shape parity check for optional/defaulted fields and integer encodings.
+  let accepted = [
+    "{\"ways\":[{\"id\":\"\",\"kind\":\"\",\"name\":\"\",\"own\":false,\"by\":null,\"on\":true}],\"off\":2.0,\"offLabel\":\"\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":1e2,\"personalName\":null,\"personalEmail\":null}}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"All on\",\"gitIdentity\":null}",
+    "{\"ways\":[],\"off\":2147483648,\"offLabel\":\"x\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":2147483648},\"agyFileInput\":false}",
+    "{\"ways\":[],\"off\":4294967295,\"offLabel\":\"x\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":4294967295},\"agyFileInput\":false}",
+  ]
+  for raw in accepted {
+    if !present::conforms_shape("WorkspaceWaysView", cst_parse(raw)) {
+      panic("present rejected valid WorkspaceWaysView: " + raw)
+    }
+    if core_bus::view_read("workspaceWays", raw) is None {
+      panic("core_bus rejected valid WorkspaceWaysView: " + raw)
+    }
+  }
+  let rejected = [
+    "{}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"agyFileInput\":null}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"agyFileInput\":\"false\"}",
+    "{\"ways\":[],\"off\":-1,\"offLabel\":\"x\"}",
+    "{\"ways\":[],\"off\":1.5,\"offLabel\":\"x\"}",
+    "{\"ways\":[],\"off\":4294967296,\"offLabel\":\"x\"}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":-1}}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":4294967296}}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":1.5}}",
+  ]
+  for raw in rejected {
+    if present::conforms_shape("WorkspaceWaysView", cst_parse(raw)) { panic("present accepted invalid WorkspaceWaysView: " + raw) }
+    if core_bus::view_read("workspaceWays", raw) is Some(_) { panic("core_bus accepted invalid WorkspaceWaysView: " + raw) }
+  }
+}
