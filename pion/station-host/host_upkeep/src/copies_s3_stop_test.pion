@@ -17,7 +17,7 @@ struct SstRig {
 
 fn sst_rig(w : World) -> SstRig {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let config = "{\"backup\":{\"s3\":[{\"id\":\"r2\",\"name\":\"R2\",\"endpoint\":\"http://127.0.0.1:9000\",\"bucket\":\"kept\",\"prefix\":\"stillfail-backup\"," +
   "\"accessKeyId\":\"ak\",\"secretAccessKey\":\"sk\",\"encryptionKey\":\"" + CB_KEY_HEX + "\",\"includeTranscripts\":false}]},\"workspaceBackups\":{\"owners\":{\"r2\":\"ws\"}}}"
   ca_round_must(station_sys::write_file_atomic(rig.root + "/config.json", config.to_bytes()), "config")
@@ -174,7 +174,7 @@ fn s3_let_go_stopped(how : String) -> Unit {
   let seen : Array[String] = []
   while reached {
     at += 1
-    let rig = CaRig::new()
+    let rig = CaRig::new_disk()
     rig.now_ref[0] = 1700000000000L
     let backup = rig.cloud(include_transcripts=false).cfg.backup
     let target = backup().s3[0]

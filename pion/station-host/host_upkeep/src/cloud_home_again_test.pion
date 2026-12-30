@@ -20,7 +20,7 @@ struct HaRig {
 }
 
 fn HaRig::new() -> HaRig {
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   rig.now_ref[0] = 3L * CLOUD_DAY_MS
   HaRig::{ rig: rig, as_of: "", second: false, joined: ["ws", "other"], free: 1000000000000L, changes: 0 }
 }
@@ -212,7 +212,7 @@ test "the target others are read from is not removed or moved until they are bac
 
 test "a Live copy no newer one takes the place of is let go whole from another workspace's target" (w : World) {
   station_sys::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   rig.now_ref[0] = 1700000000000L
   let backup = rig.cloud(include_transcripts=false).cfg.backup
   let target = backup().s3[0]
