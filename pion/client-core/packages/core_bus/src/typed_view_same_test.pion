@@ -243,3 +243,43 @@ test "driveTransfers typed view omits None optionals, renames is_move to move, p
   let no_move = plain_wire.replace("\"move\":false,", "")
   if view_read("driveTransfers", no_move) is Some(_) { panic("missing move accepted") }
 }
+
+test "status typed_view_same detects field changes, accepts omitted/null optional fields, and rejects missing required fields" {
+  let raw = "{\"state\":\"trouble\",\"text\":\"Cloud down · 2\",\"items\":[{\"state\":\"trouble\",\"text\":\"Cloud down\",\"detail\":\"Paused\"}],\"lines\":[\"Cloud down\"]}"
+  let _ = tv_whole("status", raw, [
+    ("\"state\":\"trouble\"", "\"state\":\"slow\""),
+    ("\"text\":\"Cloud down · 2\"", "\"text\":\"Cloud down · 3\""),
+    ("\"detail\":\"Paused\"", "\"detail\":\"Retrying\""),
+    ("\"lines\":[\"Cloud down\"]", "\"lines\":[\"Other\"]"),
+  ], [
+    ("\"items\":[{\"state\":\"trouble\",\"text\":\"Cloud down\",\"detail\":\"Paused\"}],", ""),
+    ("\"detail\":\"Paused\"", "\"state\":\"trouble\""),
+    ("\"state\":\"trouble\",\"text\":\"Cloud down\",\"detail\":\"Paused\"", "\"text\":\"Cloud down\",\"detail\":\"Paused\""),
+    ("\"state\":\"trouble\",\"text\":\"Cloud down\",\"detail\":\"Paused\"", "\"state\":\"trouble\",\"detail\":\"Paused\""),
+  ])
+  // Optional top-level state, text, and lines may be omitted or null (for state/text).
+  guard view_read("status", "{\"text\":\"Cloud down · 2\",\"items\":[{\"state\":\"trouble\",\"text\":\"Cloud down\",\"detail\":\"Paused\"}],\"lines\":[\"Cloud down\"]}") is Some(TypedView::Status(no_state)) && no_state.state is None else { panic("omitted state rejected") }
+  guard view_read("status", "{\"state\":\"trouble\",\"items\":[{\"state\":\"trouble\",\"text\":\"Cloud down\",\"detail\":\"Paused\"}],\"lines\":[\"Cloud down\"]}") is Some(TypedView::Status(no_text)) && no_text.text is None else { panic("omitted text rejected") }
+  // Empty state with explicit nulls and with omitted optionals are equal.
+  guard view_read("status", "{\"state\":null,\"text\":null,\"items\":[],\"lines\":[]}") is Some(TypedView::Status(a)) else { panic("null empty status rejected") }
+  guard view_read("status", "{\"items\":[],\"lines\":[]}") is Some(TypedView::Status(b)) else { panic("omitted empty status rejected") }
+  if !typed_view_same(TypedView::Status(a), TypedView::Status(b)) { panic("null vs omitted empty status differed") }
+  if view_text(TypedView::Status(a)).1 != "{\"state\":null,\"text\":null,\"items\":[],\"lines\":[]}" { panic("empty status wire: " + view_text(TypedView::Status(a)).1) }
+  // Legacy JSON without `lines` decodes cleanly and omits `lines` on encode.
+  guard view_read("status", "{\"items\":[]}") is Some(TypedView::Status(c)) && c.lines is None else { panic("missing lines rejected") }
+  if view_text(TypedView::Status(c)).1 != "{\"state\":null,\"text\":null,\"items\":[]}" { panic("no-lines status wire: " + view_text(TypedView::Status(c)).1) }
+  // Missing required `items` or `StatusItem` fields are rejected.
+  if view_read("status", "{\"state\":\"trouble\"}") is Some(_) { panic("missing items accepted") }
+  if view_read("status", "{\"items\":[{\"state\":\"slow\",\"text\":\"x\"}]}") is Some(_) { panic("missing item detail accepted") }
+  // `lines` is optional non-nullable (`1:*1`); `items` is required non-nullable; `state`/`text` reject non-strings.
+  for bad in [
+    "{\"state\":\"trouble\",\"text\":\"Offline\",\"items\":[],\"lines\":null}",
+    "{\"items\":[],\"lines\":[1]}",
+    "{\"items\":null}",
+    "{\"state\":123,\"items\":[]}",
+    "{\"text\":true,\"items\":[]}",
+    "{\"items\":[{\"state\":\"slow\",\"text\":\"x\",\"detail\":null}]}",
+  ] {
+    if view_read("status", bad) is Some(_) { panic("invalid status accepted: " + bad) }
+  }
+}

@@ -343,3 +343,8 @@ pub fn terminal_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedT
 pub fn adb_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAdbCardView] {
   match view_said("adbCard", v) { Some(core_bus::TypedView::AdbCard(x)) => Some(x); _ => Option::None }
 }
+
+/// What the core is waiting on or can't reach (`status`), none while not answered.
+pub fn view_status(v : Option[codec::Json]) -> Option[core_bus::TypedStatusView] {
+  match view_said("status", v) { Some(core_bus::TypedView::Status(x)) => Some(x); _ => Option::None }
+}

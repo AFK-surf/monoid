@@ -5,6 +5,7 @@
 // - `client/core-ts/test/chat-project-follows.test.ts` (1 case: open `chat` header follows `chat-shared` row `project` over stale thread `project`)
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "present"
 import "protocol"
@@ -164,9 +165,12 @@ test "b6e1a pill 2/2: trouble_and_what_the_status_says_show_at_once" {
   b6e1a_php_must(b6e1a_php_tone(s2) == Some("back"), "recovery after trouble shows back")
 
   let t2 = views::PillTiming::new()
-  let slow = b6e1a_php_parse(
-    "{\"state\":\"slow\",\"text\":\"studio 读取对话 · 2 秒\",\"items\":[{\"state\":\"slow\",\"text\":\"studio 读取对话\",\"detail\":\"已等待 2 秒\"}]}",
-  )
+  let slow = core_bus::TypedStatusView::{
+    state: Some("slow"),
+    text: Some("studio 读取对话 · 2 秒"),
+    items: core_bus::Rows::of([core_bus::TypedStatusItem::{ state: "slow", text: "studio 读取对话", detail: "已等待 2 秒" }]),
+    lines: Some(core_bus::Rows::of([])),
+  }
   let (ss, _) = t2.step(0L, views::pill_raw(None, Some(slow)))
   let first_item_text = match base_codec::json_get(ss, "items") {
     Some(base_codec::Json::Arr(xs)) if xs.length() > 0 =>
@@ -177,7 +181,12 @@ test "b6e1a pill 2/2: trouble_and_what_the_status_says_show_at_once" {
     _ => ""
   }
   b6e1a_php_must(b6e1a_php_tone(ss) == Some("busy") && first_item_text == "studio 读取对话", "slow status shows immediately as busy")
-  let quiet_status = b6e1a_php_parse("{\"state\":null,\"text\":null,\"items\":[]}")
+  let quiet_status = core_bus::TypedStatusView::{
+    state: None,
+    text: None,
+    items: core_bus::Rows::of([]),
+    lines: Some(core_bus::Rows::of([])),
+  }
   b6e1a_php_must(views::pill_raw(None, Some(quiet_status)).is_none(), "null status produces None raw")
 }
 

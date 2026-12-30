@@ -103,6 +103,7 @@ fn rtc_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Status(_)) => other.write_string("st")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationDiag(_)) => other.write_string("sd")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Host(_)) => other.write_string("ht")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Hub(_)) => other.write_string("hu")
@@ -422,5 +423,59 @@ test "runtime: native chats Waiting to View Same keeps focus elision and off-bus
     Some(s) => rtc_must(s.wire_from is Some(core_bus::TypedView::Chats(_)), "wire_from preserved after Waiting->Value")
     None => rtc_must(false, "missing sub after Waiting->Value")
   }
+  core_bus::disable()
+}
+
+test "runtime: status goes whole and typed on the bus, updates on change, and stays quiet when unchanged" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let _ = core_bus::enable(typed=true)
+  let take_status = fn(id : Int64) -> (Array[core_bus::TypedStatusView], String) {
+    let views : Array[core_bus::TypedStatusView] = []
+    let other = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Status(v)) => views.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        _ => other.write_string("?")
+      }
+    }
+    (views, other.to_string())
+  }
+  // 1) Initial subscribe delivers native TypedView::Status (never Value/Delta).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":40,\"subscribe\":{\"topic\":\"status\"}}")
+  let _ = drain_and_emit(sess)
+  let (init_v, init_o) = take_status(40L)
+  rtc_must(init_v.length() == 1 && init_o == "", "initial status must be one Typed frame: " + init_o)
+  rtc_must(init_v[0].state is None && init_v[0].text is None && init_v[0].items.length() == 0, "initial status empty")
+  // 2) Re-evaluating with no state change emits nothing.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "status")
+  let _ = drain_and_emit(sess)
+  let (same_v, same_o) = take_status(40L)
+  rtc_must(same_v.length() == 0 && same_o == "", "unchanged status must not re-push: " + same_o)
+  // 3) Cloud slow request pushes updated TypedView::Status through the production timer/router path.
+  unsafe { pion_rt_test_emitted_clear() }
+  let waiting = sess.core.status_cloud_begin("GET", "/v1/me")
+  let _ = h.rt.run_ready()
+  h.rt.advance(5000)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (slow_v, slow_o) = take_status(40L)
+  rtc_must(slow_v.length() >= 1 && slow_o == "", "slow status must be Typed frame(s): " + slow_o)
+  let last_slow = slow_v[slow_v.length() - 1]
+  rtc_must(last_slow.state == Some("slow") && last_slow.items.length() == 1, "slow status updated")
+  // 4) Ending the wait pushes cleared TypedView::Status.
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.status_cloud_end(waiting, 0L)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (end_v, end_o) = take_status(40L)
+  rtc_must(end_v.length() == 1 && end_o == "", "cleared status must be one Typed frame: " + end_o)
+  rtc_must(end_v[0].state is None && end_v[0].items.length() == 0, "cleared status empty")
   core_bus::disable()
 }

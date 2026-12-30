@@ -337,3 +337,23 @@ test "drive_transfers_of reads native mark, last_said, and wire JSON (move renam
   if drive_transfers_of(Some(tt_codec("{}"))) is Some(_) { panic("incomplete driveTransfers accepted") }
   if drive_transfers_of(Option::None) is Some(_) || drive_transfers_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+test "view_status reads native mark, last_said, and wire JSON and rejects missing items" {
+  let raw = "{\"state\":\"trouble\",\"text\":\"Offline\",\"items\":[{\"state\":\"trouble\",\"text\":\"Offline\",\"detail\":\"Lost link\"}],\"lines\":[\"Lost link\"]}"
+  guard view_status(Some(tt_codec(raw))) is Some(a) else { panic("wire status not decoded") }
+  if a.state != Some("trouble") || a.text != Some("Offline") || a.items.length() != 1 || a.items.items[0].detail != "Lost link" { panic("top fields") }
+  guard a.lines is Some(ls) && ls.length() == 1 && ls.items[0] == "Lost link" else { panic("lines") }
+  let mark = codec::Json::String("status mark 1")
+  guard core_bus::view_read("status", raw) is Some(view) else { panic("status view_read") }
+  guard dl_marked(mark, view, fn() { view_status(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "status", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = view_status(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  guard view_status(Some(tt_codec("{\"state\":null,\"text\":null,\"items\":[]}"))) is Some(empty) && empty.state is None && empty.text is None && empty.items.length() == 0 && empty.lines is None else { panic("empty with omitted lines") }
+  guard view_status(Some(tt_codec("{\"items\":[]}"))) is Some(bare) && bare == empty else { panic("empty with omitted state/text") }
+  if view_status(Some(tt_codec("{\"state\":\"trouble\"}"))) is Some(_) { panic("missing items accepted") }
+  if view_status(Some(tt_codec("{\"items\":[{\"state\":\"trouble\",\"text\":\"Offline\"}]}"))) is Some(_) { panic("missing item detail accepted") }
+  if view_status(Option::None) is Some(_) || view_status(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

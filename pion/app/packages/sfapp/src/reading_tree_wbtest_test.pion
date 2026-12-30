@@ -24,7 +24,7 @@ fn reading_case(ws : signals::Signal[sfbase::Topic], status : signals::Signal[St
       "status" => {
         let s = status.get()
         let lines = if s == "" { [] } else { [codec::Json::String(s)] }
-        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(s)), ("lines", codec::Json::Array(lines))]))), error: Option::None, version: utf16::len(s) + 1 }
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String(s)), ("items", codec::Json::Array([])), ("lines", codec::Json::Array(lines))]))), error: Option::None, version: utf16::len(s) + 1 }
       }
       _ => base.topic(name, params).get().snapshot()
     }
