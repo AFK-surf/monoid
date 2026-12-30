@@ -845,6 +845,14 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   Some(protocol::CoreEvent::Value(id, pd_bounded(present::as_shaped("ProfileDetail", present::present_times(made, c)), member_places), None))
 }
 
+fn pp_event(id : Int64, state : String, items : Option[Array[core_bus::TypedProfilePlaceRow]] = None, total : Option[Int] = None, cursor : Option[String] = None) -> protocol::CoreEvent {
+  let rows = match items {
+    Some(xs) => Some(core_bus::Rows::of(xs))
+    None => None
+  }
+  protocol::CoreEvent::View(id, core_bus::TypedView::ProfilePlaces(core_bus::TypedProfilePlacesView::{ v: 1, state, items: rows, total, cursor }))
+}
+
 /// The `profilePlaces` topic: a page of the workspace's stations, each with whether the account (by its key, or of
 /// profile `id` of `station`) may be used there by its share (`stations`' rows of the account's page), in the
 /// workspace's order, `rows` of them (`PD_PLACES` where none is asked) after `cursor` (the place of the last of the page
@@ -870,7 +878,7 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
   }
   let (state, part) = self.pc_standing_part(ws, roster)
   if state == "notReady" || part {
-    return Some(protocol::CoreEvent::Value(id, pd_value(state, []), None))
+    return Some(pp_event(id, state))
   }
   let (key, asked) = match self.pd_locate(topic) {
     Ok(x) => x
@@ -884,7 +892,7 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
       match self.pd_account_shown(ws, roster, a) {
         Ok(Some(a)) => Some((a.rep_address, a.rep_pid))
         Ok(None) => None
-        Err(()) => return Some(protocol::CoreEvent::Value(id, pd_value("stale", []), None))
+        Err(()) => return Some(pp_event(id, "stale"))
       }
       _ => asked
     }
@@ -895,9 +903,9 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
     Some((a, p)) =>
     match self.pd_profile(a, p, live_models=(state == "stale")) {
       Some(x) => ((a, p), present::cj_at(x, "share"))
-      None => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
+      None => return Some(pp_event(id, if state == "fresh" { "absent" } else { state }))
     }
-    _ => return Some(protocol::CoreEvent::Value(id, pd_value(if state == "fresh" { "absent" } else { state }, []), None))
+    _ => return Some(pp_event(id, if state == "fresh" { "absent" } else { state }))
   }
   let listed = present::cj_get(share, "allow") is Some(base_codec::Json::Arr(_))
   // (a list chosen by hand being written: whom it allows is that list as asked, not what is kept of the station's)
@@ -916,7 +924,7 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
       eligible.push(rs)
     }
   }
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedProfilePlaceRow] = []
   let mut i = from
   while i < eligible.length() && items.length() < rows {
     let rs = eligible[i]
@@ -935,10 +943,9 @@ fn ClientCore::evaluate_profile_places_topic(self : ClientCore, id : Int64, topi
       []
     }
     let asked = if listed { present::cj_with(share, "allow", base_codec::json_arr(named)) } else { share }
-    items.push(present::account_place_row(asked, st))
+    items.push(present::account_place_typed_row(asked, st))
     i += 1
   }
-  let cursor = if i < eligible.length() { base_codec::json_str(i.to_string()) } else { base_codec::Json::Null }
-  let v = pd_value(state, [("items", base_codec::json_arr(items)), ("total", base_codec::json_int(eligible.length())), ("cursor", cursor)])
-  Some(protocol::CoreEvent::Value(id, present::as_shaped("ProfilePlacesView", v), None))
+  let cursor = if i < eligible.length() { Some(i.to_string()) } else { None }
+  Some(pp_event(id, state, items=Some(items), total=Some(eligible.length()), cursor~))
 }

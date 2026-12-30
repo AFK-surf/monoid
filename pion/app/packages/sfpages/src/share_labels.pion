@@ -298,13 +298,13 @@ fn share_only_keys(v : Option[codec::Json], allowed : Array[String]) -> Bool {
   collections::arr_iter(share_pairs_of(v)).all(fn(kv) { allowed.contains(kv.0) })
 }
 
-fn share_expr_holds(e : codec::Json, labels : Option[codec::Json]) -> Bool {
+fn share_expr_holds_with(e : codec::Json, label_of : (String) -> Option[String]) -> Bool {
   let ev = Some(e)
   if !(e is codec::Json::Object(_)) || !share_only_keys(ev, ["key", "operator", "values"]) {
     return false
   }
-  let key = match settings::field(ev, "key") { Some(codec::Json::String(k)) if k != "" => k; _ => return false }
-  let have = match settings::field(labels, key) { Some(codec::Json::String(h)) => Some(h); _ => Option::None }
+  let key = match settings::field(ev, "key") { Some(codec::Json::String(k)) => if k != "" { k } else { return false }; _ => return false }
+  let have = label_of(key)
   let values : Array[codec::Json] = match settings::field(ev, "values") {
     Option::None | Some(codec::Json::Null) => []
     Some(codec::Json::Array(xs)) => xs
@@ -330,22 +330,18 @@ fn share_expr_holds(e : codec::Json, labels : Option[codec::Json]) -> Bool {
   if op == "In" { found } else if op == "NotIn" { !found } else { false }
 }
 
-///|
-/// Whether selector `sel` lets station item `x` (its `labels`, `egressGroup`) use the account: it is an object of only
-/// `matchLabels`, `matchExpressions` and `egressGroup`, names at least one of them, and all of it holds.
-fn share_sel_matches(sel : codec::Json, x : codec::Json) -> Bool {
+fn share_sel_matches_with(sel : codec::Json, label_of : (String) -> Option[String], egress : String) -> Bool {
   let sv = Some(sel)
   if !(sel is codec::Json::Object(_)) || !share_only_keys(sv, ["matchLabels", "matchExpressions", "egressGroup"]) {
     return false
   }
-  let labels = share_item_labels(x)
   let mut named = 0
   match settings::field(sv, "matchLabels") {
     Option::None | Some(codec::Json::Null) => ()
     Some(codec::Json::Object(_)) => {
       for kv in share_pairs_of(settings::field(sv, "matchLabels")) {
-        match (kv.1, settings::field(labels, kv.0)) {
-          (codec::Json::String(want), Some(codec::Json::String(have))) => if want != have { return false }
+        match (kv.1, label_of(kv.0)) {
+          (codec::Json::String(want), Some(have)) => if want != have { return false }
           _ => return false
         }
         named += 1
@@ -357,7 +353,7 @@ fn share_sel_matches(sel : codec::Json, x : codec::Json) -> Bool {
     Option::None | Some(codec::Json::Null) => ()
     Some(codec::Json::Array(xs)) => {
       for e in xs {
-        if !share_expr_holds(e, labels) {
+        if !share_expr_holds_with(e, label_of) {
           return false
         }
         named += 1
@@ -368,7 +364,7 @@ fn share_sel_matches(sel : codec::Json, x : codec::Json) -> Bool {
   match settings::field(sv, "egressGroup") {
     Option::None | Some(codec::Json::Null) => ()
     Some(codec::Json::String(g)) => {
-      if g == "" || g != share_item_egress(x) {
+      if g == "" || g != egress {
         return false
       }
       named += 1
@@ -376,6 +372,37 @@ fn share_sel_matches(sel : codec::Json, x : codec::Json) -> Bool {
     Some(_) => return false
   }
   named > 0
+}
+
+fn place_label(x : core_bus::TypedProfilePlaceRow, key : String) -> Option[String] {
+  match x.labels {
+    Some(fs) => {
+      let mut i = fs.items.length() - 1
+      while i >= 0 {
+        let kv = fs.items[i]
+        if kv.key == key {
+          return Some(kv.value)
+        }
+        i -= 1
+      }
+      Option::None
+    }
+    None => Option::None
+  }
+}
+
+///|
+/// Whether selector `sel` lets a typed `profilePlaces` row `x` use the account without converting it to JSON.
+fn share_sel_matches_place(sel : codec::Json, x : core_bus::TypedProfilePlaceRow) -> Bool {
+  share_sel_matches_with(sel, fn(k) { place_label(x, k) }, x.egress_group.unwrap_or(""))
+}
+
+///|
+/// Whether selector `sel` lets station item `x` (its `labels`, `egressGroup`) use the account: it is an object of only
+/// `matchLabels`, `matchExpressions` and `egressGroup`, names at least one of them, and all of it holds.
+fn share_sel_matches(sel : codec::Json, x : codec::Json) -> Bool {
+  let labels = share_item_labels(x)
+  share_sel_matches_with(sel, fn(k) { match settings::field(labels, k) { Some(codec::Json::String(h)) => Some(h); _ => Option::None } }, share_item_egress(x))
 }
 
 ///|

@@ -448,26 +448,6 @@ pub fn profile_places_read(core : Core, here : Here, address : String, id : Stri
 }
 
 ///|
-/// Every station of the workspace profile `id` of station `address` may be let use it on (profile_places_read), its
-/// pages one after another as each is said: none cut off where the workspace has more than a page of them.
-pub fn profile_places_items(core : Core, here : Here, address : String, id : String) -> Array[codec::Json] {
-  let first = profile_places_read(core, here, address, id).value
-  let out = items(first, "items").copy()
-  let mut after = text(first, "cursor")
-  let mut pages = 1
-  // (a page of 200 a time: a workspace of a hundred pages at most)
-  while after != "" && pages < 100 {
-    let more = profile_places_read(core, here, address, id, cursor=after).value
-    for x in items(more, "items") {
-      out.push(x)
-    }
-    after = text(more, "cursor")
-    pages += 1
-  }
-  out
-}
-
-///|
 /// The account of profile `id` on station `address` whole (profile_read), None while not known or where there is none.
 pub fn profile_of(core : Core, here : Here, address : String, id : String) -> Option[codec::Json] {
   match profile_read(core, here, address, id).value {
