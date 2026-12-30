@@ -20,6 +20,7 @@ let TUI_TOK_HOOK_LISTEN_CLOSE : Int = 6116
 
 let TUI_PTY_EVENT_ID : Int64 = 7101L
 let TUI_SIG_EVENT_ID : Int64 = 7102L
+let TUI_FS_WATCH_EVENT_ID : Int64 = 7103L
 let TUI_MAX_STDIN_LINE_BYTES : Int = 268435456
 let TUI_TERM_GRACE_MS : Int64 = 2000L
 
@@ -66,6 +67,10 @@ struct TuiDriver {
   mut deadline_active : Bool
   mut deadline_gen : Int
   mut deadline_at_ms : Int64
+  mut fs_watch : Option[station_sys::FsWatchHandle]
+  mut fs_watch_dir : String
+  mut transcript_path : String
+  mut transcript_offset : Int64
   run_queue : Array[station_hooks_tui::TuiRunEvent]
   mut run_queue_head : Int
 }
@@ -318,6 +323,15 @@ fn TuiDriver::handle_host_event(self : TuiDriver, ev : host_shim::HostEvent, is_
               (Some(st.code), None)
             }
             self.push_run(station_hooks_tui::TuiRunEvent::PtyExit(code_opt, sig_opt))
+          }
+          _ => ()
+        }
+      } else if id == TUI_FS_WATCH_EVENT_ID {
+        match station_sys::decode_sys_event(payload) {
+          Some(station_sys::SysEvent::FsChange(_, _)) => {
+            if self.fs_watch.is_some() {
+              self.push_run(station_hooks_tui::TuiRunEvent::TranscriptChanged)
+            }
           }
           _ => ()
         }
