@@ -341,7 +341,7 @@ test "chat_opened_named: a cold open writes nothing before its view, keeps every
   // candidate or record of chat but its lineage's)
   om_must(again.opened_meta.hits > 20 && again.opened_meta.misses == 0 && again.opened_meta.held() == 0, "kept read, none of chat: " + again.opened_meta.hits.to_string() + "/" + again.opened_meta.misses.to_string())
   // (nor of its own lineage, kept as the links are: `chat_lineage`)
-  om_must(co_ran(s, from2, store::sql_chat_named_many()) == OM_LINEAGE_READS && co_ran(s, from2, store::sql_chat_records_many()) == 0, "no candidate or record read of chat for the list: " + co_ran(s, from2, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from2, store::sql_chat_records_many()).to_string())
+  om_must(co_ran(s, from2, store::sql_chat_named_many()) + co_ran(s, from2, store::sql_chat_opened_active_many()) + co_ran(s, from2, store::sql_chat_opened_fallback_many()) == OM_LINEAGE_READS && co_ran(s, from2, store::sql_chat_records_many()) == 0, "no candidate or record read of chat for the list: " + co_ran(s, from2, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from2, store::sql_chat_records_many()).to_string())
   om_must(om_writes(s, from2).length() == 0, "nothing written")
   om_must(first == second, "the same list, byte for byte:\n" + first + "\n" + second)
   // (each kept is no more than what the list and the links read of it: a listed one's slim record, an archived one's
@@ -376,7 +376,7 @@ test "chat_opened_named: a write of one target's chat reads that target alone ag
     let (again, shown, from) = om_reopen(rt, s, "acct-om-one", 7)
     // (the one written read again by the links and by the list, at most a few of its keys each; the rest of what is kept)
     om_must(again.opened_meta.hits >= warm - 3 && again.opened_meta.misses <= 1, w.0 + ": the rest kept, the one read again: of " + warm.to_string() + ", " + again.opened_meta.hits.to_string() + "/" + again.opened_meta.misses.to_string())
-    om_must(co_ran(s, from, store::sql_chat_named_many()) <= OM_LINEAGE_READS + 2 && co_ran(s, from, store::sql_chat_records_many()) == again.opened_meta.misses, w.0 + ": one read of chat: " + co_ran(s, from, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from, store::sql_chat_records_many()).to_string() + "/" + again.opened_meta.misses.to_string())
+    om_must(co_ran(s, from, store::sql_chat_named_many()) + co_ran(s, from, store::sql_chat_opened_active_many()) <= OM_LINEAGE_READS + 2 && co_ran(s, from, store::sql_chat_records_many()) <= again.opened_meta.misses, w.0 + ": one read of chat: " + co_ran(s, from, store::sql_chat_named_many()).to_string() + "/" + co_ran(s, from, store::sql_chat_opened_active_many()).to_string() + "/" + co_ran(s, from, store::sql_chat_records_many()).to_string() + "/" + again.opened_meta.misses.to_string())
     // (a column the list does not show, or a session it was found by its id anyway, shows the same)
     om_must((shown != was) == w.1, w.0 + ": shown anew or the same")
     // (as a core reading chat alone shows it)
@@ -833,5 +833,116 @@ test "chat_opened_named: flush_turn writes 64 a turn, carries the rest over writ
   let cold = om_core_again(rt, s, name)
   om_must(pack_show(cold, raw) == pack_full(rt, s, name, raw), "kept as read of chat")
   om_must(shown.length() > 0, "shown")
+  s.dispose()
+}
+
+test "chat_opened_named: active primary-key pass skips fallback and records, preserves parity, need_record, and legacy index drop" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = co_open(rt, s, "acct-om-active-pass", 0)
+  let db = core.db
+  let pad = om_repeat("z", 16384)
+  let rows : Array[base_codec::Json] = []
+  let active_targets : Array[(String, String)] = []
+  for i in 0..<30 {
+    let id = "act-" + i.to_string()
+    active_targets.push((CO_ST, id))
+    rows.push(oc_row(id, id, 1000 + i, "Active " + i.to_string()))
+  }
+  rows.push(base_codec::json_obj([
+    ("id", base_codec::json_str("cid-0")), ("session", base_codec::json_str("ses-0")), ("thread", base_codec::json_int(2000)),
+    ("title", base_codec::json_str("Alias")), ("lastActiveAt", base_codec::json_int64(1_790_000_000_000L)),
+  ]))
+  rows.push(base_codec::json_obj([
+    ("id", base_codec::json_str("arch-0")), ("session", base_codec::json_str("arch-0")), ("thread", base_codec::json_int(3000)),
+    ("title", base_codec::json_str("Archived")), ("archived", base_codec::json_bool(true)), ("archivedAt", base_codec::json_int64(1L)),
+    ("pad", base_codec::json_str(pad)), ("lastActiveAt", base_codec::json_int64(1_789_000_000_000L)),
+  ]))
+  let _ = dns_ok(core.events.apply_snapshot(base_codec::json_arr(rows)))
+  // Ambiguous target `uniq-id`: listed row by id (high ord) must beat both archived id (ord 0) and listed session alias (ord 0).
+  om_run(db, "INSERT INTO chat (station, id, archived, ord, session, title, json) VALUES ('ws/a', 'uniq-id', 0, 99, 'other-s', 'Winner', '{\"id\":\"uniq-id\",\"title\":\"Winner\"}'), ('ws/a', 'uniq-id', 1, 0, 'uniq-id', 'ArchLose', '{\"id\":\"uniq-id\"}'), ('ws/a', 'alias-lose', 0, 0, 'uniq-id', 'AliasLose', '{\"id\":\"alias-lose\"}')")
+  let _ = db.flush_soon()
+  om_run(db, "DELETE FROM chat_opened_named")
+
+  let dump = fn(targets : Array[(String, String)], m : Map[String, store::ChatNamed], slim_arch : Bool) -> String {
+    let out : Array[String] = []
+    for t in targets {
+      let k = t.0 + "\u{1}" + t.1
+      match m.get(k) {
+        Some(n) => {
+          let j = if slim_arch && n.archived { (if n.json.is_some() { "<ARCH_JSON>" } else { "-" }) } else { n.json.unwrap_or("-") }
+          out.push(k + "=" + n.id + "|" + (if n.archived { "1" } else { "0" }) + "|" + (if n.marked { "1" } else { "0" }) + "|" + (if n.mine { "1" } else { "0" }) + "|" + n.title.unwrap_or("") + "|" + j)
+        }
+        None => out.push(k + "=none")
+      }
+    }
+    out.join("\n")
+  }
+  let truth = fn(targets : Array[(String, String)], arch : Bool) -> String {
+    db.verified_tables.remove(store::CHAT_OPENED_NAMED)
+    let m = dns_ok(store::chat_named_many(db, targets, arch, opened_meta=Some(store::OpenedMetaPending::new()), archived_agents=arch))
+    db.verified_tables.set(store::CHAT_OPENED_NAMED, true)
+    dump(targets, m, arch)
+  }
+
+  // S1: 30 active `id == req_id` keys hit active PK fast-pass only (0 fallback, 0 chat_named_many, 0 records_many).
+  let p1 = store::OpenedMetaPending::new()
+  let from1 = s.ran.length()
+  let m1 = dns_ok(store::chat_named_many(db, active_targets, false, opened_meta=Some(p1)))
+  let mut steps1 = 0L
+  for i in from1..<s.ran_steps.length() { steps1 += s.ran_steps[i] }
+  om_must(co_ran(s, from1, store::sql_chat_opened_active_many()) == 1, "active pass once")
+  om_must(co_ran(s, from1, store::sql_chat_opened_fallback_many()) == 0, "no fallback for active ids")
+  om_must(co_ran(s, from1, store::sql_chat_named_many()) == 0, "no legacy named_many")
+  om_must(co_ran(s, from1, store::sql_chat_records_many()) == 0, "no second records fetch")
+  om_must(p1.misses == 30 && p1.held() == 30 && steps1 < 1000L, "30 active misses in <1000 steps, got " + steps1.to_string())
+  om_must(dump(active_targets, m1, false) == truth(active_targets, false), "S1 parity")
+
+  // Read-only handle must not cache or hold fills from the active pass.
+  db.set_read_only(true)
+  let p_ro = store::OpenedMetaPending::new()
+  let m_ro = dns_ok(store::chat_named_many(db, active_targets, false, opened_meta=Some(p_ro)))
+  db.set_read_only(false)
+  om_must(p_ro.held() == 0 && p_ro.cached() == 0 && dump(active_targets, m_ro, false) == dump(active_targets, m1, false), "read-only active pass")
+
+  // S2: mixed active id, alias, archived (16 KB), missing, and ambiguous `uniq-id` match baseline byte-for-byte.
+  let mixed = [(CO_ST, "act-0"), (CO_ST, "ses-0"), (CO_ST, "arch-0"), (CO_ST, "missing"), (CO_ST, "uniq-id")]
+  for arch in [false, true] {
+    let pm = store::OpenedMetaPending::new()
+    let fromm = s.ran.length()
+    let mm = dns_ok(store::chat_named_many(db, mixed, arch, opened_meta=Some(pm), archived_agents=arch))
+    om_must(co_ran(s, fromm, store::sql_chat_opened_active_many()) == 1 && co_ran(s, fromm, store::sql_chat_opened_fallback_many()) == 1 && co_ran(s, fromm, store::sql_chat_records_many()) == 1, "mixed uses active + fallback + records")
+    om_must(dump(mixed, mm, arch) == truth(mixed, arch), "S2 parity arch=" + arch.to_string())
+    om_must(mm.get(CO_ST + "\u{1}arch-0") is Some(ar) && (if arch { ar.json == Some("{\"~slim\":1,\"agents\":[]}") } else { ar.json.is_none() }), "arch-0 record policy arch=" + arch.to_string())
+    om_must(mm.get(CO_ST + "\u{1}uniq-id") is Some(w) && w.id == "uniq-id" && !w.archived && w.title == Some("Winner"), "uniq-id winner")
+    om_must(pm.held() == 5, "all 5 cacheable (uniq-id is listed id): " + pm.held().to_string())
+    let _ = pm.flush(db)
+    om_must(om_held(db, CO_ST, "uniq-id") && om_held(db, CO_ST, "ses-0"), "flushed uniq-id and ses-0")
+    om_run(db, "DELETE FROM chat_opened_named")
+  }
+
+  // Edge case: `need_record` is still fetched even when Pass 1 satisfies 100% of `missing`.
+  let p_links = store::OpenedMetaPending::new()
+  let _ = dns_ok(store::chat_named_many(db, [(CO_ST, "act-0")], false, columns_only=true, opened_meta=Some(p_links)))
+  let _ = p_links.flush(db)
+  let p_need = store::OpenedMetaPending::new()
+  let fromn = s.ran.length()
+  let mn = dns_ok(store::chat_named_many(db, [(CO_ST, "act-0"), (CO_ST, "act-1")], false, opened_meta=Some(p_need)))
+  om_must(co_ran(s, fromn, store::sql_chat_opened_active_many()) == 1 && co_ran(s, fromn, store::sql_chat_opened_fallback_many()) == 0 && co_ran(s, fromn, store::sql_chat_records_many()) == 1, "need_record fetched after full Pass 1")
+  om_must(mn.get(CO_ST + "\u{1}act-0") is Some(a0) && a0.json.is_some() && mn.get(CO_ST + "\u{1}act-1") is Some(a1) && a1.json.is_some(), "both records returned")
+  om_must(p_need.misses == 2, "both misses counted: " + p_need.misses.to_string())
+
+  // Legacy DB without `chat_named_id` ready (`indexes_later`) drops `INDEXED BY` safely and keeps parity.
+  om_run(db, "DELETE FROM chat_opened_named")
+  db.indexes_later.set("chat_named_id", true)
+  let pl = store::OpenedMetaPending::new()
+  let froml = s.ran.length()
+  let ml = dns_ok(store::chat_named_many(db, mixed, false, opened_meta=Some(pl)))
+  db.indexes_later.remove("chat_named_id")
+  let mut saw_stripped = false
+  for i in froml..<s.ran.length() {
+    if s.ran[i].contains("c.archived = 1 AND c.id = k.value") && !s.ran[i].contains("INDEXED BY") { saw_stripped = true }
+  }
+  om_must(saw_stripped && dump(mixed, ml, false) == truth(mixed, false), "legacy indexes_later fallback stripped INDEXED BY")
   s.dispose()
 }

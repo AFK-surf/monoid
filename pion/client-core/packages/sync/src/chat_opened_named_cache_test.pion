@@ -48,7 +48,7 @@ fn onc_check(s : sqlite_shell::SqliteShell, db : sql::Sql, targets : Array[(Stri
   let from = s.ran.length()
   let said = onc_read(db, targets, pending, columns_only=columns_only)
   let kept_reads = co_ran(s, from, store::sql_chat_opened_named_many()) + co_ran(s, from, store::sql_chat_opened_named_station())
-  let chat_reads = co_ran(s, from, store::sql_chat_named_many())
+  let chat_reads = co_ran(s, from, store::sql_chat_named_many()) + co_ran(s, from, store::sql_chat_opened_active_many())
   let fresh = store::OpenedMetaPending::new()
   let cold = onc_read(db, targets, fresh, columns_only=columns_only)
   fresh.clear()
@@ -373,7 +373,7 @@ test "opened columns and unresolved names share one record batch and omit a vani
   p.clear()
   let at = s.ran.length()
   onc_must(onc_read(db, keys, p) == expected, "mixed bytes")
-  onc_must(co_ran(s, at, store::sql_chat_named_many()) == 1 && co_ran(s, at, store::sql_chat_records_many()) == 1 && p.misses == 2 && p.held() == 2, "mixed batch")
+  onc_must(co_ran(s, at, store::sql_chat_opened_active_many()) == 1 && co_ran(s, at, store::sql_chat_opened_fallback_many()) == 0 && co_ran(s, at, store::sql_chat_records_many()) == 1 && p.misses == 2 && p.held() == 2, "mixed batch")
   onc_flush(db, p)
   p.clear()
   // Simulate a key that disappears after resolution.
@@ -381,7 +381,7 @@ test "opened columns and unresolved names share one record batch and omit a vani
   let start = s.ran.length()
   let gone = dns_ok(store::chat_named_many(db, [keys[0]], false, opened_meta=Some(p)))
   onc_must(gone.length() == 0 && p.held() == 0 && p.misses == 2, "nothing to keep")
-  onc_must(co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "direct read")
+  onc_must(co_ran(s, start, store::sql_chat_named_many()) + co_ran(s, start, store::sql_chat_opened_active_many()) + co_ran(s, start, store::sql_chat_opened_fallback_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "direct read")
   s.dispose()
 }
 
@@ -395,7 +395,7 @@ test "draw reads the archived record by key after the opened list kept its colum
   let start = s.ran.length()
   let draw = fn() -> String { laa_chats(st_view_json(c.draw_files_and_links(st_view_of(laa_view(["old"])), CO_ST, DrawReads::new(), "en"))) }
   let shown = draw()
-  onc_must(shown.contains("old:archived=[{") && co_ran(s, start, store::sql_chat_named_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "archived record only")
+  onc_must(shown.contains("old:archived=[{") && co_ran(s, start, store::sql_chat_named_many()) + co_ran(s, start, store::sql_chat_opened_active_many()) + co_ran(s, start, store::sql_chat_opened_fallback_many()) == 0 && co_ran(s, start, store::sql_chat_records_many()) == 1, "archived record only")
   onc_flush(c.db, c.opened_meta)
   c.opened_meta.clear()
   let cold = s.ran.length()
