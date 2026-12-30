@@ -203,6 +203,10 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
         if !self.pending_load_failed {
           return sql::SqlResult::Ok(())
         }
+        let db_l = b.db
+        let ro_l = outbox_entry_read_only(db_l, b.db, self.db)
+        let (pre_l, pre_l_ok) = outbox_write_guard(db_l)
+        if !ro_l && (!pre_l_ok || !outbox_handle_ok(db_l, b.db, self.db)) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending reconcile handle unavailable" }) }
         match store::row_typed(b.db, store::sql_pending_one(), [sql::SqlParam::Text(client_key), sql::SqlParam::Text(st)], fn(r : sql::SqlRow) -> String { r.col_text(2) }) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(found) =>
@@ -212,9 +216,16 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
             match base_codec::json_parse(found.unwrap_or("")) {
               base_codec::JsonParseResult::Ok(pj) => pending_op_of_row(st, client_key, pj)
               base_codec::JsonParseResult::Err(_) => {
+                if ro_l {
+                  if !outbox_handle_same_open(db_l, b.db, self.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending reconcile handle unavailable" }) }
+                  return sql::SqlResult::Ok(())
+                }
                 return match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(client_key), sql::SqlParam::Text(st)]) {
                   sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-                  sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+                  sql::SqlResult::Ok(_) => {
+                    if !outbox_handle_ok(db_l, b.db, self.db) || !pre_l.same_epoch(b.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending row delete invalidated" }) }
+                    sql::SqlResult::Ok(())
+                  }
                 }
               }
             }
@@ -227,6 +238,10 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
   if self.staged.pending_keys.contains(outbox_pair(st, eff_client_key)) {
     return sql::SqlResult::Ok(())
   }
+  let db0 = b.db
+  let ro_entry = outbox_entry_read_only(db0, b.db, self.db)
+  let (pre, pre_ok) = outbox_write_guard(db0)
+  if !ro_entry && (!pre_ok || !outbox_handle_ok(db0, b.db, self.db)) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending reconcile handle unavailable" }) }
   let (eff_sess, th) = match op.made {
     Some((ms, mth)) if mth > 0 => (ms, mth)
     _ =>
@@ -277,48 +292,43 @@ fn LocalOutbox::stage_pending_reconcile_in_burst(
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok(_) => ()
       }
+      if !outbox_handle_ok(db0, b.db, self.db) || !pre.is_current_at(b.db, 0) {
+        return sql::SqlResult::Err(shell::ShellError::{ message: "pending outbox write handle invalidated" })
+      }
       let raw = base_codec::json_stringify(base_codec::json_arr(existing))
-      let before_gen = b.db.table_generation("outbox")
       match b.run_typed(sql_outbox_put(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(th), sql::SqlParam::Text(raw)]) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(_) => self.notify_outbox_db_changed(st, th, before_gen, b.db.table_generation("outbox"))
+        sql::SqlResult::Ok(_) => {
+          if !outbox_handle_ok(db0, b.db, self.db) || !pre.same_epoch(b.db) {
+            return sql::SqlResult::Err(shell::ShellError::{ message: "pending outbox write invalidated" })
+          }
+          self.notify_outbox_write(db0, b.db, pre, pre_ok, st, th)
+        }
       }
     }
   }
-  if mark_listed {
-    // Keep the `pending` row with `listed: true` (matching `views/local.ts:404`) when the station row
-    // carries no `clientKey`, so `pending_thread(station, "new:...")` continues resolving follow-up sends.
-    let listed_op = PendingChatOp::{
-      station: op.station,
-      client_key: op.client_key,
-      title: op.title,
-      created_at: op.created_at,
-      ask: op.ask,
-      place_ask: None,
-      from_station: op.from_station,
-      made: if th > 0 { Some((eff_sess, th)) } else { op.made },
-      failed: op.failed,
-      failed_code: op.failed_code,
-      listed: true,
-      making: false,
-      unsent: false,
-      queue: [],
-      inbox_done: op.inbox_done,
-    }
-    match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(eff_client_key), sql::SqlParam::Text(st), sql::SqlParam::Text(pending_row_json(listed_op))]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
-    }
+  if ro_entry {
+    if !outbox_handle_same_open(db0, b.db, self.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending reconcile handle unavailable" }) }
   } else {
-    match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(eff_client_key), sql::SqlParam::Text(st)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+    if mark_listed {
+      let listed_op = PendingChatOp::{ ..op, place_ask: None, made: if th > 0 { Some((eff_sess, th)) } else { op.made }, listed: true, making: false, unsent: false, queue: [] }
+      match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(eff_client_key), sql::SqlParam::Text(st), sql::SqlParam::Text(pending_row_json(listed_op))]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+    } else {
+      match b.run_typed(sql_pending_delete(), params=[sql::SqlParam::Text(eff_client_key), sql::SqlParam::Text(st)]) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
     }
-  }
-  if op.from_station is Some(origin) && origin != st && th > 0 {
-    match write_pending_moved_in_burst(b, origin, st, eff_client_key, eff_sess, th, op.created_at) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => ()
+    if !outbox_handle_ok(db0, b.db, self.db) || !pre.same_epoch(b.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending row write invalidated" }) }
+    if op.from_station is Some(origin) && origin != st && th > 0 {
+      match write_pending_moved_in_burst(b, origin, st, eff_client_key, eff_sess, th, op.created_at) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      if !outbox_handle_ok(db0, b.db, self.db) || !pre.same_epoch(b.db) { return sql::SqlResult::Err(shell::ShellError::{ message: "pending moved write invalidated" }) }
     }
   }
   self.staged.add_pending(StagedPendingReconcile::{
@@ -348,6 +358,15 @@ fn LocalOutbox::stage_entry_reconcile_in_burst(
   if self.staged.acked.contains(key) || (!self.by_client.spans.contains(key) && !self.staged.transferred.contains(key)) {
     return sql::SqlResult::Ok(())
   }
+  let db0 = b.db
+  if outbox_entry_read_only(db0, b.db, self.db) {
+    self.staged.add_entry((st, thread, client_key, server_n))
+    return sql::SqlResult::Ok(())
+  }
+  let (pre, pre_ok) = outbox_write_guard(db0)
+  if !pre_ok || !outbox_handle_ok(db0, b.db, self.db) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "entry reconcile handle unavailable" })
+  }
   let items = match self.read_thread_outbox_items_in_burst(b, st, thread) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(xs) => xs
@@ -362,17 +381,22 @@ fn LocalOutbox::stage_entry_reconcile_in_burst(
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(_) => ()
   }
-  let before_gen = b.db.table_generation("outbox")
-  if filtered.length() == 0 {
-    match b.run_typed(sql_outbox_delete(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(thread)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => self.notify_outbox_db_changed(st, thread, before_gen, b.db.table_generation("outbox"))
-    }
+  if !outbox_handle_ok(db0, b.db, self.db) || !pre.is_current_at(b.db, 0) {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "entry reconcile handle invalidated" })
+  }
+  let run_res = if filtered.length() == 0 {
+    b.run_typed(sql_outbox_delete(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(thread)])
   } else {
     let raw = base_codec::json_stringify(base_codec::json_arr(filtered))
-    match b.run_typed(sql_outbox_put(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(thread), sql::SqlParam::Text(raw)]) {
-      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-      sql::SqlResult::Ok(_) => self.notify_outbox_db_changed(st, thread, before_gen, b.db.table_generation("outbox"))
+    b.run_typed(sql_outbox_put(), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(thread), sql::SqlParam::Text(raw)])
+  }
+  match run_res {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => {
+      if !outbox_handle_ok(db0, b.db, self.db) || !pre.same_epoch(b.db) {
+        return sql::SqlResult::Err(shell::ShellError::{ message: "entry reconcile write invalidated" })
+      }
+      self.notify_outbox_write(db0, b.db, pre, pre_ok, st, thread)
     }
   }
   self.staged.add_entry((st, thread, client_key, server_n))

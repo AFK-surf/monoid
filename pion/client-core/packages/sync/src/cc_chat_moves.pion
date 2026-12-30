@@ -454,12 +454,26 @@ fn StationEvents::keep_moved_event(self : StationEvents, b : sql::Burst, payload
     sql::SqlResult::Ok(None) => None
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
   }
-  let before = self.db.table_generation("chat")
-  match store::put_moved_in_burst(b, self.station, session, dest) {
+  let db0 = b.db
+  let pre = store::DbGuard::new(["chat"], require_trusted=false)
+  let pre_ok = pre.settle(db0) != store::DbSettle::Unusable && pre.is_valid()
+  match store::put_moved_in_burst_chat_writes(b, self.station, session, dest) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
+    sql::SqlResult::Ok((_, expected_chat_writes)) => {
       self.touch_shared_slice(session)
-      self.note_untracked_chat_write(self.db.table_generation("chat") - before)
+      let mut delta = 0L
+      if pre_ok && physical_equal(db0, b.db) && physical_equal(db0, self.db) && pre.same_epoch(b.db) {
+        let post = store::DbGuard::new(["chat"], require_trusted=false)
+        if post.settle(b.db) != store::DbSettle::Unusable && post.is_valid() {
+          let before = pre.gen_at(0)
+          let after = post.gen_at(0)
+          if before >= 0L && after - before == expected_chat_writes {
+            delta = expected_chat_writes
+          }
+        }
+      }
+      // On swap, rollback, unusable handle, or unexpected chat write count, pass 0L so the burst fails closed as untracked.
+      self.note_untracked_chat_write(delta)
       let thread = match prior_thread { Some(th) => base_codec::json_int(th); None => base_codec::Json::Null }
       sql::SqlResult::Ok(Some(j_set_field(payload, "priorThread", thread)))
     }

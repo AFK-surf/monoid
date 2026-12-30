@@ -6,6 +6,7 @@ import "base_codec"
 import "effect"
 import "i18n"
 import "protocol"
+import "shell"
 import "sql"
 import "store"
 
@@ -556,12 +557,17 @@ pub fn ClientCore::read_thread_reconciled(
   let is_offline_mode = !self.live && !self.local_outbox.online
   let offline_or_unmounted = (tr_opt.is_none() && is_bound) || (tr_opt.is_some() && is_offline_mode)
 
+  let db0 = self.db
+  let run_epoch0 = self.run_epoch
   let thread_rec : Option[store::ThreadRecord] = match known_thread {
     Some(rec) if station == st => rec
     _ => match store::get_thread(self.db, st, thread) {
       sql::SqlResult::Ok(r) => r
       _ => None
     }
+  }
+  if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
+    return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
   }
   let db_read : Option[Int] = match thread_rec {
     Some(rec) => rec.read
@@ -688,11 +694,24 @@ pub fn ClientCore::read_thread_reconciled(
     // (where this cannot be written, the read still goes: it shows as the station answers it)
     let asked_ids : Array[String] = match self.show_read_asked_ids(st, thread, read_seq, known_thread=Some(thread_rec)) {
       sql::SqlResult::Ok((true, ids)) => {
+        if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
+        }
         self.read_recovery.asked.set(rk, true)
         ids
       }
-      sql::SqlResult::Ok((false, ids)) => ids
-      sql::SqlResult::Err(_) => []
+      sql::SqlResult::Ok((false, ids)) => {
+        if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
+        }
+        ids
+      }
+      sql::SqlResult::Err(_) => {
+        if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
+          return sql::SqlResult::Err(shell::ShellError::{ message: "read_thread handle changed" })
+        }
+        []
+      }
     }
     let known_ids = merge_read_known_ids(kept_id, asked_ids)
     self.mark_thread_rows_dirty(st, thread)
@@ -753,6 +772,16 @@ fn ClientCore::park_read(
 ) -> Unit {
   let rk = rr_thread_key(st, thread)
   let mk = rr_mark_key(st, thread)
+  let db0 = self.db
+  let run_epoch0 = self.run_epoch
+  // (its rows shown read as it is asked, as a read sent at once is: `show_read_asked`)
+  let (asked_ok, asked_ids) : (Bool, Array[String]) = match self.show_read_asked_ids(st, thread, read_seq, known_thread=known_thread) {
+    sql::SqlResult::Ok((ok, ids)) => (ok, ids)
+    sql::SqlResult::Err(_) => (false, [])
+  }
+  if !physical_equal(db0, self.db) || self.run_epoch != run_epoch0 {
+    return
+  }
   match self.read_recovery.queued_target.get(rk) {
     Some(cur_q) if cur_q >= read_seq => ()
     _ => self.read_recovery.queued_target.set(rk, read_seq)
@@ -765,15 +794,9 @@ fn ClientCore::park_read(
       true
     }
   }
-  // (its rows shown read as it is asked, as a read sent at once is: `show_read_asked`)
-  let asked_ids : Array[String] = match self.show_read_asked_ids(st, thread, read_seq, known_thread=known_thread) {
-    sql::SqlResult::Ok((true, ids)) => {
-      self.read_recovery.asked.set(rk, true)
-      shown = true
-      ids
-    }
-    sql::SqlResult::Ok((false, ids)) => ids
-    sql::SqlResult::Err(_) => []
+  if asked_ok {
+    self.read_recovery.asked.set(rk, true)
+    shown = true
   }
   if shown {
     let known_ids = merge_read_known_ids(known_chat_id, asked_ids)
