@@ -633,7 +633,7 @@ struct PhoneAskPrepJob {
 fn PhoneAskPrepJob::run(self : PhoneAskPrepJob) -> Unit {
   let body = phone_ask_after_latest_prep(self.db_path, self.builder, self.svc, self.session, self.ws, self.assignee, self.raw_args, self.now, self.stop)
   if !(prop(body, "isError") is Bool(true)) {
-    if let Ok(wdb) = sql_db::Db::attach(self.db_path, wait_ms=2000) {
+    if let Ok(wdb) = attach_host_db(self.db_path) {
       say_phone_card_in_platform(wdb, Some(self.rows_box), self.session, self.now, on_rows=mailbox_rows_sink(self.rows_box))
       wdb.close()
     }

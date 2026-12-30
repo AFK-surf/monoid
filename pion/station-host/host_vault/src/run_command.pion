@@ -17,7 +17,7 @@ pub struct VaultDoor {
 }
 
 // Match the sessions store for foreground requests. Keep grant checks and renewals on short waits.
-let VAULT_FG_DB_BUSY_TIMEOUT_MS : Int = 5000
+let VAULT_FG_DB_BUSY_TIMEOUT_MS : Int = station_store::WRITER_WAIT_MS
 
 fn VaultDoor::foreground_db(self : VaultDoor) -> Result[sql_db::Db, sql_db::SqlError] {
   sql_db::Db::attach(self.actor.path, wait_ms=VAULT_FG_DB_BUSY_TIMEOUT_MS)

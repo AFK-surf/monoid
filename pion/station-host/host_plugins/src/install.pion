@@ -224,9 +224,7 @@ fn take_ask(w : World, data : String, plane : host_mesh::PlaneInbox, store : sta
   let opened = match l {
     // (an installed module is served with no database)
     Local::Module(false, _, _, _) => None
-    _ =>
-    // (a read waits little on the store: it holds one of the workspace's few read places)
-    match asks_db(data, wait_ms=if is_read(l) { 200 } else { 2000 }) {
+    _ => match if is_read(l) { asks_read_db(data) } else { asks_db(data) } {
       Ok(db) => Some(db)
       Err(e) => return tell_error(a, 500, e)
     }
