@@ -77,7 +77,7 @@ fn as_edited(row : Map[String, base_codec::Json], last : Option[Map[String, base
 
 /// Has message `row` of thread `tid` (its `n`, `author_kind`, `author`, `text`, `attachments` and `quotes`) read `text` from here on, by an edit
 /// after its last one: with the files and quotes that it has, or with `files` where it has none. False: it reads so already.
-fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L, allow_equal_ver~ : Bool = true, ver_hop~ : String = "") -> Result[Bool, sql_db::SqlError] {
+fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L, allow_equal_ver~ : Bool = true, ver_hop~ : String = "", ver_stream~ : String = "", ver_seq~ : Int64 = 0L, rejected~ : Array[Bool] = []) -> Result[Bool, sql_db::SqlError] {
   let n = row_id(row, "n")?
   let last = last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(n))?
   let has = as_edited(row, last, "attachments")
@@ -89,20 +89,31 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let mut next_text = text
   let cur_text = text_column(last.unwrap_or(row), "text")
   if event_at > 0L && msg_ts != "" {
-    let (prev_ver, prev_rev, prev_hop, _) = load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
+    let (prev_ver, prev_rev, prev_hop, prev_stream, prev_seq, _) = load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
     if prev_ver > event_at {
+      rejected.push(true)
       if !brings { return Ok(false) }
       next_text = cur_text
     } else if event_at > prev_ver {
       // Advance even when `!brings && current_text == next_text` (e.g. A -> B -> A where E2="A" lands first).
-      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, hop=ver_hop)?
+      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+    } else if ver_stream != "" && ver_stream == prev_stream && ver_seq > 0L && prev_seq > 0L {
+      if ver_seq > prev_seq {
+        advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
+      } else {
+        rejected.push(true)
+        if !brings { return Ok(false) }
+        next_text = cur_text
+      }
     } else {
-      // Equal event_at: advance `rev` only for sequential local edits or same-hop replays; reject stale cross-hop ties.
-      if allow_equal_ver || (ver_hop != "" && prev_hop == ver_hop) {
-        if cur_text != next_text || (allow_equal_ver && prev_hop != "") {
-          advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, hop=ver_hop)?
+      // Equal event_at without matching sequenced stream: advance only for sequential local edits or same unsequenced stream/hop.
+      let same_unseq = (ver_stream != "" && prev_stream == ver_stream && (ver_seq == 0L || prev_seq == 0L)) || (ver_hop != "" && prev_hop == ver_hop && prev_seq == 0L)
+      if allow_equal_ver || same_unseq {
+        if cur_text != next_text || (allow_equal_ver && (prev_hop != "" || prev_stream != ver_stream)) {
+          advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, hop=ver_hop, stream=ver_stream, seq=ver_seq)?
         }
       } else {
+        rejected.push(true)
         if !brings { return Ok(false) }
         next_text = cur_text
       }
@@ -130,6 +141,8 @@ fn edit_inbound_in_db(
   went~ : String = "",
   since~ : Int64 = 0L,
   event_at~ : Int64 = 0L,
+  hub_relay_stream~ : String = "",
+  hub_relay_seq~ : Int64 = 0L,
 ) -> Result[Bool, String] {
   if hub_inbox_key.is_some() || hub_relay_key.is_some() {
     match station_store::hub_inbox_ensure(db) {
@@ -179,18 +192,28 @@ fn edit_inbound_in_db(
         }
       }
       let in_edit_id = match hub_relay_key {
-        Some(rk) => "hr:" + rk.source_peer + ":" + rk.relay_key
+        Some(rk) => if rk.relay_key.starts_with("hub:") { "hr:" + rk.relay_key } else { "hr:" + rk.source_peer + ":" + rk.relay_key }
         None => match hub_inbox_key {
-          Some(ik) => "hi:" + ik.hub_id + ":" + ik.workspace_id + ":" + ik.seq.to_string() + ":" + ik.msg_id
+          Some(ik) => "hr:" + hub_relay_id_of_local(ik)
           None => ""
         }
       }
       let stream_hop = match hub_relay_key { Some(rk) => "relay:" + rk.source_peer; None => "" }
+      let (eff_stream, eff_seq) = match hub_inbox_key {
+        Some(ik) => (hub_inbox_stream_id(ik), ik.seq)
+        None => match hub_relay_key {
+          Some(rk) => (
+            if hub_relay_stream != "" { hub_relay_stream } else { "relay:" + rk.source_peer },
+            if hub_relay_stream != "" { hub_relay_seq } else { 0L },
+          )
+          None => ("", 0L)
+        }
+      }
       // During an unconfirmed preserved handoff window (`coming:<ws>` or self-activated without `historyConfirmed`),
       // durably stash inbound edits so they replay right after origin's tail edits land inside `activate`.
       if data != "" && stage_ws != "" {
         if let Some((sk, hid)) = handoff_connect_unconfirmed_for_thread_in_tx(t, data, ev.connect_id, tid, stage_ws, cid_head)? {
-          handoff_connect_stash_edit_in_tx(t, hid, sk, tid, ev.message_ts, ev.author, ev.text, now, origin_hop=stream_hop, event_at~, edit_id=in_edit_id)?
+          handoff_connect_stash_edit_in_tx(t, hid, sk, tid, ev.message_ts, ev.author, ev.text, now, origin_hop=stream_hop, event_at~, edit_id=in_edit_id, ver_stream=eff_stream, ver_seq=eff_seq, local_received=true)?
           return Ok(true)
         }
       }
@@ -201,7 +224,7 @@ fn edit_inbound_in_db(
         Some(r) => r
         None => {
           if ev.message_ts != "" {
-            stash_pending_edit_in_tx(t, tid, ev.message_ts, ev.author, ev.text, now, event_at, edit_id=in_edit_id, ver_hop=stream_hop)?
+            stash_pending_edit_in_tx(t, tid, ev.message_ts, ev.author, ev.text, now, event_at, edit_id=in_edit_id, ver_hop=stream_hop, ver_stream=eff_stream, ver_seq=eff_seq)?
           }
           return Ok(false)
         }
@@ -209,12 +232,15 @@ fn edit_inbound_in_db(
       let orig_n = row_id(orig, "n")?
       if handoff_connect_is_staged_only_entry_in_tx(t, tid, orig_n)? {
         if ev.message_ts != "" {
-          stash_pending_edit_in_tx(t, tid, ev.message_ts, ev.author, ev.text, now, event_at, edit_id=in_edit_id, ver_hop=stream_hop)?
+          stash_pending_edit_in_tx(t, tid, ev.message_ts, ev.author, ev.text, now, event_at, edit_id=in_edit_id, ver_hop=stream_hop, ver_stream=eff_stream, ver_seq=eff_seq)?
         }
         return Ok(false)
       }
-      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~, allow_equal_ver=(stream_hop == ""), ver_hop=stream_hop)? {
-        handoff_connect_protect_matching_edit_in_tx(t, tid, orig_n, text_column(orig, "text"), ev.text)?
+      let rej : Array[Bool] = []
+      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~, allow_equal_ver=(stream_hop == ""), ver_hop=stream_hop, ver_stream=eff_stream, ver_seq=eff_seq, rejected=rej)? {
+        if rej.length() == 0 {
+          handoff_connect_protect_matching_edit_in_tx(t, tid, orig_n, text_column(orig, "text"), ev.text)?
+        }
         return Ok(false)
       }
       edited = tid
@@ -255,16 +281,22 @@ fn complete_existing_entry_in_tx(
   let tid_j = sql_db::int64_to_json(tid)
   let n_j = sql_db::int64_to_json(existing_n)
   let orig = match t.first(
-    "SELECT author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' LIMIT 1",
+    "SELECT ts, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' LIMIT 1",
     [tid_j, n_j],
   )? {
     Some(r) => r
     None => return Ok("")
   }
-  let latest = t.first(
-    "SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1",
+  let mut latest : Option[Map[String, base_codec::Json]] = None
+  for er in t.all(
+    "SELECT n, text, attachments, quotes FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC",
     [tid_j, n_j],
-  )?
+  )? {
+    if !handoff_connect_is_staged_only_entry_in_tx(t, tid, row_id(er, "n")?)? {
+      latest = Some(er)
+      break
+    }
+  }
   let cur_quotes = match latest {
     Some(lr) if text_column(lr, "quotes") != "" => text_column(lr, "quotes")
     _ => text_column(orig, "quotes")
@@ -297,6 +329,9 @@ fn complete_existing_entry_in_tx(
       base_codec::json_str(quoted),
       now,
     )?
+    if completed_text != cur_text {
+      sync_connect_edit_ver_text_if_present_in_tx(t, tid, text_column(orig, "ts"), completed_text, orig_author)?
+    }
   }
   Ok(completed_files_json)
 }

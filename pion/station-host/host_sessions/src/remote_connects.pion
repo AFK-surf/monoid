@@ -18,6 +18,10 @@ fn hub_relay_id_of_local(key : station_store::HubInboxScope) -> String {
   "hub:" + crypto::sha256_hex(raw.to_bytes())
 }
 
+fn hub_inbox_stream_id(key : station_store::HubInboxScope) -> String {
+  "hub:" + key.hub_id + ":" + key.workspace_id + ":" + key.station_id
+}
+
 fn hub_relay_id_valid(raw : String) -> Option[String] {
   if raw != "" && raw.length() <= 256 { Some(raw) } else { None }
 }
@@ -1604,10 +1608,13 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
       // (the Hub keeps for this station what is said while it is away: that is on its way from then on)
       let event_at = match station_store::json_i64(prop(request, "mailedAt")) { Some(at) if at > 0L => at; _ => 0L }
       let since = if event_at > 0L && event_at < now { event_at } else { now }
+      let raw_rs = field(request, "hubRelayStream")
+      let hub_relay_stream = if is_hub_relay && raw_rs != "" && raw_rs.length() <= 256 { raw_rs } else { "" }
+      let hub_relay_seq = if is_hub_relay { match station_store::json_i64(prop(request, "hubRelaySeq")) { Some(sq) if sq > 0L => sq; _ => 0L } } else { 0L }
       let pick = fn() { match account { Some(f) => f(ev, bind); None => (None, "") } }
       let (picked, refused) = if workspace_channel(ev) { (None, "") } else { pick() }
       let eff_cfg = if workspace_channel(ev) || !(cfg_json is Null) { cfg_json } else { config_json_from_snapshot(data) }
-      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~,event_at~)
+      handle_connect_inbound_in_db(db,data,home_ws,now,ev,auto=auto,hub_description=desc,workspace_pick=Some(pick),picked=picked,refused=refused,quoted=quoted,quoted_text=quoted_text,quoted_files_json=quoted_files_json,origin_session~,card_message_id~,made=made,cfg_json=eff_cfg,on_rows~,hub_inbox_key~,hub_relay_key~,hub_dup~,console_only=console_only,went~,since~,event_at~,hub_relay_stream~,hub_relay_seq~)
     }
   }
 }
@@ -1779,15 +1786,27 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         }
       }
       if !visited.contains(here) { visited.push(here) }
-      let mut out = without_key(with_key(with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true)),"hubRelayVisited",strs_json(visited)), "hubRelayId")
-      // Derive `hubRelayId` strictly from transport-authenticated `hub_key` on hop 1, else forward validated relay ID.
+      let mut out = without_key(without_key(without_key(with_key(with_key(with_key(request,"workspace",base_codec::json_str(req.workspace)),"hubRelay",base_codec::json_bool(true)),"hubRelayVisited",strs_json(visited)), "hubRelayId"), "hubRelayStream"), "hubRelaySeq")
+      // Derive `hubRelayId`, `hubRelayStream`, and `hubRelaySeq` from transport-authenticated `hub_key` on hop 1, else forward validated values.
       if from_hub {
         match hub_key {
-          Some(lk) => out = with_key(out, "hubRelayId", base_codec::json_str(hub_relay_id_of_local(lk)))
+          Some(lk) => {
+            out = with_key(out, "hubRelayId", base_codec::json_str(hub_relay_id_of_local(lk)))
+            out = with_key(out, "hubRelayStream", base_codec::json_str(hub_inbox_stream_id(lk)))
+            if lk.seq > 0L { out = with_key(out, "hubRelaySeq", sql_db::int64_to_json(lk.seq)) }
+          }
           None => ()
         }
-      } else if relayed && fwd_relay_id != "" {
-        out = with_key(out, "hubRelayId", base_codec::json_str(fwd_relay_id))
+      } else if relayed {
+        if fwd_relay_id != "" { out = with_key(out, "hubRelayId", base_codec::json_str(fwd_relay_id)) }
+        let fwd_stream = field(request, "hubRelayStream")
+        if fwd_stream != "" && fwd_stream.length() <= 256 {
+          out = with_key(out, "hubRelayStream", base_codec::json_str(fwd_stream))
+          match station_store::json_i64(prop(request, "hubRelaySeq")) {
+            Some(sq) if sq > 0L => out = with_key(out, "hubRelaySeq", sql_db::int64_to_json(sq))
+            _ => ()
+          }
+        }
       }
       let retry = if relayed || kind == "loginCode" || kind == "capAction" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
       self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit {

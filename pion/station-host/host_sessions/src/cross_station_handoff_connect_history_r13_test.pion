@@ -166,7 +166,7 @@ test "cross_station_handoff_connect_history: (r13-p0-4,5) shared abort preserves
   // P0 #4: room 2 has local pending_edit for m-r2; staging m-r2 (flush_pending=false) + abort keeps pending_edit intact with 0 orphan edits.
   chh_must(handoff_step(db, fn(t) {
     ix(stash_pending_edit_in_tx(t, tid2, "m-r2", "lin@example.com", "r2-edited", 200L, 2000L))?;
-    ix(handoff_connect_stash_edit_in_tx(t, "hid-r13", sk, tid1, "m-1", "lin@example.com", "r1-local", 150L))?;
+    ix(handoff_connect_stash_edit_in_tx(t, "hid-r13", sk, tid1, "m-1", "lin@example.com", "r1-local", 150L, local_received=true))?;
     let m2 = base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-r2")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("r2-orig")), ("at", base_codec::json_int(100))])
     handoff_connect_insert_row_in_tx(t, "entries", tid2, sk, m2, Map::new(), Map::new(), ins_entries=[], fref_id="hid-r13")?;
     handoff_connect_undo_merge_in_tx(t, "hid-r13", sk, tid2, [1L], [])

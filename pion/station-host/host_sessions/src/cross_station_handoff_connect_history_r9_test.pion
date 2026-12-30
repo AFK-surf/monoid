@@ -275,7 +275,7 @@ test "cross_station_handoff_connect_history: (r9-p1-5..7,p2) shared abort local-
   chh_must(db_c.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(k5)]).is_ok(), "stage k5")
   chh_must(handoff_step(db_c, fn(t) {
     ix(handoff_connect_stash_edit_in_tx(t, "ho-r95", k5, t5, "m-1", "lin@example.com", "B1-foreign", 2000L, origin_hop="ho-r95", delivered_by="ho-r95"))?
-    ix(handoff_connect_stash_edit_in_tx(t, "ho-r95", k5, t5, "m-1", "lin@example.com", "C1-local", 3000L))?
+    ix(handoff_connect_stash_edit_in_tx(t, "ho-r95", k5, t5, "m-1", "lin@example.com", "C1-local", 3000L, local_received=true))?
     Ok(())
   }).is_ok(), "stash foreign + local")
   let rb5 = base_codec::json_obj([("thread", sql_db::int64_to_json(t5)), ("leftAt", base_codec::json_int(1000)), ("wasExclusive", base_codec::json_bool(false))])
