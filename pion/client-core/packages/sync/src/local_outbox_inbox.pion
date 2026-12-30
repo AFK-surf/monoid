@@ -117,8 +117,7 @@ pub fn LocalOutbox::set_pending_inbox_done_batch(self : LocalOutbox, ops : Array
     pair.0.inbox_done = done
   }
   if in_db.length() > 0 {
-    let burst = sql::Burst::new(self.db)
-    match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for op in in_db {
         match b.run_typed(sql_pending_put(), params=[sql::SqlParam::Text(op.client_key), sql::SqlParam::Text(op.station), sql::SqlParam::Text(pending_row_json(op))]) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)

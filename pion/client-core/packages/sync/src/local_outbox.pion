@@ -1067,8 +1067,7 @@ pub fn LocalOutbox::send_message(
     msg.raw_json = j_set_field(msg.raw_json, "queued", base_codec::json_bool(false))
   }
   let slot = self.queue_message(msg)
-  let burst = sql::Burst::new(self.db)
-  match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, st, thread)
   }) {
     sql::SqlResult::Err(e) => {
@@ -1137,10 +1136,13 @@ fn LocalOutbox::mark_message_transient_failed(
   msg.unreached = true
   msg.error = Some(code)
   msg.raw_json = outbox_raw_coded(msg.raw_json, error_code)
-  let burst = sql::Burst::new(self.db)
-  let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let fk = thread_flight_key(msg.station, msg.thread)
+  match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     self.write_thread_outbox_in_burst(b, msg.station, msg.thread)
-  })
+  }) {
+    sql::SqlResult::Ok(_) => self.refusal_dirty.remove(fk)
+    sql::SqlResult::Err(_) => self.refusal_dirty.set(fk, true)
+  }
   self.tell_send_rollback(msg, code, recovery)
 }
 
@@ -1337,25 +1339,10 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
     return
   }
   // Re-arm transient `unreached` failed messages (never `final_failed` or non-unreached failed!).
-  let rearmed : Array[(String, Int)] = []
-  let rearmed_seen : Map[String, Bool] = Map::new()
   let messages = self.queued_messages.values()
-  for m in messages {
-    if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
-      self.set_message_state(m, "sending")
-      m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
-      m.unreached = false
-      m.error = None
-      let fk = thread_flight_key(m.station, m.thread)
-      if rearmed_seen.get(fk).is_none() {
-        rearmed_seen.set(fk, true)
-        rearmed.push((m.station, m.thread))
-      }
-    }
-  }
+  let (snaps, rearmed) = self.rearm_unreached_messages(messages)
   if rearmed.length() > 0 {
-    let burst = sql::Burst::new(self.db)
-    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for i in 0..<rearmed.length() {
         match self.write_thread_outbox_in_burst(b, rearmed[i].0, rearmed[i].1) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -1363,7 +1350,14 @@ pub fn LocalOutbox::flush_offline(self : LocalOutbox, rt : effect::Runtime) -> U
         }
       }
       sql::SqlResult::Ok(())
-    })
+    }) {
+      sql::SqlResult::Err(e) => {
+        self.restore_rearmed_messages(snaps)
+        (self.on_error)("sql_error", e.to_string())
+        return
+      }
+      sql::SqlResult::Ok(_) => ()
+    }
   }
   let seen_threads : Map[String, Bool] = Map::new()
   let targets : Array[(String, Int)] = []
@@ -1398,26 +1392,12 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
     return
   }
   self.online = true
-  let rearmed : Array[Int] = []
-  let rearmed_seen : Map[Int, Bool] = Map::new()
   let messages = self.messages_at.values(station)
-  for m in messages {
-    if m.state == "failed" && m.unreached && !m.final_failed && m.seq.is_none() {
-      self.set_message_state(m, "sending")
-      m.raw_json = j_without_keys(m.raw_json, ["errorCode"])
-      m.unreached = false
-      m.error = None
-      if rearmed_seen.get(m.thread).is_none() {
-        rearmed_seen.set(m.thread, true)
-        rearmed.push(m.thread)
-      }
-    }
-  }
+  let (snaps, rearmed) = self.rearm_unreached_messages(messages)
   if rearmed.length() > 0 {
-    let burst = sql::Burst::new(self.db)
-    match burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       for i in 0..<rearmed.length() {
-        match self.write_thread_outbox_in_burst(b, station, rearmed[i]) {
+        match self.write_thread_outbox_in_burst(b, rearmed[i].0, rearmed[i].1) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok(_) => ()
         }
@@ -1425,8 +1405,8 @@ pub fn LocalOutbox::flush_station_offline(self : LocalOutbox, rt : effect::Runti
       sql::SqlResult::Ok(())
     }) {
       sql::SqlResult::Err(e) => {
-        let cb = self.on_error
-        cb("sql_error", e.to_string())
+        self.restore_rearmed_messages(snaps)
+        (self.on_error)("sql_error", e.to_string())
         return
       }
       sql::SqlResult::Ok(_) => ()

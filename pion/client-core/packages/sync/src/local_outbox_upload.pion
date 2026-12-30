@@ -247,7 +247,7 @@ fn LocalOutbox::keep_message_ack(
     let inline_done = self.settle_inline_ack_slot(slot, reply_body)
     self.set_message_state(m, "sent")
     m.seq = Some(n)
-    match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
       self.write_thread_outbox_in_burst(b, st, th)
     }) {
       sql::SqlResult::Ok(_) => {
@@ -367,7 +367,7 @@ fn LocalOutbox::retry_inline_as_upload(
         raw_json: ol_with(ol_with(cur.raw_json, "inlineFallbackKey", base_codec::json_str(fk_key)), "queued", base_codec::json_bool(true)),
       }
       if !self.replace_queued_message(next) { return false }
-      match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+      match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
         self.write_thread_outbox_in_burst(b, cur.station, cur.thread)
       }) {
         sql::SqlResult::Ok(_) => ()
@@ -489,8 +489,16 @@ fn LocalOutbox::dispatch_inline_upload(
       let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
       return
     }
-    let burst = sql::Burst::new(self.db)
-    let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
+    match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) }) {
+      sql::SqlResult::Err(e) => {
+        let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+        if self.replace_queued_message(msg) {
+          self.mark_message_storage_failed(msg, e)
+        }
+        return
+      }
+      sql::SqlResult::Ok(_) => ()
+    }
     match base_codec::json_get(file, "path") {
       Some(base_codec::Json::Str(p)) => (self.on_inline_uploaded)(msg.station, p, msg.text)
       _ => ()
@@ -1107,8 +1115,16 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
           return
         }
-        let burst = sql::Burst::new(self.db)
-        let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
+        match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) }) {
+          sql::SqlResult::Err(e) => {
+            let _ = self.release_thread_slot(fk, epoch, msg.station, attempt)
+            if self.replace_queued_message(msg) {
+              self.mark_message_storage_failed(msg, e)
+            }
+            return
+          }
+          sql::SqlResult::Ok(_) => ()
+        }
         let ids : Array[String] = []
         for i in 0..<due.length() {
           ids.push(due[i].0)
@@ -1145,10 +1161,7 @@ fn LocalOutbox::dispatch_uploads(self : LocalOutbox, rt : effect::Runtime, msg :
           self.set_message_state(msg, "failed")
           msg.unreached = false
           msg.error = Some(e.message)
-          let burst = sql::Burst::new(self.db)
-          let _ = burst.in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { self.write_thread_outbox_in_burst(b, msg.station, msg.thread) })
-          self.tell_send_rollback(msg, e.code, e.message)
-          self.pump_thread(rt, msg.station, msg.thread)
+          self.persist_refused_and_pump(rt, msg, e.code, e.message)
         }
       }
     }

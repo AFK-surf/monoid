@@ -381,7 +381,7 @@ fn LocalOutbox::first_thread_made(self : LocalOutbox, rt : effect::Runtime, firs
   }
   let reply : Array[Int] = []
   let bound = FirstChatSends::{ ..first, thread: Some(thread) }
-  match sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  match self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     let record = if proto_str(answer, "session").is_none() && present::cj_arr(answer, "sessions").length() == 0 {
       j_set_field(answer, "session", base_codec::json_str(first.session))
     } else { answer }
@@ -409,7 +409,7 @@ fn LocalOutbox::promote_first_sends(self : LocalOutbox, rt : effect::Runtime, fi
   let added : Array[OutboxSlot[OutboxMessage]] = []
   let json = base_codec::json_stringify(base_codec::json_arr(queue_marked(first.queue, "sending", None, false)))
   let _ = self.load_outbox_rows([store::OutboxRow::{ station, thread, json }], added=Some(added))
-  let committed = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+  let committed = self.in_fresh_outbox_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
     match self.write_thread_outbox_in_burst(b, station, thread) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       _ => ()
