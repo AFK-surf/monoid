@@ -77,7 +77,7 @@ fn as_edited(row : Map[String, base_codec::Json], last : Option[Map[String, base
 
 /// Has message `row` of thread `tid` (its `n`, `author_kind`, `author`, `text`, `attachments` and `quotes`) read `text` from here on, by an edit
 /// after its last one: with the files and quotes that it has, or with `files` where it has none. False: it reads so already.
-fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L) -> Result[Bool, sql_db::SqlError] {
+fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec::Json], text : String, now : Int64, author~ : String = "", files~ : base_codec::Json = base_codec::json_null(), event_at~ : Int64 = 0L, allow_equal_ver~ : Bool = true, ver_hop~ : String = "") -> Result[Bool, sql_db::SqlError] {
   let n = row_id(row, "n")?
   let last = last_edit(t, sql_db::int64_to_json(tid), sql_db::int64_to_json(n))?
   let has = as_edited(row, last, "attachments")
@@ -89,13 +89,23 @@ fn edit_message_in_tx(t : sql_db::Db, tid : Int64, row : Map[String, base_codec:
   let mut next_text = text
   let cur_text = text_column(last.unwrap_or(row), "text")
   if event_at > 0L && msg_ts != "" {
-    let prev_ver = load_connect_edit_ver_in_tx(t, tid, msg_ts)?
+    let (prev_ver, prev_rev, prev_hop, _) = load_connect_edit_ver_meta_in_tx(t, tid, msg_ts)?
     if prev_ver > event_at {
       if !brings { return Ok(false) }
       next_text = cur_text
     } else if event_at > prev_ver {
       // Advance even when `!brings && current_text == next_text` (e.g. A -> B -> A where E2="A" lands first).
-      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by)?
+      advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=1L, hop=ver_hop)?
+    } else {
+      // Equal event_at: advance `rev` only for sequential local edits or same-hop replays; reject stale cross-hop ties.
+      if allow_equal_ver || (ver_hop != "" && prev_hop == ver_hop) {
+        if cur_text != next_text {
+          advance_connect_edit_ver_in_tx(t, tid, msg_ts, event_at, text=next_text, has_text=true, author=eff_by, rev=prev_rev + 1L, hop=ver_hop)?
+        }
+      } else {
+        if !brings { return Ok(false) }
+        next_text = cur_text
+      }
     }
   } else if event_at == 0L && msg_ts != "" && cur_text != next_text {
     sync_connect_edit_ver_text_if_present_in_tx(t, tid, msg_ts, next_text, eff_by)?
@@ -188,7 +198,7 @@ fn edit_inbound_in_db(
           return Ok(false)
         }
       }
-      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~)? { return Ok(false) }
+      if !edit_message_in_tx(t, tid, orig, ev.text, now, author=ev.author, event_at~, allow_equal_ver=hub_relay_key.is_none())? { return Ok(false) }
       edited = tid
       Ok(true)
     }

@@ -410,6 +410,8 @@ fn handoff_connect_insert_row_in_tx(
         }
       }
     }
+    let (raw_att, raw_q) = (opt(row, "attachments"), opt(row, "quotes"))
+    row = handoff_connect_inherit_edit_meta_in_tx(t, tid, row)?
     let ts = field(row, "ts")
     if ts == "" { row = with_key(row, "ts", base_codec::json_null()) }
     if ts != "" {
@@ -423,7 +425,7 @@ fn handoff_connect_insert_row_in_tx(
         Err(e) => return Err(e.message)
       }
     } else {
-      if src_n > 0L && entry_n_map.contains(tid_s + ":" + src_n.to_string()) {
+      if src_n > 0L && entry_n_map.contains(tid_s + ":" + src_n.to_string()) && src_n <= entry_n_map.get(src_max_key).unwrap_or(0L) {
         if allow_fref { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
         return Ok(())
       }
@@ -433,7 +435,9 @@ fn handoff_connect_insert_row_in_tx(
           Ok(Some(ex)) => {
             let mut same = true
             for col in ["kind", "target", "ts", "author_kind", "author", "text", "attachments", "quotes", "notice", "card", "proposal", "change", "letter", "declared", "options", "agent_identity", "from_bot", "agy_text", "at"] {
-              if !handoff_connect_same_opt_val(sql_db::row_val(ex, col), opt(row, col)) { same = false; break }
+              let ev = sql_db::row_val(ex, col)
+              let ok_v = handoff_connect_same_opt_val(ev, opt(row, col)) || (col == "attachments" && handoff_connect_same_opt_val(ev, raw_att)) || (col == "quotes" && handoff_connect_same_opt_val(ev, raw_q))
+              if !ok_v { same = false; break }
             }
             if same {
               note_last_dst(entry_n_map, src_n)
@@ -448,12 +452,12 @@ fn handoff_connect_insert_row_in_tx(
       }
       let last_dst = entry_n_map.get(last_dst_key).unwrap_or(0L)
       match t.first(
-        "SELECT n FROM entries WHERE thread=?1 AND (ts IS NULL OR ts='') AND COALESCE(kind,'')=COALESCE(?2,'') AND COALESCE(target,-1)=COALESCE(?3,-1) AND COALESCE(author_kind,'')=COALESCE(?4,'') AND COALESCE(author,'')=COALESCE(?5,'') AND COALESCE(text,'')=COALESCE(?6,'') AND COALESCE(attachments,'')=COALESCE(?7,'') AND COALESCE(quotes,'')=COALESCE(?8,'') AND COALESCE(notice,'')=COALESCE(?9,'') AND COALESCE(card,'')=COALESCE(?10,'') AND COALESCE(proposal,'')=COALESCE(?11,'') AND COALESCE(change,'')=COALESCE(?12,'') AND COALESCE(letter,'')=COALESCE(?13,'') AND COALESCE(declared,'')=COALESCE(?14,'') AND COALESCE(options,'')=COALESCE(?15,'') AND COALESCE(agent_identity,'')=COALESCE(?16,'') AND COALESCE(from_bot,0)=COALESCE(?17,0) AND COALESCE(agy_text,'')=COALESCE(?18,'') AND at=?19 AND n>?20 ORDER BY n ASC LIMIT 1",
+        "SELECT n FROM entries WHERE thread=?1 AND (ts IS NULL OR ts='') AND COALESCE(kind,'')=COALESCE(?2,'') AND COALESCE(target,-1)=COALESCE(?3,-1) AND COALESCE(author_kind,'')=COALESCE(?4,'') AND COALESCE(author,'')=COALESCE(?5,'') AND COALESCE(text,'')=COALESCE(?6,'') AND (COALESCE(attachments,'')=COALESCE(?7,'') OR COALESCE(attachments,'')=COALESCE(?21,'')) AND (COALESCE(quotes,'')=COALESCE(?8,'') OR COALESCE(quotes,'')=COALESCE(?22,'')) AND COALESCE(notice,'')=COALESCE(?9,'') AND COALESCE(card,'')=COALESCE(?10,'') AND COALESCE(proposal,'')=COALESCE(?11,'') AND COALESCE(change,'')=COALESCE(?12,'') AND COALESCE(letter,'')=COALESCE(?13,'') AND COALESCE(declared,'')=COALESCE(?14,'') AND COALESCE(options,'')=COALESCE(?15,'') AND COALESCE(agent_identity,'')=COALESCE(?16,'') AND COALESCE(from_bot,0)=COALESCE(?17,0) AND COALESCE(agy_text,'')=COALESCE(?18,'') AND at=?19 AND n>?20 ORDER BY n ASC LIMIT 1",
         [
           tid_j, opt(row, "kind"), opt(row, "target"), opt(row, "author_kind"), opt(row, "author"), opt(row, "text"),
           opt(row, "attachments"), opt(row, "quotes"), opt(row, "notice"), opt(row, "card"), opt(row, "proposal"),
           opt(row, "change"), opt(row, "letter"), opt(row, "declared"), opt(row, "options"), opt(row, "agent_identity"),
-          opt(row, "from_bot"), opt(row, "agy_text"), opt(row, "at"), sql_db::int64_to_json(last_dst),
+          opt(row, "from_bot"), opt(row, "agy_text"), opt(row, "at"), sql_db::int64_to_json(last_dst), raw_att, raw_q,
         ],
       ) {
         Ok(Some(ex)) => {
@@ -470,7 +474,7 @@ fn handoff_connect_insert_row_in_tx(
     }
     let floor = entry_n_map.get(floor_key).unwrap_or(0L)
     let n_val = opt(row, "n")
-    let collides = match (if n_val is Null { Ok(None) } else { t.first("SELECT kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, declared, options, agent_identity, from_bot, agy_text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_val]) }) {
+    let collides = match (if n_val is Null || (floor > 0L && src_n > 0L && src_n <= floor) { Ok(None) } else { t.first("SELECT kind, target, ts, author_kind, author, text, attachments, quotes, notice, card, proposal, change, letter, declared, options, agent_identity, from_bot, agy_text, at FROM entries WHERE thread=?1 AND n=?2 LIMIT 1", [tid_j, n_val]) }) {
       Ok(None) => false
       Ok(Some(ex)) => {
         let mut same = true

@@ -7,9 +7,53 @@ import "station_store"
 
 let HANDOFF_CONNECT_UNDO_STATE : String = "connect_undo"
 let HANDOFF_CONNECT_MARKS_STATE : String = "connect_marks"
+let HANDOFF_CONNECT_KEEP_STATE : String = "connect_keep"
 
 fn handoff_connect_undo_key(handoff_id : String) -> String { "connect_undo:" + handoff_id }
 fn handoff_connect_marks_key(handoff_id : String) -> String { "connect_marks:" + handoff_id }
+fn handoff_connect_keep_key(tid : Int64) -> String { "connect_keep:" + tid.to_string() }
+
+/// Durably protects `entries(tid, entry_n)` from being rolled back by a concurrent staged `coming:`
+/// handoff abort once any non-staged session on `tid` has formally received that row.
+fn handoff_connect_protect_entry_in_tx(t : sql_db::Db, tid : Int64, entry_n : Int64) -> Result[Unit, sql_db::SqlError] {
+  if tid <= 0L || entry_n <= 0L || !t.has_schema("table", "handed_in")? { return Ok(()) }
+  let has_coming = t.first(
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.ws LIKE 'coming:%' LIMIT 1",
+    [sql_db::int64_to_json(tid)],
+  )?.is_some()
+  if !has_coming { return Ok(()) }
+  let kkey = handoff_connect_keep_key(tid)
+  let prev = match station_store::handed_in(t, kkey)? {
+    Some(h) => handoff_connect_json_i64_list(h.record, "ns").unwrap_or([])
+    None => []
+  }
+  if prev.contains(entry_n) { return Ok(()) }
+  let next : Array[base_codec::Json] = []
+  for x in prev { next.push(sql_db::int64_to_json(x)) }
+  next.push(sql_db::int64_to_json(entry_n))
+  station_store::handed_in_keep(t, kkey, "", HANDOFF_CONNECT_KEEP_STATE, record=base_codec::json_obj([("ns", base_codec::json_arr(next))]))
+}
+
+fn handoff_connect_keep_load_in_tx(t : sql_db::Db, tid : Int64) -> Result[Array[Int64], String] {
+  if tid <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok([]) }
+  match ix(station_store::handed_in(t, handoff_connect_keep_key(tid)))? {
+    Some(h) if h.state == HANDOFF_CONNECT_KEEP_STATE => Ok(handoff_connect_json_i64_list(h.record, "ns").unwrap_or([]))
+    _ => Ok([])
+  }
+}
+
+/// Clears `connect_keep:<tid>` once no `coming:%` session remains attached to `tid`.
+fn handoff_connect_keep_gc_in_tx(t : sql_db::Db, tid : Int64) -> Result[Unit, String] {
+  if tid <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let still_coming = ix(t.first(
+    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.ws LIKE 'coming:%' LIMIT 1",
+    [sql_db::int64_to_json(tid)],
+  ))?.is_some()
+  if !still_coming {
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_keep'", [base_codec::json_str(handoff_connect_keep_key(tid))]))?
+  }
+  Ok(())
+}
 
 fn handoff_connect_is_visibility_mark_table(table : String) -> Bool {
   table == "hidden_chats" || table == "shown_chats" || table == "muted_chats" || table == "kept_chats"
@@ -149,10 +193,13 @@ fn handoff_connect_restore_rebound_thread_in_tx(
     ))?
   }
   let deleted_ns : Array[Int64] = []
+  let kept_ns = handoff_connect_keep_load_in_tx(t, tid)?
   if let Some(ns) = handoff_connect_json_i64_list(inserted_entries, tid_s) {
     for n in ns {
-      deleted_ns.push(n)
+      if kept_ns.contains(n) { continue }
       let nj = sql_db::int64_to_json(n)
+      if ix(t.first("SELECT 1 FROM deliveries WHERE thread=?1 AND n=?2 AND session<>?3 LIMIT 1", [tid_j, nj, k]))?.is_some() { continue }
+      deleted_ns.push(n)
       for tbl in ["entries", "closed_cards", "entry_proposals", "proposal_outcomes", "dismissed"] {
         handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1 AND n=?2", [tid_j, nj]))?
       }

@@ -106,6 +106,7 @@ fn handoff_connect_unstage_in_tx(
       Err(e) => return Err(e.message)
     }
   }
+  for rb in rebound { handoff_connect_keep_gc_in_tx(t, handoff_json_i64(rb, "thread", 0L))? }
   Ok(())
 }
 
@@ -187,6 +188,8 @@ fn handoff_connect_drop_in_tx(
       Err(e) => return Err(e.message)
     }
   }
+  for tid in threads { handoff_connect_keep_gc_in_tx(t, tid)? }
+  for rb in rebound { handoff_connect_keep_gc_in_tx(t, handoff_json_i64(rb, "thread", 0L))? }
   Ok(())
 }
 
@@ -586,6 +589,10 @@ fn handoff_connect_activate_ws_in_tx(
   if ix(t.has_schema("table", "handed_in"))? {
     let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state IN ('connect_undo','connect_went')", [k]))?
   }
+  for tid in handoff_connect_session_thread_ids_in_tx(t, session_key)? {
+    handoff_connect_keep_gc_in_tx(t, tid)?
+  }
+  for rb in rebound { handoff_connect_keep_gc_in_tx(t, handoff_json_i64(rb, "thread", 0L))? }
   Ok((was_coming, cleared_moved))
 }
 

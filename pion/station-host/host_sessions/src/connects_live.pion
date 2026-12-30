@@ -595,11 +595,13 @@ fn handle_connect_inbound_in_db(
           }
         }
       }
+      let mut use_staged_origin = false
+      let mut hit_staged_lookup = false
       let is_feishu_card = ev.kind == "feishu" && ev.message_ts.starts_with("card-")
       let card_stage_ws = if target_ws_str != "" { target_ws_str } else { home_ws_str }
       let card_cid_head = if ev.kind == "feishu" { connect_id_head(ev.connect_id) } else { "" }
       let use_origin = is_feishu_card && is_active_card_origin_session_in_tx(t, origin_session, target_ws_str, home_ws_str)?
-      let use_staged_origin = is_feishu_card && !use_origin && origin_session != "" && data != "" && card_stage_ws != "" &&
+      use_staged_origin = is_feishu_card && !use_origin && origin_session != "" && data != "" && card_stage_ws != "" &&
       t.first("SELECT 1 FROM sessions WHERE key=?1 AND archived_at IS NULL AND ws='coming:' || ?2 LIMIT 1", [base_codec::json_str(origin_session), base_codec::json_str(card_stage_ws)])?.is_some() &&
       (match handoff_record(handoff_in_path(data, origin_session)) {
         Ok(Some(m)) => field(m, "state") == "prepared" && handoff_is_preserved_connect(m) && field(m, "workspace") == card_stage_ws
@@ -693,6 +695,7 @@ fn handle_connect_inbound_in_db(
             }
             match joined {
               None if staged.is_some() => {
+                hit_staged_lookup = true
                 match staged {
                   Some(sk) => target_key = sk
                   None => ()
@@ -766,6 +769,7 @@ fn handle_connect_inbound_in_db(
             let stage_ws = if target_ws_str != "" { target_ws_str } else { home_ws_str }
             match find_staged_connect_thread_in_tx(t, data, ev.connect_id, ev.channel, ev.thread_ts, stage_ws, cid_head)? {
               Some((staged_tid, staged_key)) => {
+                hit_staged_lookup = true
                 tid = staged_tid
                 target_key = staged_key
               }
@@ -832,6 +836,9 @@ fn handle_connect_inbound_in_db(
       for k in deliver_targets { delivered.push(k) }
       let (entry_n, late_files_json) = match existing_entry_ts_in_tx(t, tid, ev.message_ts)? {
         Some((existing_n, _)) => {
+          if !use_staged_origin && !hit_staged_lookup {
+            handoff_connect_protect_entry_in_tx(t, tid, existing_n)?
+          }
           let mut extra_files = ""
           if !record_only {
             let _ = station_store::deliver_in_tx(t, tid, existing_n, target_key, now)?

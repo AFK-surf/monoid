@@ -111,7 +111,7 @@ test "cross_station_handoff_connect_history: (r13-p0-2,3) default no-flush parit
     handoff_connect_replay_staged_edits_in_tx(t, "", [], drop_unmatched=true, session_key=key, now_ms=3000L, flush_pending=true)
   }).is_ok(), "deltaEntries + flush")
   chh_must(chh_text(db_a, "SELECT text AS v FROM merged WHERE thread=?1 AND n=1", [sql_db::int64_to_json(tid_a)]) == "E2-win", "P0 #2: deltaEntries yields E2-win")
-  chh_must(handoff_step(db_a, fn(t) { Ok(chh_must(ix(load_connect_edit_ver_in_tx(t, tid_a, "m-p2"))? == 2000L, "P0 #2: ver=2000")) }).is_ok(), "check ver")
+  chh_must(handoff_step(db_a, fn(t) { Ok(chh_must(ix(load_connect_edit_ver_meta_in_tx(t, tid_a, "m-p2"))?.0 == 2000L, "P0 #2: ver=2000")) }).is_ok(), "check ver")
 
   // P0 #3 (a): reused room B already has M(att+quotes) and E2(ver=2000); importing older E1(ver=1000) reconciles back to E2 preserving att+quotes.
   chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, attachments, quotes, at) VALUES(?1,1,'message','m-p3a','person','lin@example.com','orig','[{\"name\":\"x.png\"}]','q1',100)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed M with att+quotes")

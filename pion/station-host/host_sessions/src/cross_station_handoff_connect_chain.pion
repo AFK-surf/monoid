@@ -86,9 +86,10 @@ fn handoff_connect_chain_tmap_lookup(hop : base_codec::Json, src_tid : Int64) ->
   (0L, 0L)
 }
 
-/// Builds a hop-scoped `n`-map for `(dst_tid, mid_tid)`: seeds from `dst_map` for unremapped entries,
-/// composes `hop_src_map[<mid_tid>:<a_n>] -> b_n` through `dst_map[<dst_tid>:<b_n>] -> c_n`, and finally
-/// overlays `hop_resolved` last (taking max for `_floor`) so already-written destination mappings always win.
+/// Builds a hop-scoped `n`-map for `(dst_tid, mid_tid)`: seeds only metadata keys (`_floor`, `_last_dst`)
+/// from `dst_map`, composes `hop_src_map[<mid_tid>:<a_n>] -> b_n` through `dst_map[<dst_tid>:<b_n>] -> c_n`,
+/// only carries passthrough `dst_map` numeric keys when `b_n <= ab_src_max` and unremapped in `mid_src`
+/// (never leaking `B`'s own self-produced rows into `A`'s map), and overlays `hop_resolved` last.
 fn handoff_connect_compose_hop_n_map(
   hop_resolved : base_codec::Json,
   hop_src_map : base_codec::Json,
@@ -101,14 +102,13 @@ fn handoff_connect_compose_hop_n_map(
   let dst_prefix = dst_s + ":"
   let floor_key = dst_prefix + "_floor"
   let src_max_key = dst_prefix + "_src_max"
-  for k in dst_map.keys() {
-    if k.starts_with(dst_prefix) && k != src_max_key {
-      if let Some(v) = dst_map.get(k) { out.set(k, v) }
-    }
-  }
+  let last_dst_key = dst_prefix + "_last_dst"
+  if let Some(fv) = dst_map.get(floor_key) { out.set(floor_key, fv) }
+  if let Some(lv) = dst_map.get(last_dst_key) { out.set(last_dst_key, lv) }
   if mid_tid > 0L {
     let mid_src = handoff_n_map_load(hop_src_map)
     let mid_prefix = mid_tid.to_string() + ":"
+    let ab_src_max = mid_src.get(mid_prefix + "_src_max").unwrap_or(0L)
     for k in mid_src.keys() {
       if !k.starts_with(mid_prefix) { continue }
       let suffix = k.slice(mid_prefix.length(), k.length())
@@ -119,9 +119,22 @@ fn handoff_connect_compose_hop_n_map(
           let c_floor = dst_map.get(floor_key).unwrap_or(b_n)
           let best = if b_n > c_floor { b_n } else { c_floor }
           if best > out.get(floor_key).unwrap_or(0L) { out.set(floor_key, best) }
-        } else {
+        } else if suffix != "_last_dst" {
           let c_n = dst_map.get(dst_prefix + b_n.to_string()).unwrap_or(b_n)
           out.set(dst_prefix + suffix, c_n)
+        }
+      }
+    }
+    if ab_src_max > 0L {
+      for k in dst_map.keys() {
+        if !k.starts_with(dst_prefix) { continue }
+        let suffix = k.slice(dst_prefix.length(), k.length())
+        if suffix == "_src_max" || suffix == "_floor" || suffix == "_last_dst" { continue }
+        match suffix.to_int64() {
+          Some(bn) if bn > 0L && bn <= ab_src_max && !mid_src.contains(mid_prefix + suffix) => {
+            if let Some(cn) = dst_map.get(k) { out.set(k, cn) }
+          }
+          _ => ()
         }
       }
     }
@@ -130,7 +143,7 @@ fn handoff_connect_compose_hop_n_map(
   for k in resolved.keys() {
     if !k.starts_with(dst_prefix) { continue }
     if let Some(v) = resolved.get(k) {
-      if k == floor_key || k == src_max_key {
+      if k == floor_key || k == src_max_key || k == last_dst_key {
         if v > out.get(k).unwrap_or(0L) { out.set(k, v) }
       } else {
         out.set(k, v)
@@ -260,7 +273,7 @@ fn handoff_connect_apply_deltas_in_tx(
         e_map = handoff_connect_compose_hop_n_map(base_codec::json_obj([]), prop(hop, "entryNMap"), dst_e_map, dst, mid)
         for k in cur_e.keys() {
           if let Some(v) = cur_e.get(k) {
-            if k.ends_with(":_floor") || k.ends_with(":_src_max") { if v > e_map.get(k).unwrap_or(0L) { e_map.set(k, v) } }
+            if k.ends_with(":_floor") || k.ends_with(":_src_max") || k.ends_with(":_last_dst") { if v > e_map.get(k).unwrap_or(0L) { e_map.set(k, v) } }
             else { e_map.set(k, v) }
           }
         }
