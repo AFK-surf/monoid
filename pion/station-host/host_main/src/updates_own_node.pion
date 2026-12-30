@@ -388,7 +388,7 @@ fn place_own_node_with(
   let sep = os_path_sep(os)
   let npm_bin = path_join_os(sep, node.bin, node.build.npm)
   let node_bin = path_join_os(sep, node.bin, node.build.node)
-  if station_sys::stat_raw(npm_bin).is_some() && station_sys::stat_raw(node_bin).is_some() { return Ok(()) }
+  if host_upkeep::own_node_file_ready(npm_bin, os) && host_upkeep::own_node_file_ready(node_bin, os) { return Ok(()) }
   let home = own_node_home_for(data, os)
   if !station_sys::mkdir_p(home) { return Err(host_upkeep::Said::Text("cannot create Node directory: " + home)) }
   let dist = node.build.dist
@@ -458,7 +458,7 @@ fn place_own_node_with(
   }
   let moved = station_sys::rename(path_join_os(sep, unpacked, dist), node.at)
   let _ = remove_tree(home, unpacked)
-  if !moved || station_sys::stat_raw(npm_bin).is_none() || station_sys::stat_raw(node_bin).is_none() {
+  if !moved || !host_upkeep::own_node_file_ready(npm_bin, os) || !host_upkeep::own_node_file_ready(node_bin, os) {
     let _ = remove_tree(home, node.at)
     return Err(said("station.updates.nodeUnverified", []))
   }
@@ -523,19 +523,21 @@ fn how_to_install(path : String, node : Option[OwnNode], kind : String) -> Plan 
   how_to_install_for_os(path, node, kind, station_sys::os_name())
 }
 
-/// Finds `npm` on `path`, rejecting a station-owned `npm` whose sibling `node` binary is missing.
+/// Finds the first usable `npm` on `path`, skipping any station-owned `npm` whose sibling `node` is not a ready
+/// regular executable file and continuing down the remaining `PATH`/`PATHEXT` entries.
 fn usable_npm_on_path(path : String, node : Option[OwnNode], os : String) -> Option[Found] {
-  let npm = find_command_for_os(path, "npm", os)?
-  if is_own_node_command(npm.on_path, node, os) {
-    match node {
-      Some(own) => {
-        let sibling_node = path_join_os(os_path_sep(os), dirname_of(npm.on_path), own.build.node)
-        if station_sys::stat_raw(sibling_node).is_none() { return None }
+  find_command_for_os_where(path, "npm", os, fn(on : String) -> Bool {
+    if is_own_node_command(on, node, os) {
+      match node {
+        Some(own) => {
+          let sibling_node = path_join_os(os_path_sep(os), dirname_of(on), own.build.node)
+          return host_upkeep::own_node_file_ready(sibling_node, os)
+        }
+        None => ()
       }
-      None => ()
     }
-  }
-  Some(npm)
+    true
+  })
 }
 
 /// `npmInstallSoon`: the machine's npm running `args`, else the station's own Node's npm (into `own.global` unless

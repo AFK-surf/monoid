@@ -205,7 +205,7 @@ test "half installed: pi includes --ignore-scripts, dsh heals cleanly, and expli
     let install_plan = How::{ program: h.npm, args: (if want_ignore_scripts { ["install", "-g", "--ignore-scripts", pkg + "@latest", "--prefix", h.prefix] } else { ["install", "-g", pkg + "@latest", "--prefix", h.prefix] }).to_imm(), node: None, no_update: None }
     let (ok0, out0, _) = run_lines(w, h.stop, install_plan, h.path(), [], 20000L, fn(_line : String) -> Unit { () })
     debug_assert(ok0, kind + " initial npm: " + out0)
-    let half = fn() -> Option[How] { half_installed(w, h.path() + ":" + h.root + "/tools", h.root, h.root, kind) }
+    let half = fn() -> Option[How] { half_installed(w, h.prefix + "/bin:" + h.root + "/tools", h.root, h.root, kind) }
     debug_assert(half() is None, kind + " complete install is not half-installed")
 
     // Remove command launcher to simulate interrupted install.

@@ -123,6 +123,41 @@ test "own_node: system npm takes precedence, missing npm falls back to OwnNode, 
     Plan::Do(h) => debug_assert(h.program == "/bin/sh" && h.args.length() >= 3 && h.args[2] == "stillfail-codex-install", "codex skips half-present ownNode npm and uses standalone installer: " + h.program)
     Plan::Unable(k, _) => panic("expected standalone codex when ownNode npm is half-present, got: " + k)
   }
+  // Mixed PATH: broken own-node npm ahead of system npm -> continues scanning and selects system npm with node: None.
+  let mixed_sys = own_local.bin + ":" + sys_bin
+  for kind in ["dsh", "pi", "codex"] {
+    match how_to_install_for_os(mixed_sys, Some(own_local), kind, "linux") {
+      Plan::Do(h) => {
+        debug_assert(h.program == sys_npm, "broken ownNode npm skips to system npm for " + kind + ": " + h.program)
+        debug_assert(h.node is None, "system npm attaches no ownNode for " + kind)
+      }
+      Plan::Unable(k, _) => panic("expected system npm fallback after broken ownNode npm for " + kind + ", got: " + k)
+    }
+  }
+  // Mixed PATH: broken own-node npm ahead of another complete own-node npm+node -> selects the complete own-node npm.
+  let other_own = require_own_node(own_node_for(root + "/data", "22.19.0", "linux", "x64", ""), "other linux own")
+  debug_assert(station_sys::mkdir_p(other_own.bin), "mkdir other_own.bin")
+  debug_assert(station_sys::write_file_atomic(other_own.bin + "/npm", "#!/bin/sh\necho npm\n".to_bytes(), mode=493), "write other_own npm")
+  debug_assert(station_sys::write_file_atomic(other_own.bin + "/node", "#!/bin/sh\necho node\n".to_bytes(), mode=493), "write other_own node")
+  let mixed_own = own_local.bin + ":" + other_own.bin
+  for kind in ["dsh", "pi", "codex"] {
+    match how_to_install_for_os(mixed_own, Some(own_local), kind, "linux") {
+      Plan::Do(h) => {
+        let args = h.args.to_array()
+        debug_assert(h.program == other_own.bin + "/npm", "broken ownNode npm skips to complete ownNode npm for " + kind + ": " + h.program)
+        debug_assert(h.node is None, "complete ownNode npm skips download for " + kind)
+        debug_assert(args[args.length() - 2] == "--prefix" && args[args.length() - 1] == own_local.global, "complete ownNode npm targets own.global for " + kind)
+      }
+      Plan::Unable(k, _) => panic("expected complete ownNode npm after broken ownNode npm for " + kind + ", got: " + k)
+    }
+  }
+  // Non-executable (0600) or directory named `node` next to own-node npm is also treated as broken.
+  debug_assert(station_sys::write_file_atomic(own_local.bin + "/node", "#!/bin/sh\necho node\n".to_bytes(), mode=384), "write 0600 own_local node")
+  debug_assert(usable_npm_on_path(own_local.bin, Some(own_local), "linux") is None, "0600 sibling node rejected by usable_npm_on_path")
+  let _ = station_sys::unlink(own_local.bin + "/node")
+  debug_assert(station_sys::mkdir_p(own_local.bin + "/node"), "mkdir dir named node")
+  debug_assert(usable_npm_on_path(own_local.bin, Some(own_local), "linux") is None, "directory sibling node rejected by usable_npm_on_path")
+  let _ = host_upkeep::remove_tree_under_root(own_local.bin, own_local.bin + "/node")
   debug_assert(station_sys::write_file_atomic(own_local.bin + "/node", "#!/bin/sh\necho node\n".to_bytes()), "write own_local node")
   debug_assert(station_sys::chmod(own_local.bin + "/node", 493), "chmod own_local node")
   for kind in ["dsh", "codex"] {
@@ -197,12 +232,12 @@ test "own_node: PATH ordering, deduplication, legacy symlink cleanup, and SHASUM
   let broken_bin = data + "/node/node-v25.0.0-linux-x64/bin"
   let other_bin = data + "/node/other/bin"
   for d in [old_bin, new_bin, broken_bin, other_bin] { debug_assert(station_sys::mkdir_p(d), "mkdir " + d) }
-  debug_assert(station_sys::write_file_atomic(old_bin + "/npm", "#!/bin/sh\n".to_bytes()), "old npm")
-  debug_assert(station_sys::write_file_atomic(old_bin + "/node", "#!/bin/sh\n".to_bytes()), "old node")
-  debug_assert(station_sys::write_file_atomic(new_bin + "/npm", "#!/bin/sh\n".to_bytes()), "new npm")
-  debug_assert(station_sys::write_file_atomic(new_bin + "/node", "#!/bin/sh\n".to_bytes()), "new node")
-  debug_assert(station_sys::write_file_atomic(other_bin + "/npm", "#!/bin/sh\n".to_bytes()), "other npm")
-  debug_assert(station_sys::write_file_atomic(other_bin + "/node", "#!/bin/sh\n".to_bytes()), "other node")
+  debug_assert(station_sys::write_file_atomic(old_bin + "/npm", "#!/bin/sh\n".to_bytes(), mode=493), "old npm")
+  debug_assert(station_sys::write_file_atomic(old_bin + "/node", "#!/bin/sh\n".to_bytes(), mode=493), "old node")
+  debug_assert(station_sys::write_file_atomic(new_bin + "/npm", "#!/bin/sh\n".to_bytes(), mode=493), "new npm")
+  debug_assert(station_sys::write_file_atomic(new_bin + "/node", "#!/bin/sh\n".to_bytes(), mode=493), "new node")
+  debug_assert(station_sys::write_file_atomic(other_bin + "/npm", "#!/bin/sh\n".to_bytes(), mode=493), "other npm")
+  debug_assert(station_sys::write_file_atomic(other_bin + "/node", "#!/bin/sh\n".to_bytes(), mode=493), "other node")
 
   let base = "/usr/bin:/bin"
   let got = host_upkeep::path_with_own_nodes_for(base, data, "linux", "x64")
@@ -480,7 +515,26 @@ test "own_node: half-present cache misses and reinstalls, incomplete extract fai
   let npm_bin = path_join_os(sep, own.bin, own.build.npm)
   let node_bin = path_join_os(sep, own.bin, own.build.node)
 
-  // 1. Extract that produces npm without node cleans up node.at and fails nodeUnverified.
+  // 1. Extract that produces npm without executable regular-file node (missing or 0600) cleans up node.at and fails nodeUnverified.
+  if os != "win32" {
+    let nonexec_extract_res = install_own_node_with(
+      stop, lock, data, own, "https://nodejs.org/dist", os, fn(_p : host_upkeep::Said) -> Unit { () },
+      fn(_url : String) -> Result[String, String] { Ok(good_sha + "  " + own.build.archive + "\n") },
+      fn(_u : String, dest : String) -> Result[Unit, String] {
+        if station_sys::write_file_atomic(dest, archive_bytes) { Ok(()) } else { Err("write failed") }
+      },
+      fn(_tar : String, _file : String, out_dir : String) -> Result[Unit, host_upkeep::Said] {
+        let unpacked_bin = path_join_os(sep, path_join_os(sep, out_dir, own.build.dist), own.build.bin)
+        debug_assert(station_sys::mkdir_p(unpacked_bin), "mkdir unpacked_bin")
+        debug_assert(station_sys::write_file_atomic(path_join_os(sep, unpacked_bin, own.build.npm), "#!/bin/sh\necho npm\n".to_bytes(), mode=493), "write exec npm")
+        debug_assert(station_sys::write_file_atomic(path_join_os(sep, unpacked_bin, own.build.node), "#!/bin/sh\necho node\n".to_bytes(), mode=384), "write 0600 node")
+        Ok(())
+      },
+      real_remove,
+    )
+    debug_assert(match nonexec_extract_res { Err(why) => why.say(words_en) == "The downloaded Node failed verification"; Ok(_) => false }, "extract 0600 node returns nodeUnverified")
+    debug_assert(station_sys::lstat_raw(own.at) is None, "node.at removed after 0600 extract verification failure")
+  }
   let bad_extract_res = install_own_node_with(
     stop, lock, data, own, "https://nodejs.org/dist", os, fn(_p : host_upkeep::Said) -> Unit { () },
     fn(_url : String) -> Result[String, String] { Ok(good_sha + "  " + own.build.archive + "\n") },
@@ -500,10 +554,33 @@ test "own_node: half-present cache misses and reinstalls, incomplete extract fai
   debug_assert(match bad_extract_res { Err(why) => why.say(words_en) == "The downloaded Node failed verification"; Ok(_) => false }, "extract missing node returns nodeUnverified")
   debug_assert(station_sys::lstat_raw(own.at) is None, "incomplete node.at removed after extract verification failure")
 
-  // 2. Half-present cached directory (npm present, node missing) is a cache miss and triggers reinstall.
+  // 2. Half-present cached directory (npm present, node missing / 0600 / directory) is a cache miss and triggers reinstall.
   debug_assert(station_sys::mkdir_p(own.bin), "mkdir half cache")
-  debug_assert(station_sys::write_file_atomic(npm_bin, "#!/bin/sh\necho stale-npm\n".to_bytes()), "write stale npm")
-  debug_assert(station_sys::chmod(npm_bin, 493), "chmod stale npm")
+  debug_assert(station_sys::write_file_atomic(npm_bin, "#!/bin/sh\necho stale-npm\n".to_bytes(), mode=493), "write stale npm")
+  if os != "win32" {
+    // POSIX 0600 non-executable `node` must miss cache and fail instead of returning Ok(()).
+    debug_assert(station_sys::write_file_atomic(node_bin, "#!/bin/sh\necho nonexec-node\n".to_bytes(), mode=384), "write 0600 node")
+    let nonexec_cache = install_own_node_with(
+      stop, lock, data, own, "https://nodejs.org/dist", os, fn(_p : host_upkeep::Said) -> Unit { () },
+      fn(_url : String) -> Result[String, String] { Err("HTTP 503 cache-miss-0600") },
+      fn(_u : String, _d : String) -> Result[Unit, String] { panic("must not download on 503") },
+      fn(_t : String, _f : String, _o : String) -> Result[Unit, host_upkeep::Said] { Ok(()) },
+      real_remove,
+    )
+    debug_assert(match nonexec_cache { Err(why) => why.say(words_en).contains("cache-miss-0600"); Ok(_) => false }, "0600 node misses cache")
+    let _ = station_sys::unlink(node_bin)
+  }
+  // Directory named `node` must miss cache and fail instead of returning Ok(()).
+  debug_assert(station_sys::mkdir_p(node_bin), "mkdir dir named node")
+  let dir_cache = install_own_node_with(
+    stop, lock, data, own, "https://nodejs.org/dist", os, fn(_p : host_upkeep::Said) -> Unit { () },
+    fn(_url : String) -> Result[String, String] { Err("HTTP 503 cache-miss-dir") },
+    fn(_u : String, _d : String) -> Result[Unit, String] { panic("must not download on 503") },
+    fn(_t : String, _f : String, _o : String) -> Result[Unit, host_upkeep::Said] { Ok(()) },
+    real_remove,
+  )
+  debug_assert(match dir_cache { Err(why) => why.say(words_en).contains("cache-miss-dir"); Ok(_) => false }, "directory node misses cache")
+  let _ = host_upkeep::remove_tree_under_root(own.bin, node_bin)
   let mut fetch_count = 0
   let heal_res = install_own_node_with(
     stop, lock, data, own, "https://nodejs.org/dist", os, fn(_p : host_upkeep::Said) -> Unit { () },

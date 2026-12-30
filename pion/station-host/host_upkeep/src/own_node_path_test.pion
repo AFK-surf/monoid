@@ -36,11 +36,11 @@ test "own_node_path: discovers bins newest-first, preserves system precedence, a
   debug_assert(station_sys::mkdir_p(sys_bin), "mkdir sys_bin")
   debug_assert(station_sys::mkdir_p(old_bin), "mkdir old_bin")
   debug_assert(station_sys::mkdir_p(new_bin), "mkdir new_bin")
-  debug_assert(station_sys::write_file_atomic(old_bin + "/npm", "#!/bin/sh\n".to_bytes()), "old npm")
-  debug_assert(station_sys::write_file_atomic(old_bin + "/node", "#!/bin/sh\n".to_bytes()), "old node")
-  debug_assert(station_sys::write_file_atomic(new_bin + "/npm", "#!/bin/sh\n".to_bytes()), "new npm")
-  debug_assert(station_sys::write_file_atomic(new_bin + "/node", "#!/bin/sh\n".to_bytes()), "new node")
-  debug_assert(station_sys::write_file_atomic(new_bin + "/grok", "#!/bin/sh\n".to_bytes()), "new grok")
+  debug_assert(station_sys::write_file_atomic(old_bin + "/npm", "#!/bin/sh\n".to_bytes(), mode=493), "old npm")
+  debug_assert(station_sys::write_file_atomic(old_bin + "/node", "#!/bin/sh\n".to_bytes(), mode=493), "old node")
+  debug_assert(station_sys::write_file_atomic(new_bin + "/npm", "#!/bin/sh\n".to_bytes(), mode=493), "new npm")
+  debug_assert(station_sys::write_file_atomic(new_bin + "/node", "#!/bin/sh\n".to_bytes(), mode=493), "new node")
+  debug_assert(station_sys::write_file_atomic(new_bin + "/grok", "#!/bin/sh\n".to_bytes(), mode=493), "new grok")
   debug_assert(station_sys::chmod(new_bin + "/grok", 493), "chmod grok")
 
   let bins = own_node_bins_in(data, "linux", "x64")
@@ -232,17 +232,32 @@ test "own_node_path: half-present node-v* dir missing node or npm is excluded fr
   debug_assert(station_sys::mkdir_p(good_bin), "mkdir good_bin")
   debug_assert(station_sys::mkdir_p(npm_only_bin), "mkdir npm_only_bin")
   debug_assert(station_sys::mkdir_p(node_only_bin), "mkdir node_only_bin")
-  debug_assert(station_sys::write_file_atomic(own_join(sep, good_bin, npm_name), "npm".to_bytes()), "good npm")
-  debug_assert(station_sys::write_file_atomic(own_join(sep, good_bin, node_name), "node".to_bytes()), "good node")
-  debug_assert(station_sys::write_file_atomic(own_join(sep, npm_only_bin, npm_name), "npm".to_bytes()), "npm-only npm")
-  debug_assert(station_sys::write_file_atomic(own_join(sep, node_only_bin, node_name), "node".to_bytes()), "node-only node")
+  debug_assert(station_sys::write_file_atomic(own_join(sep, good_bin, npm_name), "npm".to_bytes(), mode=493), "good npm")
+  debug_assert(station_sys::write_file_atomic(own_join(sep, good_bin, node_name), "node".to_bytes(), mode=493), "good node")
+  debug_assert(station_sys::write_file_atomic(own_join(sep, npm_only_bin, npm_name), "npm".to_bytes(), mode=493), "npm-only npm")
+  debug_assert(station_sys::write_file_atomic(own_join(sep, node_only_bin, node_name), "node".to_bytes(), mode=493), "node-only node")
 
   let bins = own_node_bins_in(data, os, arch)
   debug_assert(bins.length() == 1 && bins[0] == good_bin, "only complete dir with both npm and node is returned")
   debug_assert(path_with_own_nodes_for(sys_bin, data, os, arch) == sys_bin + own_list_sep(os) + good_bin, "half-present dirs do not pollute PATH")
 
-  // Once node is restored in the newer dir, it is discovered ahead of good_bin.
-  debug_assert(station_sys::write_file_atomic(own_join(sep, npm_only_bin, node_name), "node".to_bytes()), "restore node")
+  // A directory named `node` and (on POSIX) a 0600 non-executable `node` must also be excluded.
+  let dir_node_bin = own_join(sep, own_join(sep, own_join(sep, data, "node"), "node-v24.24.0-" + os_slug + "-" + arch), bin_sub)
+  debug_assert(station_sys::mkdir_p(own_join(sep, dir_node_bin, node_name)), "mkdir fake dir named node")
+  debug_assert(station_sys::write_file_atomic(own_join(sep, dir_node_bin, npm_name), "npm".to_bytes(), mode=493), "dir-node npm")
+  if os != "win32" {
+    let nonexec_bin = own_join(sep, own_join(sep, own_join(sep, data, "node"), "node-v24.25.0-" + os_slug + "-" + arch), bin_sub)
+    debug_assert(station_sys::mkdir_p(nonexec_bin), "mkdir nonexec_bin")
+    debug_assert(station_sys::write_file_atomic(own_join(sep, nonexec_bin, npm_name), "npm".to_bytes(), mode=493), "nonexec npm")
+    debug_assert(station_sys::write_file_atomic(own_join(sep, nonexec_bin, node_name), "node".to_bytes(), mode=384), "nonexec 0600 node")
+    debug_assert(!own_node_file_ready(own_join(sep, nonexec_bin, node_name), os), "0600 node not ready on POSIX")
+  }
+  debug_assert(!own_node_file_ready(own_join(sep, dir_node_bin, node_name), os), "directory named node not ready")
+  let filtered_bins = own_node_bins_in(data, os, arch)
+  debug_assert(filtered_bins.length() == 1 && filtered_bins[0] == good_bin, "dir-named and 0600 node excluded")
+
+  // Once executable node is restored in the newer dir, it is discovered ahead of good_bin.
+  debug_assert(station_sys::write_file_atomic(own_join(sep, npm_only_bin, node_name), "node".to_bytes(), mode=493), "restore node")
   let repaired = own_node_bins_in(data, os, arch)
   debug_assert(repaired.length() == 2 && repaired[0] == npm_only_bin && repaired[1] == good_bin, "restored dir included newest-first")
   let _ = remove_tree_under_root(station_sys::tmpdir(), root)
