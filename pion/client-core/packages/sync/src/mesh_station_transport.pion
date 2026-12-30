@@ -1136,6 +1136,145 @@ pub fn MeshStationTransport::trace_fence(self : MeshStationTransport, headers : 
   }
 }
 
+let BULK_SPEED_MIN_BYTES : Int = 262144
+
+/// Record an early slow bulk-upload sample only after elapsed and throughput thresholds pass,
+/// checking `link.speed_key()` last so fast multi-MiB parts avoid extra `conn.paths` asks per chunk.
+fn MeshStationTransport::note_bulk_early_speed(
+  self : MeshStationTransport,
+  m : mesh::Mesh,
+  link : mesh::Link,
+  wk : String,
+  n : Int,
+  asked_at : Int64,
+  early : Array[Bool],
+) -> Unit {
+  if early[0] || n < BULK_SPEED_MIN_BYTES {
+    return
+  }
+  let elapsed = (self.sh.rt.now() - asked_at).to_int()
+  let min_early_ms = if n < mesh::speed_min_bytes { mesh::speed_slow_min_ms } else { 1000 }
+  if elapsed < min_early_ms || n.to_double() / elapsed.to_double() * 1000.0 >= mesh::bulk_slow_bps {
+    return
+  }
+  if link.speed_key() == Some(wk) {
+    early[0] = true
+    m.note_speed(self.config.peer_id, wk, n, elapsed)
+  }
+}
+
+/// Select and admit a bulk lane, skipping already-seen, retiring, or unusable secondaries and
+/// falling back to a usable unseen `next` when available.
+fn MeshStationTransport::bulk_link_admitted_k(
+  self : MeshStationTransport,
+  m : mesh::Mesh,
+  next : mesh::Link,
+  lane : Option[Int],
+  seen : Option[Map[Int, Bool]],
+  k : (effect::Exit[mesh::Link]) -> Unit,
+) -> Unit {
+  let is_seen = fn(l : mesh::Link) -> Bool {
+    match seen { Some(s) => s.contains(l.uid); None => false }
+  }
+  let fallback_next = fn() -> Option[mesh::Link] {
+    if next.usable() && !next.is_retiring() && !is_seen(next) {
+      Some(next)
+    } else {
+      None
+    }
+  }
+  let chosen = m.bulk_link_at(next, lane)
+  if chosen.uid == next.uid {
+    if next.usable() && !next.is_retiring() {
+      k(effect::Exit::Succeeded(next))
+    } else {
+      k(effect::Exit::Failed(retired_mesh_error()))
+    }
+    return
+  }
+  if is_seen(chosen) || chosen.is_retiring() || !chosen.usable() {
+    match fallback_next() {
+      Some(l) => k(effect::Exit::Succeeded(l))
+      None =>
+      if next.usable() && !next.is_retiring() {
+        k(effect::Exit::Succeeded(next))
+      } else {
+        k(effect::Exit::Failed(retired_mesh_error()))
+      }
+    }
+    return
+  }
+  admit_candidate_or_retire_k(chosen, fn(admitted : effect::Exit[Option[base_codec::Json]]) -> Unit {
+    match admitted {
+      effect::Exit::Succeeded(Some(_)) if !chosen.is_retiring() && chosen.usable() => k(effect::Exit::Succeeded(chosen))
+      effect::Exit::Succeeded(_) =>
+      match fallback_next() {
+        Some(l) => k(effect::Exit::Succeeded(l))
+        None => k(effect::Exit::Failed(retired_mesh_error()))
+      }
+      effect::Exit::Interrupted => k(effect::Exit::Interrupted)
+      effect::Exit::Failed(e) =>
+      if is_non_refused_mesh_loss(e) {
+        match fallback_next() {
+          Some(l) => k(effect::Exit::Succeeded(l))
+          None => k(effect::Exit::Failed(e))
+        }
+      } else {
+        k(effect::Exit::Failed(e))
+      }
+    }
+  })
+}
+
+/// Select and admit a bulk link, retrying `connect_k` up to `STATION_LOST_TRIES` times on
+/// non-refused link loss/retire without ever retrying explicit refusals.
+fn MeshStationTransport::pick_bulk_link_k(
+  self : MeshStationTransport,
+  m : mesh::Mesh,
+  current : Option[mesh::Link],
+  lane : Option[Int],
+  seen : Option[Map[Int, Bool]],
+  headers : Array[(String, String)],
+  method_name : String,
+  path : String,
+  trace : Option[(String) -> String],
+  may : () -> Bool,
+  pick_hops : Int,
+  k : (effect::Exit[mesh::Link]) -> Unit,
+) -> Unit {
+  if !may() {
+    k(effect::Exit::Interrupted)
+    return
+  }
+  let on_next = fn(next : mesh::Link) -> Unit {
+    if !may() {
+      k(effect::Exit::Interrupted)
+      return
+    }
+    self.bulk_link_admitted_k(m, next, lane, seen, fn(bex : effect::Exit[mesh::Link]) -> Unit {
+      if !may() {
+        k(effect::Exit::Interrupted)
+        return
+      }
+      match bex {
+        effect::Exit::Failed(e) if is_non_refused_mesh_loss(e) && pick_hops < STATION_LOST_TRIES =>
+        self.pick_bulk_link_k(m, None, lane, seen, headers, method_name, path, trace, may, pick_hops + 1, k)
+        other => k(other)
+      }
+    })
+  }
+  match current {
+    Some(next) => on_next(next)
+    None =>
+    self.connect_k(fn(cex : effect::Exit[mesh::Link]) -> Unit {
+      match cex {
+        effect::Exit::Succeeded(next) => on_next(next)
+        other => k(other)
+      }
+    }, traceparent=header_said(headers, "traceparent").unwrap_or(""), trace_fence=trace, said=hub_fallback_said(headers), asker=mesh_asker(method_name, path))
+  }
+}
+
 fn MeshStationTransport::request_k_inner(
   self : MeshStationTransport,
   method_name : String,
@@ -1170,7 +1309,7 @@ fn MeshStationTransport::request_k_inner(
         let send_on = fn(active : mesh::Link) -> Unit {
           if !may() { k(effect::Exit::Interrupted); return }
           let payload = self.adb_payload(method_name, path, body)
-          let times_body = payload.length() >= mesh::speed_min_bytes
+          let times_body = payload.length() >= BULK_SPEED_MIN_BYTES
           let asked_at = self.sh.rt.now()
           let way_key = if times_body { active.speed_key() } else { None }
           let early = [false]
@@ -1178,13 +1317,7 @@ fn MeshStationTransport::request_k_inner(
             (Some(m), Some(wk)) =>
             Some(fn(n : Int) -> Unit {
               match told { Some(f) => f(n); None => () }
-              if !early[0] && n >= mesh::speed_min_bytes {
-                let elapsed = (self.sh.rt.now() - asked_at).to_int()
-                if elapsed >= 1000 && n.to_double() / elapsed.to_double() * 1000.0 < mesh::bulk_slow_bps {
-                  early[0] = true
-                  m.note_speed(self.config.peer_id, wk, n, elapsed)
-                }
-              }
+              self.note_bulk_early_speed(m, active, wk, n, asked_at, early)
             })
             _ => told
           }
@@ -1192,7 +1325,7 @@ fn MeshStationTransport::request_k_inner(
             (Some(m), Some(wk)) =>
             fn(ex : effect::Exit[HttpReply]) -> Unit {
               match ex {
-                effect::Exit::Succeeded(_) => {
+                effect::Exit::Succeeded(_) if active.speed_key() == Some(wk) => {
                   let raw_ms = (self.sh.rt.now() - asked_at).to_int()
                   let ms = if raw_ms < 1 { 1 } else { raw_ms }
                   m.note_speed(self.config.peer_id, wk, payload.length(), ms)
@@ -1215,15 +1348,16 @@ fn MeshStationTransport::request_k_inner(
               }
               None => None
             }
-            let chosen = m.bulk_link_at(link, lane)
-            if chosen.uid == link.uid {
-              send_on(link)
+            let lower_method = se_ascii_lower(method_name)
+            let is_bulk_part = lower_method == "post" && path.starts_with("/uploads/parts?")
+            if is_bulk_part || (lower_method != "post" && self.repeats(method_name, path, headers)) {
+              self.request_bulk_k(link, m, lane, method_name, path, headers, body, trace, may, told, k)
             } else {
-              chosen.admitted_k(fn(admitted : effect::Exit[base_codec::Json]) -> Unit {
-                match admitted {
-                  effect::Exit::Succeeded(_) => send_on(chosen)
+              self.bulk_link_admitted_k(m, link, lane, None, fn(bex : effect::Exit[mesh::Link]) -> Unit {
+                match bex {
+                  effect::Exit::Succeeded(active) => send_on(active)
                   effect::Exit::Interrupted => k(effect::Exit::Interrupted)
-                  effect::Exit::Failed(e) => if link.usable() { send_on(link) } else { k(effect::Exit::Failed(e)) }
+                  effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
                 }
               })
             }
