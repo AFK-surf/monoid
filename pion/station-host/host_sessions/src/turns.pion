@@ -889,7 +889,7 @@ fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner 
   match start_runner(w,s,e,db,owner,row,key,id,compact_line(row),true,cmft_prepared=cmft_prep,failure~) {
     Err(err) => {
       let user_err = if is_missing_or_disabled_profile_error(err) {
-        format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
+        format_missing_profile_user_error_for_row(Some(w), owner, row, key, err)
       } else { err }
       match finish_compaction(Some(w),e,db,key,Some(user_err),owner.wall_ms(w),fail_kind=failure[0],owner=Some(owner),data=owner.data) { Ok(_) => (); Err(f) => return Err(Other(f)) }
       compact_failed_told(owner,key,id,user_err)
@@ -1407,7 +1407,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     Ok(p) => p
     Err(err) => {
       let user_err = if is_missing_or_disabled_profile_error(err) {
-        format_missing_profile_user_error(Some(w), owner.data, key, text_column(active_srow, "runtime"), text_column(active_srow, "profile"), err)
+        format_missing_profile_user_error_for_row(Some(w), owner, active_srow, key, err)
       } else { err }
       if fail_on_plan_err {
         return Err((500, user_err))
@@ -1446,7 +1446,7 @@ fn try_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     Err(err) => {
       let now = owner.wall_ms(w)
       let user_err = if is_missing_or_disabled_profile_error(err) {
-        format_missing_profile_user_error(Some(w), owner.data, key, text_column(active_srow, "runtime"), text_column(active_srow, "profile"), err)
+        format_missing_profile_user_error_for_row(Some(w), owner, active_srow, key, err)
       } else { err }
       // Single atomic tx: remove unstarted turn row, clear stale `running` flag, post failure notice,
       // and settle the hub inbox action to `'done'` (or reset to `'pending'` when `fail_on_plan_err`).

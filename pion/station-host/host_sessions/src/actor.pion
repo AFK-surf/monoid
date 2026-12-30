@@ -3149,6 +3149,11 @@ fn actor_handle_ended_with(
   } else if !is_compact {
     clear_no_mcp_runtime_turn(owner, key, run.turn)
   }
+  if let Some(e) = error {
+    if is_missing_or_disabled_profile_error(e) {
+      error = Some(format_missing_profile_user_error_for_session(w_opt, db, owner, key, run.profile, e))
+    }
+  }
   // (a compaction's end ends no turn: its session idle, its chat told, nothing asked, waited on or named after it,
   // actor_run_lifecycle.pion `compacted_k`)
   if is_compact {
