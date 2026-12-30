@@ -126,7 +126,7 @@ fn HubClientPool::wake_asleep_in_k(self : HubClientPool, workspace : String, sta
           k(effect::Exit::Succeeded(false))
           return
         }
-        link.wake_k(workspace, station, fn() -> Bool { true }, fn(woke : effect::Exit[Unit]) -> Unit {
+        link.wake_k(workspace, station, "wake", fn() -> Bool { true }, fn(woke : effect::Exit[Unit]) -> Unit {
           match woke {
             effect::Exit::Succeeded(_) => k(effect::Exit::Succeeded(true))
             effect::Exit::Failed(e) => k(effect::Exit::Failed(e))
@@ -142,20 +142,32 @@ fn HubClientPool::wake_asleep_in_k(self : HubClientPool, workspace : String, sta
 
 fn SharedHubLink::wake_answered(self : SharedHubLink, frame : base_codec::Json) -> Unit {
   let id = j_str(frame, "id")
-  for key in self.wakes.keys() {
-    let call = self.wakes[key]
+  for at in self.wakes.keys() {
+    let call = self.wakes[at]
     if call.id != id || call.reply.is_done() { continue }
+    let key = call.key
     // (answered: let go of now, so a wake asked again goes to the Hub again rather than to this one's answer)
-    self.wakes.remove(key)
+    self.wakes.remove(at)
     (self.stream_ended)()
     if j_str(frame, "type") == "client.wake.ok" && j_str(frame, "status") == "online" {
       if let Some(heard) = self.life.get(key) { self.life.set(key, HubLife::{ ..heard, status: HubStationLife::Online }) }
+      // (up for whatever waits for it, not for this request alone)
+      let waiting = [call]
+      for other in self.wakes.keys() {
+        let w = self.wakes[other]
+        if w.key == key {
+          waiting.push(w)
+          self.wakes.remove(other)
+        }
+      }
       (self.presence)()
-      let _ = call.reply.succeed(())
+      for w in waiting { let _ = w.reply.succeed(()) }
     } else {
       let code = match j_str(frame, "code") {
         "forbidden" => "station_wake_forbidden"
         "timeout" => "station_wake_timeout"
+        // (the Hub wakes no station for this request: it fails as one to a station asleep does)
+        "background" => "station_sleeping"
         _ => "station_wake_failed"
       }
       let _ = call.reply.fail(hub_error(code))
@@ -164,9 +176,18 @@ fn SharedHubLink::wake_answered(self : SharedHubLink, frame : base_codec::Json) 
   }
 }
 
-fn SharedHubLink::wake_k(self : SharedHubLink, workspace : String, station : String, may_send : () -> Bool, k : (effect::Exit[Unit]) -> Unit) -> Unit {
+/// What the Hub is told a wake is `for` (`client.wake`): a request's method and route as its span names it, no query.
+/// The Hub alone decides which wake a station (`monoid_hub/wake_policy.gleam`).
+fn hub_wake_for(method_name : String, path : String) -> String {
+  method_name + " " + client_trace_route(hub_route(path))
+}
+
+/// The Hub asked to wake a station for `what` (`hub_wake_for`, or `wake` for a person's own ask): one ask at a time of
+/// each `what`, so a request the Hub wakes no station for never answers one it does.
+fn SharedHubLink::wake_k(self : SharedHubLink, workspace : String, station : String, what : String, may_send : () -> Bool, k : (effect::Exit[Unit]) -> Unit) -> Unit {
   let key = workspace + "/" + station
-  if let Some(call) = self.wakes.get(key) {
+  let at = key + " " + what
+  if let Some(call) = self.wakes.get(at) {
     if !call.reply.is_done() {
       call.reply.wait_k(k)
       return
@@ -175,13 +196,14 @@ fn SharedHubLink::wake_k(self : SharedHubLink, workspace : String, station : Str
   self.next_connector += 1L
   let id = "w:" + self.next_connector.to_string()
   let reply : effect::Deferred[Unit] = effect::Deferred::new()
-  self.wakes.set(key, HubWake::{ id, reply })
+  self.wakes.set(at, HubWake::{ id, key, reply })
   let fields = base_codec::json_obj([
     ("type", base_codec::json_str("client.wake")),
     ("id", base_codec::json_str(id)),
     ("workspace", base_codec::json_str(workspace)),
     ("station", base_codec::json_str(station)),
     ("timeoutMs", base_codec::json_int(HUB_WAKE_MS)),
+    ("for", base_codec::json_str(what)),
   ])
   // The wake belongs to this socket. Cancelling one waiting request leaves other requests joined.
   let _ = self.sh.rt.fork_quiet_named("hub-wake", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
@@ -193,8 +215,8 @@ fn SharedHubLink::wake_k(self : SharedHubLink, workspace : String, station : Str
         }
       }, may_send=may_send)
     }, fn(_ : effect::Exit[Option[Unit]]) -> Unit {
-      if self.wakes.get(key) is Some(call) && call.id == id {
-        self.wakes.remove(key)
+      if self.wakes.get(at) is Some(call) && call.id == id {
+        self.wakes.remove(at)
         (self.stream_ended)()
       }
       let _ = reply.fail(hub_error("station_wake_timeout"))

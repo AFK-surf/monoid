@@ -26,6 +26,7 @@ test "a station the Hub keeps asleep, asked to wake by a person, is woken by the
   wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
   let sent = wake_asleep_sent(h)
   hub_must(sent.length() == 1 && j_str(sent[0], "workspace") == "a" && j_str(sent[0], "station") == "station", "the Hub asked to wake it")
+  hub_must(j_str(sent[0], "for") == "wake", "said as a person's own ask")
   hub_must(got.length() == 0, "answered only once the Hub says it is up")
   h.control("{\"type\":\"client.wake.ok\",\"id\":\"" + j_str(sent[0], "id") + "\",\"status\":\"online\"}")
   hub_must(got.length() == 1 && got[0] is effect::Exit::Succeeded(true), "woken")
@@ -134,5 +135,38 @@ test "an ask on P2P alone that no person made of a station asleep wakes nothing,
   h.request("POST", "/adb", out)
   h.drain()
   hub_must(wake_asleep_sent(h).length() == 1, "an ask a person made wakes it")
+  h.stop()
+}
+
+test "a wake says what it is for, no id nor query with it" {
+  let h = FakeHub::new()
+  let out : Array[effect::Exit[HttpReply]] = []
+  h.request("POST", "/sessions/a1b2c3d4e5f6a7b8c9d0/messages?draft=secret", out)
+  wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+  let sent = wake_asleep_sent(h)
+  hub_must(sent.length() == 1 && j_str(sent[0], "for") == "POST /sessions/:id/messages", "for: " + j_str(sent[0], "for"))
+  h.stop()
+}
+
+test "a request the Hub wakes no station for fails as asleep at once, and one it does wake for waits on its own" {
+  let h = FakeHub::new()
+  let kept : Array[effect::Exit[HttpReply]] = []
+  let chat : Array[effect::Exit[HttpReply]] = []
+  h.request("PUT", "/stars", kept)
+  h.request("PUT", "/stars", kept)
+  h.request("POST", "/sessions", chat)
+  wake_asleep_welcomed(h, "[{\"station\":\"station\",\"status\":\"sleeping\",\"mode\":\"serverless\"}]")
+  let sent = wake_asleep_sent(h)
+  hub_must(sent.length() == 2, "one ask of the Hub for each kind: " + sent.length().to_string())
+  let of = fn(what : String) -> String {
+    for t in sent { if j_str(t, "for") == what { return j_str(t, "id") } }
+    ""
+  }
+  h.control("{\"type\":\"client.wake.err\",\"id\":\"" + of("PUT /stars") + "\",\"code\":\"background\",\"error\":\"this request does not wake a station\"}")
+  hub_must(kept.length() == 2 && kept[0] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")) && kept[1] is effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")), "both answered as asleep")
+  hub_must(chat.length() == 0 && h.sent.length() == 0, "the chat still waits, nothing sent the station")
+  h.control("{\"type\":\"client.wake.ok\",\"id\":\"" + of("POST /sessions") + "\",\"status\":\"online\"}")
+  h.drain()
+  hub_must(h.sent.length() == 1, "the chat sent as the station is up")
   h.stop()
 }

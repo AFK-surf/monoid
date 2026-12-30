@@ -825,7 +825,7 @@ fn Transport::route_k(
                 k(effect::Exit::Failed(hub_error("station_sleeping")))
                 return
               }
-              link.wake_k(req.workspace, req.station, may_send, fn(woke : effect::Exit[Unit]) -> Unit {
+              link.wake_k(req.workspace, req.station, hub_wake_for(req.method_name, req.path), may_send, fn(woke : effect::Exit[Unit]) -> Unit {
                 match woke {
                   effect::Exit::Succeeded(_) if !may_send() => k(effect::Exit::Interrupted)
                   effect::Exit::Succeeded(_) => on_direct()
@@ -889,7 +889,7 @@ fn Transport::route_k(
             k(effect::Exit::Failed(hub_error("station_sleeping")))
             return
           }
-          link.wake_k(req.workspace, req.station, may_send, fn(woke : effect::Exit[Unit]) -> Unit {
+          link.wake_k(req.workspace, req.station, hub_wake_for(req.method_name, req.path), may_send, fn(woke : effect::Exit[Unit]) -> Unit {
             match woke {
               effect::Exit::Succeeded(_) if !may_send() => k(effect::Exit::Interrupted)
               effect::Exit::Succeeded(_) => self.routed_k(link, req, may_send, on_head, on_piece, fallback, k, None, allow_p2p_fallback=false)
