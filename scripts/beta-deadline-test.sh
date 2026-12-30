@@ -43,7 +43,7 @@ expect 0 1000 JOB_END=1035
 # Strip parent git hook env vars (GIT_DIR, GIT_INDEX_FILE, etc.) so temp repo operations never touch the caller's checkout.
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_COMMON_DIR GIT_PREFIX
 repo="$t/repo"
-mkdir -p "$repo/pion/app/scripts" "$repo/pion/app/packages/sfapp/src" "$repo/.github/workflows"
+mkdir -p "$repo/pion/app/scripts" "$repo/pion/app/packages/sfapp/src" "$repo/pion/updater/packages/u/src" "$repo/pion/app/android" "$repo/pion/app/ios" "$repo/.github/workflows"
 cp "$d/pion/app/scripts/beta.sh" "$repo/pion/app/scripts/beta.sh"
 git -C "$repo" init -q
 git -C "$repo" config user.email test@example.com
@@ -53,6 +53,10 @@ printf 'base\n' > "$repo/pion/app/packages/sfapp/src/app.pion"
 printf 'base\n' > "$repo/pion/app/packages/sfapp/src/app_wbtest.pion"
 printf 'base\n' > "$repo/pion/app/scripts/ci_plan_pion_ui.py"
 printf 'base\n' > "$repo/pion/app/scripts/ios.sh"
+printf 'base\n' > "$repo/pion/app/scripts/win.sh"
+printf 'base\n' > "$repo/pion/updater/packages/u/src/updater.pion"
+printf 'base\n' > "$repo/pion/app/android/apk.json"
+printf 'base\n' > "$repo/pion/app/ios/Info.plist"
 printf 'base\n' > "$repo/.github/workflows/preview.yml"
 git -C "$repo" add -A
 git -C "$repo" commit -qm base
@@ -96,5 +100,19 @@ printf 'v2\n' > "$repo/.github/workflows/preview.yml"
 git -C "$repo" commit -qam preview-yml
 expect_ios_changed yes "preview.yml" "$prev_sha"
 
+# Other-platform-only changes (updater, android, win.sh) -> no.
+prev_sha=$(git -C "$repo" rev-parse HEAD)
+printf 'v2\n' > "$repo/pion/updater/packages/u/src/updater.pion"
+printf 'v2\n' > "$repo/pion/app/android/apk.json"
+printf 'v2\n' > "$repo/pion/app/scripts/win.sh"
+git -C "$repo" commit -qam non-ios-platforms
+expect_ios_changed no "updater+android+win.sh" "$prev_sha"
+
+# iOS-specific file change -> yes.
+prev_sha=$(git -C "$repo" rev-parse HEAD)
+printf 'v2\n' > "$repo/pion/app/ios/Info.plist"
+git -C "$repo" commit -qam ios-info-plist
+expect_ios_changed yes "ios/Info.plist" "$prev_sha"
+
 [ "$fails" = 0 ] || exit 1
-echo "beta-deadline-test: 17 cases"
+echo "beta-deadline-test: 19 cases"
