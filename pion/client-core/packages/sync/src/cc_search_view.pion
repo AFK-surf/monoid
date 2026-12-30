@@ -14,10 +14,7 @@ import "vault_core"
 let SEARCH_KINDS : Array[String] = ["file", "job", "station", "member"]
 
 fn search_project(topic : protocol::Topic) -> Option[String] {
-  match topic.param("project") {
-    Some(base_codec::Json::Str(name)) => Some(name)
-    _ => None
-  }
+  topic.param_str("project")
 }
 
 fn search_in_project(doc : base_codec::Json, project : Option[String]) -> Bool {
@@ -111,10 +108,7 @@ fn ClientCore::search_mine_hits(
 }
 
 fn search_kind(topic : protocol::Topic) -> Option[String] {
-  match topic.param("kind") {
-    Some(base_codec::Json::Str(s)) => Some(s)
-    _ => None
-  }
+  topic.param_str("kind")
 }
 
 fn search_wants(kind : Option[String], k : String) -> Bool {
@@ -122,10 +116,7 @@ fn search_wants(kind : Option[String], k : String) -> Bool {
 }
 
 fn ClientCore::search_scope(self : ClientCore, topic : protocol::Topic) -> String {
-  match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  topic.param_str("scope").unwrap_or(self.workspace)
 }
 
 fn search_station_topic(station : String, topic : protocol::Topic) -> protocol::Topic {
@@ -135,7 +126,7 @@ fn search_station_topic(station : String, topic : protocol::Topic) -> protocol::
   let params = [
     ("station", base_codec::json_str(station)),
     ("q", base_codec::json_str(if parsed.has_operators { parsed.clean_query } else { present::js_trim(topic_text(topic,"query")) })),
-    ("limit", base_codec::json_int(if parsed.has_operators && page.offset == 0 { 200 } else if kind.is_some() { page.fetch } else if parsed.has_operators || search_project(topic).is_some() || topic.param("archived") is Some(base_codec::Json::Bool(false)) { 50 } else { 6 })),
+    ("limit", base_codec::json_int(if parsed.has_operators && page.offset == 0 { 200 } else if kind.is_some() { page.fetch } else if parsed.has_operators || search_project(topic).is_some() || topic.param_bool("archived") == Some(false) { 50 } else { 6 })),
   ]
   if page.offset > 0 { params.push(("offset",base_codec::json_int(page.offset))) }
   match kind {
@@ -446,7 +437,7 @@ fn ClientCore::merge_search(
         continue
       }
       let raw = present::cj_arr(group, "hits")
-      let raw = if (name == "chat" || name == "message") && topic.param("archived") is Some(base_codec::Json::Bool(false)) {
+      let raw = if (name == "chat" || name == "message") && topic.param_bool("archived") == Some(false) {
         let active_hits : Array[base_codec::Json] = []
         for hit in raw { if !present::cj_true(hit, "archived") { active_hits.push(hit) } }
         active_hits
@@ -701,7 +692,7 @@ fn ClientCore::merge_search(
       notes.push(i18n::tr(lang, "core-views.search.operatorLocalOnly"))
     }
   }
-  if (outside_count > 0 || kind == Some("message")) && !(topic.param("elsewhere") is Some(base_codec::Json::Bool(false))) &&
+  if (outside_count > 0 || kind == Some("message")) && topic.param_bool("elsewhere") != Some(false) &&
   topic_text(topic, "station") == "" && self.has_other_workspaces(self.search_scope(topic)) {
     notes.push(i18n::tr(lang, "core-views.search.outsideTitlesOnly"))
   }
@@ -831,9 +822,9 @@ fn search_reads_said(topic : protocol::Topic) -> Bool {
     return false
   }
   if topic.name == "chatSearch" {
-    match topic.param("messages") {
-      Some(base_codec::Json::Num(n, _)) => n > 0.0
-      _ => false
+    match topic.param_num("messages") {
+      Some(n) => n > 0.0
+      None => false
     }
   } else {
     search_wants(search_kind(topic), "message")
@@ -885,7 +876,7 @@ fn ClientCore::evaluate_search_topic(self : ClientCore, id : Int64, topic : prot
   let parsed = words::parse_search_query(
     views::search_fold(q), now_ms=self.choose_now(), utc_offset_min=self.utc_offset_min, offset_at=self.utc_offset_at,
   )
-  let filters = SearchFilters::{ query: parsed, exclude_archived: topic.param("archived") is Some(base_codec::Json::Bool(false)), me: self.viewer_marks.me, sub: self.viewer_sub }
+  let filters = SearchFilters::{ query: parsed, exclude_archived: topic.param_bool("archived") == Some(false), me: self.viewer_marks.me, sub: self.viewer_sub }
   let words = if !parsed.has_operators { present::search_terms(q) } else if parsed.terms.is_empty() { present::search_terms(parsed.in_chat.join(" ")) } else { parsed.terms }
   let kind = search_kind(topic)
   let page = search_window(topic)

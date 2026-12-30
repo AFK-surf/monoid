@@ -24,10 +24,7 @@ fn ClientCore::page_stations(self : ClientCore, id : Int64, ws : String) -> Resu
 }
 
 fn topic_scope(self : ClientCore, topic : protocol::Topic) -> String {
-  match topic.param("scope") {
-    Some(base_codec::Json::Str(s)) => s
-    _ => self.workspace
-  }
+  topic.param_str("scope").unwrap_or(self.workspace)
 }
 
 /// A station's overview as the accounts read it (`#stationShownOf(…).profile`): each profile as the clients show it.
@@ -218,10 +215,7 @@ fn ClientCore::evaluate_profile_topic(self : ClientCore, id : Int64, topic : pro
     for s in infos { addrs.push(s.address) }
     self.preload_profiled_overviews(addrs)
     let stations = self.profiles_stations(ws, infos)
-    let key = match topic.param("key") {
-      Some(base_codec::Json::Str(k)) => Some(k)
-      _ => None
-    }
+    let key = topic.param_str("key")
     let st = topic_text(topic, "station")
     let pid = topic_text(topic, "id")
     for item in present::workspace_profile_items(stations, self.lang, self.cloud_origin) {
@@ -269,12 +263,7 @@ fn ClientCore::evaluate_connect_topic(self : ClientCore, id : Int64, topic : pro
   let cid = topic_text(topic, "id")
   if st == "hub" {
     if topic.name != "connectCandidates" { return Some(connect_said(id, self.hub_connect_page(ws, cid))) }
-    let asked = fn(name : String) {
-      match topic.param(name) {
-        Some(base_codec::Json::Str(v)) => Some(v)
-        _ => None
-      }
-    }
+    let asked = fn(name : String) { topic.param_str(name) }
     return Some(protocol::CoreEvent::Value(id, present::as_shaped("HubModelCandidates", self.hub_model_candidates(ws, cid, infos, asked("runtime"), asked("stations"))), None))
   }
   let mut found : Option[present::StationInfo] = None
