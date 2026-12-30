@@ -36,7 +36,10 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "ofst-normal")
   let db = core.db
-  mt_run(db, "DELETE FROM station; DELETE FROM station_profile; DELETE FROM station_overview_field; DELETE FROM station_fit")
+  mt_run(db, "DELETE FROM station")
+  mt_run(db, "DELETE FROM station_profile")
+  mt_run(db, "DELETE FROM station_overview_field")
+  mt_run(db, "DELETE FROM station_fit")
   let rows : Array[(String, String, Int)] = [
     ("ws/split-ok", ofst_shell_json("ok", "2", ""), 2),
     ("ws/split-neg-made", ofst_shell_json("neg", "1", ""), -2),
@@ -45,6 +48,9 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
     ("ws/split-ov", "{\"viewer\":{\"via\":\"local\"},\"profiles\" :2,\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[],\"builtAt\":1}", 2),
     ("ws/split-ov-canon", ofst_shell_json("ovc", "2", ",\"builtAt\":1"), 2),
     ("ws/split-uval", ofst_shell_json("\\u4e2d\\u6587", "1", ""), 2),
+    ("ws/slash-before-profiles", "{\"viewer\":{\"via\":\"local\"},\"x\":\"a\\\\\",\"profiles\":1,\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
+    ("ws/str-quoted-profiles", "{\"viewer\":{\"via\":\"local\"},\"x\":\"\\\"profiles\\\":1\",\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
+    ("ws/nested-only-profiles", "{\"viewer\":{\"via\":\"local\"},\"nested\":{\"profiles\":1},\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
     ("ws/esc-key-shadow", "{\"viewer\":{\"via\":\"local\"},\"\\u0070rofiles\":1,\"profiles\":1,\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
     ("ws/spaced-dup-profiles", "{\"viewer\":{\"via\":\"local\"},\"profiles\" :1,\"profiles\":0,\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
     ("ws/dup-profiles-array-0", "{\"viewer\":{\"via\":\"local\"},\"profiles\":1,\"profiles\":[],\"processes\":[],\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0},\"slackUsers\":[],\"slackTeams\":[],\"logins\":[],\"sharing\":true,\"machineLogins\":[],\"connects\":[],\"updates\":[]}", 2),
@@ -75,6 +81,9 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
     ("ws/split-ov-canon", 0, "p0", good0),
     ("ws/split-ov-canon", 1, "p1", good1),
     ("ws/split-uval", 0, "p0", good0),
+    ("ws/slash-before-profiles", 0, "p0", good0),
+    ("ws/str-quoted-profiles", 0, "p0", good0),
+    ("ws/nested-only-profiles", 0, "p0", good0),
     ("ws/esc-key-shadow", 0, "p0", good0),
     ("ws/dup-profiles-array-1", 0, "p0", good0),
     ("ws/dup-profiles-esc-after", 0, "p0", good0),
@@ -142,6 +151,8 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
   ofst_must(q2_params.contains("\"ws/split-zero-extra\""), "zero-profile extra station must be verified in station_profile")
   ofst_must(q2_params.contains("\"ws/split-ov-canon\""), "canonical overlay station must stay on split path")
   ofst_must(q2_params.contains("\"ws/split-uval\""), "unicode value before marker must still take split path")
+  ofst_must(q2_params.contains("\"ws/slash-before-profiles\""), "escaped trailing backslash before marker must stay on split path")
+  ofst_must(!fb_params.contains("\"ws/slash-before-profiles\""), "escaped trailing backslash before marker must not route to fallback: " + fb_params)
   for fb_addr in [
     "ws/split-ov",
     "ws/esc-key-shadow",
@@ -150,6 +161,8 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
     "ws/dup-profiles-array-1",
     "ws/dup-profiles-esc-after",
     "ws/made2-inline-arr",
+    "ws/str-quoted-profiles",
+    "ws/nested-only-profiles",
   ] {
     let quoted = "\"" + fb_addr + "\""
     ofst_must(!q2_params.contains(quoted), fb_addr + " must skip split path: " + q2_params)
@@ -167,6 +180,9 @@ test "ofst: normal writable matrix covers split, inline, overlay, mismatch, inva
     ("ws/split-ov", 1, 3),
     ("ws/split-ov-canon", 1, 3),
     ("ws/split-uval", 1, 3),
+    ("ws/slash-before-profiles", 1, 3),
+    ("ws/str-quoted-profiles", 0, 3),
+    ("ws/nested-only-profiles", 0, 3),
     ("ws/esc-key-shadow", 1, 3),
     ("ws/spaced-dup-profiles", 0, 3),
     ("ws/dup-profiles-array-0", 1, 3),
@@ -211,7 +227,10 @@ test "ofst: canonical split rows issue zero fallback queries" {
   let sh = sqlite_shell::SqliteShell::new(rt)
   let core = or_core(rt, sh, "ofst-canon-only")
   let db = core.db
-  mt_run(db, "DELETE FROM station; DELETE FROM station_profile; DELETE FROM station_overview_field; DELETE FROM station_fit")
+  mt_run(db, "DELETE FROM station")
+  mt_run(db, "DELETE FROM station_profile")
+  mt_run(db, "DELETE FROM station_overview_field")
+  mt_run(db, "DELETE FROM station_fit")
   mt_run(db, "INSERT INTO station(address,kind,json,confirmed,made) VALUES ('ws/c0','overview',?1,1,2)", params=[base_codec::json_str(ofst_shell_json("c0", "1", ",\"builtAt\":1"))])
   mt_run(db, "INSERT INTO station_profile(address,ord,pid,json) VALUES ('ws/c0',0,'p0',?1)", params=[base_codec::json_str(ofst_profile_json("p0", true))])
   mt_run(db, "INSERT INTO station_overview_field VALUES ('ws/c0','builtAt',1,'42')")

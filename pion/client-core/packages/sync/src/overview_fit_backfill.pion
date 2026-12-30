@@ -31,10 +31,29 @@ fn parse_ascii_nonneg_i64(s : String, start : Int, end : Int) -> Option[Int64] {
   Some(acc)
 }
 
-/// Returns `Some(count)` only when `raw` starts with `{`, contains strictly one top-level
-/// `"profiles"` key (unescaped, no whitespace around `:`, non-negative ASCII integer fitting in
-/// `Int64`, followed immediately by `,` or `}`), and has no later duplicate (literal or escaped).
-fn single_canonical_profiles_slot(raw : String) -> Option[Int64] {
+fn is_top_level_key_at(raw : String, pos : Int) -> Bool {
+  let mut depth = 1
+  let mut i = 1
+  while i < pos {
+    let c = raw.code_unit_at(i)
+    i += 1
+    if c == 123 || c == 91 { depth += 1; continue }
+    if c == 125 || c == 93 { depth -= 1; continue }
+    if c != 34 { continue }
+    let mut in_str = true
+    while i < pos {
+      let s = raw.code_unit_at(i)
+      i += 1
+      if s == 92 { i += 1; continue }
+      if s == 34 { in_str = false; break }
+    }
+    if in_str || i > pos { return false }
+  }
+  depth == 1
+}
+
+/// Full top-level scan used when `raw` contains `\u` escapes or more than one `"profiles"` token.
+fn single_canonical_profiles_slot_full(raw : String) -> Option[Int64] {
   let end = raw.length()
   if end < 2 || raw.code_unit_at(0) != 123 { return None }
   let mut depth = 1
@@ -48,12 +67,13 @@ fn single_canonical_profiles_slot(raw : String) -> Option[Int64] {
     if c != 34 { continue }
     let start = i - 1
     let mut escaped = false
-    while i < end && raw.code_unit_at(i) != 34 {
-      if raw.code_unit_at(i) == 92 { escaped = true; i += 1 }
+    while i < end {
+      let s = raw.code_unit_at(i)
       i += 1
+      if s == 92 { escaped = true; i += 1; continue }
+      if s == 34 { break }
     }
-    if i >= end { return None }
-    i += 1
+    if i > end || raw.code_unit_at(i - 1) != 34 { return None }
     if depth != 1 { continue }
     let after = i
     while i < end && raw.code_unit_at(i) <= 32 { i += 1 }
@@ -73,6 +93,7 @@ fn single_canonical_profiles_slot(raw : String) -> Option[Int64] {
     let mut j = first
     while j < end && raw.code_unit_at(j) >= 48 && raw.code_unit_at(j) <= 57 { j += 1 }
     if j == first || j >= end { return None }
+    if j - first > 1 && raw.code_unit_at(first) == 48 { return None }
     let delim = raw.code_unit_at(j)
     if delim != 44 && delim != 125 { return None }
     match parse_ascii_nonneg_i64(raw, first, j) {
@@ -82,6 +103,32 @@ fn single_canonical_profiles_slot(raw : String) -> Option[Int64] {
     i = j
   }
   found
+}
+
+/// Returns `Some(count)` only when `raw` starts with `{`, contains strictly one top-level
+/// `"profiles"` key (unescaped, no whitespace around `:`, non-negative ASCII integer fitting in
+/// `Int64`, followed immediately by `,` or `}`), and has no later duplicate (literal or escaped).
+/// Uses native substring search (`contains`/`index_of`) to avoid scanning large string values.
+fn single_canonical_profiles_slot(raw : String) -> Option[Int64] {
+  let end = raw.length()
+  if end < 2 || raw.code_unit_at(0) != 123 { return None }
+  if raw.contains("\\u") { return single_canonical_profiles_slot_full(raw) }
+  let p1 = raw.index_of("\"profiles\"")
+  if p1 < 0 { return None }
+  if raw.slice(p1 + 10, end).contains("\"profiles\"") {
+    return single_canonical_profiles_slot_full(raw)
+  }
+  if !is_top_level_key_at(raw, p1) { return None }
+  let after = p1 + 10
+  if after >= end || raw.code_unit_at(after) != 58 { return None }
+  let first = after + 1
+  let mut j = first
+  while j < end && raw.code_unit_at(j) >= 48 && raw.code_unit_at(j) <= 57 { j += 1 }
+  if j == first || j >= end { return None }
+  if j - first > 1 && raw.code_unit_at(first) == 48 { return None }
+  let delim = raw.code_unit_at(j)
+  if delim != 44 && delim != 125 { return None }
+  parse_ascii_nonneg_i64(raw, first, j)
 }
 
 fn fill_overview_fits_legacy(
@@ -174,8 +221,10 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
         }
         match r.col_opt_int64(2) {
           Some(2L) | Some(-2L) =>
+          // Overlay rewriting filters to `OVERVIEW_OVERLAY_FIELDS` (never `"profiles"`) and
+          // preserves canonical non-overlay keys verbatim, so checking `raw_s_json` alone suffices.
           match single_canonical_profiles_slot(raw_s_json) {
-            Some(expected) if fields_opt.is_none() || single_canonical_profiles_slot(shell_raw) == Some(expected) => {
+            Some(expected) => {
               cl.push((a, store::station_page_clean_mask(shell_v)))
               if !present::overview_shell_fits(shell_v, clk) {
                 ft.push((a, false))
@@ -184,7 +233,7 @@ pub fn ClientCore::keep_missing_overview_fits(self : ClientCore, workspace : Str
                 split_addrs.push(base_codec::json_str(a))
               }
             }
-            _ => fallback_addrs.push(base_codec::json_str(a))
+            None => fallback_addrs.push(base_codec::json_str(a))
           }
           _ => {
             cl.push((a, store::station_page_clean_mask(shell_v)))
