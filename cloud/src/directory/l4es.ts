@@ -55,20 +55,32 @@ export function parsePlatformL4es(env: Pick<Env, "L4ES_PLATFORM_JSON">): L4esAcc
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
   const data = parsed as { url?: unknown; org_id?: unknown; token?: unknown };
   const rawUrl = data.url;
-  if (typeof rawUrl !== "string" || !rawUrl || /\s/.test(rawUrl) || rawUrl.includes("?") || rawUrl.includes("#")) return null;
+  if (typeof rawUrl !== "string" || !rawUrl || /\s/.test(rawUrl) || rawUrl.includes("?") || rawUrl.includes("#") || rawUrl.includes(";") || !/^https:\/\/[^/]+\/*$/.test(rawUrl) || /:\/*$/.test(rawUrl)) return null;
   let url: URL;
   try {
     url = new URL(rawUrl);
   } catch {
     return null;
   }
-  if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.search || url.hash) return null;
+  if (url.protocol !== "https:" || !url.hostname || url.username || url.password || url.search || url.hash || !/^\/+$/.test(url.pathname)) return null;
+  if (url.port !== "") {
+    const port = Number(url.port);
+    if (!/^\d+$/.test(url.port) || !Number.isInteger(port) || port < 1 || port > 65535) return null;
+  }
   const cleanUrl = rawUrl.replace(/\/+$/, "");
   const orgId = data.org_id;
   if (typeof orgId !== "number" || !Number.isSafeInteger(orgId) || orgId <= 0) return null;
   const token = data.token;
   if (typeof token !== "string" || token.length === 0 || /\s/.test(token)) return null;
   return { url: cleanUrl, org_id: orgId, token };
+}
+
+/** Refreshes sibling personal workspaces sharing the same creator's account-level cloud station quota. */
+export function notifyCloudQuotaSiblings(db: DirectoryDb, host: DirectoryHost, workspace: string, createdBy: string | null): void {
+  if (!createdBy) return;
+  for (const r of db.rows("SELECT id FROM workspaces WHERE created_by = ? AND cloud_stations IS NULL AND id != ?", createdBy, workspace)) {
+    host.changed(r.id as string, false, [], null, "none");
+  }
 }
 
 /** Counts platform cloud stations consuming the quota (including `failed = 1` rows). */
@@ -372,6 +384,8 @@ export class DirectoryCompute {
       throw error;
     }
     this.#host.changed(workspace, false, [], null, "none");
+    const w = this.#db.one("SELECT created_by, cloud_stations FROM workspaces WHERE id = ?", workspace);
+    if (w && w.cloud_stations === null) notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (w.created_by as string | null) ?? null);
     return {
       managed: { id, provider: "l4es", name, size: finalSize, pool: "platform", sleep_mode: sleepMode, created_at },
       token,
@@ -429,9 +443,10 @@ export class DirectoryCompute {
     };
   }
 
-  /** The provider made it: its sandbox id noted. Gone meanwhile (deleted while asked), nothing is noted. */
-  managedMade(workspace: string, id: string, externalId: number): void {
-    this.#db.run("UPDATE managed_stations SET external_id = ? WHERE workspace = ? AND id = ?", String(externalId), workspace, id);
+  /** The provider made it: its sandbox id noted. Returns false if the row was deleted meanwhile. */
+  managedMade(workspace: string, id: string, externalId: number): boolean {
+    const res = this.#db.ctx.storage.sql.exec("UPDATE managed_stations SET external_id = ? WHERE workspace = ? AND id = ?", String(externalId), workspace, id);
+    return res.rowsWritten > 0;
   }
 
   /**
@@ -440,7 +455,7 @@ export class DirectoryCompute {
    * Joined or already failed meanwhile, nothing changes.
    */
   managedFailed(workspace: string, id: string, leftAtProvider: boolean): void {
-    const row = this.#db.one("SELECT enrollment FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL AND failed IS NULL", workspace, id);
+    const row = this.#db.one("SELECT enrollment, pool FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL AND failed IS NULL", workspace, id);
     if (!row) return;
     const wsHub = leftAtProvider ? null : (this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null);
     const hadHub = !leftAtProvider && Boolean(this.#host.hubUrlForWorkspace(workspace, wsHub));
@@ -451,6 +466,10 @@ export class DirectoryCompute {
     });
     if (hadHub && !this.#host.hubUrlForWorkspace(workspace, wsHub)) this.#host.hubChanged(workspace);
     this.#host.changed(workspace, false, [], null, "none");
+    if (!leftAtProvider && row.pool === "platform") {
+      const w = this.#db.one("SELECT created_by, cloud_stations FROM workspaces WHERE id = ?", workspace);
+      if (w && w.cloud_stations === null) notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (w.created_by as string | null) ?? null);
+    }
   }
 
   /**
@@ -514,11 +533,12 @@ export class DirectoryCompute {
   }
 
   /** Its sandbox and volume gone at the provider: the station leaves the workspace, its enrollment and record go. */
-  async deleted(sub: string, workspace: string, id: string): Promise<{ ok: true }> {
+  async deleted(sub: string, workspace: string, id: string, force = false): Promise<{ ok: true }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
-    const row = this.#db.one("SELECT enrollment, station FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
+    const row = this.#db.one("SELECT enrollment, station, pool FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
     if (!row) return { ok: true };
+    if (force && row.pool === "platform") fail(409, "platform_force_delete_forbidden");
     const stillMember = row.station !== null
       && Boolean(this.#db.one("SELECT 1 AS x FROM station_members WHERE workspace = ? AND station = ?", workspace, row.station));
     const hadHub = Boolean(this.#host.hubUrlForWorkspace(workspace, this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null));
@@ -530,6 +550,10 @@ export class DirectoryCompute {
     else this.#host.changed(workspace, false, [], null, "none");
     if (hadHub && !this.#host.hubUrlForWorkspace(workspace, this.#db.one("SELECT hub_enabled FROM workspaces WHERE id = ?", workspace)?.hub_enabled ?? null)) {
       this.#host.hubChanged(workspace);
+    }
+    if (row.pool === "platform") {
+      const w = this.#db.one("SELECT created_by, cloud_stations FROM workspaces WHERE id = ?", workspace);
+      if (w && w.cloud_stations === null) notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (w.created_by as string | null) ?? null);
     }
     return { ok: true };
   }
@@ -602,7 +626,7 @@ export class DirectoryCompute {
     let row = this.#findManaged(workspace, target);
     if (!row) fail(404, "managed_not_found");
     if (row!.failed) fail(409, "station_failed");
-    if (row!.external_id === null && row!.station === null) fail(409, "station_starting");
+    if (row!.station === null) fail(409, "station_starting");
     let pool: ManagedPool = row!.pool === "platform" ? "platform" : "workspace";
     let l4es: L4esAccess | null = null;
     if (pool === "platform") {
@@ -613,7 +637,7 @@ export class DirectoryCompute {
       row = this.#findManaged(workspace, target);
       if (!row) fail(404, "managed_not_found");
       if (row!.failed) fail(409, "station_failed");
-      if (row!.external_id === null && row!.station === null) fail(409, "station_starting");
+      if (row!.station === null) fail(409, "station_starting");
       pool = row!.pool === "platform" ? "platform" : "workspace";
       if (pool === "platform") {
         if (!parsePlatformL4es(this.#db.env)) fail(503, "l4es_platform_not_configured");
@@ -643,15 +667,18 @@ export class DirectoryCompute {
   }
 
   /** Updates a managed station's sleep mode and pushes a live `state` frame when enrolled. */
-  updateSleepMode(sub: string, workspace: string, target: string, sleepMode: unknown): { managed: ManagedStationView } {
+  async updateSleepMode(sub: string, workspace: string, target: string, sleepMode: unknown): Promise<{ managed: ManagedStationView }> {
     this.#db.role(sub, workspace, MANAGERS);
     this.#db.enterprise.checkWorkspaceWritable(workspace);
     if (sleepMode !== "auto" && sleepMode !== "always_on") fail(400, "invalid_request");
     const row = this.#findManaged(workspace, target) ?? fail(404, "managed_not_found");
     const id = row.id as string;
     this.#db.run("UPDATE managed_stations SET sleep_mode = ? WHERE workspace = ? AND id = ?", sleepMode as ManagedSleepMode, workspace, id);
+    if (row.station !== null) {
+      this.#host.sendState(row.station as string, true);
+      await this.#host.delivered();
+    }
     this.#host.changed(workspace, false, [], null, "none");
-    if (row.station !== null) this.#host.sendState(row.station as string, true);
     const updated = managedViews(this.#db, workspace).find((m) => m.id === id)!;
     return { managed: updated };
   }

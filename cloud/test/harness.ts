@@ -294,7 +294,7 @@ export async function harness(
     forwardSecret?: string;
     /** A stand-in L4ES service at `origin` (L4ES_ORIGIN, https://l4es.afk.surf by default). */
     /** Its client there (L4ES_CLIENT_ID, L4ES_CLIENT_SECRET): `L4ES_CLIENT` unless said, none with `client: null`. */
-    l4es?: { origin?: string; client?: { id: string; secret: string } | null; respond: (request: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } };
+    l4es?: { origin?: string; client?: { id: string; secret: string } | null; respond: (request: OutboundRequest) => Promise<{ status: number; body?: string; headers?: Record<string, string> }> | { status: number; body?: string; headers?: Record<string, string> } };
     /** Platform-managed L4ES pool JSON (`L4ES_PLATFORM_JSON`). */
     l4esPlatform?: string;
     /** A stand-in Monoid Garden service at `origin` (GARDEN_ORIGIN, https://monoid.garden by default). */
@@ -451,7 +451,7 @@ export async function harness(
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: { "content-type": "application/json", ...answer.headers } });
         }
         if (options.l4es && (options.l4es.origin ?? "https://l4es.afk.surf") === url.origin) {
-          const answer = options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
+          const answer = await options.l4es.respond({ url: url.href, method: request.method, headers: Object.fromEntries(request.headers), body: new Uint8Array(await request.arrayBuffer()) });
           return new MFResponse(answer.body ?? null, { status: answer.status, headers: answer.headers ?? {} });
         }
         if (options.garden && (options.garden.origin ?? "https://monoid.garden") === url.origin) {

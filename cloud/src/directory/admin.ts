@@ -1,4 +1,4 @@
-import { L4ES_SUMMARY_COLUMNS, workspaceL4es } from "./l4es";
+import { L4ES_SUMMARY_COLUMNS, notifyCloudQuotaSiblings, workspaceL4es } from "./l4es";
 import { GARDEN_SUMMARY_COLUMNS, workspaceGarden } from "./garden";
 import { ulid } from "ulid";
 import { ADMIN_KEY_PREFIX, CODE_TTL_DAYS, decodeAdminKeyScopes, isAdmin, isAllowedAdminAccount, newCode, normalizeCode, parseAdminKeyScopes, redactAuditTarget } from "../admin";
@@ -401,7 +401,7 @@ export class DirectoryAdmin {
     workspace: string,
     input: { members?: unknown; stations?: unknown; cloud_stations?: unknown; cloud_station_size?: unknown; reset?: unknown },
   ): { members: number; stations: number; cloud_stations?: number | null; cloud_station_size?: "standard" | "large" | null; reset?: true } {
-    const prev = this.#db.one("SELECT max_members, max_stations, cloud_stations, cloud_station_size FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
+    const prev = this.#db.one("SELECT created_by, max_members, max_stations, cloud_stations, cloud_station_size FROM workspaces WHERE id = ?", workspace) ?? fail(404, "workspace_not_found");
     const wasEnterprise = prev.max_members !== null && prev.max_stations !== null;
     const hasCloudCount = input.cloud_stations !== undefined;
     const hasCloudSize = input.cloud_station_size !== undefined;
@@ -411,6 +411,9 @@ export class DirectoryAdmin {
         this.#host.hubChanged(workspace);
         this.#host.changed(workspace, false, [], null, "none");
       }
+      if (prev.cloud_stations !== null) {
+        notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (prev.created_by as string | null) ?? null);
+      }
       this.adminChanged("workspaces");
       return { members: this.#host.memberCap(workspace), stations: this.#host.stationCap(workspace), reset: true };
     }
@@ -418,6 +421,7 @@ export class DirectoryAdmin {
     const args: SqlStorageValue[] = [];
     let nextCloud: number | null | undefined;
     let nextCloudSize: "standard" | "large" | null | undefined;
+    let autoClearedSize = false;
     let enterpriseChanged = false;
     let cloudChanged = false;
     if (input.members !== undefined || input.stations !== undefined || (!hasCloudCount && !hasCloudSize)) {
@@ -436,10 +440,11 @@ export class DirectoryAdmin {
       sets.push("cloud_stations = ?");
       args.push(value);
       cloudChanged = cloudChanged || prev.cloud_stations !== value;
-      if (value === 0 && !hasCloudSize) {
+      if ((value === 0 || value === null) && !hasCloudSize) {
         sets.push("cloud_station_size = ?");
         args.push(null);
         nextCloudSize = null;
+        autoClearedSize = true;
         cloudChanged = cloudChanged || prev.cloud_station_size !== null;
       }
     }
@@ -454,9 +459,15 @@ export class DirectoryAdmin {
       args.push(value);
       cloudChanged = cloudChanged || prev.cloud_station_size !== value;
     }
+    const effectiveCloud = hasCloudCount ? nextCloud! : (prev.cloud_stations as number | null);
+    const effectiveCloudSize = hasCloudSize ? nextCloudSize! : (autoClearedSize ? null : (prev.cloud_station_size as "standard" | "large" | null));
+    if (effectiveCloudSize !== null && (effectiveCloud === null || effectiveCloud === 0)) fail(400, "invalid_limits");
     this.#db.run(`UPDATE workspaces SET ${sets.join(", ")} WHERE id = ?`, ...args, workspace);
     if (enterpriseChanged) this.#host.hubChanged(workspace);
     if (enterpriseChanged || cloudChanged) this.#host.changed(workspace, false, [], null, "none");
+    if ((prev.cloud_stations === null) !== (effectiveCloud === null)) {
+      notifyCloudQuotaSiblings(this.#db, this.#host, workspace, (prev.created_by as string | null) ?? null);
+    }
     this.adminChanged("workspaces");
     return {
       members: this.#host.memberCap(workspace),

@@ -3,6 +3,7 @@ import test from "node:test";
 import { parsePlatformL4es } from "../src/l4es.ts";
 import { PLANS } from "../src/directory/types.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
+import { signer } from "./lock-signer.ts";
 
 type Harness = Awaited<ReturnType<typeof harness>>;
 type As = ReturnType<Harness["as"]>;
@@ -27,13 +28,43 @@ async function putImageManifest(h: Harness) {
 async function enrollWithToken(h: Harness, token: string) {
   const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
   const id = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
-  const signature = hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(`stillfail-station-enroll-v1:${h.origin}:${token}:${id}`)));
+  const signStr = async (message: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, new TextEncoder().encode(message)));
+  const signature = await signStr(`stillfail-station-enroll-v1:${h.origin}:${token}:${id}`);
   const r = await h.fetch("/v1/stations/enroll", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ token, station: id, signature, version: "0.5.0" }),
   });
-  return { status: r.status, body: await r.json().catch(() => null), id };
+  return { status: r.status, body: await r.json().catch(() => null), id, sign: signStr };
+}
+
+async function connectStation(h: Harness, station: { id: string; sign(msg: string): Promise<string> }, version = "0.5.0") {
+  const ts = h.now();
+  const response = await h.fetch("/v1/stations/connect", {
+    headers: {
+      upgrade: "websocket",
+      "x-stillfail-station": station.id,
+      "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": await station.sign(`stillfail-station-connect-v1:${h.origin}:${station.id}:${ts}`),
+      "x-stillfail-version": version,
+    },
+  });
+  assert.equal(response.status, 101);
+  const ws = response.webSocket!;
+  ws.accept();
+  const got: any[] = [];
+  ws.addEventListener("message", (event) => {
+    if (event.data === "pong") return;
+    got.push(JSON.parse(event.data as string));
+  });
+  return {
+    ws,
+    async take(): Promise<any[]> {
+      await h.settled();
+      await h.heard(ws);
+      return got.splice(0);
+    },
+  };
 }
 
 async function seedPaidSub(h: Harness, sub: string, plan: "pro" | "team") {
@@ -64,9 +95,12 @@ function fakePlatformL4es() {
     wakeStatus: 200,
     wakeBody: { status: "running", code: "ok" } as Record<string, unknown>,
     sandboxRead: null as null | { status: number; body: Record<string, unknown> },
+    imageAddReply: null as null | { status: number; body: Record<string, unknown> },
+    sandboxCreateReply: null as null | { status: number; body: Record<string, unknown> },
+    beforeCreate: null as null | ((name: string) => Promise<void>),
     deleted: 204,
   };
-  const respond = (request: OutboundRequest) => {
+  const respond = async (request: OutboundRequest) => {
     const url = new URL(request.url);
     const body = new TextDecoder().decode(request.body);
     calls.push({ method: request.method, path: url.pathname + url.search, auth: request.headers.authorization, body });
@@ -76,12 +110,15 @@ function fakePlatformL4es() {
     }
     if (url.pathname === `/api/workspaces/${PLATFORM_ORG}/images`) {
       if (request.method === "GET") return json(200, { default: "standard", standard: {}, max: 5, images: state.images });
+      if (state.imageAddReply) return json(state.imageAddReply.status, state.imageAddReply.body);
       const added = JSON.parse(body) as { name: string; sha256: string };
       state.images.push({ name: added.name, sha256: added.sha256 });
       return json(201, added);
     }
     if (request.method === "POST" && url.pathname === `/api/workspaces/${PLATFORM_ORG}/sandboxes`) {
       const payload = JSON.parse(body) as any;
+      if (state.beforeCreate) await state.beforeCreate(payload.name);
+      if (state.sandboxCreateReply) return json(state.sandboxCreateReply.status, state.sandboxCreateReply.body);
       const id = nextId++;
       sandboxes.set(payload.name, { id, name: payload.name, workspace: payload.metadata?.monoid_workspace ?? "", payload });
       return json(201, { id, name: payload.name, state: "pending" });
@@ -121,6 +158,10 @@ test("parsePlatformL4es validates strictly and fails closed to null", () => {
     parsePlatformL4es({ L4ES_PLATFORM_JSON: JSON.stringify({ url: "https://l4es.example.test///", org_id: 12, token: "tok_abc" }) }),
     { url: "https://l4es.example.test", org_id: 12, token: "tok_abc" },
   );
+  assert.deepEqual(
+    parsePlatformL4es({ L4ES_PLATFORM_JSON: JSON.stringify({ url: "https://l4es.example.test:8443/", org_id: 9007199254740991, token: "tok_port" }) }),
+    { url: "https://l4es.example.test:8443", org_id: 9007199254740991, token: "tok_port" },
+  );
   const valid = { url: "https://l4es.example.test", org_id: 12, token: "tok_abc" };
   for (const bad of [
     { ...valid, url: "http://l4es.example.test" },
@@ -129,9 +170,18 @@ test("parsePlatformL4es validates strictly and fails closed to null", () => {
     { ...valid, url: "https://l4es.example.test?" },
     { ...valid, url: "https://l4es.example.test#hash" },
     { ...valid, url: "https://l4es.example.test#" },
+    { ...valid, url: "https://l4es.example.test/prefix" },
+    { ...valid, url: "https://l4es.example.test/api/v1" },
+    { ...valid, url: "https://l4es.example.test/." },
+    { ...valid, url: "https://l4es.example.test/x;p=1" },
     { ...valid, url: "https://l4es.example.test/a b" },
+    { ...valid, url: "https://l4es.example.test:abc" },
+    { ...valid, url: "https://l4es.example.test:0" },
+    { ...valid, url: "https://l4es.example.test:99999" },
+    { ...valid, url: "https://l4es.example.test:" },
     { ...valid, org_id: 0 },
     { ...valid, org_id: -1 },
+    { ...valid, org_id: 9007199254740992 },
     { ...valid, org_id: 1.5 },
     { ...valid, org_id: true },
     { ...valid, org_id: "12" },
@@ -415,12 +465,178 @@ test("Direct wake (id & station hex), member/outsider auth, cooldown, recoverSan
   assert.equal((await bob("DELETE", `/v1/workspaces/${ws}/l4es`)).status, 200);
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM workspace_l4es WHERE workspace = ?", ws))[0] as any).n, 0);
 
-  // Deleting the platform station calls platform L4ES sandbox + volume DELETE and clears the record.
+  // Restore enrolled station link before normal delete so we verify both managed_stations and station_members are removed.
+  await dir.sqlRun("UPDATE managed_stations SET station = ?, failed = NULL WHERE id = ?", enrolled.id, managed.id);
   const delRes = await bob("DELETE", `/v1/workspaces/${ws}/serverless-stations/${managed.id}`);
   assert.equal(delRes.status, 200);
   assert.ok(plat.calls.some((c) => c.method === "DELETE" && c.path.includes(`/sandboxes/monoid-${managed.id}`)));
   assert.ok(plat.calls.some((c) => c.method === "DELETE" && c.path.includes(`/volumes/monoid-${managed.id}`)));
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", managed.id))[0] as any).n, 0);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND station = ?", ws, enrolled.id))[0] as any).n, 0);
+});
+
+test("R1 regressions: force=1 forbidden, mid-create cancel compensation, error zero-leak, starting wake guard, live sleep_mode WS, sole-member delete, sibling refresh, concurrency, lock cap, and Hub isolation", async (t) => {
+  const plat = fakePlatformL4es();
+  const h = await harness({ l4es: { origin: PLATFORM_URL, respond: plat.respond }, l4esPlatform: PLATFORM_JSON });
+  t.after(() => h.close());
+  await putImageManifest(h);
+
+  const admin = h.as(await h.login("alice"), "admin");
+  const bobTokens = await h.login("bob");
+  const bob = h.as(bobTokens);
+  await seedPaidSub(h, bobTokens.subject, "pro");
+  const dir = await h.object("DIRECTORY", "primary");
+
+  // 1. adminSetLimits rejects non-null cloud_station_size when effective cloud_stations is null or 0.
+  const wsEnt = ((await (await admin("POST", "/v1/admin/workspaces", { name: "EntCloud", owners: ["bob@example.test"], members: 5, stations: 2 })).json()) as { id: string }).id;
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsEnt}/limits`, { cloud_station_size: "large" })).status, 400);
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsEnt}/limits`, { cloud_stations: 0, cloud_station_size: "standard" })).status, 400);
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsEnt}/limits`, { cloud_stations: 1, cloud_station_size: "large" })).status, 200);
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsEnt}/limits`, { cloud_stations: null })).status, 200);
+  const entAfterNull = ((await (await admin("GET", `/v1/admin/workspaces/${wsEnt}`)).json()) as any).workspace;
+  assert.equal("cloud_stations" in entAfterNull, false);
+  assert.equal("cloud_station_size" in entAfterNull, false);
+
+  // 2. Upstream errors never leak details or token on platform pool (image add + sandbox create).
+  const ws1 = ((await (await bob("POST", "/v1/workspaces", { name: "W1" })).json()) as { id: string }).id;
+  const ws2 = ((await (await bob("POST", "/v1/workspaces", { name: "W2" })).json()) as { id: string }).id;
+  plat.state.imageAddReply = { status: 400, body: { error: `image boom ${PLATFORM_TOKEN}` } };
+  const imgFail = await bob("POST", `/v1/workspaces/${ws1}/serverless-stations`, { pool: "platform" });
+  assert.equal(imgFail.status, 502);
+  assert.deepEqual(await imgFail.json(), { error: "l4es_refused" });
+  plat.state.imageAddReply = null;
+  plat.state.sandboxCreateReply = { status: 400, body: { error: `sandbox boom ${PLATFORM_TOKEN}` } };
+  const sbxFail = await bob("POST", `/v1/workspaces/${ws1}/serverless-stations`, { pool: "platform" });
+  assert.equal(sbxFail.status, 502);
+  assert.deepEqual(await sbxFail.json(), { error: "l4es_refused" });
+  plat.state.sandboxCreateReply = null;
+
+  // 3. Concurrent cross-workspace creation under Pro (cap = 1): exactly 1 succeeds, 1 gets 429.
+  const [rA, rB] = await Promise.all([
+    bob("POST", `/v1/workspaces/${ws1}/serverless-stations`, { pool: "platform" }),
+    bob("POST", `/v1/workspaces/${ws2}/serverless-stations`, { pool: "platform" }),
+  ]);
+  const statuses = [rA.status, rB.status].sort((a, b) => a - b);
+  assert.deepEqual(statuses, [200, 429]);
+  const winnerWs = rA.status === 200 ? ws1 : ws2;
+  const siblingWs = rA.status === 200 ? ws2 : ws1;
+  const winnerManaged = ((await (rA.status === 200 ? rA : rB).json()) as any).managed;
+  assert.equal(((await (rA.status === 200 ? rB : rA).json()) as any).error, "too_many_cloud_stations");
+
+  // 4. Sibling workspace told view refreshed immediately on create, explicit override switch, and reset.
+  const siblingView = (await (await bob("GET", `/v1/workspaces/${siblingWs}`)).json()) as any;
+  assert.equal(siblingView.cloud_station.used, 1);
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${winnerWs}/limits`, { cloud_stations: 2, cloud_station_size: "standard" })).status, 200);
+  const siblingAfterOverride = (await (await bob("GET", `/v1/workspaces/${siblingWs}`)).json()) as any;
+  assert.equal(siblingAfterOverride.cloud_station.used, 0);
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${winnerWs}/limits`, { reset: true })).status, 200);
+  const siblingAfterReset = (await (await bob("GET", `/v1/workspaces/${siblingWs}`)).json()) as any;
+  assert.equal(siblingAfterReset.cloud_station.used, 1);
+
+  // 5. wakeManagedTarget returns 409 station_starting even when external_id is already saved if station is NULL.
+  const startingRow = (await dir.sqlRows("SELECT external_id, station FROM managed_stations WHERE id = ?", winnerManaged.id))[0] as any;
+  assert.ok(startingRow.external_id !== null && startingRow.station === null);
+  const wakeWhileStarting = await bob("POST", `/v1/workspaces/${winnerWs}/serverless-stations/${winnerManaged.id}/wake`);
+  assert.equal(wakeWhileStarting.status, 409);
+  assert.equal(((await wakeWhileStarting.json()) as any).error, "station_starting");
+
+  // 6. ?force=1 is forbidden on platform stations and keeps the record intact.
+  const forceDel = await bob("DELETE", `/v1/workspaces/${winnerWs}/serverless-stations/${winnerManaged.id}?force=1`);
+  assert.equal(forceDel.status, 409);
+  assert.equal(((await forceDel.json()) as any).error, "platform_force_delete_forbidden");
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", winnerManaged.id))[0] as any).n, 1);
+
+  // 7. Real sole-member account deletion (DELETE /v1/me) is blocked by platform station.
+  const soloTokens = await h.login("dave");
+  const solo = h.as(soloTokens);
+  await seedPaidSub(h, soloTokens.subject, "pro");
+  const soloWs = ((await (await solo("POST", "/v1/workspaces", { name: "SoloDel" })).json()) as { id: string }).id;
+  const soloMade = await solo("POST", `/v1/workspaces/${soloWs}/serverless-stations`, { pool: "platform" });
+  assert.equal(soloMade.status, 200);
+  const soloManaged = ((await soloMade.json()) as any).managed;
+  const delMe = await solo("DELETE", "/v1/me");
+  assert.equal(delMe.status, 409);
+  assert.equal(((await delMe.json()) as any).error, "l4es_in_use");
+
+  // 8. Enroll winner station, connect live WS, toggle sleep_mode auto -> always_on -> auto, and verify Hub-free state frames across personal / enterprise / mixed-pool.
+  assert.equal((await admin("POST", "/v1/admin/hub", { url: "https://hub.example.test", mode: "all" })).status, 200);
+  const winnerToken = plat.sandboxes.get(`monoid-${winnerManaged.id}`)!.payload.secrets.STILLFAIL_ENROLL_TOKEN as string;
+  const winnerStation = await enrollWithToken(h, winnerToken);
+  assert.equal(winnerStation.status, 200);
+  const presence = await connectStation(h, winnerStation);
+  const initialFrames = await presence.take();
+  const initState = initialFrames.find((f) => f.type === "state");
+  assert.ok(initState);
+  assert.equal("hub" in initState, false, "personal platform station must not receive hub");
+  assert.deepEqual(initState.managed, { id: winnerManaged.id, pool: "platform", sleep_mode: "auto" });
+
+  assert.equal((await bob("PATCH", `/v1/workspaces/${winnerWs}/serverless-stations/${winnerManaged.id}`, { sleep_mode: "always_on" })).status, 200);
+  const onFrames = await presence.take();
+  assert.equal(onFrames.filter((f) => f.type === "state").at(-1)?.managed?.sleep_mode, "always_on");
+  assert.equal((await bob("PATCH", `/v1/workspaces/${winnerWs}/serverless-stations/${winnerManaged.id}`, { sleep_mode: "auto" })).status, 200);
+  const autoFrames = await presence.take();
+  assert.equal(autoFrames.filter((f) => f.type === "state").at(-1)?.managed?.sleep_mode, "auto");
+  presence.ws.close();
+
+  // Mixed-pool workspace: add a workspace-pool managed station (enables Hub under mode=all) + a BYO station (gets hub) alongside the platform station (no hub).
+  await dir.sqlRun(
+    "INSERT INTO managed_stations (id, workspace, provider, name, size, pool, created_by, created_at) VALUES (?, ?, 'l4es', 'ByoPool', 'standard', 'workspace', ?, ?)",
+    "byopool001",
+    winnerWs,
+    bobTokens.subject,
+    h.now(),
+  );
+  const byoIssued = await bob("POST", `/v1/workspaces/${winnerWs}/enrollments`, { name: "BYO1" });
+  const byoToken = ((await byoIssued.json()) as { token: string }).token;
+  const byoStation = await enrollWithToken(h, byoToken);
+  assert.equal(byoStation.status, 200);
+  const byoFrame = JSON.parse((await dir.stationState(byoStation.id)) as string);
+  assert.ok(byoFrame.hub, "BYO station in mixed workspace still receives hub");
+  const platFrameMixed = JSON.parse((await dir.stationState(winnerStation.id)) as string);
+  assert.equal("hub" in platFrameMixed, false, "platform station in mixed workspace still gets no hub");
+  // Clean up seeded workspace-pool row so later checks see only real stations.
+  await dir.sqlRun("DELETE FROM managed_stations WHERE id = ?", "byopool001");
+
+  // Enterprise workspace with hub_enabled=1 and mode=all: platform station still gets no hub!
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsEnt}/limits`, { cloud_stations: 1, cloud_station_size: "standard" })).status, 200);
+  await dir.sqlRun("UPDATE workspaces SET hub_enabled = 1 WHERE id = ?", wsEnt);
+  const entMade = await bob("POST", `/v1/workspaces/${wsEnt}/serverless-stations`, { pool: "platform" });
+  assert.equal(entMade.status, 200);
+  const entManaged = ((await entMade.json()) as any).managed;
+  const entToken = plat.sandboxes.get(`monoid-${entManaged.id}`)!.payload.secrets.STILLFAIL_ENROLL_TOKEN as string;
+  const entStation = await enrollWithToken(h, entToken);
+  assert.equal(entStation.status, 200);
+  const entFrame = JSON.parse((await dir.stationState(entStation.id)) as string);
+  assert.equal("hub" in entFrame, false, "enterprise platform station must not receive hub");
+
+  // 9. Workspace lock cap allows 10 BYO + 1 platform station (11 total) on Pro, refuses 11th BYO.
+  const lockOwner = signer(bobTokens.subject);
+  const byoIds = [byoStation.id, ...Array.from({ length: 10 }, (_, i) => (i + 1).toString(16).padStart(64, "f"))];
+  const g = await lockOwner.genesis(winnerWs, {
+    stations: [...byoIds.slice(0, 10), winnerStation.id].map((key, idx) => ({ key, name: `st${idx}` })),
+  });
+  assert.equal((await bob("POST", `/v1/workspaces/${winnerWs}/lock`, { entries: [g], cas: true })).status, 200);
+  const overflow = await lockOwner.entry(winnerWs, g, "station", { key: byoIds[10]!, name: "byo11" });
+  const overflowRes = await bob("POST", `/v1/workspaces/${winnerWs}/lock`, { entries: [overflow], cas: true });
+  assert.equal(overflowRes.status, 429);
+  assert.equal(((await overflowRes.json()) as any).error, "too_many_stations");
+
+  // 10. Mid-create cancellation triggers compensation delete of sandbox + volume.
+  assert.equal((await bob("DELETE", `/v1/workspaces/${winnerWs}/serverless-stations/${winnerManaged.id}`)).status, 200);
+  assert.equal((await solo("DELETE", `/v1/workspaces/${soloWs}/serverless-stations/${soloManaged.id}`)).status, 200);
+  let cancelledId: string | null = null;
+  plat.state.beforeCreate = async (sbxName: string) => {
+    cancelledId = sbxName.replace(/^monoid-/, "");
+    const delDuring = await bob("DELETE", `/v1/workspaces/${winnerWs}/serverless-stations/${cancelledId}`);
+    assert.equal(delDuring.status, 200);
+  };
+  const cancelledCreate = await bob("POST", `/v1/workspaces/${winnerWs}/serverless-stations`, { pool: "platform" });
+  plat.state.beforeCreate = null;
+  assert.equal(cancelledCreate.status, 404);
+  assert.equal(((await cancelledCreate.json()) as any).error, "managed_not_found");
+  assert.ok(cancelledId !== null);
+  assert.equal(plat.sandboxes.has(`monoid-${cancelledId}`), false, "mid-create cancel must compensate-delete sandbox");
+  assert.ok(plat.calls.filter((c) => c.method === "DELETE" && c.path.includes(`/volumes/monoid-${cancelledId}`)).length >= 2);
 });
 
 test("When L4ES_PLATFORM_JSON is unset, platform pool fails 503 and cloud_station is omitted", async (t) => {

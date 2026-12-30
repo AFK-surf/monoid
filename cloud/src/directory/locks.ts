@@ -389,11 +389,16 @@ export class DirectoryLocks {
    * is not held to it. The cloud makes and changes no entry; it only declines to order one.
    */
   #withinStationCap(workspace: string, after: LockStations, before: LockStations | null): void {
-    const next = after.stations;
-    if (next.size <= this.#host.stationCap(workspace)) return;
+    const platform = new Set(
+      this.#db.rows("SELECT station FROM managed_stations WHERE workspace = ? AND pool = 'platform' AND station IS NOT NULL", workspace)
+        .map((r) => r.station as string),
+    );
+    let nonPlatform = 0;
+    for (const k of after.stations.keys()) if (!platform.has(k)) nonPlatform++;
+    if (nonPlatform <= this.#host.stationCap(workspace)) return;
     const prev = before?.stations;
     // (a chain holding only stations it held is no larger; one that holds a new one past the cap is refused)
-    for (const k of next.keys()) if (!prev?.has(k)) fail(429, "too_many_stations");
+    for (const k of after.stations.keys()) if (!platform.has(k) && !prev?.has(k)) fail(429, "too_many_stations");
   }
 
   /**

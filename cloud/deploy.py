@@ -617,15 +617,38 @@ def l4es_platform() -> dict:
     if not isinstance(data, dict):
         sys.exit(f"{L4ES_PLATFORM}: expected {{url, org_id, token}}")
     raw_url = data.get("url")
-    if not isinstance(raw_url, str) or not raw_url or any(c.isspace() for c in raw_url) or "?" in raw_url or "#" in raw_url:
-        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// URL without userinfo, query, or hash")
+    if (
+        not isinstance(raw_url, str)
+        or not raw_url
+        or any(c.isspace() for c in raw_url)
+        or "?" in raw_url
+        or "#" in raw_url
+        or ";" in raw_url
+        or not re.fullmatch(r"https://[^/]+/*", raw_url)
+        or re.search(r":/*$", raw_url)
+    ):
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
     parsed = urllib.parse.urlparse(raw_url)
-    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or parsed.params or parsed.query or parsed.fragment:
-        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// URL without userinfo, query, or hash")
+    try:
+        port = parsed.port
+    except ValueError:
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+        or parsed.path.rstrip("/") != ""
+        or (port is not None and not (1 <= port <= 65535))
+    ):
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// origin without path, userinfo, query, or hash")
     clean_url = raw_url.rstrip("/")
     org_id = data.get("org_id")
-    if isinstance(org_id, bool) or not isinstance(org_id, int) or org_id <= 0:
-        sys.exit(f"{L4ES_PLATFORM}: org_id must be a positive integer")
+    if isinstance(org_id, bool) or not isinstance(org_id, int) or org_id <= 0 or org_id > 9007199254740991:
+        sys.exit(f"{L4ES_PLATFORM}: org_id must be a safe positive integer")
     token = data.get("token")
     if not isinstance(token, str) or not token or any(c.isspace() for c in token):
         sys.exit(f"{L4ES_PLATFORM}: token must be a non-empty string without whitespace")

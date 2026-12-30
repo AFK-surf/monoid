@@ -1235,8 +1235,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#compute.deleting(sub, workspace, id);
   }
 
-  managedDeleted(sub: string, workspace: string, id: string) {
-    return this.#compute.deleted(sub, workspace, id);
+  managedDeleted(sub: string, workspace: string, id: string, force = false) {
+    return this.#compute.deleted(sub, workspace, id, force);
   }
 
   wakeManagedTarget(sub: string, workspace: string, target: string) {

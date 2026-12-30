@@ -351,7 +351,7 @@ async function stationImage(env: Env): Promise<StationImage | null> {
  * The workspace's L4ES has the station image as now published: kept when it has this one, replaced when it has an
  * older one (a soft delete there: sandboxes on it keep it), added when it has none; a Response when it cannot be.
  */
-async function ensureStationImage(access: L4esAccess, image: StationImage): Promise<Response | null> {
+async function ensureStationImage(access: L4esAccess, image: StationImage, isPlatform = false): Promise<Response | null> {
   const at = `/api/workspaces/${access.org_id}/images`;
   const listed = await l4esCall(access, "GET", at);
   if (listed.status === 401 || listed.status === 403) return unreachable();
@@ -374,7 +374,12 @@ async function ensureStationImage(access: L4esAccess, image: StationImage): Prom
     const again = await l4esCall(access, "GET", at);
     if (again.status === 200 && Array.isArray(again.data.images) && again.data.images.some((i) => isImage(i) && i.name === STATION_IMAGE && i.sha256 === image.sha256)) return null;
   }
-  if (added.status !== 200 && added.status !== 201) return reply({ error: "l4es_refused", ...(typeof added.data.error === "string" ? { message: added.data.error.slice(0, 512) } : {}) }, 502);
+  if (added.status !== 200 && added.status !== 201) {
+    const safeMsg = !isPlatform && typeof added.data.error === "string" && !(access.token && added.data.error.includes(access.token))
+      ? added.data.error.slice(0, 512)
+      : undefined;
+    return reply({ error: "l4es_refused", ...(safeMsg !== undefined ? { message: safeMsg } : {}) }, 502);
+  }
   return null;
 }
 
@@ -413,7 +418,7 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
   const name = sandboxName(made.managed.id);
   let refused: Response | null = null;
   try {
-    if (image) refused = await ensureStationImage(access, image);
+    if (image) refused = await ensureStationImage(access, image, isPlatform);
   } catch {
     refused = unavailable();
   }
@@ -450,13 +455,23 @@ export async function createServerlessStation(dir: DurableObjectStub<Directory>,
       },
     });
     if ((status === 200 || status === 201) && positiveId(data.id)) {
-      await dir.managedMade(workspace, made.managed.id, data.id);
+      const saved = await dir.managedMade(workspace, made.managed.id, data.id);
+      if (isPlatform && !saved) {
+        const waitMs = Number(env.L4ES_VOLUME_WAIT_MS ?? VOLUME_WAIT_MS);
+        const cleaned = await removeAtL4es(access, made.managed.id, Number.isFinite(waitMs) ? waitMs : VOLUME_WAIT_MS);
+        if (cleaned) console.warn(`platform station create cancelled mid-flight; compensation delete failed for ${made.managed.id}`);
+        return reply({ error: "managed_not_found" }, 404);
+      }
       return { managed: made.managed };
     }
     // (refused outright, nothing made: the record goes as if never begun)
     if (status >= 400 && status < 500) {
       await dir.managedFailed(workspace, made.managed.id, false);
-      return status === 401 || status === 403 ? unreachable() : reply({ error: "l4es_refused", ...(typeof data.error === "string" ? { message: data.error.slice(0, 512) } : {}) }, 502);
+      if (status === 401 || status === 403) return unreachable();
+      const safeMsg = !isPlatform && typeof data.error === "string" && !(access.token && data.error.includes(access.token))
+        ? data.error.slice(0, 512)
+        : undefined;
+      return reply({ error: "l4es_refused", ...(safeMsg !== undefined ? { message: safeMsg } : {}) }, 502);
     }
     answer = reply({ error: "l4es_refused" }, 502);
   } catch {
@@ -505,7 +520,9 @@ async function removeAtL4es(l4es: L4esAccess, id: string, waitMs: number): Promi
       }
       if (status === 409 && waits.length) {
         // (L4ES names the active sandbox still on the volume: the one being deleted, or another started on it since)
-        console.warn(`serverless station volume still busy at L4ES: ${String(data.error ?? "").slice(0, 200)}`);
+        const rawErr = String(data.error ?? "");
+        const safeErr = l4es.token && rawErr.includes(l4es.token) ? rawErr.replaceAll(l4es.token, "[redacted]") : rawErr;
+        console.warn(`serverless station volume still busy at L4ES: ${safeErr.slice(0, 200)}`);
         return unavailable();
       }
       if (status < 200 || status > 299) return reply({ error: "l4es_refused" }, 502);
@@ -525,7 +542,7 @@ const VOLUME_WAIT_MS = 20_000;
 export async function deleteServerlessStation(dir: DurableObjectStub<Directory>, sub: string, workspace: string, id: string, force: boolean, env: Pick<Env, "L4ES_VOLUME_WAIT_MS" | "L4ES_PLATFORM_JSON">): Promise<Response | object> {
   // (`force`: L4ES cannot be reached for it, and its manager said to remove what Monoid keeps of it alone, its sandbox
   // and volume theirs to delete at L4ES)
-  if (force) return dir.managedDeleted(sub, workspace, id);
+  if (force) return dir.managedDeleted(sub, workspace, id, true);
   const deleting = await dir.managedDeleting(sub, workspace, id);
   const l4es = deleting.pool === "platform" ? parsePlatformL4es(env) : deleting.l4es;
   if (!l4es) return reply({ error: deleting.pool === "platform" ? "l4es_platform_not_configured" : "l4es_unreachable" }, deleting.pool === "platform" ? 503 : 409);

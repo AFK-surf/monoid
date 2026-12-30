@@ -385,6 +385,18 @@ class L4esPlatformSecret(unittest.TestCase):
                     "token": "tok_platform_abc123",
                 })
 
+                path.write_text(json.dumps({
+                    "url": "https://l4es.example.test:8443/",
+                    "org_id": 9007199254740991,
+                    "token": "tok_port_ok",
+                }))
+                out_port = deploy.l4es_platform()
+                self.assertEqual(json.loads(out_port["L4ES_PLATFORM_JSON"]), {
+                    "url": "https://l4es.example.test:8443",
+                    "org_id": 9007199254740991,
+                    "token": "tok_port_ok",
+                })
+
                 valid = {"url": "https://l4es.example.test", "org_id": 7, "token": "tok_valid"}
                 invalids = [
                     "{",
@@ -396,12 +408,20 @@ class L4esPlatformSecret(unittest.TestCase):
                     json.dumps({**valid, "url": "https://l4es.example.test?"}),
                     json.dumps({**valid, "url": "https://l4es.example.test#frag"}),
                     json.dumps({**valid, "url": "https://l4es.example.test#"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test/prefix"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test/api/v1"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test/."}),
                     json.dumps({**valid, "url": "https://l4es.example.test/x;p=1"}),
                     json.dumps({**valid, "url": "https://l4es.example.test/ path"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test:abc"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test:0"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test:99999"}),
+                    json.dumps({**valid, "url": "https://l4es.example.test:"}),
                     json.dumps({**valid, "url": ""}),
                     json.dumps({**valid, "url": 123}),
                     json.dumps({**valid, "org_id": 0}),
                     json.dumps({**valid, "org_id": -3}),
+                    json.dumps({**valid, "org_id": 9007199254740992}),
                     json.dumps({**valid, "org_id": True}),
                     json.dumps({**valid, "org_id": False}),
                     json.dumps({**valid, "org_id": 1.5}),
