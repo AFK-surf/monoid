@@ -106,6 +106,7 @@ fn Updates::update_station(self : Updates, w : World, s : Scope, to : Option[Str
   let _ = fs_remove(w, run_dir + "/update.exit")
   let _ = fs_remove(w, run_dir + "/update.step")
   self.set(w, "station", fn(i : Item) -> Unit { i.updating = Some(at); i.failed = None; i.done = None })
+  match self.busy { Some(plane) => plane.busy_updates(true); None => () }
   let data = self.data
   let app = self.app
   let door = self.door

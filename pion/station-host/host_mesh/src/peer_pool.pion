@@ -870,6 +870,25 @@ fn Plane::pool_tick_pending_probe(self : Plane, pc : PooledConn, now : Int64) ->
   for q in kept { pc.pending_probe.push(q) }
 }
 
+fn PeerPool::is_busy(self : PeerPool) -> Bool {
+  if self.dialing.length() > 0 || self.closing_by_conn.length() > 0 || self.busy_replies.length() > 0 || self.busy_finishes.length() > 0 || self.draining_reads.length() > 0 {
+    return true
+  }
+  for k in self.conns.keys() {
+    match self.conns.get(k) {
+      Some(pc) if pc.in_flight > 0 || pc.waiting_close.length() > 0 || pc.pending_probe.length() > 0 => return true
+      _ => ()
+    }
+  }
+  for k in self.inbound.keys() {
+    match self.inbound.get(k) {
+      Some(ic) if ic.in_flight > 0 => return true
+      _ => ()
+    }
+  }
+  false
+}
+
 fn Plane::pool_tick(self : Plane, now : Int64) -> Unit {
   self.pool_tick_dials(now)
   self.pool_drain_tick(now)

@@ -168,6 +168,11 @@ fn Plane::take_message(self : Plane, w : World, store : station_cloud::CloudStor
     OrgRpcResult(call_id, req_ws_gen, status, resp_json) => { let _ = p.take_org_rpc_result(call_id, req_ws_gen, status, resp_json, now, secs) }
     LocalAsk(method, path, headers, body, reply) => p.local_asked(method, path, headers, body, reply, now, secs)
     ToolMemberAsk(viewer, method, path, body, reply) => {
+      if p.hub.sleep_committed {
+        let _ = reply.send((503, "{\"error\":\"the station is going to sleep; try again shortly\"}"))
+        return false
+      }
+      p.inbox.busy.note_activity()
       match p.members.sink {
         None => { let _ = reply.send((0, "")) }
         Some((queue, wake)) => {

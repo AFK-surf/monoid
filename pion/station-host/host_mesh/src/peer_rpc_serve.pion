@@ -36,6 +36,11 @@ fn Plane::release_accepted_conn(self : Plane, handle : Int64) -> Unit {
 }
 
 fn Plane::accepted(self : Plane,handle : Int64,now : Int64,secs : Int64) -> Unit {
+  if self.hub.sleep_committed {
+    let _ = self.issue(mesh_door::direct_conn_close(handle, 1, "station_sleeping"))
+    return
+  }
+  self.inbox.busy.note_activity()
   let n=self.net
   let id=self.conn_value(handle,"remoteId")
   let alpn=self.conn_value(handle,"alpn")

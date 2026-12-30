@@ -53,6 +53,7 @@ struct HubRuntime {
   dscp : Option[Int]
   dscp_refused : String
   mut settings : Option[station_mesh::HubSettings]
+  mut hub_configured : Bool
   mut word : String
   mut cloud_managed : Bool
   mut workspaces : Array[String]
@@ -143,7 +144,7 @@ fn HubRuntime::new(data : String, path : String, env_url : String, fs : station_
   cursor.epoch = station_mesh::hub_cursor_next_epoch(cursor, ms)
   let (dscp, dscp_refused) = parse_mesh_dscp(dscp_env)
   HubRuntime::{
-    fs, data, config_path: path, env_url, env_mode, env_sleep_mode, env_cloud_station, wake_handle_file, wake_handle_env, sbx_workspace, sbx_sandbox, on_sleep, sleep_committed: false, dscp, dscp_refused, settings: None, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
+    fs, data, config_path: path, env_url, env_mode, env_sleep_mode, env_cloud_station, wake_handle_file, wake_handle_env, sbx_workspace, sbx_sandbox, on_sleep, sleep_committed: false, dscp, dscp_refused, settings: None, hub_configured: false, word: "", cloud_managed: false, workspaces: [], announced: [], description_generation: 0,
     cursor_path: "", cursor_station_id: "", hello_sent_seq: 0L, machine: station_mesh::HubLinkMachine::new(cursor), key: None, token: None, handle: None, drop_warn_at: -1L, drop_suppressed: 0, opening: 0L, stale_open: false,
     reading: 0L, sending: 0L, obtaining: 0L, asked_nonce: "", reconfigure_by: 0L, retry: 0L, backoff: 0L, replay_by: 0L, welcomed_at: 0L,
     outbox: [], out_at: 0, out_bytes: 0, streams: Map::new(), members: Map::new(), unpacking: Map::new(), connector_asks: Map::new(),
@@ -346,62 +347,6 @@ fn Plane::hub_issue(self : Plane, op : String, args : Array[(String, base_codec:
   self.serial
 }
 
-fn Plane::managed_sleep_mode(self : Plane) -> String {
-  match self.client.store.state {
-    Some(st) => match st.managed {
-      Some(m) => return m.sleep_mode
-      None => ()
-    }
-    None => ()
-  }
-  if self.hub.env_sleep_mode == "always_on" || self.hub.env_sleep_mode == "auto" {
-    self.hub.env_sleep_mode
-  } else {
-    ""
-  }
-}
-
-fn Plane::hub_sync_sleep_policy(self : Plane, now : Int64) -> Unit {
-  let h = self.hub
-  if h.sleep_committed {
-    h.sleep = None
-    h.standalone_sleep = None
-    self.inbox.busy.hub_sleep_enabled.store(0)
-    return
-  }
-  let mode = self.managed_sleep_mode()
-  match h.settings {
-    Some(cfg) => {
-      h.standalone_sleep = None
-      if mode == "always_on" || h.on_sleep.is_none() || cfg.mode != "serverless" {
-        h.sleep = None
-      } else if h.sleep.is_none() {
-        h.sleep = hub_sleeping_of(cfg.mode, h.idle_ms)
-      }
-      self.inbox.busy.hub_sleep_enabled.store(if h.sleep.is_some() { 1 } else { 0 })
-    }
-    None => {
-      h.sleep = None
-      let is_platform = match self.client.store.state {
-        Some(st) => match st.managed {
-          Some(m) => m.pool == "platform"
-          None => false
-        }
-        None => false
-      }
-      let eligible = h.on_sleep.is_some() && (h.env_mode == "serverless" || h.env_cloud_station || is_platform) && mode != "always_on"
-      if eligible {
-        if h.standalone_sleep.is_none() {
-          h.standalone_sleep = Some(StandaloneSleep::{ idle_since: None, idle_ms: h.idle_ms, next_sample: now })
-        }
-      } else {
-        h.standalone_sleep = None
-      }
-      self.inbox.busy.hub_sleep_enabled.store(if h.standalone_sleep.is_some() { 1 } else { 0 })
-    }
-  }
-}
-
 fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.mark_marks_sync_dirty()
   // (a peer back on the roster is asked at once; the records' backoffs stand)
@@ -444,9 +389,8 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
     // lock-reload/config-read work beforehand cannot eat into the drain window.
     if h.reconfigure_by == 0L { h.reconfigure_by = at + HUB_RECONFIGURE_DRAIN_MS }
     if self.managed_sleep_mode() == "always_on" {
-      h.sleep = None
       h.standalone_sleep = None
-      self.inbox.busy.hub_sleep_enabled.store(0)
+      self.hub_cancel_sleep()
     }
     if self.hub_sync_carried(secs) { self.rosters_changed() }
     if at < h.reconfigure_by { return }
@@ -454,6 +398,7 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
   self.hub_disconnect(at, secs, "Hub configuration changed")
   h.word = word
   h.workspaces = workspaces
+  h.hub_configured = info.is_some()
   h.settings = match info { Some((cfg, _)) => Some(cfg); None => None }
   let _ = self.hub_sync_carried(secs)
   h.sleep = None
@@ -506,6 +451,8 @@ fn Plane::hub_on_change(self : Plane, now : Int64, secs : Int64) -> Unit {
     h.machine.cursor.epoch = station_mesh::hub_cursor_next_epoch(h.machine.cursor, secs * 1000L)
     if !h.save_cursor() {
       h.settings = None
+      h.word = ""
+      self.hub_sync_sleep_policy(at)
       self.said.push("Hub cursor could not be persisted")
     }
   }

@@ -1121,6 +1121,7 @@ fn run_presence_in(w : World,proc_scope : Scope,data : String,version : String,f
     p.rtt_tick(now)
     p.tick(now,secs)
     if let Some(id) = p.client.ws_handle { p.tell_schedule_due(id) }
+    p.front_drain(w)
     p.hub_tick(clock_ms(),secs)
     p.rescue_tick(now,secs)
     match p.publish_presence(fs,path) { Err(e) => io_eprintln(w,e); Ok(_) => () }

@@ -420,6 +420,24 @@ fn proc_out_status(p : KeptPresenceProc) -> (Bool, Option[Int]) {
   res
 }
 
+fn PresenceTools::is_busy(self : PresenceTools) -> Bool {
+  if self.inflight.load() > 0 { return true }
+  let box = self.pending_mu.lock()
+  let pending = box.reserved > 0 || box.items.length() > 0
+  self.pending_mu.unlock()
+  if pending { return true }
+  for k in self.procs.keys() {
+    match self.procs.get(k) {
+      Some(p) => {
+        let (exited, _) = proc_out_status(p)
+        if !exited { return true }
+      }
+      None => ()
+    }
+  }
+  false
+}
+
 fn PresenceTools::evict_exited(self : PresenceTools) -> Unit {
   let drop : Array[String] = []
   for k in self.procs.keys() {

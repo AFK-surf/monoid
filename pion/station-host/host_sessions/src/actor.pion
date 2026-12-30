@@ -2061,7 +2061,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                     Some(r) => r
                     None => continue
                   }
-                  StartJobRaw(sess, name, cmd, cwd, port, watch) => match admin_start_job(w,db,jobs,schedule,owner,sess,name,cmd,cwd,port,watch,done) { Some(r) => r; None => continue }
+                  StartJobRaw(sess, name, cmd, cwd, port, watch) => {
+                    match plane { Some(p) => p.note_activity(); None => () }
+                    match admin_start_job(w,db,jobs,schedule,owner,sess,name,cmd,cwd,port,watch,done) { Some(r) => r; None => continue }
+                  }
                   ListSessionJobs(sess) => {
                     let arr : Array[base_codec::Json] = []
                     for j in jobs.list(Some(sess)) { arr.push(job_view(w, db, jobs.data_dir, j)) }
