@@ -120,7 +120,8 @@ fn signin_card_node(v : view::View, here : MessageNodeHere, core : Option[settin
   // none, once the sign-in is left)
   let comma = sf::comma_look_now()
   let body = fn(k : view::View) {
-    let step = fn() { signin_steps.get(ask().id).unwrap_or("") }
+    // (a copy of it, with no core, says what its message holds alone)
+    let step = fn() { if core is Some(_) { signin_steps.get(ask().id).unwrap_or("") } else { "" } }
     let answers = fn() { core is Some(_) && mine_to_node(here, collections::opt_map(card(), fn(c) { c.assignee }).unwrap_or("")) }
     let who = fn() { collections::opt_bind(card(), fn(c) { c.assignee_text }).unwrap_or("") }
     let can_cancel = fn() { answers() && ask().status.unwrap_or("") != "done" }

@@ -245,9 +245,9 @@ fn signin_run_stands(id : String, run : SignInRun) -> Bool {
 }
 
 ///|
-/// Card `id`'s message says `status`, as its node is made or as that changes (one node of it at a time can be answered: a
-/// chat has one live view in the run, an ask the last of its cards alone): what is on its way is over once that goes on
-/// from what it said as it was sent, or from its being filled in since.
+/// Card `id`'s message says `status`, as a node of it is made or as that changes (all of them read one message, their
+/// chat's last of the sign-in: two there as a page gives way to another, or with a side chat in a window of its own too):
+/// what is on its way is over once that goes on from what it said as it was sent, or from its being filled in since.
 fn signin_heard(id : String, status : String) -> Unit {
   guard signin_runs.get(id) is Some(run) && run.from is Some(from) else { return }
   if status == "filling" {

@@ -645,7 +645,7 @@ test "a sign-in's card away and back before anything is said of what it sent, a 
 }
 
 ///|
-test "a copy of a sign-in's card as it was, with no core (a share's page), made over it while what it sent is being filled in, then gone: its ring turns on, until its message goes on" {
+test "a copy of a sign-in's card as it was, with no core (a share's page), made over it while what it sent is being filled in, then gone: the copy says its reason still, and the card's ring turns on, until its message goes on" {
   let stage = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status))])) }
   let (post, copied) = (signals::signal(stage("")), signals::signal(false))
   let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
@@ -661,6 +661,7 @@ test "a copy of a sign-in's card as it was, with no core (a share's page), made 
     copied.set(there)
     t.run_for(ui::move_most_ms)
     if aw_key_shows(t, "用 1Password 登录").1 is Option::None { panic("a copy there \{there}: nothing turns in what was pressed") }
+    if (t.find("查看 PR #512 的 Actions 日志") is Some(_)) != there { panic("a copy there \{there}: its reason said \{!there}") }
   }
   post.set(stage(""))
   t.run_for(ui::move_most_ms)
