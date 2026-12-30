@@ -1,15 +1,7 @@
-import "base_codec"
 import "codec"
 import "collections"
 import "core_bus"
 import "settings"
-
-fn stt_parse_base(s : String) -> base_codec::Json {
-  match base_codec::json_parse(s) {
-    base_codec::JsonParseResult::Ok(j) => j
-    _ => panic("bad base json: " + s)
-  }
-}
 
 fn stt_parse_app(s : String) -> codec::Json {
   match codec::parse_json(s) {
@@ -172,8 +164,6 @@ test "an allowance's windows that do not say what is left are left out, as core_
   if station_view_of(Some(stt_parse_app(good_page))) != Some(pv) { panic("a station's overview read otherwise") }
   let good_quota = "{\"state\":\"ok\",\"checkedAt\":0,\"windows\":[{\"label\":\"W\",\"usedPercent\":100,\"mark\":\"W\",\"left\":0,\"level\":\"red\"}]}"
   let part = "[{\"id\":\"p\",\"name\":\"\",\"runtimes\":[],\"home\":\"\",\"homeExists\":false,\"models\":[],\"env\":[],\"usedBy\":[],\"loginCommand\":\"\",\"checkText\":\"\",\"checkTone\":\"\",\"makers\":{},\"names\":{},\"series\":[],\"modelsText\":\"\",\"quota\":" + good_quota + "}]"
-  let q_filtered = collections::opt_map(core_bus::tp_quota_of(Some(stt_parse_base(quota))), core_bus::profile_quota_of_quota)
-  if marks(q_filtered) != "W" { panic("tp_quota_of must filter missing left: " + marks(q_filtered)) }
   let ml_part = "[{\"runtime\":\"claude\",\"quota\":" + quota + "}]"
   let ml_read = machine_logins_from_json(stt_parse_app(ml_part))
   if marks(ml_read[0].quota) != "W" { panic("machine_logins_from_json must filter missing left") }

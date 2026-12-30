@@ -107,7 +107,7 @@ fn sp_runtimes(j : base_codec::Json) -> core_bus::Rows[core_bus::TypedRuntimeMod
 /// `#stationsOf`'s `page` item for one station; its overview decorated for `overview_clock` where given (the clock it
 /// was first decorated for in this minute, `views.ts` `#stationShownOf`'s `full` through `present.ts` `made`), or
 /// `decorated` where the caller holds what that makes (`overview_shown` of the same overview and clock), and
-/// `station_overview` where it holds that typed already (`core_bus::station_overview_of` of `decorated`),
+/// `station_overview` where it holds that typed already (`station_overview_of` of `decorated`),
 /// and `profile_summary` its `station_profile_summary` for this page's stations and language.
 /// `acceptAutoChats` is intentionally omitted to match `shared/shapes/station.ts`'s `StationView` contract.
 pub fn station_page_view(
@@ -207,7 +207,7 @@ pub fn station_page_view(
     (Some(_), Some(o)) if read.is_some() && decorated.is_some() => o
     (Some(o), _) => {
       let made = overview_shown_with_typed(o, oc, s.address)
-      core_bus::station_overview_of(
+      station_overview_of(
         shown,
         profiles=station_profiles_of_profiles(made.profiles),
         machine_logins=made.machine_logins,
@@ -510,4 +510,97 @@ pub fn station_part(overview : Option[base_codec::Json], station : String, part 
     None => base_codec::Json::Null
   }
   station_part_from_shown(shown, part, c)
+}
+
+/// A station's decorated overview (`StationOverview`) read typed, None where `j` is no object.
+/// `profiles`, `machine_logins`, `archiving`, `updates`, `copies`, `connects`, `processes`, `processes_text`,
+/// `permissions`, `elevation`, and `screen_service` are built typed directly in `present`.
+pub fn station_overview_of(
+  j : base_codec::Json,
+  profiles~ : core_bus::Rows[core_bus::TypedStationProfile],
+  machine_logins~ : core_bus::Rows[core_bus::TypedMachineLogin],
+  archiving~ : Option[core_bus::TypedArchivingView],
+  updates~ : core_bus::Rows[core_bus::TypedSoftwareVersion],
+  copies~ : Option[core_bus::TypedStationCopies],
+  connects~ : core_bus::Rows[core_bus::TypedStationConnect],
+  processes~ : core_bus::Rows[core_bus::TypedAgentProcess],
+  processes_text~ : String,
+  permissions~ : Option[core_bus::TypedStationPermissions],
+  elevation~ : Option[core_bus::TypedStationElevation],
+  screen_service~ : Option[core_bus::TypedStationScreenService],
+) -> Option[core_bus::TypedStationOverview] {
+  if !cj_is_obj(j) { return None }
+  let scheduling = match pq_field(j, "scheduling") {
+    Some(o) if cj_is_obj(o) => {
+      let station = match pq_field(o, "station") {
+        Some(so) if cj_is_obj(so) => {
+          let taints = match pq_field(so, "taints") {
+            Some(base_codec::Json::Arr(rs)) => {
+              let out : Array[core_bus::TypedStationTaint] = Array::with_capacity(rs.length())
+              for r in rs { out.push(core_bus::TypedStationTaint::{ key: pq_text(r, "key"), value: pq_str(r, "value"), effect: pq_text(r, "effect"), expires_at_ms: pq_opt_i64(r, "expiresAtMs") }) }
+              Some(core_bus::Rows::of(out))
+            }
+            _ => None
+          }
+          Some(core_bus::TypedStationScheduling::{ labels: pq_opt_str_entries(so, "labels"), taints, egress_group: pq_str(so, "egressGroup"), task_cpu_slots: pq_opt_i64(so, "taskCpuSlots"), max_sessions: pq_opt_i64(so, "maxSessions"), has_screen: pq_opt_bool(so, "hasScreen") })
+        }
+        _ => None
+      }
+      Some(core_bus::TypedStationSchedulingOverview::{ station, can_edit: pq_flag(o, "canEdit") })
+    }
+    _ => None
+  }
+  let mcp_rows = match pq_field(j, "mcpServers") { Some(a) => cj_arr_of(a); None => [] }
+  let mcp_out : Array[core_bus::TypedMcpServer] = Array::with_capacity(mcp_rows.length())
+  for r in mcp_rows {
+    mcp_out.push(core_bus::TypedMcpServer::{
+      name: pq_text(r, "name"), transport: pq_text(r, "transport"), enabled: pq_flag(r, "enabled"), shared: pq_flag(r, "shared"),
+      command: pq_str(r, "command"), args: pq_opt_rows_str(r, "args"), env: pq_opt_str_entries(r, "env"), url: pq_str(r, "url"),
+      headers: pq_opt_str_entries(r, "headers"), status: pq_text(r, "status"), tool_count: pq_opt_int(r, "toolCount").unwrap_or(0),
+      tools: pq_rows_str(r, "tools"), tools_truncated: pq_flag(r, "toolsTruncated"), error: pq_str(r, "error"),
+    })
+  }
+  let drive = match pq_field(j, "drive") {
+    Some(o) if cj_is_obj(o) => {
+      let rs = pq_arr(o, "roots")
+      let roots : Array[core_bus::TypedDriveRoot] = Array::with_capacity(rs.length())
+      for r in rs { roots.push(core_bus::TypedDriveRoot::{ path: pq_text(r, "path"), name: pq_text(r, "name"), state: pq_text(r, "state") }) }
+      Some(core_bus::TypedDriveRoots::{ roots: core_bus::Rows::of(roots), anywhere: pq_opt_bool(o, "anywhere"), home: pq_str(o, "home"), trash: pq_opt_bool(o, "trash"), watch: pq_opt_bool(o, "watch"), zip: pq_opt_bool(o, "zip"), transfers: pq_opt_bool(o, "transfers") })
+    }
+    _ => None
+  }
+  let runtime_plugins = match pq_field(j, "runtimePlugins") {
+    Some(base_codec::Json::Arr(rs)) => {
+      let out : Array[core_bus::TypedOverviewRuntimePlugin] = Array::with_capacity(rs.length())
+      for r in rs { out.push(core_bus::TypedOverviewRuntimePlugin::{ id: pq_text(r, "id"), name: pq_text(r, "name"), label: pq_str(r, "label"), transports: pq_rows_str(r, "transports"), framing: pq_text(r, "framing"), capabilities: pq_rows_str(r, "capabilities") }) }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+  let agent_env = match pq_field(j, "agentEnv") {
+    Some(base_codec::Json::Arr(rs)) => {
+      let out : Array[core_bus::TypedEnvVar] = Array::with_capacity(rs.length())
+      for r in rs { out.push(core_bus::TypedEnvVar::{ key: pq_text(r, "key"), secret: pq_flag(r, "secret"), value: pq_text(r, "value") }) }
+      Some(core_bus::Rows::of(out))
+    }
+    _ => None
+  }
+  Some(core_bus::TypedStationOverview::{
+    scheduling, archiving,
+    auto_chats: match pq_field(j, "autoChats") { Some(o) if cj_is_obj(o) => Some(core_bus::TypedAutoChatsView::{ enabled: pq_flag(o, "enabled"), can_edit: pq_flag(o, "canEdit") }); _ => None },
+    disabled_runtimes: pq_opt_rows_str(j, "disabledRuntimes"), connects, profiles, processes,
+    counts: match pq_field(j, "counts") { Some(o) if cj_is_obj(o) => Some(core_bus::TypedCounts::{ sessions: pq_i64(o, "sessions"), running: pq_i64(o, "running"), warm: pq_i64(o, "warm") }); _ => None },
+    machine_logins, sharing: pq_flag(j, "sharing"), share_allow_auto: pq_flag(j, "shareAllowAuto"), share_selector: pq_opt_bool(j, "shareSelector"),
+    claude_token_sign_in: pq_opt_bool(j, "claudeTokenSignIn"), qoder_profiles: pq_opt_bool(j, "qoderProfiles"), can_manage_acp: pq_opt_bool(j, "canManageAcp"),
+    runtime_plugins, profile_disabled_models: pq_opt_bool(j, "profileDisabledModels"), profile_withheld: pq_opt_bool(j, "profileWithheld"),
+    profile_machine_rename: pq_opt_bool(j, "profileMachineRename"), profile_mode: pq_str(j, "profileMode"), console_managed: pq_opt_bool(j, "consoleManaged"),
+    updates, processes_text, agent_env, mcp_servers: core_bus::Rows::of(mcp_out), drive,
+    search: match pq_field(j, "search") { Some(o) if cj_is_obj(o) => Some(core_bus::TypedStationSearch::{ files: pq_text(o, "files"), personal: pq_flag(o, "personal") }); _ => None },
+    network: match pq_field(j, "network") { Some(o) if cj_is_obj(o) => Some(core_bus::TypedStationNetwork::{ congestion: pq_text(o, "congestion"), can_edit: pq_opt_bool(o, "canEdit"), dht: pq_opt_bool(o, "dht"), dht_default: pq_opt_bool(o, "dhtDefault"), dht_env_off: pq_opt_bool(o, "dhtEnvOff") }); _ => None },
+    context: match pq_field(j, "context") { Some(o) if cj_is_obj(o) => Some(core_bus::TypedStationContext::{ afresh_when_cold: pq_flag(o, "afreshWhenCold"), afresh_above: pq_opt_f64(o, "afreshAbove"), agy_cold_after_hour: pq_opt_bool(o, "agyColdAfterHour"), afresh_after_compactions: pq_opt_int(o, "afreshAfterCompactions") }); _ => None },
+    diagnostics: match pq_field(j, "diagnostics") { Some(o) if cj_is_obj(o) => Some(core_bus::TypedStationDiagnostics::{ logs: pq_flag(o, "logs") }); _ => None },
+    permissions, elevation, screen_service, copies,
+    move_offer: match pq_field(j, "move") { Some(o) if cj_is_obj(o) => Some(core_bus::TypedStationMoveOffer::{ offered: pq_flag(o, "offered") }); _ => None },
+    features: pq_rows_str(j, "features"),
+  })
 }
