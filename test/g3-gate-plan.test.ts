@@ -2028,9 +2028,6 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     "pion/sched/packages/sched_core/src/decide_test.pion",
     "pion/plugin_sdk/packages/plugin_proto/src/wire_test.pion",
     "pion/plugin_registry/packages/plugin_registry/src/approval_test.pion",
-    "pion/client-core/test/core-alloc-budget.txt",
-    "pion/client-core/test/scale-rpc-support.mjs",
-    "pion/client-core/test/pion-scale-known.mjs",
     ".github/workflows/pion-ui.yml",
     ".github/workflows/pion-station.yml",
     ".github/workflows/pion-station-main.yml",
@@ -2193,12 +2190,16 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
       });
     }
   }
-  // Pion tests/ paths keep check_base false but must run check_linux because check.sh test-sleeps needs root deps.
+  // Pion test/ and tests/ paths keep check_base false but must run check_linux because check.sh test-sleeps needs root deps.
   for (const p of [
     "pion/app/tests/replay/sample.trace",
     "pion/station-host/tests/steady/README.md",
     "pion/station-host/tests/e2e/all-runtimes-handover.test.ts",
     "pion/station-host/tests/steady/handover.test.ts",
+    "pion/client-core/test/fb241-core-pion-e2e.test.mjs",
+    "pion/client-core/test/core-alloc-budget.txt",
+    "pion/client-core/test/scale-rpc-support.mjs",
+    "pion/client-core/test/pion-scale-known.mjs",
   ]) {
     for (const ev of ["pull_request", "merge_group"]) {
       checkPlan([p], { GITHUB_EVENT_NAME: ev }, (out) => {

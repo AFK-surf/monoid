@@ -371,9 +371,36 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
     }
   }
   const lead = toks[h]?.kind === "word" ? toks[h]!.text : "";
+  let m = h;
+  if (toks[m]?.kind === "punct" && toks[m]?.text === ":" && toks[m + 1]?.kind === "punct" && toks[m + 1]?.text === ":") {
+    m += 2;
+  }
+  let isMacroPath = false;
+  if (toks[m]?.kind === "word") {
+    m++;
+    while (
+      toks[m]?.kind === "punct" &&
+      toks[m]?.text === ":" &&
+      toks[m + 1]?.kind === "punct" &&
+      toks[m + 1]?.text === ":" &&
+      toks[m + 2]?.kind === "word"
+    ) {
+      m += 3;
+    }
+    if (toks[m]?.kind === "punct" && toks[m]?.text === "!") {
+      isMacroPath = true;
+      m++;
+      if (toks[m]?.kind === "word") m++;
+    }
+  }
+  const isMacroBlock = isMacroPath && toks[m]?.kind === "punct" && toks[m]?.text === "{";
   const hasWhere =
     lead === "fn" || lead === "impl" || lead === "trait" || lead === "struct" || lead === "enum" || lead === "union" || lead === "type";
+  const semiOnly =
+    !isMacroBlock &&
+    (lead === "let" || lead === "use" || lead === "static" || lead === "type" || (sawQual && lead !== "fn" && lead !== "impl" && lead !== "trait" && lead !== "struct" && lead !== "enum" && lead !== "union" && lead !== "mod" && !(sawUnsafeOrAsync && toks[h]?.kind === "punct" && toks[h]?.text === "{")));
   const isBlock =
+    isMacroBlock ||
     lead === "mod" ||
     lead === "fn" ||
     lead === "impl" ||
@@ -386,12 +413,12 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
     lead === "for" ||
     lead === "while" ||
     lead === "loop" ||
-    (lead === "macro_rules" && toks[h + 1]?.kind === "punct" && toks[h + 1]?.text === "!") ||
     (sawUnsafeOrAsync && toks[h]?.kind === "punct" && toks[h]?.text === "{") ||
     (!sawQual && toks[start]?.kind === "punct" && toks[start]?.text === "{");
   let paren = 0;
   let bracket = 0;
   let brace = 0;
+  let angle = 0;
   let allowElse = lead === "if";
   for (let j = start; j < toks.length; j++) {
     const t = toks[j]!;
@@ -424,8 +451,18 @@ function cfgTestItemEnd(toks: readonly Token[], start: number): number {
         }
       }
     } else if (paren === 0 && bracket === 0 && brace === 0) {
-      if (t.text === ";") return j;
-      if (t.text === "," && !hasWhere) return j - 1;
+      if (t.text === "<") {
+        const next = toks[j + 1]?.text;
+        const prev = toks[j - 1]?.text;
+        if (next !== "=" && next !== "<" && prev !== "<") angle++;
+      } else if (t.text === ">") {
+        const prev = toks[j - 1]?.text;
+        if (angle > 0 && prev !== "-" && prev !== "=") angle--;
+      } else if (t.text === ";" && angle === 0) {
+        return j;
+      } else if (t.text === "," && angle === 0 && !hasWhere && !semiOnly) {
+        return j - 1;
+      }
     }
   }
   return toks.length - 1;
@@ -507,12 +544,17 @@ export function parseDiffBaseMap(nulOutput: string): Map<string, string> {
   return out;
 }
 
-/// What each file held at the base, counted by this counter (none where it was not there): `read` gives its text then.
-export function baseCounts(files: readonly string[], read: (file: string) => string | undefined): Map<string, number> {
+/// What each file held at the base, counted by this counter (none where it was not there): `read` gives its text then,
+/// and `basePathOf` names the path at the base so renames keep the old file's language and test-file classification.
+export function baseCounts(
+  files: readonly string[],
+  read: (file: string) => string | undefined,
+  basePathOf: (file: string) => string = (f) => f,
+): Map<string, number> {
   const out = new Map<string, number>();
   for (const f of files) {
     const text = read(f);
-    out.set(f, text === undefined ? 0 : waits(text, f));
+    out.set(f, text === undefined ? 0 : waits(text, basePathOf(f)));
   }
   return out;
 }
@@ -617,14 +659,18 @@ if (import.meta.main) {
     const diffOut = execFileSync("git", ["diff", "--name-status", "-M90%", "-z", baseRef, "--"], { cwd: root, encoding: "utf8" });
     const diffMap = parseDiffBaseMap(diffOut);
     const touched = [...diffMap.keys()].filter((f) => f !== "" && SCOPE.test(f) && SOURCE.test(f) && !side.has(f) && matchesFilter(f, opts));
-    base = baseCounts(touched, (f) => {
-      const basePath = diffMap.get(f) ?? f;
-      try {
-        return execFileSync("git", ["show", `${baseRef}:${basePath}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
-      } catch {
-        return undefined;
-      }
-    });
+    base = baseCounts(
+      touched,
+      (f) => {
+        const basePath = diffMap.get(f) ?? f;
+        try {
+          return execFileSync("git", ["show", `${baseRef}:${basePath}`], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 });
+        } catch {
+          return undefined;
+        }
+      },
+      (f) => diffMap.get(f) ?? f,
+    );
   }
   const { off, lowered, raised } = judge(counts, allow, base);
   if (opts.write) {
