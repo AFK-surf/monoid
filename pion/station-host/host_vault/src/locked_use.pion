@@ -34,7 +34,7 @@ pub fn VaultActor::claim_locked(self : VaultActor, caller : Caller, home : Strin
     let key = held_key(caller.workspace, id)
     let (record, until, uses) = match entries.get(key) {
       Some(Granted(g, exp, n)) => (g, exp, n)
-      _ => return Err(Refused(403, self.handover.missing_grant(db,caller.workspace,id,session,now)))
+      _ => return Err(Refused(403, self.handover.missing_grant_err(db, caller.workspace, id, session, now)?))
     }
     if record.session != session { return Err(Refused(403, "another session's grant")) }
     if now >= until {
