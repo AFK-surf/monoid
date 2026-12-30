@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "ui"
+import "view"
 
 // A serverless station that is not up, on its page (station_node.pion station_asleep_mode): the Hub keeps it asleep,
 // which is no fault (said asleep, 唤醒 offered, no red words and no connection diagnostics); a person's ask to wake it
@@ -171,4 +172,75 @@ test "a station that is not serverless is said away as before, whatever its diag
   if !(t.find("连接诊断") is Some(_) && t.find("本机已连上中继 · 中继无法连上 Willow") is Some(_)) { panic("its diagnostics gone") }
   if t.find("休眠中") is Some(_) { panic("a resident station said asleep") }
   if !(t.query(.Button, label="重试") is Some(_)) { panic("no 重试") }
+}
+
+///|
+test "cloud station: a manager changes idle sleep through the cloud even while the station sleeps" {
+  let label = "空闲自动休眠"
+  let saved = sf::comma_look_now()
+  for online in [true, false] {
+    let address = if online { "ws1/st1" } else { "ws1/st2" }
+    let mode = if online { "settings-station-cloud" } else { "settings-station-serverless-asleep" }
+    let id = if online { "cloud-1" } else { "0a1b2c3d4e" }
+    for screen in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+      let (w, h, platform) = screen
+      let calls : Array[(String, codec::Json)] = []
+      let t = setting_tester(.Station(address), w, h=h, platform=platform, mode=mode,
+        host=fn(_) { sf::set_comma_look(true) },
+        ready=fn() { settings::station_parts.put(address, "settings") },
+        over=fn(base) { ws_changing(base, calls, workspace=fn(v) {
+          if online { return v }
+          let managed = settings::items(v, "managed")
+          let m = ws_said(Some(managed[0]), "sleep_mode", settings::str("always_on")).unwrap_or(codec::Json::Null)
+          if !serverless_state(m).contains(sf::t("web-pages.settings.cloud.mark")) { panic("missing 24/7 mark") }
+          ws_said(v, "managed", codec::Json::Array([m]))
+        }) })
+      t.run_for(ui::move_most_ms)
+      let toggle = t.get(.Switch, label=label)
+      if toggle.disabled || (toggle.check is Some(view::Check::On)) != online { panic("wrong switch state for " + address) }
+      cloud_audit(t, "station sleep " + address + " " + w.to_string())
+      t.click(.Switch, label=label)
+      t.run_for(ui::move_most_ms)
+      let sent = collections::arr_filter(calls, fn(c) { c.0 == "workspace.setServerlessSleepMode" })
+      if sent.length() != 1 { panic("expected a single cloud change") }
+      if online && !(t.get(.Switch, label=label).check is Some(view::Check::Off)) { panic("the cloud reply did not update the switch") }
+      let p = Some(sent[0].1)
+      if settings::text(p, "workspace") != "ws1" || settings::text(p, "account") == "" ||
+      settings::text(p, "id") != id || settings::text(p, "sleep_mode") != (if online { "always_on" } else { "auto" }) {
+        panic("wrong station or mode " + sent[0].1.stringify())
+      }
+    }
+  }
+  sf::set_comma_look(saved)
+}
+
+///|
+test "cloud station: idle sleep stays read-only for members and during its own change, absent for an unmanaged station" {
+  let address = "ws1/st1"
+  let label = "空闲自动休眠"
+  for state in ["member", "saving", "another", "unmanaged"] {
+    let calls : Array[(String, codec::Json)] = []
+    let params = settings::obj([("workspace", settings::str("ws1")), ("id", settings::str(if state == "saving" { "cloud-1" } else { "cloud-2" }))])
+    let action = settings::obj([("call", settings::str("workspace.setServerlessSleepMode")), ("params", params), ("stage", settings::str("running"))])
+    let t = setting_tester(.Station(address), 390.0, h=844.0, platform=2, mode="settings-station-cloud",
+      ready=fn() { settings::station_parts.put(address, "settings") },
+      over=fn(base) { ws_changing(base, calls, workspace=fn(v) {
+        match state {
+          "member" => ws_said(v, "role", settings::str("member"))
+          "unmanaged" => ws_said(v, "managed", codec::Json::Array([]))
+          _ => v
+        }
+      }, doing=fn() { Some(settings::obj([("doing", codec::Json::Array([action]))])) }) })
+    t.run_for(ui::move_most_ms)
+    if state == "unmanaged" {
+      if t.find(label) is Some(_) { panic("unmanaged station has a cloud switch") }
+    } else if state == "another" {
+      if t.get(.Switch, label=label).disabled { panic("another station blocks this one") }
+    } else {
+      if !t.get(.Switch, label=label).disabled { panic("enabled for " + state) }
+      ws_press(t, .Switch, label)
+      t.run_for(ui::move_most_ms)
+      if collections::arr_iter(calls).any(fn(c) { c.0 == "workspace.setServerlessSleepMode" }) { panic("wrote during " + state) }
+    }
+  }
 }

@@ -3309,6 +3309,17 @@ pub fn fixture(mode : String) -> sfbase::Source {
         done(Ok(settings::obj([])))
         return
       }
+      if name == "workspace.replicaStatus" && (f.mode == "settings-backup-cloud" || f.mode == "settings-backup-cloud-on") {
+        let enabled = f.mode == "settings-backup-cloud-on"
+        done(Ok(settings::obj([
+          ("configured", codec::Json::True), ("storage_gib", codec::Json::Number(50.0, None)),
+          ("used_bytes", codec::Json::Number(if enabled { 13421772800.0 } else { 0.0 }, None)),
+          ("monthly_puts", codec::Json::Number(if enabled { 1842.0 } else { 0.0 }, None)),
+          ("monthly_puts_limit", codec::Json::Number(30000.0, None)), ("domain", settings::str("ws1")),
+          ("has_token", if enabled { codec::Json::True } else { codec::Json::False }),
+        ])))
+        return
+      }
       match settings::fixture_call(name, params) {
         Some(r) => {
           done(r)

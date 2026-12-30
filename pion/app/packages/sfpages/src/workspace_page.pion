@@ -169,37 +169,31 @@ fn workspace_block_node(b : view::View, core : settings::Core, here : () -> sett
     }, loc="src/sfpages/workspace_page.pion@stillfail")
     // switch a workspace bound to a legacy still.fail origin over to monoid (`lock.switchToMonoid`), root owner only
     // switch a workspace bound to a legacy still.fail origin over to monoid (`lock.switchToMonoid`), root owner only
-    "l4es" =>
+    "l4es" | "garden" =>
     sf::group_node(b, fn(g) {
-      g.show(fn() { ws_l4es_offered(view()) }, fn(sub) {
+      g.show(fn() { if key == "l4es" { ws_l4es_offered(view()) } else { manager() && cloud_listed(view()) } }, fn(sub) {
         sub.box(fn(row) {
-          sf::link_row_node(row, fn() { sf::t("web-pages.settings.l4es.title") }, fn() {
+          sf::link_row_node(row, fn() { cloud_title(view()) }, fn() {
             ws_l4es_panel(core, signals::untracked(here), .Node(row))
           }, lead=.LeadIcon("cpu"), value_wraps=true, value=fn() {
             let name = settings::text(settings::field(view(), "l4es"), "org_name")
-            if name == "" { sf::t("web-pages.settings.l4es.unbound") } else { name }
+            if name != "" { return name }
+            if cloud_quota(view()) is Some(q) { return cloud_count(Some(q)) }
+            let n = settings::items(view(), "managed").length()
+            if n > 0 { sf::t("android-settings.count", args=[("n", n.to_string())]) } else { sf::t("web-pages.settings.l4es.unbound") }
           })
         }) |> ignore
       }, loc="src/sfpages/workspace_page.pion@stillfail")
-      g.box(fn(row) {
-        sf::link_row_node(row, fn() { sf::t("web-pages.settings.provisionKeys.title") }, fn() {
-          ws_provision_keys_panel(core, signals::untracked(here), .Node(row))
-        }, lead=.LeadIcon("key"), value=fn() {
-          let n = settings::items(view(), "provision_keys").length()
-          if n == 0 { sf::t("web-pages.settings.provisionKeys.none") } else { sf::t("android-settings.count", args=[("n", n.to_string())]) }
-        }, loc="src/sfpages/workspace_page.pion@stillfail")
-      }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
-      g.box(fn(row) {
-        sf::link_row_node(row, fn() { sf::t("web-pages.settings.garden.title") }, fn() {
-          ws_garden_panel(core, signals::untracked(here), .Node(row))
-        }, lead=.LeadIcon("view-tree"), value_wraps=true, value=fn() {
-          let slug = settings::text(settings::field(view(), "garden"), "tenant_slug")
-          if slug == "" { sf::t("web-pages.settings.garden.unbound") } else { slug }
-        }, loc="src/sfpages/workspace_page.pion@stillfail")
-      }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
-    }, loc="src/sfpages/workspace_page.pion@stillfail")
-    "garden" =>
-    sf::group_node(b, fn(g) {
+      if key == "l4es" {
+        g.box(fn(row) {
+          sf::link_row_node(row, fn() { sf::t("web-pages.settings.provisionKeys.title") }, fn() {
+            ws_provision_keys_panel(core, signals::untracked(here), .Node(row))
+          }, lead=.LeadIcon("key"), value=fn() {
+            let n = settings::items(view(), "provision_keys").length()
+            if n == 0 { sf::t("web-pages.settings.provisionKeys.none") } else { sf::t("android-settings.count", args=[("n", n.to_string())]) }
+          }, loc="src/sfpages/workspace_page.pion@stillfail")
+        }, loc="src/sfpages/workspace_page.pion@stillfail") |> ignore
+      }
       g.box(fn(row) {
         sf::link_row_node(row, fn() { sf::t("web-pages.settings.garden.title") }, fn() {
           ws_garden_panel(core, signals::untracked(here), .Node(row))

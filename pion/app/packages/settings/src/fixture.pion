@@ -349,6 +349,7 @@ fn fx_colab_first_machine() -> codec::Json {
 /// A station just updated, what the update said kept on its row (the core's `done`): a sentence beside the name, which
 /// a phone with bigger words drew over it (#5117; words_large_wbtest.mbt).
 // moved to 00_init_order.pion: fx_station_updated
+let fx_cloud_sleep : collections::Cell[String] = collections::Cell::{ v: "" }
 
 ///|
 /// A station whose channel's feed names earlier releases to go back to (the core's `earlier`), updating itself
@@ -527,6 +528,7 @@ fn fixture_reset() -> Unit {
   fx_station_console_tiers.v = false
   fx_station_update_failed.v = false
   fx_station_updated.v = false
+  fx_cloud_sleep.v = ""
   fx_maple_updating.v = false
   fx_maple_asleep.v = ""
   fx_maple_waking.v = false
@@ -1346,6 +1348,11 @@ pub fn fixture_page(mode : String) -> String {
     // the page's 设置 (its variables' sheet up over it), its 软件与设备
     // the page's 设置 (its variables' sheet up over it), its 软件与设备
     "settings-station-env" => station_parts.put("ws1/st1", "settings")
+    "settings-station-cloud" => {
+      fx_cloud_sleep.v = "auto"
+      station_parts.put("ws1/st1", "settings")
+    }
+    "settings-first-station-cloud" => fx.none = true
     // its 设置 while it is away: only what can be changed then
     // its 设置 while it is away: only what can be changed then
     "settings-stations-incompatible" => fx.willow_incompatible = true
@@ -1402,6 +1409,21 @@ pub fn fixture_page(mode : String) -> String {
     }
     "settings-backup" => {
       fx.copies = Some(fixture_copies_config())
+      fx.mba_online = true
+    }
+    "settings-backup-cloud" | "settings-backup-cloud-on" => {
+      let copies = fixture_copies_config()
+      let backup = field(Some(copies), "backup")
+      let targets = items(backup, "s3")
+      if m == "settings-backup-cloud-on" {
+        let target = set_field(targets[0], "id", str("monoid-cloud"))
+        let target = set_field(set_field(target, "name", str("Monoid Cloud")), "kind", str("broker"))
+        let target = set_field(set_field(target, "endpoint", str("https://cloud.example.com")), "brokerDomain", str("ws1"))
+        let target = set_field(set_field(target, "bucket", str("")), "accessKeyMask", str(""))
+        let target = set_field(set_field(target, "keyFingerprint", str("8eb4ac92")), "brokerTokenMask", str("…1234"))
+        targets.push(target)
+      }
+      fx.copies = Some(set_field(copies, "backup", set_field(backup.unwrap_or(obj([])), "s3", codec::Json::Array(targets))))
       fx.mba_online = true
     }
     "settings-backup-station" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" => {
@@ -2155,6 +2177,9 @@ pub fn fixture_page(mode : String) -> String {
   let moves = move_fixture_mode(m)
   match m {
     "settings" => "home"
+    "settings-first-station-cloud" => "stations"
+    "settings-station-cloud" => "station:ws1/st1"
+    "settings-backup-cloud" | "settings-backup-cloud-on" => "backup"
     _ if moves && (m == "settings-station-move-section" || m == "settings-station-move-offered") => "station:ws1/st1"
     _ if moves => "move:ws1/st1"
     "settings-backup" | "settings-backup-off" | "settings-backup-off-s3" | "settings-backup-declined" | "settings-backup-declined-two" | "settings-backup-joined" | "settings-backup-moved" | "settings-backup-held" => "backup"
@@ -4280,7 +4305,7 @@ fn pairing_places() -> Array[codec::Json] {
 ///|
 /// The shell can read the first topic before fixture_page opens the requested place.
 pub fn fx_no_station(mode : String) -> Bool {
-  fx.none || mode == "settings-first-station" || mode.starts_with("settings-first-station-l4es-") || mode == "settings-first-station-hub" || mode.starts_with("place-first-station-")
+  fx.none || mode == "settings-first-station" || mode == "settings-first-station-cloud" || mode.starts_with("settings-first-station-l4es-") || mode == "settings-first-station-hub" || mode.starts_with("place-first-station-")
 }
 
 ///|
@@ -4333,6 +4358,16 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
               Some(codec::Json::Object(next))
             }
             _ => Some(view)
+          }
+        } else if mode == "settings-first-station-cloud" || mode == "settings-station-cloud" {
+          let joined = mode == "settings-station-cloud"
+          let quota = obj([("limit", codec::Json::Number(2.0, None)), ("used", codec::Json::Number(if joined { 1.0 } else { 0.0 }, None)), ("size", str("standard")), ("scope", str("account"))])
+          let view = set_field(view, "cloud_station", quota)
+          if joined {
+            let item = obj([("id", str("cloud-1")), ("name", str("Willow")), ("station", str("st1")), ("provider", str("l4es")), ("pool", str("platform")), ("size", str("standard")), ("sleep_mode", str(fx_cloud_sleep.v))])
+            Some(set_field(view, "managed", codec::Json::Array([item])))
+          } else {
+            Some(set_field(view, "stations", codec::Json::Array([])))
           }
         } else if mode == "settings-l4es" {
           match view {
@@ -4473,6 +4508,20 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       // (settings-stations-motion: 3 comes, then Maple goes)
       // (place-remote-ws-one: Willow the only machine)
       let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else if mode == "place-remote-ws-one" { [fx_station("ws1/st1")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }
+      if mode == "settings-station-cloud" {
+        let hardware = str("Linux · 2 vCPU · 4 GB")
+        let cloud = set_field(all[0], "line", hardware)
+        let cloud = field_made(cloud, "host", fn(host) {
+          let linux = set_field(set_field(host, "os", str("linux")), "arch", str("x64"))
+          let linux = set_field(set_field(linux, "cpuModel", str("AMD EPYC")), "cpus", codec::Json::Number(2.0, None))
+          set_field(set_field(linux, "identity", hardware), "madeOf", hardware)
+        })
+        all[0] = field_made(cloud, "overview", fn(o) {
+          field_made(fields_dropped(o, ["permissions"]), "updates", fn(updates) {
+            each_made(updates, fn(item) { set_field(item, "checkedAt", codec::Json::Number(1795189320000.0, None)) })
+          })
+        })
+      }
       // (settings-stations-os: Cedar, a Windows machine, beside them)
       if fx.motion >= 1 || fx.retire_others >= 2 || fx.os_icons > 0 {
         all.push(fx_station("ws1/st3"))
@@ -5340,6 +5389,11 @@ pub fn fixture_call(name : String, params : codec::Json) -> Option[Result[codec:
     // (an invitation by link to whoever opens it first: workspace.invite without an email, cloud directory/members.ts)
     // (the one made for another role taken back)
     "workspace.revokeInvitation" => Some(Ok(obj([])))
+    "workspace.setServerlessSleepMode" if fx_cloud_sleep.v != "" && text(p, "id") == "cloud-1" => {
+      fx_cloud_sleep.v = text(p, "sleep_mode")
+      fx_changed()
+      Some(Ok(obj([])))
+    }
     "workspace.invite" if text(p, "email") == "" => Some(Ok(obj([("token", str("demo-token")), ("id", str("01JDEMO0000000000000000000")), ("expires_at", codec::Json::Number(1700604800.0, Option::None)), ("url", str("https://still.fail/invite#demo-token"))])))
     "workspace.renameStation" => {
       // a name, or (the mark picker's) a mark

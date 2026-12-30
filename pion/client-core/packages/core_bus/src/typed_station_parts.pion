@@ -102,6 +102,9 @@ pub struct TypedCopyPeerChoice {
 #json(rename_all = "camelCase")
 pub struct TypedCopyS3Target {
   pub id : String
+  pub kind : Option[String]
+  pub broker_domain : Option[String]
+  pub broker_token_mask : Option[String]
   pub name : String
   pub endpoint : String
   pub region : String

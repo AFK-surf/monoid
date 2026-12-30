@@ -450,13 +450,14 @@ fn sl_prev_of(keys : () -> Array[String], target : String) -> () -> Option[Strin
 /// wait for one who may; while the workspace is read, a line saying so. A wide frame's Station place shows it too.
 pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : () -> settings::Here, add : () -> Bool, adding : (view::View) -> Unit) -> Unit {
   let ws = fn() { settings::workspace_view(core, here()) }
-  // (where the workspace's org binds its stations itself, no first one asked for over what says so under it: that
-  // there is none, no lead)
+  // An org may give the workspace a cloud pool while it forbids bringing a machine of one's own.
   let byod = fn() { settings::station_byod_here(core, here()) }
-  let v2_first = fn() { byod() && !ws_org(ws().value) && settings::manages(core, here()) == Some(true) }
+  let cloud_only = fn() { !byod() && settings::text(cloud_quota(ws().value), "scope") == "workspace" && l4es_manager(core, here()) }
+  let org_only = fn() { ws_org(ws().value) && cloud_quota(ws().value) is None }
+  let v2_first = fn() { byod() && !org_only() && settings::manages(core, here()) == Some(true) }
   b.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
   sf::section_heading_node(b, fn() {
-    if byod() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") }
+    if byod() || cloud_only() { sf::t("android-settings.station.first") } else { sf::t("web-pages.remote.noStations") }
   }, note=fn() {
     if byod() && !v2_first() { sf::t("android-settings.station.firstNote") } else { "" }
   }, loc="src/sfpages/stations_list.pion@stillfail")
@@ -464,19 +465,20 @@ pub fn stations_first_scene_node(b : view::View, core : settings::Core, here : (
     if ws().value is Option::None {
       None
     } else {
-      let byod = settings::station_byod_here(core, here())
-      Some((here().workspace, byod && settings::manages(core, here()) == Some(true), add(), byod, ws_org(ws().value)))
+      let can_create = cloud_only() || (byod() && settings::manages(core, here()) == Some(true))
+      Some((here().workspace, can_create, add(), byod(), org_only()))
     }
   }, fn(e, can) {
     e.width_share(.Is(1.0), loc="src/sfpages/stations_list.pion@stillfail") |> ignore
     match can {
-      Some((_, true, _, _, false)) => {
+      Some((_, true, _, false, _)) => first_station_l4es_node(e, core, here)
+      Some((_, true, _, true, false)) => {
         settings::first_station_steps_node(
           e,
           core,
           signals::untracked(here),
           cloud=fn(slot, connect_ink) { first_station_l4es_node(slot, core, here, connect_ink=connect_ink) },
-          cloud_bound=fn() { l4es_bound(core, here()) },
+          cloud_bound=fn() { serverless_ready(core, here()) },
           cloud_pending=fn() { !serverless_pending(core, here()).is_empty() },
           cloud_shown=fn() { ws_l4es_offered(ws().value) },
         )

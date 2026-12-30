@@ -724,7 +724,7 @@ fn ops_station_admin_request(op : String, params : base_codec::Json) -> OpResult
       params,
       "POST",
       "/copies/s3/test",
-      Some(p_pick(params, ["id", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "includeAttachments", "includeTranscripts", "accessKeyId", "secretAccessKey", "encryptionKey"])),
+      Some(p_pick(params, ["id", "kind", "brokerDomain", "brokerToken", "endpoint", "region", "bucket", "prefix", "forcePathStyle", "includeAttachments", "includeTranscripts", "accessKeyId", "secretAccessKey", "encryptionKey"])),
       OpEffect::None,
     )
   }

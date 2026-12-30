@@ -3,6 +3,8 @@ import "collections"
 import "dmath"
 import "settings"
 import "sf"
+import "sfbase"
+import "signals"
 import "ui"
 import "view"
 
@@ -68,4 +70,184 @@ test "L4ES 算力: a failed serverless station's row no longer says to press it,
   if l4es_row_deletes(t).length() != 2 { panic("its managers' 删除 missing") }
   if !(t.audit() == [] && t.squeeze_faults() == []) { panic("audit: " + t.audit().join("; ") + t.squeeze_faults().join("; ")) }
   sf::presenters_reset()
+}
+
+/// The same settings pages the 3x film covers. Check the narrow and wide layouts, including larger English text.
+fn cloud_audit(t : ui::Tester, at : String) -> Unit {
+  for scale in [1.0, 1.3] {
+    t.set_font_scale(scale)
+    for lang in [Option::None, Some("en")] {
+      sf::set_language(lang)
+      t.run_for(ui::move_most_ms)
+      let issues = t.audit()
+      issues.extend(t.squeeze_faults())
+      if !issues.is_empty() { panic(at + " " + scale.to_string() + " " + lang.unwrap_or("zh") + ": " + issues.join("; ")) }
+    }
+  }
+  sf::set_language(Option::None)
+  t.set_font_scale(1.0)
+  t.run_for(ui::move_most_ms)
+}
+
+fn cloud_expect_create(calls : Array[(String, codec::Json)], pool : String, system : String, size : String, sleep : String) -> Unit {
+  let sent = collections::arr_filter(calls, fn(c) { c.0 == "workspace.addServerless" })
+  if sent.length() != 1 { panic("expected one create, got " + sent.length().to_string()) }
+  let params = Some(sent[0].1)
+  if settings::text(params, "account") == "" || settings::text(params, "workspace") != "ws1" ||
+  settings::text(params, "pool") != pool || settings::text(params, "system") != system ||
+  settings::text(params, "size") != size || settings::text(params, "sleep_mode") != sleep {
+    panic("wrong serverless create parameters " + sent[0].1.stringify())
+  }
+}
+
+test "cloud station: first station has one sleep choice, locks plan hardware and sends the default or 24/7" {
+  for screen in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
+    let (w, h, platform) = screen
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Stations, w, h=h, platform=platform, mode="settings-first-station-cloud", over=fn(base) {
+      ws_changing(base, calls, workspace=fn(v) {
+        if platform != 2 { return v }
+        let q = ws_said(settings::field(v, "cloud_station"), "size", settings::str(""))
+        ws_said(v, "cloud_station", q.unwrap_or(codec::Json::Null))
+      })
+    })
+    t.run_for(ui::move_most_ms)
+    for label in ["云端 Station", "已用 0 / 2 台 · Linux · 2 核 4 GB", "休眠模式", "自动休眠", "7×24 常驻"] {
+      if t.find(label) is None { panic("missing " + label) }
+    }
+    for label in ["管理 L4ES", "连接 L4ES", "macOS", "自有 L4ES", "规格", "系统"] {
+      if t.find(label) is Some(_) { panic("unavailable " + label) }
+    }
+    cloud_audit(t, "platform " + w.to_string())
+    if platform == 2 { t.tap_text("7×24 常驻"); t.run_for(ui::move_most_ms) }
+    t.click(.Button, label="创建云端 Station")
+    t.run_for(ui::move_most_ms)
+    cloud_expect_create(calls, "platform", "linux", "standard", if platform == 2 { "always_on" } else { "auto" })
+  }
+}
+
+test "cloud station: the last slot taken disables only the platform pool, switching back cannot send macOS" {
+  for own in [true, false] {
+    let full = signals::signal(true)
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Stations, 390.0, h=844.0, platform=2, mode="settings-first-station-l4es-bound", over=fn(base) {
+      ws_changing(base, calls, workspace=fn(w) {
+        ws_said(w, "cloud_station", settings::obj([
+          ("limit", codec::Json::Number(3.0, None)), ("used", codec::Json::Number(if full.get() { 3.0 } else { 1.0 }, None)), ("size", settings::str("large")),
+        ]))
+      })
+    })
+    t.run_for(ui::move_most_ms)
+    if !t.get(.Button, label="创建云端 Station").disabled || t.find("云端 Station 名额已满") is None || t.find("已用 3 / 3 台 · Linux · 4 核 8 GB") is None { panic("wrong full plan") }
+    ws_press(t, .Button, "创建云端 Station")
+    if collections::arr_iter(calls).any(fn(c) { c.0 == "workspace.addServerless" }) { panic("created over quota") }
+    t.tap_text("自有 L4ES")
+    t.run_for(ui::move_most_ms)
+    if t.find("macOS") is None || t.find("云端 Station 名额已满") is Some(_) { panic("own pool must still work") }
+    t.tap_text("macOS")
+    t.tap_text("7×24 常驻")
+    t.run_for(ui::move_most_ms)
+    if own {
+      cloud_audit(t, "both pools")
+      t.click(.Button, label="创建 Station")
+    } else {
+      full.set(false)
+      t.tap_text("Monoid 云端")
+      t.run_for(ui::move_most_ms)
+      if t.find("macOS") is Some(_) { panic("macOS carried over") }
+      t.click(.Button, label="创建云端 Station")
+    }
+    t.run_for(ui::move_most_ms)
+    if own { cloud_expect_create(calls, "workspace", "macos", "standard", "always_on") }
+    else { cloud_expect_create(calls, "platform", "linux", "large", "always_on") }
+  }
+}
+
+test "cloud station: a workspace with no quota and no binding stays dark, the platform panel offers creation without OAuth" {
+  if ws_l4es_offered(Some(settings::obj([]))) || ws_l4es_offered(Some(settings::obj([("cloud_station", settings::obj([("limit", codec::Json::Number(0.0, None))]))]))) { panic("unexpected offer") }
+  let dark = setting_tester(.Stations, 1280.0, mode="settings-first-station", h=800.0)
+  if dark.find("云端 Station") is Some(_) || dark.find("休眠模式") is Some(_) { panic("unexpected platform offer") }
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Workspace, 1280.0, mode="settings-station-cloud", h=1000.0, over=fn(base) { ws_changing(base, calls) })
+  if t.find("已用 1 / 2 台") is None { panic("quota missing on workspace row") }
+  t.tap_text("云端 Station")
+  t.run_for(ui::move_most_ms)
+  if t.find("Monoid 云端") is None || t.find("Linux · 2 核 4 GB") is None || t.find("连接 L4ES") is Some(_) { panic("wrong facts") }
+  t.tap_text("创建云端 Station")
+  t.run_for(ui::move_most_ms)
+  if t.find("macOS") is Some(_) || t.find("自动休眠") is None { panic("wrong panel") }
+  t.tap_text("7×24 常驻")
+  t.run_for(ui::move_most_ms)
+  ws_press(t, .Button, "创建云端 Station")
+  t.run_for(ui::move_most_ms)
+  cloud_expect_create(calls, "platform", "linux", "standard", "always_on")
+  sf::presenters_reset()
+}
+
+test "cloud station: an unreachable platform station never offers or sends a force delete" {
+  let calls : Array[codec::Json] = []
+  let t = setting_tester(.Workspace, 1280.0, mode="settings-station-cloud", h=1000.0, over=fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      if name == "workspace.deleteServerless" {
+        calls.push(params)
+        done(Err(settings::obj([("code", settings::str("l4es_unreachable")), ("message", settings::str("unreachable"))])))
+      } else { (base.call)(name, params, done) }
+    } }
+  })
+  t.tap_text("云端 Station")
+  t.run_for(ui::move_most_ms)
+  ws_press(t, .Button, "删除")
+  t.run_for(ui::move_most_ms)
+  if t.find("云端 Station 和磁盘上的所有数据将一并删除，无法恢复。") is None || !calls.is_empty() { panic("platform confirmation") }
+  ws_press(t, .Button, "删除云端 Station")
+  t.run_for(ui::move_most_ms)
+  if calls.length() != 1 || settings::text(Some(calls[0]), "id") != "cloud-1" || settings::flag(Some(calls[0]), "force") ||
+  t.find(sf::t("web-pages.settings.serverless.removeOnly")) is Some(_) { panic("unsafe force option") }
+  sf::presenters_reset()
+}
+
+test "cloud station: a workspace allotment is usable without offering a personal machine in an org" {
+  let calls : Array[(String, codec::Json)] = []
+  let t = setting_tester(.Stations, 390.0, h=844.0, platform=2, mode="settings-first-station-cloud", ready=fn() {
+    ons_policy(true, false, [])
+  }, over=fn(base) {
+    ws_changing(base, calls, workspace=fn(w) {
+      let org = settings::obj([("id", settings::str("acme")), ("allow_byod_station", codec::Json::False)])
+      let q = ws_said(settings::field(w, "cloud_station"), "scope", settings::str("workspace"))
+      ws_said(ws_said(w, "org", org), "cloud_station", q.unwrap_or(codec::Json::Null))
+    })
+  })
+  t.run_for(ui::move_most_ms)
+  let words = collections::arr_map(t.words(), fn(w) { w.0 }).join("|")
+  if words.contains("由企业统一绑定") || words.contains("添加其他电脑") || words.contains("连接 L4ES") { panic("exposed an unrelated station path " + words) }
+  cloud_audit(t, "org cloud only")
+  t.click(.Button, label="创建云端 Station")
+  t.run_for(ui::move_most_ms)
+  cloud_expect_create(calls, "platform", "linux", "standard", "auto")
+}
+
+test "cloud station: after a downgrade managers can still see and delete a platform station without a new allocation" {
+  for org in [false, true] {
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Workspace, 1280.0, mode="settings-station-cloud", h=1000.0, over=fn(base) {
+      ws_changing(base, calls, workspace=fn(v) {
+        let w = ws_said(ws_said(v, "cloud_station", codec::Json::Null), "l4es_allowed", codec::Json::False)
+        if org { ws_said(w, "org", settings::obj([("id", settings::str("acme"))])) } else { w }
+      })
+    })
+    if t.find(sf::t("android-settings.count", args=[("n", "1")])) is None { panic("missing remaining station count") }
+    t.tap_text("云端 Station")
+    t.run_for(ui::move_most_ms)
+    if t.find("Willow") is None || l4es_row_deletes(t).length() != 1 { panic("lost the existing station") }
+    for key in ["web-pages.settings.serverless.add", "web-pages.settings.cloud.create", "web-pages.settings.l4es.connect"] {
+      if t.find(sf::t(key)) is Some(_) { panic("unavailable action " + key) }
+    }
+    ws_press(t, .Button, "删除")
+    t.run_for(ui::move_most_ms)
+    ws_press(t, .Button, "删除云端 Station")
+    t.run_for(ui::move_most_ms)
+    let deleted = collections::arr_filter(calls, fn(c) { c.0 == "workspace.deleteServerless" })
+    if deleted.length() != 1 || settings::text(Some(deleted[0].1), "id") != "cloud-1" || settings::flag(Some(deleted[0].1), "force") { panic("delete after downgrade") }
+    sf::presenters_reset()
+  }
 }

@@ -88,6 +88,15 @@ test "cloud backup cleanup capability survives a partial station overview" {
   }
 }
 
+test "backup targets expose broker identity and a masked token only" {
+  let shown = b6e2a_copies("{\"manage\":true,\"backup\":{\"s3\":[{\"id\":\"cloud\",\"kind\":\"broker\",\"brokerDomain\":\"ws\",\"brokerTokenMask\":\"…1234\",\"brokerToken\":\"private\"},{\"id\":\"r2\"}]}}")
+  let targets = cj_arr(cj_at(shown, "backup"), "s3")
+  b6e2a_copies_field(targets[0], "kind", "broker")
+  b6e2a_copies_field(targets[0], "brokerDomain", "ws")
+  b6e2a_copies_field(targets[0], "brokerTokenMask", "…1234")
+  if cj_get(targets[0], "brokerToken") is Some(_) || cj_get(targets[1], "kind") is Some(_) { panic("raw token or invented legacy kind") }
+}
+
 test "S3 snapshot version is kept only as a nonempty string" {
   let current = cj_at(b6e2a_copies("{\"backup\":{\"s3Version\":\"snapshot-1\"}}"), "backup")
   b6e2a_copies_field(current, "s3Version", "snapshot-1")

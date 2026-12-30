@@ -876,6 +876,18 @@ test "screen.uninstall says the app's id, and the name and the copy it was shown
   }
 }
 
+test "copies.testS3 carries a broker draft without its display mask" {
+  let params = base_codec::json_obj([
+    ("station", base_codec::json_str(OPS_WS + "/st1")),
+    ("kind", base_codec::json_str("broker")),
+    ("brokerDomain", base_codec::json_str(OPS_WS)),
+    ("brokerToken", base_codec::json_str("draft")),
+    ("brokerTokenMask", base_codec::json_str("masked")),
+  ])
+  guard ops_request("copies.testS3", params) is OpResult::Ok(r) && r.body is Some(body) else { panic("missing target") }
+  cc_calls_ops_must(base_codec::json_stringify(body) == "{\"kind\":\"broker\",\"brokerDomain\":\"" + OPS_WS + "\",\"brokerToken\":\"draft\"}", "broker connection test")
+}
+
 test "S3 target options are forwarded unchanged to the connection test" {
   let params = base_codec::json_obj([
     ("station", base_codec::json_str(OPS_WS + "/st1")),
