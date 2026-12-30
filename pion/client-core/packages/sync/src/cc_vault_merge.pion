@@ -247,7 +247,7 @@ fn vault_take(
   if takes {
     h.set_in("vaults", id, Some(v))
     if vj_true(v, "deleted") {
-      for f in ["before", "reanchorBefore", "priors", "unrecoverableReanchor", "incompleteReanchor", "asks", "extraAsks", "discoverable", "joins", "joinDismisses"] {
+      for f in ["before", "reanchorBefore", "priors", "unrecoverableReanchor", "unrecoverableSigs", "incompleteReanchor", "incompleteWordRecovery", "recoveredByWords", "asks", "extraAsks", "discoverable", "joins", "joinDismisses"] {
         if h.get_in(f, id).is_some() {
           h.set_in(f, id, None)
         }
@@ -1022,7 +1022,8 @@ fn ClientCore::vault_items_heard(self : ClientCore, ws : String, station : Strin
           }
         }
         let iid = vj_text(d, "id")
-        if vault_item_newer(h0, fit, d, base_codec::json_obj_get(all, iid)) {
+        let had = base_codec::json_obj_get(all, iid)
+        if vault_item_newer(h0, fit, d, had) {
           base_codec::json_obj_set(all, iid, d)
           moved = true
         }

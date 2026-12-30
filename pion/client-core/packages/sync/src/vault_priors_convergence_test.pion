@@ -632,6 +632,7 @@ test "vault_priors 5: 24-word ordinary recovery and reanchor multi-candidate cle
   let stale_id = "i_01J00000000000000000000ST1"
   let i_stale = vrr_signed_item(keys.a1_sign, LW_WS, W2_VAULT, stale_id, 0L, 0L, k0, "stale-e0")
   let v0_new = l2_vault(W2_VAULT, keys.a1_sign, "u-alice", "", 0L, 0L, ["u-alice"], k0, [c_alice], name="RecNew", at=105L, rec_pub=Some(rpub))
+  let _ = w.core.vault_change_items(LW_WS, W2_VAULT, fn(all : Array[(String, base_codec::Json)]) -> Bool { base_codec::json_obj_set(all, stale_id, i_stale); true })
   let _ = w.core.vault_change(LW_WS, fn(h : VaultHeldEdit) -> Unit {
     h.set_in("unrecoverableReanchor", W2_VAULT, Some(base_codec::json_obj([(stale_id, base_codec::json_int(0))])))
   })
@@ -1277,6 +1278,12 @@ test "vault_priors 19: ordinary recovery counts unreadable item in incomplete, a
     unverified: 0,
     key_err: None,
     init_read_incomplete: false,
+    init_missed_sids: [],
+    catchup_done: false,
+    seen_ids: Map::new(),
+    done_ids: Map::new(),
+    skipped_sigs: Map::new(),
+    unverified_ids: Map::new(),
   }
   let mig_done = [false]
   w_inc.core.vault_recover_migrate_priors_k(vr_inc, v1_inc, k1, w_inc.core.vault_cap(LW_WS, W2_VAULT), fn() -> Option[protocol::CoreError] { None }, fn() -> Unit { mig_done[0] = true }, fn(_r : Result[base_codec::Json, protocol::CoreError]) -> Unit { mig_done[0] = true })
@@ -1340,6 +1347,12 @@ test "vault_priors 19: ordinary recovery counts unreadable item in incomplete, a
     unverified: 0,
     key_err: None,
     init_read_incomplete: false,
+    init_missed_sids: [],
+    catchup_done: false,
+    seen_ids: Map::new(),
+    done_ids: Map::new(),
+    skipped_sigs: Map::new(),
+    unverified_ids: Map::new(),
   }
   let mut out : Option[Result[(Int, Int), protocol::CoreError]] = None
   w2.core.vault_migrate_earlier_k(vr, v1_cur, k1, [], cap_r, fn() -> Option[protocol::CoreError] { None }, 1L, fn(r : Result[(Int, Int), protocol::CoreError]) -> Unit {
@@ -2117,6 +2130,12 @@ test "vault_priors 25: reanchor 409 never overwrites a concurrently adopted same
     unverified: 0,
     key_err: None,
     init_read_incomplete: false,
+    init_missed_sids: [],
+    catchup_done: false,
+    seen_ids: Map::new(),
+    done_ids: Map::new(),
+    skipped_sigs: Map::new(),
+    unverified_ids: Map::new(),
   }
   let mut out : Option[Result[(Int, Int), protocol::CoreError]] = None
   w.core.vault_migrate_earlier_k(vr, v1, k1, [], cap_r, fn() -> Option[protocol::CoreError] { None }, 1L, fn(r : Result[(Int, Int), protocol::CoreError]) -> Unit {
