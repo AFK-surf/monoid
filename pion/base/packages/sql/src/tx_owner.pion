@@ -467,9 +467,8 @@ fn Sql::classify_and_gate(
       return GateAction::Reject(if owner_is_soon(exp) { "deferred batch rolled back" } else { "sql transaction owner changed" })
     }
   }
-  if expected_sp_id > 0L && self.find_savepoint_owner(expected_sp_id) < 0 {
-    return GateAction::Reject("savepoint already closed")
-  }
+  if expected_sp_id > 0L && self.find_savepoint_owner(expected_sp_id) < 0 { return GateAction::Reject("savepoint already closed") }
+  if internal_sp && (kind is StmtKind::Savepoint) && !owner_is_active(self.tx_owner) { return GateAction::Reject("no active transaction for internal savepoint") }
   if (owner_is_managed(self.tx_owner) || self.host_sp_stack.length() > 0 || self.sp_depth() > 0) && !allow_settle {
     if kind is StmtKind::TxBegin || kind is StmtKind::TxCommit || kind is StmtKind::TxRollback ||
     ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, false)) {

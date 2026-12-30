@@ -1354,3 +1354,29 @@ test "tx_owner R11: internal RELEASE SAVEPOINT never invokes note_tx_sql probe o
   }
   db.close()
 }
+
+test "tx_owner R12: install_optional rejects internal SAVEPOINT after initialize outer tx rolled back to Idle" {
+  let st = TxoStand::new()
+  let db = txo_ok(Sql::open(st.shell, "txo-r12"), "open")
+  let opt_err = [""]
+  let init_res = db.initialize(fn() -> SqlResult[Unit] {
+    let _ = txo_err(Burst::in_host_tx(db, fn(_ : Burst) -> SqlResult[Unit] {
+      db.set_read_only(true)
+      SqlResult::Ok(())
+    }), "r12 host_tx fallback rollback")
+    txo_must(!st.in_tx, "r12 outer tx rolled back to Idle")
+    db.set_read_only(false)
+    opt_err[0] = txo_err(db.install_optional(fn() -> SqlResult[Int] {
+      db.run("INSERT INTO t VALUES (1)")
+    }), "r12 install_optional rejected on Idle")
+    SqlResult::Ok(())
+  })
+  let _ = txo_err(init_res, "r12 initialize must fail after lost outer tx")
+  txo_must(opt_err[0].contains("rolled back"), "r12 install_optional err: " + opt_err[0])
+  txo_must(!st.in_tx, "r12 remains idle")
+  for op in st.ops {
+    txo_must(!(op.0 == "sql.exec" && op.1 == "SAVEPOINT burst_1"), "r12 must not open internal SAVEPOINT on Idle")
+    txo_must(!(op.0 == "sql.run" && op.1 == "INSERT INTO t VALUES (1)"), "r12 must not write row on Idle")
+  }
+  db.close()
+}
