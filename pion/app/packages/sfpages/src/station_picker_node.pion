@@ -342,37 +342,44 @@ fn sp_preset_constraint_bar(
     sf::words_node(bar, fn() { sf::t("web-main.newChat.presetConstraintNote", args=[("name", settings::text(v, "presetName"))]) }, fn() { sp_auto_hint }, loc="src/sfpages/station_picker_node.pion@stillfail")
     .grow(.Is(1.0)).basis(.Is(Some(0.0))).shrink(.Is(1.0)).min_width(.Is(Some(0.0)))
     |> ignore
-    let is_own = preset_picked_own(v)
-    sf::button_node(bar, fn() {
-      if is_own { sf::t("web-main.preset.edit") } else { sf::t("web-main.preset.copyNamed", args=[("name", settings::text(v, "presetName"))]) }
-    }, fn() {
-      let picked_id = settings::text(v, "preset")
-      let at = settings::text(v, "presetStation")
-      let stations = sp_picker_stations_of(src, w, v)
-      let cur_at = settings::text(settings::field(v, "station"), "station")
-      let fallback_at = if cur_at != "" {
-        cur_at
-      } else {
-        let mut first = ""
-        for s in stations {
-          if settings::flag(Some(s), "online") && settings::text(Some(s), "station") != "" {
-            first = settings::text(Some(s), "station")
-            break
+    let is_own = match settings::field(v, "presetOwn") {
+      Some(codec::Json::True) => true
+      Some(codec::Json::False) => false
+      _ => preset_picked_own(v)
+    }
+    let has_addr = !sp_picker_stations_of(src, w, v).is_empty() || settings::text(v, "presetStation") != "" || settings::text(settings::field(v, "station"), "station") != ""
+    if has_addr {
+      sf::button_node(bar, fn() {
+        if is_own { sf::t("web-main.preset.edit") } else { sf::t("web-main.preset.copyNamed", args=[("name", settings::text(v, "presetName"))]) }
+      }, fn() {
+        let picked_id = settings::text(v, "preset")
+        let at = settings::text(v, "presetStation")
+        let stations = sp_picker_stations_of(src, w, v)
+        let cur_at = settings::text(settings::field(v, "station"), "station")
+        let fallback_at = if cur_at != "" {
+          cur_at
+        } else {
+          let mut first = ""
+          for s in stations {
+            if settings::flag(Some(s), "online") && settings::text(Some(s), "station") != "" {
+              first = settings::text(Some(s), "station")
+              break
+            }
           }
+          if first != "" { first } else if !stations.is_empty() { settings::text(Some(stations[0]), "station") } else { "" }
         }
-        if first != "" { first } else if !stations.is_empty() { settings::text(Some(stations[0]), "station") } else { "" }
-      }
-      let up = collections::arr_iter(stations).any(fn(s) { settings::text(Some(s), "station") == at })
-      let use_at = if up { at } else { fallback_at }
-      if is_own {
-        close()
-        if use_at != "" {
-          preset_dialog(src, w, use_at, picked_id, stations, browse_station=fallback_at)
+        let up = collections::arr_iter(stations).any(fn(s) { settings::text(Some(s), "station") == at })
+        let use_at = if up { at } else { fallback_at }
+        if is_own {
+          close()
+          if use_at != "" {
+            preset_dialog(src, w, use_at, picked_id, stations, browse_station=fallback_at)
+          }
+        } else if use_at != "" {
+          preset_copy_run(src, w, use_at, picked_id, stations, close)
         }
-      } else if use_at != "" {
-        preset_copy_run(src, w, use_at, picked_id, stations, close)
-      }
-    }, tone=.Plain, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+      }, tone=.Plain, loc="src/sfpages/station_picker_node.pion@stillfail") |> ignore
+    }
     sf::button_node(bar, fn() { sf::t("web-main.preset.none") }, fn() {
       sfbase::pick_new(src, w.id, collections::ordered_map_from_array([("preset", codec::Json::String("")), ("presetStation", codec::Json::String(""))]))
       close()
@@ -863,7 +870,11 @@ fn station_few_picker_node(
     } else {
       mode_sig.set("stations")
     }
-    sp_pick_stations(src, w.id, next, on_err=restore_state(prev))
+    if next.length() > sp_stations_max {
+      sfbase::toast_later(sf::t("web-main.newChat.stationsLimit"))
+    } else {
+      sp_pick_stations(src, w.id, next, on_err=restore_state(prev))
+    }
   }
   sp_preset_constraint_bar(n, src, w, v, close, sides=8.0)
   sp_all_row_node(n, all_count, is_all, fn() { !stations_fn().is_empty() || !sp_collect_tags_with_selected(stations_fn(), labels_sig.get()).is_empty() }, fn() {
@@ -1092,7 +1103,11 @@ fn station_many_picker_node(
     } else {
       mode_sig.set("stations")
     }
-    sp_pick_stations(src, w.id, next, on_err=restore_state(prev))
+    if next.length() > sp_stations_max {
+      sfbase::toast_later(sf::t("web-main.newChat.stationsLimit"))
+    } else {
+      sp_pick_stations(src, w.id, next, on_err=restore_state(prev))
+    }
   }
   let role : StationPickRole = StationPickRole::{
     many: false,

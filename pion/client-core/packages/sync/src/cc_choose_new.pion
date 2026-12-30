@@ -650,13 +650,21 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     }
   }
   let preset_fields = fn() {
-    let (pid, pat, pname, pmarks) = match picked {
-      Some((p, at)) => (present::cj_text(p, "id").unwrap_or(""), at, present::cj_text(p, "name").unwrap_or(""), self.choose_marks(p, at))
-      None => ("", "", "", [])
+    let (pid, pat, pname, pmarks, pown) = match picked {
+      Some((p, at)) => {
+        let id = present::cj_text(p, "id").unwrap_or("")
+        let own = match self.choose_presets_kept(scope_ws) {
+          Some(h) => h.get(id).is_some()
+          None => false
+        }
+        (id, at, present::cj_text(p, "name").unwrap_or(""), self.choose_marks(p, at), own)
+      }
+      None => ("", "", "", [], false)
     }
     set("preset", base_codec::json_str(pid))
     set("presetStation", base_codec::json_str(pat))
     set("presetName", base_codec::json_str(pname))
+    set("presetOwn", base_codec::json_bool(pown))
     set("presetMarks", base_codec::json_arr(pmarks))
     set("presetModel", base_codec::json_bool(has_binds && binds_model.is_some()))
     set("presetStations", base_codec::json_bool(has_binds && binds_restricted.is_some()))

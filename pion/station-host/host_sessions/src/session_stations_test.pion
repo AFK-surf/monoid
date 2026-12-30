@@ -616,6 +616,16 @@ test "session stations round4: legacy PUT /presets/:id, second station targetLeg
   let err_msg = preset_labels_refusal(emp_p, "st2", no_lbl).unwrap_or("")
   debug_assert(err_msg.contains("gpu=\"\""), "empty label refusal distinguishes gpu=\"\": " + err_msg)
 
+  // 5) Round 5 P1 #2: GET /presets/kept (via presets_kept reading disk) preserves targetLegacy: true
+  let s2_read = presets_kept(at2, "u-1", "lin@example.com")
+  debug_assert(s2_read.length() == 1 && preset_is_target_legacy(s2_read[0]), "presets_kept from disk retains targetLegacy: true")
+
+  // 6) Round 5 P1 #4: sched_chat_named with explicit_station=false preserves auto-placed remote scope
+  let auto_args = sched_chat_named(base_codec::json_obj([("preset", base_codec::json_str("p-lbl"))]), "st2", explicit_station=false)
+  debug_assert(field(auto_args, "station") == "st2" && prop(auto_args, "explicitStation") is Bool(false), "auto-placed remote records explicitStation: false")
+  let hand_args = sched_chat_named(base_codec::json_obj([("station", base_codec::json_str("st2")), ("preset", base_codec::json_str("p-lbl"))]), "st2", explicit_station=true)
+  debug_assert(prop(hand_args, "explicitStation") is Bool(true), "explicit station records explicitStation: true")
+
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir1)
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir2)
 }

@@ -14,51 +14,28 @@ fn preset_rev_of(p : base_codec::Json) -> Int64 {
   }
 }
 
-/// If `v` is a `presetNarrow` object binding `(presetId, presetRev) -> target`, decode its target
-/// ONLY when `picked` matches that exact `(presetId, presetRev)`.
-fn preset_narrow_target_for(v : Option[base_codec::Json], picked : Option[(base_codec::Json, String)]) -> Option[present::StationTarget] {
-  match v {
-    Some(base_codec::Json::Obj(fs)) => {
-      let obj = base_codec::Json::Obj(fs)
-      if present::cj_text(obj, "mode") == Some("presetNarrow") {
-        let bound_id = present::cj_text(obj, "presetId").unwrap_or("")
-        let bound_rev = match present::cj_get(obj, "presetRev") {
-          Some(base_codec::Json::Num(n, _)) => n.to_int64()
-          _ => -1L
-        }
-        match picked {
-          Some((p, _)) => {
-            let pid = present::cj_text(p, "id").unwrap_or("")
-            let prev = preset_rev_of(p)
-            if bound_id.length() > 0 && pid == bound_id && prev == bound_rev {
-              present::station_target_from_pref_json(present::cj_at(obj, "target"))
-            } else {
-              None
-            }
-          }
-          None => None
-        }
-      } else {
-        None
-      }
-    }
-    _ => None
+/// Decode an explicit `narrow` object stored inside `ws:<scope>:preset` ONLY when `presetRev` matches `picked`'s `rev`.
+fn ClientCore::choose_preset_narrow_for(self : ClientCore, scope_ws : String, picked : Option[(base_codec::Json, String)]) -> Option[present::StationTarget] {
+  let (p, _) = match picked { Some(x) => x; None => return None }
+  let kept_preset = match self.choose_record("ws:" + scope_ws + ":preset") { Some(x) => x; None => return None }
+  let narrow = present::cj_at(kept_preset, "narrow")
+  if !present::cj_is_obj(narrow) { return None }
+  let bound_rev = match present::cj_get(narrow, "presetRev") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => -1L
   }
+  if preset_rev_of(p) != bound_rev { return None }
+  present::station_target_from_pref_json(present::cj_at(narrow, "target"))
 }
 
 /// Parse a raw `ws:<scope>:last` (`choice:last`) JSON value into a `StationTarget`.
-/// Supports JSON objects (`all`/`labels`/`many`/`presetNarrow`), legacy `AUTO_STATION`, and single station id strings.
+/// `ws:<scope>:last` holds ONLY the workspace default target (single id string, legacy `AUTO_STATION`, or pool JSON object).
 fn station_target_from_last_json(v : Option[base_codec::Json]) -> present::StationTarget {
   match v {
     Some(base_codec::Json::Obj(fs)) => {
-      let obj = base_codec::Json::Obj(fs)
-      if present::cj_text(obj, "mode") == Some("presetNarrow") {
-        present::StationTarget::Unrestricted
-      } else {
-        match present::station_target_from_pref_json(obj) {
-          Some(t) => t
-          None => present::StationTarget::Unrestricted
-        }
+      match present::station_target_from_pref_json(base_codec::Json::Obj(fs)) {
+        Some(t) => t
+        None => present::StationTarget::Unrestricted
       }
     }
     Some(base_codec::Json::Str(s)) => {
@@ -92,7 +69,7 @@ fn ClientCore::choose_kept_target(self : ClientCore, scope_ws : String) -> prese
   station_target_from_last_json(self.choose_kept_raw(scope_ws))
 }
 
-/// Persist the workspace's station target preference atomically in the single `ws:<scope>:last` key.
+/// Persist the workspace's default station target atomically in `ws:<scope>:last`.
 /// Single stations and legacy whitelist stay plain strings; `All`, `Labels`, and `Many` store JSON objects.
 fn ClientCore::choose_keep_target(self : ClientCore, scope_ws : String, target : present::StationTarget) -> Unit {
   match target {
@@ -111,24 +88,27 @@ fn ClientCore::choose_keep_target(self : ClientCore, scope_ws : String, target :
   }
 }
 
-/// Persist an explicit user narrowing inside an active restricted preset `(preset_id, preset_rev)`.
-/// Stored inside the single `ws:<scope>:last` key so editing, switching, or clearing the preset invalidates it automatically.
+/// Persist an explicit user narrowing directly inside `ws:<scope>:preset` (`narrow: { presetRev, target }`),
+/// leaving `ws:<scope>:last` completely untouched so cancelling or switching presets restores the workspace default.
 fn ClientCore::choose_keep_preset_narrow(
   self : ClientCore,
   scope_ws : String,
-  preset_id : String,
   preset_rev : Int64,
   target : present::StationTarget,
 ) -> Unit {
+  let kept_preset = match self.choose_record("ws:" + scope_ws + ":preset") {
+    Some(base_codec::Json::Obj(fs)) => fs
+    _ => return
+  }
   match present::station_target_snapshot_json(target) {
     Some(tj) => {
-      let wrapped = base_codec::json_obj([
-        ("mode", base_codec::json_str("presetNarrow")),
-        ("presetId", base_codec::json_str(preset_id)),
+      let out = kept_preset.copy()
+      let narrow = base_codec::json_obj([
         ("presetRev", base_codec::json_int64(preset_rev)),
         ("target", tj),
       ])
-      self.choose_put("ws:" + scope_ws + ":last", Some(wrapped))
+      base_codec::json_obj_set(out, "narrow", narrow)
+      self.choose_put("ws:" + scope_ws + ":preset", Some(base_codec::json_obj(out)))
     }
     None => ()
   }
@@ -166,11 +146,9 @@ fn ClientCore::target_within_constraint(
 }
 
 /// Effective target for New Chat in `scope_ws`:
-/// - Any non-`Unrestricted` preset (`Single`, `Many`, `Labels`, `All`, `AutoWhitelist`) governs directly, EXCEPT when
-///   the single `ws:<scope>:last` key holds an explicit `presetNarrow` object matching the active preset's `(id, rev)`
-///   and staying within its constraint. Plain workspace `last` (e.g. `"st1"`) never overrides a preset.
-/// - Only an `Unrestricted` preset (or no preset) inherits the workspace's default target from `ws:<scope>:last`.
-///   Stale `presetNarrow` objects are always ignored when `(presetId, presetRev)` no longer matches.
+/// - Non-`Unrestricted` presets govern directly unless `ws:<scope>:preset.narrow` matches the active preset's `rev`.
+///   For legacy `AutoWhitelist` presets with no `narrow`, an explicit legacy `Single(id)` in `ws:<scope>:last` is respected.
+/// - Only an `Unrestricted` preset (or no preset) inherits the workspace default from `ws:<scope>:last`.
 fn ClientCore::choose_effective_target(
   self : ClientCore,
   scope_ws : String,
@@ -186,20 +164,30 @@ fn ClientCore::choose_effective_target(
   } else {
     self.choose_kept_raw(scope_ws)
   }
+  let kept = station_target_from_last_json(raw_opt)
   match picked {
     Some((p, _)) => {
       let pt = present::preset_station_target(p)
       match pt {
         present::StationTarget::Unrestricted => ()
         present::StationTarget::Single(_) => return pt
-        present::StationTarget::All | present::StationTarget::AutoWhitelist => {
-          match preset_narrow_target_for(raw_opt, picked) {
+        present::StationTarget::All => {
+          match self.choose_preset_narrow_for(scope_ws, picked) {
             Some(nt) => return nt
             None => return pt
           }
         }
+        present::StationTarget::AutoWhitelist => {
+          match self.choose_preset_narrow_for(scope_ws, picked) {
+            Some(nt) => return nt
+            None => match kept {
+              present::StationTarget::Single(_) => return kept
+              _ => return pt
+            }
+          }
+        }
         present::StationTarget::Many(_) | present::StationTarget::Labels(_) => {
-          match preset_narrow_target_for(raw_opt, picked) {
+          match self.choose_preset_narrow_for(scope_ws, picked) {
             Some(nt) if self.target_within_constraint(scope_ws, pt, nt) => return nt
             _ => return pt
           }
@@ -208,7 +196,7 @@ fn ClientCore::choose_effective_target(
     }
     None => ()
   }
-  station_target_from_last_json(raw_opt)
+  kept
 }
 
 /// Online chat stations (non-task-only) matching `target`.
@@ -521,4 +509,42 @@ fn station_target_stamp_json(t : present::StationTarget) -> base_codec::Json {
     present::StationTarget::Many(ids) => base_codec::json_obj([("mode", base_codec::json_str("stations")), ("stations", present::ch_str_arr(ids))])
     present::StationTarget::Labels(ls) => base_codec::json_obj([("mode", base_codec::json_str("labels")), ("labels", views::station_labels_to_json(ls))])
   }
+}
+
+/// `assertCreateStation`: in pool mode (`all` / `auto` / `labels` / `stations`), a station outside the resolved
+/// pool up now is refused, never silently swapped.
+fn ClientCore::choose_assert_create_station(
+  self : ClientCore,
+  station : String,
+  of_name : String,
+  placed : Option[ChoosePlacement],
+  target_override? : Option[present::StationTarget] = None,
+) -> Result[Unit, protocol::CoreError] {
+  if of_name != "new" {
+    return Ok(())
+  }
+  match placed {
+    Some(p) => if p.policy { return Ok(()) }
+    None => ()
+  }
+  let scope_ws = choose_scope_of(station)
+  let online = match self.choose_online(scope_ws) {
+    Ok((up, _)) => up
+    Err(_) => return Ok(())
+  }
+  let target = match target_override {
+    Some(Some(t)) => t
+    _ => self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws))
+  }
+  let (pool, is_pool) = self.choose_target_pool(scope_ws, target, online)
+  if !is_pool {
+    return Ok(())
+  }
+  let sid = present::choose_station_id(station)
+  for i in 0..<pool.length() {
+    if cj_string(pool[i], "station") == Some(station) || cj_string(pool[i], "id") == Some(sid) {
+      return Ok(())
+    }
+  }
+  Err(invalid_params(i18n::tr(self.lang, target_empty_error_key(target))))
 }

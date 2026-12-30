@@ -170,7 +170,7 @@ test "station target regressions: model change keeps label pool, in-range preset
     present::StationTarget::Many(ids) => ch_must(ids == ["st1", "st2"], "legacy last=st1 never shrinks 2-station preset")
     _ => panic("expected Many(st1,st2) despite legacy last=st1")
   }
-  core.choose_keep_preset_narrow(CH_WS, "p-gpu", 1L, present::StationTarget::Single("st3"))
+  core.choose_keep_preset_narrow(CH_WS, 1L, present::StationTarget::Single("st3"))
   match core.choose_effective_target(CH_WS, Some((gpu_rev1, ch_st("st1")))) {
     present::StationTarget::Single(s) => ch_must(s == "st3", "matching presetNarrow narrows restricted preset")
     _ => panic("expected Single(st3) under matching presetNarrow")
@@ -252,4 +252,48 @@ test "station target round4: legacy scope fallback, single->all edit, presetNarr
   let over = search_decode("{\"id\":\"p65\",\"owner\":\"u-1\",\"rev\":1,\"updatedAt\":10,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Big\",\"instructions\":\"\",\"dirs\":[],\"stations\":[" + present::mn_join(s65, ",") + "]}")
   ch_must(views::record_of(over).is_err(), "65 stations refused on write")
   ch_must(views::record_of(over, allow_over_cap=true).is_ok(), "65 stations kept readable with allow_over_cap=true")
+}
+
+test "station target round5: ws:preset narrow keeps ws:last intact and legacy AutoWhitelist respects last=st1" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov = "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":true},\"scheduling\":{\"station\":{\"labels\":{\"gpu\":\"true\"}}}}"
+  ch_overview(core, "st1", ov)
+  ch_overview(core, "st2", ov)
+
+  // 1) Workspace defaults to gpu -> pick All preset -> narrow to st2 -> clear preset restores gpu -> re-pick restores All
+  let recs = "{\"records\":{\"pall\":{\"id\":\"pall\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"All\",\"instructions\":\"\",\"dirs\":[],\"allStations\":true},\"pauto\":{\"id\":\"pauto\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Auto\",\"instructions\":\"\",\"dirs\":[],\"autoStation\":true}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", recs)
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stationLabels\":{\"gpu\":\"true\"}}")
+  let _ = ch_ok(core, 2, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pall\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st2\"}")
+  match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
+    present::StationTarget::Single(s) => ch_must(s == "st2", "narrowed to st2 under All preset")
+    _ => panic("expected Single(st2)")
+  }
+  let _ = ch_ok(core, 4, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"\",\"presetStation\":\"\"}")
+  match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
+    present::StationTarget::Labels(ls) => ch_must(ls.length() == 1 && ls[0].0 == "gpu", "clearing preset restores gpu workspace default")
+    _ => panic("expected Labels(gpu) after clearing preset")
+  }
+  let _ = ch_ok(core, 5, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pall\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
+    present::StationTarget::All => ()
+    _ => panic("re-picking All preset restores All (narrow cleared)")
+  }
+
+  // 2) Legacy autoStation: true preset with legacy last="st1" stays Single(st1)
+  core.choose_keep_target(CH_WS, present::StationTarget::Single("st1"))
+  let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"pauto\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  match core.choose_effective_target(CH_WS, core.choose_picked_one(CH_WS)) {
+    present::StationTarget::Single(s) => ch_must(s == "st1", "legacy AutoWhitelist preset respects ws:last Single(st1)")
+    _ => panic("expected Single(st1) for legacy AutoWhitelist + last=st1")
+  }
+
+  // 3) presetOwn emitted on NewChatView
+  let v = ch_new_chat(core, 7)
+  ch_must(ch_s(v, "presetOwn") == "true", "presetOwn true for own preset: " + base_codec::json_stringify(v))
 }

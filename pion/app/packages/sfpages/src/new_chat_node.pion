@@ -1443,13 +1443,32 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
         }, tone=.Primary, loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore
       }, loc="src/sfpages/new_chat_node.pion@stillfail")
-      acts.show(fn() { settings::text(view(), "preset") != "" }, fn(ep) {
-        let is_own = preset_picked_own(signals::untracked(view))
+      let preset_is_own = fn(cur : Option[codec::Json]) -> Bool {
+        match settings::field(cur, "presetOwn") {
+          Some(codec::Json::True) => true
+          Some(codec::Json::False) => false
+          _ => preset_picked_own(cur)
+        }
+      }
+      let preset_has_addr = fn(cur : Option[codec::Json]) -> Bool {
+        let at = settings::text(cur, "presetStation")
+        let cur_at = settings::text(settings::field(cur, "station"), "station")
+        let live_stations = match src.topic("stations", collections::ordered_map_from_array([("scope", codec::Json::String(w.id))])).get().value {
+          Some(codec::Json::Array(xs)) => xs
+          _ => settings::items(cur, "stations")
+        }
+        at != "" || cur_at != "" || !live_stations.is_empty()
+      }
+      acts.show(fn() {
+        let cur = view()
+        settings::text(cur, "preset") != "" && preset_has_addr(cur)
+      }, fn(ep) {
         sf::button_node(ep, fn() {
-          if is_own {
-            sf::t("web-main.preset.editNamed", args=[("name", settings::text(view(), "presetName"))])
+          let cur = view()
+          if preset_is_own(cur) {
+            sf::t("web-main.preset.editNamed", args=[("name", settings::text(cur, "presetName"))])
           } else {
-            sf::t("web-main.preset.copyNamed", args=[("name", settings::text(view(), "presetName"))])
+            sf::t("web-main.preset.copyNamed", args=[("name", settings::text(cur, "presetName"))])
           }
         }, fn() {
           let cur = signals::untracked(view)
@@ -1474,7 +1493,7 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
           }
           let up = collections::arr_iter(live_stations).any(fn(s) { settings::text(Some(s), "station") == at })
           let use_at = if up { at } else { fallback_at }
-          if is_own {
+          if preset_is_own(cur) {
             if use_at != "" {
               preset_dialog(src, w, use_at, picked_id, live_stations, browse_station=fallback_at)
             }
@@ -1483,6 +1502,8 @@ fn new_auto_empty_node(v : view::View, src : sfbase::Source, w : sfbase::Workspa
           }
         }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail")
         |> ignore
+      }, loc="src/sfpages/new_chat_node.pion@stillfail")
+      acts.show(fn() { settings::text(view(), "preset") != "" }, fn(ep) {
         sf::button_node(ep, fn() { sf::t("web-main.preset.none") }, fn() {
           sfbase::pick_new(src, w.id, collections::ordered_map_from_array([("preset", codec::Json::String("")), ("presetStation", codec::Json::String(""))]))
         }, tone=.Ghost, loc="src/sfpages/new_chat_node.pion@stillfail")

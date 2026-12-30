@@ -89,6 +89,7 @@ export const COMPOSER_SHAPES: Record<string, Shape> = {
     ["presetMarks", vec("PresetMark"), { default: true, doc: "The picked preset's first folders' marks, its control's look." }],
     ["presetModel", "bool", { default: true, doc: "The picked preset names the model its chats run (choose.ts `presetBinds`): `pick` is the preset's, and the\nmodel control shows it and does not open (to run another is to edit the preset or pick none)." }],
     ["presetStations", "bool", { default: true, doc: "The picked preset names the stations its chats start on: `stations` are those alone." }],
+    ["presetOwn", opt("bool"), { doc: "Whether the picked preset belongs to the current member (editable here rather than copy-only)." }],
     ["autoStation", "bool", { default: true, doc: "Whether new chats in this workspace are automatically load-balanced across a station pool." }],
     ["autoPoolCount", "i64", { default: true, client: "I54", doc: "How many online non-tasks stations in this workspace are in the effective automatic pool." }],
     ["stationMode", opt("String"), { doc: "Effective station target mode: \"all\", \"auto\", \"labels\", \"stations\", or \"station\"." }],

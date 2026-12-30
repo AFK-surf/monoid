@@ -264,9 +264,12 @@ fn peer_opening(
     match created_context(args,model,Some(target),data=call.data) { Err(e) => return Err(e.message); Ok(_) => () }
   }
   let from = peer_sender_book(row,call.session,cloud,ws)
-  let explicit_single = {
-    let s = field(args, "station").trim()
-    s != "" && station_common::ascii_lower(s) != "auto"
+  let explicit_single = match base_codec::json_get(args, "explicitStation") {
+    Some(Bool(b)) => b
+    _ => {
+      let s = field(args, "station").trim()
+      s != "" && station_common::ascii_lower(s) != "auto"
+    }
   }
   let settings : Array[(String,base_codec::Json)] = [
     ("method",base_codec::json_str(method)),("session",base_codec::json_str(call.session)),
