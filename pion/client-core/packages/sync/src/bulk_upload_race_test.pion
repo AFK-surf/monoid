@@ -1,0 +1,1206 @@
+// Deterministic tests for PR 2b-C bulk upload retry/retire switching via `head_race_k(hedge=false)`,
+// `admit_candidate_or_retire_k`, non-idempotent `POST /uploads?name=` exclusion, and 256 KiB slow-speed sampling.
+
+import "base_codec"
+import "effect"
+import "mesh"
+import "shell"
+
+fn bu_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("bulk_upload_race_test: " + msg)
+  }
+}
+
+struct BuReq {
+  sid : Int
+  cid : Int
+  method_name : String
+  path : String
+  head : String
+  mut bytes_written : Int
+}
+
+struct BuNet {
+  rt : effect::Runtime
+  sh : shell::Shell
+  reqs : Array[BuReq]
+  /// Per-connection control reply override (`{"ok":true}` by default).
+  admit_by_cid : Map[Int, String]
+  /// Per-relay control reply override when a new connection dials that relay.
+  admit_by_relay : Map[String, String]
+  /// Connections whose control `hello` reply is held until released via `bu_release_admit`.
+  hold_admit_relay : Map[String, Bool]
+  mut hold_next_admit : Bool
+  held_admits : Array[(Int, Int)]
+  held_admit_sids : Map[Int, Bool]
+  /// Optional write hold: once `hold_write_at > 0` and a request stream reaches that byte count,
+  /// hold subsequent `istream.write` ops in `held_writes` until released.
+  mut hold_write_at : Int
+  held_writes : Array[Int64]
+  /// Connections whose control pings go unanswered.
+  muted : Map[Int, Bool]
+  /// Connections whose `iroh.connect` is queued behind `held_connects` for a relay.
+  fail_connect_relay : Map[String, Bool]
+  /// Fail the next N `iroh.connect` calls for a relay (to fail race dial once while allowing reconnect after let_go).
+  fail_connect_count : Map[String, Int]
+  /// Connections closed via `conn.close`.
+  gone : Map[Int, Bool]
+  /// Active relay URL per connection.
+  conn_relay : Map[Int, String]
+  /// Optional override for `conn.paths` relay URL (to simulate mid-transfer path migration).
+  conn_paths_override : Map[Int, String]
+  /// Queued bytes / pending reads / ended streams.
+  queued : Map[Int, Array[Bytes]]
+  reads : Map[Int, Int64]
+  ended : Map[Int, Bool]
+  conn_of : Map[Int, Int]
+  closing : Map[Int, Int64]
+  /// Optional callback invoked when a control stream sees a `hello` on `cid`.
+  on_hello : Array[(Int, String) -> Unit]
+  /// How many `conn.paths` asks occurred (perf regression guard).
+  mut conn_paths_asks : Int
+  /// Optional relay sequence forced for each new `iroh.connect`.
+  connect_relays : Array[String]
+  mut connect_idx : Int
+}
+
+fn bu_int(j : base_codec::Json, key : String) -> Int {
+  match base_codec::json_get(j, key) {
+    Some(base_codec::Json::Num(n, _)) => n.to_int()
+    _ => 0
+  }
+}
+
+fn bu_give(net : BuNet, sid : Int, bytes : Bytes) -> Unit {
+  match net.reads.get(sid) {
+    Some(rid) => {
+      net.reads.remove(sid)
+      net.sh.answer(rid, base_codec::json_obj([]), bytes=Some(bytes))
+    }
+    None => {
+      let q = net.queued.get(sid).unwrap_or([])
+      q.push(bytes)
+      net.queued.set(sid, q)
+    }
+  }
+}
+
+fn bu_end(net : BuNet, sid : Int) -> Unit {
+  net.ended.set(sid, true)
+  match net.reads.get(sid) {
+    Some(rid) => {
+      net.reads.remove(sid)
+      net.sh.answer(rid, base_codec::json_obj([]))
+    }
+    None => ()
+  }
+}
+
+fn bu_answer(net : BuNet, r : BuReq, status : Int, body : String, hold : Bool = false) -> Unit {
+  bu_give(net, r.sid, ("{\"status\":" + status.to_string() + ",\"headers\":{}}\n" + body).to_bytes())
+  if !hold {
+    bu_end(net, r.sid)
+  }
+}
+
+fn bu_release_admit(net : BuNet, cid : Int, sid : Int, line : String) -> Unit {
+  net.held_admit_sids.remove(sid)
+  net.admit_by_cid.set(cid, line)
+  bu_give(net, sid, (line + "\n").to_bytes())
+}
+
+fn bu_close_conn(net : BuNet, cid : Int, kind : String = "local", reason : String = "closed") -> Unit {
+  net.gone.set(cid, true)
+  for sid in net.conn_of.keys() {
+    if net.conn_of.get(sid) == Some(cid) && !net.ended.contains(sid) {
+      bu_end(net, sid)
+    }
+  }
+  match net.closing.get(cid) {
+    Some(w) => {
+      net.closing.remove(cid)
+      net.sh.answer(w, base_codec::json_obj([("kind", base_codec::json_str(kind)), ("reason", base_codec::json_str(reason))]))
+    }
+    None => ()
+  }
+}
+
+fn bu_net(relays : Array[String], rtt_by_relay : Option[Map[String, Int]] = None) -> BuNet {
+  let rt = effect::Runtime::new()
+  let holder : Array[BuNet] = []
+  let next : Array[Int] = [2]
+  let ctrl : Map[Int, Bool] = Map::new()
+  let conn_ctrl : Map[Int, Bool] = Map::new()
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(id : Int64, op : String, args : base_codec::Json, bytes : Option[Bytes]) -> Unit {
+      let n = holder[0]
+      let s = n.sh
+      if op == "iroh.bind" {
+        let ep = next[0]
+        next[0] += 1
+        s.answer(id, base_codec::json_obj([("id", base_codec::json_int(ep))]))
+      } else if op == "iroh.connect" {
+        let addr = match base_codec::json_get(args, "addr") { Some(a) => a; None => base_codec::json_null() }
+        let mut relay = match base_codec::json_get(addr, "relays") {
+          Some(base_codec::Json::Arr(a)) if a.length() > 0 =>
+          match a[0] { base_codec::Json::Str(r) => r; _ => "" }
+          _ => ""
+        }
+        if relay == "" && n.connect_idx < n.connect_relays.length() {
+          relay = n.connect_relays[n.connect_idx]
+          n.connect_idx += 1
+        }
+        match n.fail_connect_count.get(relay) {
+          Some(left) if left > 0 => {
+            n.fail_connect_count.set(relay, left - 1)
+            s.refuse(id, "connect failed")
+            return
+          }
+          _ => ()
+        }
+        if n.fail_connect_relay.contains(relay) {
+          s.refuse(id, "connect failed")
+          return
+        }
+        let cid = next[0]
+        next[0] += 1
+        if relay != "" {
+          n.conn_relay.set(cid, relay)
+        }
+        s.answer(id, base_codec::json_obj([("id", base_codec::json_int(cid))]))
+      } else if op == "conn.openBi" {
+        let cid = bu_int(args, "id")
+        let sid = next[0]
+        next[0] += 1
+        n.conn_of.set(sid, cid)
+        if !conn_ctrl.contains(cid) {
+          conn_ctrl.set(cid, true)
+          ctrl.set(sid, true)
+        }
+        s.answer(id, base_codec::json_obj([("id", base_codec::json_int(sid))]))
+      } else if op == "istream.write" {
+        let sid = bu_int(args, "id")
+        let cid = n.conn_of.get(sid).unwrap_or(0)
+        let data = bytes.unwrap_or(Bytes::new(0))
+        if ctrl.contains(sid) {
+          if n.muted.contains(cid) || n.held_admit_sids.contains(sid) {
+            s.answer(id, base_codec::json_obj([]))
+            return
+          }
+          let sent = bytes_to_str(data)
+          let relay = n.conn_relay.get(cid).unwrap_or("")
+          if sent.contains("\"credential\"") {
+            for cb in n.on_hello {
+              cb(cid, relay)
+            }
+            if n.hold_next_admit || n.hold_admit_relay.contains(relay) {
+              n.hold_next_admit = false
+              n.held_admit_sids.set(sid, true)
+              n.held_admits.push((cid, sid))
+              s.answer(id, base_codec::json_obj([]))
+              return
+            }
+          }
+          let line = match n.admit_by_cid.get(cid) {
+            Some(l) => l
+            None =>
+            match n.admit_by_relay.get(relay) {
+              Some(l) => l
+              None => "{\"ok\":true}"
+            }
+          }
+          bu_give(n, sid, (line + "\n").to_bytes())
+        } else {
+          let mut found = -1
+          for i in 0..<n.reqs.length() {
+            if n.reqs[i].sid == sid {
+              found = i
+            }
+          }
+          if found < 0 {
+            let text = bytes_to_str(data)
+            let nl = text.index_of("\n")
+            let head = if nl >= 0 { text.slice(0, nl) } else { text }
+            let body_bytes = if nl >= 0 { data.length() - (nl + 1) } else { 0 }
+            let (m, p) = match base_codec::json_parse(head) {
+              base_codec::JsonParseResult::Ok(j) => (
+                match base_codec::json_get(j, "method") { Some(base_codec::Json::Str(x)) => x; _ => "" },
+                match base_codec::json_get(j, "path") { Some(base_codec::Json::Str(x)) => x; _ => "" },
+              )
+              _ => ("", "")
+            }
+            n.reqs.push(BuReq::{ sid, cid, method_name: m, path: p, head, bytes_written: body_bytes })
+          } else {
+            n.reqs[found].bytes_written += data.length()
+            if n.hold_write_at > 0 && n.reqs[found].bytes_written >= n.hold_write_at {
+              n.held_writes.push(id)
+              return
+            }
+          }
+        }
+        s.answer(id, base_codec::json_obj([]))
+      } else if op == "istream.finish" {
+        s.answer(id, base_codec::json_obj([]))
+      } else if op == "istream.read" {
+        let sid = bu_int(args, "id")
+        let q = n.queued.get(sid).unwrap_or([])
+        if q.length() > 0 {
+          let first = q[0]
+          let rest : Array[Bytes] = []
+          for i in 1..<q.length() {
+            rest.push(q[i])
+          }
+          n.queued.set(sid, rest)
+          s.answer(id, base_codec::json_obj([]), bytes=Some(first))
+        } else if n.ended.contains(sid) {
+          s.answer(id, base_codec::json_obj([]))
+        } else {
+          n.reads.set(sid, id)
+        }
+      } else if op == "istream.reset" {
+        bu_end(n, bu_int(args, "id"))
+      } else if op == "conn.closed" {
+        n.closing.set(bu_int(args, "id"), id)
+      } else if op == "conn.close" {
+        bu_close_conn(n, bu_int(args, "id"))
+        if id > 0L {
+          s.answer(id, base_codec::json_obj([]))
+        }
+      } else if op == "storage.get" {
+        s.answer(id, base_codec::json_obj([("none", base_codec::json_bool(true))]))
+      } else {
+        s.answer(id, base_codec::json_obj([]))
+      }
+    },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let n = holder[0]
+      if op == "iroh.endpointId" {
+        return shell::AskResult::Ok(base_codec::json_str(LF_D))
+      }
+      if op == "iroh.relayStatus" {
+        let rows : Array[base_codec::Json] = []
+        for url in relays {
+          rows.push(base_codec::json_obj([("url", base_codec::json_str(url)), ("connected", base_codec::json_bool(true))]))
+        }
+        return shell::AskResult::Ok(base_codec::json_arr(rows))
+      }
+      if op == "conn.paths" {
+        n.conn_paths_asks += 1
+        let cid = bu_int(args, "id")
+        let url_opt = match n.conn_paths_override.get(cid) {
+          Some(u) => Some(u)
+          None => n.conn_relay.get(cid)
+        }
+        let paths = match url_opt {
+          Some(url) => {
+            let rtt = match rtt_by_relay {
+              Some(map) => map.get(url).unwrap_or(5)
+              None => 5
+            }
+            [base_codec::json_obj([("relay", base_codec::json_str(url)), ("selected", base_codec::json_bool(true)), ("rttMs", base_codec::json_int(rtt))])]
+          }
+          None => []
+        }
+        return shell::AskResult::Ok(base_codec::json_arr(paths))
+      }
+      if op == "conn.stats" {
+        return shell::AskResult::Ok(base_codec::json_obj([]))
+      }
+      if op == "conn.closeReason" {
+        if n.gone.contains(bu_int(args, "id")) {
+          return shell::AskResult::Ok(base_codec::json_obj([("kind", base_codec::json_str("local")), ("reason", base_codec::json_str("closed"))]))
+        }
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+      shell::AskResult::Err(shell::ShellError::{ message: "pure pion" })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let net = BuNet::{
+    rt,
+    sh,
+    reqs: [],
+    admit_by_cid: Map::new(),
+    admit_by_relay: Map::new(),
+    hold_admit_relay: Map::new(),
+    hold_next_admit: false,
+    held_admits: [],
+    held_admit_sids: Map::new(),
+    hold_write_at: 0,
+    held_writes: [],
+    muted: Map::new(),
+    fail_connect_relay: Map::new(),
+    fail_connect_count: Map::new(),
+    gone: Map::new(),
+    conn_relay: Map::new(),
+    conn_paths_override: Map::new(),
+    queued: Map::new(),
+    reads: Map::new(),
+    ended: Map::new(),
+    conn_of: Map::new(),
+    closing: Map::new(),
+    on_hello: [],
+    conn_paths_asks: 0,
+    connect_relays: [],
+    connect_idx: 0,
+  }
+  holder.push(net)
+  net
+}
+
+fn bu_settle(net : BuNet, ms : Int = 100) -> Unit {
+  let mut left = ms
+  while left > 0 {
+    let _ = net.rt.run_ready()
+    net.rt.advance(10)
+    left -= 10
+  }
+  let _ = net.rt.run_ready()
+}
+
+fn bu_fixture(relays : Array[String], rtt_by_relay : Option[Map[String, Int]] = None) -> (BuNet, MeshStationTransport, mesh::Mesh, mesh::Link) {
+  let net = bu_net(relays, rtt_by_relay=rtt_by_relay)
+  let cfg = MeshStationConfig::new(
+    LF_WS,
+    LF_B,
+    relays,
+    fn(_id : String, _fresh : Bool, _claim : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded("member"))
+    },
+    link_scope=LF_WS,
+    off=Some(["direct"]),
+    relay_only=true,
+  )
+  let (ctrl, _) = shell_mesh_transport(net.sh, cfg)
+  let out : Array[effect::Exit[mesh::Link]] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.connect_k(fn(ex : effect::Exit[mesh::Link]) -> Unit {
+      out.push(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  bu_settle(net)
+  let link = if out.length() == 1 {
+    match out[0] {
+      effect::Exit::Succeeded(l) => l
+      _ => panic("bulk_upload_race_test: did not connect")
+    }
+  } else {
+    panic("bulk_upload_race_test: did not connect")
+  }
+  let m = match ctrl.mesh_inst { Some(c) => c; None => panic("bulk_upload_race_test: mesh missing") }
+  (net, ctrl, m, link)
+}
+
+fn bu_close(net : BuNet, ctrl : MeshStationTransport) -> Unit {
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { ctrl.close_k(k) })
+  bu_settle(net)
+}
+
+fn bu_parts(net : BuNet) -> Array[BuReq] {
+  let out : Array[BuReq] = []
+  for r in net.reqs {
+    if r.path.starts_with("/admin/api/uploads/parts?") {
+      out.push(r)
+    }
+  }
+  out
+}
+
+fn bu_conn_id(link : mesh::Link) -> Int {
+  match link.conn {
+    base_codec::Json::Num(n, _) => n.to_int()
+    _ => panic("bulk_upload_race_test: expected numeric conn id")
+  }
+}
+
+fn bu_post_part(
+  net : BuNet,
+  ctrl : MeshStationTransport,
+  path : String,
+  body_len : Int,
+  wrote : Array[Int],
+  out : Array[effect::Exit[HttpReply]],
+  may : () -> Bool = fn() -> Bool { true },
+  headers : Array[(String, String)] = [(BULK_HEADER, "1")],
+) -> Unit {
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.request_wrote_k(
+      "POST",
+      path,
+      headers,
+      Bytes::new(body_len),
+      fn(n : Int) -> Unit { wrote.push(n) },
+      fn(ex : effect::Exit[HttpReply]) -> Unit {
+        out.push(ex)
+        fk(effect::Exit::Succeeded(()))
+      },
+      may=may,
+    )
+  })
+}
+
+fn bu_seed_primary_fast(net : BuNet, m : mesh::Mesh, link : mesh::Link) -> Unit {
+  match net.conn_relay.get(bu_conn_id(link)) {
+    Some(r) => m.note_speed(LF_B, r, 4194304, 100)
+    None => ()
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ① 387 KiB part hits race=new -> switches immediately (<10s) and succeeds,
+//    wrote callback contains intermediate values and is strictly monotonic up to total length.
+// ---------------------------------------------------------------------------
+test "bulk upload race: 387 KiB part switches immediately on race=new before retire_ms and preserves monotonic wrote" {
+  let a = "https://a.example.test/"
+  let b = "https://b.example.test/"
+  let (net, ctrl, m, link_a) = bu_fixture([a, b])
+  bu_seed_primary_fast(net, m, link_a)
+  let cid_a = bu_conn_id(link_a)
+  let body_len = 396288 // 387 KiB
+  let wrote : Array[Int] = []
+  let out : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=u1&offset=0", body_len, wrote, out)
+  bu_settle(net)
+  let p1 = bu_parts(net)
+  bu_must(p1.length() == 1 && p1[0].cid == cid_a, "initial part on A")
+  bu_must(wrote.length() >= 2 && wrote[wrote.length() - 1] == body_len, "raw wrote includes intermediate values up to total: " + wrote.length().to_string())
+  for i in 1..<wrote.length() {
+    bu_must(wrote[i] > wrote[i - 1], "wrote must be strictly monotonic")
+  }
+  // Mute A so wake race switches A -> B -> race=new -> retire(A).
+  net.muted.set(cid_a, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=2500)
+  bu_must(link_a.is_retiring() && !net.gone.contains(cid_a), "A is retiring within grace window (not closed yet)")
+  let p2 = bu_parts(net)
+  bu_must(p2.length() == 2 && p2[1].cid != cid_a, "switched immediately to B before retire_ms: got " + p2.length().to_string())
+  bu_must(out.length() == 0, "waiting for B reply")
+  bu_answer(net, p2[1], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "succeeded on B")
+  bu_must(net.ended.contains(p1[0].sid), "draining stream on A cancelled after B won")
+  bu_must(wrote.length() >= 2 && wrote[wrote.length() - 1] == body_len, "cross-link wrote includes intermediate values up to total: " + wrote.length().to_string())
+  for i in 1..<wrote.length() {
+    bu_must(wrote[i] > wrote[i - 1], "cross-link wrote must be strictly monotonic after resend")
+  }
+  bu_close(net, ctrl)
+}
+
+// ---------------------------------------------------------------------------
+// ② race=neither -> let_go() recovers with exact 2 part requests (max_retries=0).
+// ---------------------------------------------------------------------------
+test "bulk upload race: race=neither let_go recovers with exactly 2 part requests" {
+  let a = "https://a.example.test/"
+  let (net, ctrl, m, link_a) = bu_fixture([a])
+  let cid_a = bu_conn_id(link_a)
+  let wrote : Array[Int] = []
+  let out : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=u2&offset=0", 396288, wrote, out)
+  bu_settle(net)
+  bu_must(bu_parts(net).length() == 1, "first part sent on A")
+  // Fail dial for the race while A is muted so race=neither -> let_go(), then allow reconnect after let_go().
+  net.muted.set(cid_a, true)
+  net.fail_connect_count.set(a, 1)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=6000)
+  bu_must(net.gone.contains(cid_a), "A closed by race=neither let_go()")
+  let parts = bu_parts(net)
+  bu_must(parts.length() == 2 && parts[1].cid != cid_a, "exact 2 part requests after race=neither let_go(): got " + parts.length().to_string())
+  bu_answer(net, parts[1], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "recovered after let_go")
+  bu_close(net, ctrl)
+}
+
+// ---------------------------------------------------------------------------
+// ③ Healthy promote() (choose("slow")) does NOT resend and lets A finish 40s+ later.
+// ---------------------------------------------------------------------------
+test "bulk upload race: healthy promote(slow) does not resend or retire A" {
+  let a = "https://a.example.test/"
+  let b = "https://b.example.test/"
+  let rtts : Map[String, Int] = Map::new()
+  rtts.set(a, 50)
+  rtts.set(b, 80)
+  let (net, ctrl, m, link_a) = bu_fixture([a, b], rtt_by_relay=Some(rtts))
+  let cid_a = bu_conn_id(link_a)
+  // Seed A clearly faster than B so initial GET and upload both use A.
+  m.note_speed(LF_B, a, 4194304, 100)
+  m.note_speed(LF_B, b, 1048576, 1000)
+  // Wait for B to be opened and both links to collect >= min_samples (3) pings.
+  bu_settle(net, ms=20000)
+  let tr = ctrl.transport()
+  let get_out : Array[effect::Exit[HttpReply]] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (tr.request_k)("GET", "/overview", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      get_out.push(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  bu_settle(net)
+  let mut get_cid = -1
+  for r in net.reqs {
+    if r.path == "/admin/api/overview" {
+      get_cid = r.cid
+      bu_answer(net, r, 200, "{}")
+    }
+  }
+  bu_settle(net)
+  bu_must(get_cid == cid_a && m.is_current(link_a), "A is current and served GET")
+  let wrote : Array[Int] = []
+  let out : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=u3&offset=0", 396288, wrote, out)
+  bu_settle(net)
+  let parts0 = bu_parts(net)
+  bu_must(parts0.length() == 1 && parts0[0].cid == cid_a, "upload started on A")
+  // Trigger A slow sample so B promotes via choose("slow").
+  m.note_speed(LF_B, a, 1048576, 10000)
+  bu_settle(net, ms=100)
+  bu_must(!m.is_current(link_a) && !link_a.is_retiring(), "healthy promote moved current off A without retiring A")
+  // Wait 40s+ (well past retire_ms=10s) and answer A with 200.
+  bu_settle(net, ms=42000)
+  bu_must(bu_parts(net).length() == 1 && out.length() == 0, "no resend onto B during 42s healthy drain")
+  bu_answer(net, parts0[0], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "A completed 200 cleanly")
+  bu_must(bu_parts(net).length() == 1, "exactly 1 part request total, 0 on B")
+  bu_close(net, ctrl)
+}
+
+// ---------------------------------------------------------------------------
+// ④ Chained hard switch A->B->C within 10s grace window; secondary upgrade/retire;
+//    fast secondary stream EOF falls back to unseen primary A.
+// ---------------------------------------------------------------------------
+test "bulk upload race: chained A->B->C hard switch settles once on C within grace window" {
+  let a = "https://a.example.test/"
+  let (net, ctrl, m, link_a) = bu_fixture([a])
+  let cid_a = bu_conn_id(link_a)
+  let wrote : Array[Int] = []
+  let out : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=u4a&offset=0", 396288, wrote, out)
+  bu_settle(net)
+  let p1 = bu_parts(net)
+  bu_must(p1.length() == 1 && p1[0].cid == cid_a, "first request on A")
+  // Switch A -> B via real Mesh::retire(A).
+  net.muted.set(cid_a, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=2500)
+  let link_b = match m.current(LF_B, link_scope=LF_WS) { Some(l) => l; None => panic("missing B current") }
+  let cid_b = bu_conn_id(link_b)
+  let p2 = bu_parts(net)
+  bu_must(link_a.is_retiring() && !net.gone.contains(cid_a), "A retiring within grace window")
+  bu_must(p2.length() == 2 && p2[1].cid == cid_b && cid_b != cid_a, "second request on B: got " + p2.length().to_string())
+  // Switch B -> C via real Mesh::retire(B) while A is still in its 10s grace window.
+  net.muted.set(cid_b, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=2500)
+  let link_c = match m.current(LF_B, link_scope=LF_WS) { Some(l) => l; None => panic("missing C current") }
+  let cid_c = bu_conn_id(link_c)
+  let p3 = bu_parts(net)
+  bu_must(link_b.is_retiring() && !net.gone.contains(cid_b), "B retiring within grace window")
+  bu_must(!net.gone.contains(cid_a), "A still within 10s grace window when C receives request")
+  bu_must(p3.length() == 3 && p3[2].cid == cid_c && cid_c != cid_a && cid_c != cid_b, "third request on C: got " + p3.length().to_string())
+  bu_answer(net, p3[2], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "settled exactly once on C")
+  bu_must(net.ended.contains(p1[0].sid) && net.ended.contains(p2[1].sid), "draining streams on A and B cancelled")
+  bu_close(net, ctrl)
+}
+
+test "bulk upload race: fast secondary link retires -> switches immediately; stream EOF falls back to unseen primary A" {
+  let a = "https://a.example.test/"
+  let b = "https://b.example.test/"
+  let (net, ctrl, m, link_a) = bu_fixture([a, b])
+  let primary_cid = bu_conn_id(link_a)
+  // Wait for secondary link B to open, then mark A slow and B fast with >=512 KiB samples.
+  bu_settle(net, ms=6000)
+  m.note_speed(LF_B, a, 524288, 4000)
+  m.note_speed(LF_B, b, 2097152, 500)
+  // Force B to remain a non-current secondary while bulk_link_at picks B first.
+  bu_must(m.is_current(link_a), "A stays primary (not yet promoted)")
+  let wrote1 : Array[Int] = []
+  let out1 : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=u4b&offset=0", 396288, wrote1, out1)
+  bu_settle(net)
+  let p1 = bu_parts(net)
+  bu_must(p1.length() == 1 && p1[0].cid != primary_cid, "first part sent on fast secondary B")
+  let sec_cid = p1[0].cid
+  // Fast secondary B hits stream EOF (connection B itself still usable): must fall back to unseen primary A.
+  bu_end(net, p1[0].sid)
+  bu_settle(net)
+  let p2 = bu_parts(net)
+  bu_must(p2.length() == 2 && p2[1].cid == primary_cid, "stream EOF on fast secondary B falls back to unseen primary A: got " + p2.length().to_string())
+  bu_answer(net, p2[1], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(out1.length() == 1 && out1[0] is effect::Exit::Succeeded(_), "succeeded on unseen primary A")
+  // Now verify retiring secondary switches immediately.
+  let wrote2 : Array[Int] = []
+  let out2 : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=u4c&offset=0", 396288, wrote2, out2)
+  bu_settle(net)
+  let all = bu_parts(net)
+  bu_must(all.length() == 3 && all[2].cid == sec_cid, "second upload started on fast secondary B")
+  bu_close_conn(net, sec_cid, kind="remote", reason="reset")
+  bu_settle(net, ms=100)
+  let all2 = bu_parts(net)
+  bu_must(all2.length() == 4 && all2[3].cid == primary_cid, "closed/retired secondary switches immediately to primary A")
+  bu_answer(net, all2[3], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(out2.length() == 1 && out2[0] is effect::Exit::Succeeded(_), "second upload succeeded on A")
+  bu_close(net, ctrl)
+}
+
+// ---------------------------------------------------------------------------
+// ⑤ B retired during admitted_k -> C; B closed by second race=neither let_go() during admitted_k -> C.
+// ---------------------------------------------------------------------------
+test "bulk upload race: B retired during admitted_k switches to C with 0 parts on B while A drains" {
+  let a = "https://a.example.test/"
+  let b = "https://b.example.test/"
+  let c = "https://c.example.test/"
+  let (net, ctrl, m, link_a) = bu_fixture([a, b, c])
+  bu_seed_primary_fast(net, m, link_a)
+  let cid_a = bu_conn_id(link_a)
+  let wrote : Array[Int] = []
+  let out : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=u5a&offset=0", 396288, wrote, out)
+  bu_settle(net)
+  let p1 = bu_parts(net)
+  bu_must(p1.length() == 1 && p1[0].cid == cid_a, "initial request on A")
+  // Let C be opened first so `drop_way(B)` promotes C and retires B while B waits in admitted_k.
+  bu_settle(net, ms=6000)
+  // Hold the next connection B's hello reply so B stays inside admitted_k.
+  net.hold_next_admit = true
+  net.muted.set(cid_a, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=2500)
+  bu_must(link_a.is_retiring() && !net.gone.contains(cid_a), "A is retiring within grace window")
+  bu_must(net.held_admits.length() >= 1, "B held in admitted_k")
+  let (cid_b, sid_b) = net.held_admits[0]
+  let link_b = match m.current(LF_B, link_scope=LF_WS) { Some(l) => l; None => panic("expected B current") }
+  bu_must(bu_conn_id(link_b) == cid_b, "B is current while awaiting admission")
+  // Retire B via C (real `race=new -> Mesh::retire(B)`) while B is STILL held in admitted_k (never release B's hello).
+  net.muted.set(cid_b, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=2500)
+  bu_must(link_b.is_retiring() && !net.gone.contains(cid_b), "B was retired while awaiting admitted_k (not closed yet)")
+  let parts = bu_parts(net)
+  bu_must(parts.length() == 2 && parts[1].cid != cid_a && parts[1].cid != cid_b, "C got part directly (0 on B, 1 on C): got " + parts.length().to_string())
+  bu_must(!net.gone.contains(cid_a), "A still within 10s grace window")
+  let _ = sid_b
+  bu_answer(net, parts[1], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "settled on C")
+  bu_close(net, ctrl)
+}
+
+test "bulk upload race: B closed by second race=neither let_go during admitted_k switches to C with 0 parts on B" {
+  let a = "https://a.example.test/"
+  let b = "https://b.example.test/"
+  let c = "https://c.example.test/"
+  let (net, ctrl, m, link_a) = bu_fixture([a, b, c])
+  bu_seed_primary_fast(net, m, link_a)
+  let cid_a = bu_conn_id(link_a)
+  let wrote : Array[Int] = []
+  let out : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=u5b&offset=0", 396288, wrote, out)
+  bu_settle(net)
+  let p1 = bu_parts(net)
+  bu_must(p1.length() == 1 && p1[0].cid == cid_a, "initial part on A")
+  // Switch A -> B with B held in admitted_k.
+  net.hold_next_admit = true
+  net.muted.set(cid_a, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=2500)
+  bu_must(link_a.is_retiring() && !net.gone.contains(cid_a), "A retiring within grace window")
+  bu_must(net.held_admits.length() >= 1, "B held in admitted_k")
+  let (cid_b, _) = net.held_admits[0]
+  // Simulate second race=neither -> let_go() removing B from current and closing B's control stream.
+  m.drop_link(LF_B, link_scope=LF_WS, reason="closed")
+  bu_settle(net, ms=200)
+  let parts = bu_parts(net)
+  bu_must(parts.length() == 2 && parts[1].cid != cid_a && parts[1].cid != cid_b, "C got part directly after B let_go (0 on B, 1 on C): got " + parts.length().to_string())
+  bu_must(!net.gone.contains(cid_a), "A still within 10s grace window")
+  bu_answer(net, parts[1], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "settled on C")
+  bu_close(net, ctrl)
+}
+
+// ---------------------------------------------------------------------------
+// ⑥ Late old-link A EOF never overwrites new-link B explicit refusal (client_upgrade_required)
+//    in both orders; callback fires once; no retry after backoff window.
+// ---------------------------------------------------------------------------
+test "bulk upload race: late A EOF never overwrites B client_upgrade_required in either order" {
+  for b_first in [true, false] {
+    let a = "https://a.example.test/"
+    let b = "https://b.example.test/"
+    let (net, ctrl, m, link_a) = bu_fixture([a, b])
+    bu_seed_primary_fast(net, m, link_a)
+    let cid_a = bu_conn_id(link_a)
+    let wrote : Array[Int] = []
+    let out : Array[effect::Exit[HttpReply]] = []
+    bu_post_part(net, ctrl, "/uploads/parts?id=u6_" + b_first.to_string() + "&offset=0", 396288, wrote, out)
+    bu_settle(net)
+    let p1 = bu_parts(net)
+    bu_must(p1.length() == 1 && p1[0].cid == cid_a, "initial part on A")
+    // Next connection B returns client_upgrade_required during admission.
+    net.hold_next_admit = true
+    net.muted.set(cid_a, true)
+    m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+    bu_settle(net, ms=2500)
+    bu_must(net.held_admits.length() >= 1, "B held in admitted_k")
+    let (cid_b, sid_b) = net.held_admits[0]
+    let refusal = "{\"error\":\"upgrade required\",\"code\":\"client_upgrade_required\"}"
+    if b_first {
+      bu_release_admit(net, cid_b, sid_b, refusal)
+      bu_settle(net, ms=50)
+      bu_end(net, p1[0].sid)
+      bu_settle(net, ms=100)
+    } else {
+      bu_end(net, p1[0].sid)
+      bu_settle(net, ms=50)
+      bu_release_admit(net, cid_b, sid_b, refusal)
+      bu_settle(net, ms=100)
+    }
+    bu_must(out.length() == 1, "callback fired exactly once (b_first=" + b_first.to_string() + ")")
+    match out[0] {
+      effect::Exit::Failed(e) =>
+      bu_must(mesh::code_of(e) == "client_upgrade_required", "exact refusal preserved, got: " + mesh::code_of(e) + " / " + mesh::said(e))
+      _ => panic("bulk_upload_race_test: expected client_upgrade_required failure")
+    }
+    // Wait past backoff window and ensure no retries occur.
+    bu_settle(net, ms=15000)
+    bu_must(out.length() == 1 && bu_parts(net).length() == 1, "no retry after refusal")
+    bu_close(net, ctrl)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// ⑦ note_speed attributed to new link's timer; 387 KiB / 522 KB slow sample thresholds;
+//    4xx/5xx not retried; may()==false aborts cleanly; POST /uploads?name= excluded.
+// ---------------------------------------------------------------------------
+test "bulk upload race: note_speed uses winning link timing and 256 KiB slow sample threshold" {
+  let a = "https://a.example.test/"
+  let b = "https://b.example.test/"
+  let (net, ctrl, m, link_a) = bu_fixture([a, b])
+  bu_seed_primary_fast(net, m, link_a)
+  let cid_a = bu_conn_id(link_a)
+  let wrote : Array[Int] = []
+  let out : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=u7a&offset=0", 396288, wrote, out)
+  bu_settle(net)
+  // Wait 4s on A before switching to B so A's elapsed would look slow if misattributed to B.
+  net.rt.advance(4000)
+  net.muted.set(cid_a, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=2500)
+  let parts = bu_parts(net)
+  bu_must(parts.length() == 2 && parts[1].cid != cid_a, "switched to B: got " + parts.length().to_string())
+  let rel_b = net.conn_relay.get(parts[1].cid).unwrap_or(b)
+  // Complete B quickly (200ms after B started): must NOT record B as slow.
+  net.rt.advance(200)
+  bu_answer(net, parts[1], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(out.length() == 1 && out[0] is effect::Exit::Succeeded(_), "B succeeded")
+  bu_must(m.speed(LF_B, rel_b).is_none(), "fast 387 KiB on B (<3000ms) must not be recorded as slow")
+  bu_close(net, ctrl)
+
+  // Now verify >=3000ms records slow sample for 387 KiB (396288) and 522 KB (522000), and <3000ms does not.
+  for sz in [396288, 522000] {
+    let r = "https://s.example.test/"
+    let (n1, c1, m1, _) = bu_fixture([r])
+    let w1 : Array[Int] = []
+    let o1 : Array[effect::Exit[HttpReply]] = []
+    bu_post_part(n1, c1, "/uploads/parts?id=fast_" + sz.to_string() + "&offset=0", sz, w1, o1)
+    bu_settle(n1)
+    n1.rt.advance(2500)
+    let p1 = bu_parts(n1)[0]
+    bu_answer(n1, p1, 200, "{\"ok\":true}")
+    bu_settle(n1)
+    bu_must(m1.speed(LF_B, r).is_none(), "size " + sz.to_string() + " at <3000ms must not record slow")
+    bu_close(n1, c1)
+
+    let (n2, c2, m2, _) = bu_fixture([r])
+    let w2 : Array[Int] = []
+    let o2 : Array[effect::Exit[HttpReply]] = []
+    bu_post_part(n2, c2, "/uploads/parts?id=slow_" + sz.to_string() + "&offset=0", sz, w2, o2)
+    bu_settle(n2)
+    n2.rt.advance(3200)
+    let p2 = bu_parts(n2)[0]
+    bu_answer(n2, p2, 200, "{\"ok\":true}")
+    bu_settle(n2)
+    match m2.speed(LF_B, r) {
+      Some(bps) => bu_must(bps < mesh::bulk_slow_bps, "size " + sz.to_string() + " at >=3000ms recorded below bulk_slow_bps")
+      None => panic("bulk_upload_race_test: size " + sz.to_string() + " at >=3000ms must record slow sample")
+    }
+    bu_close(n2, c2)
+  }
+
+  // Fast 4 MiB upload must NOT ask conn.paths per 64 KiB chunk.
+  let r_fast = "https://fast4m.example.test/"
+  let (nf, cf, mf, _) = bu_fixture([r_fast])
+  let before_asks = nf.conn_paths_asks
+  let wf : Array[Int] = []
+  let of : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(nf, cf, "/uploads/parts?id=fast4m&offset=0", 4194304, wf, of)
+  bu_settle(nf)
+  let pf = bu_parts(nf)[0]
+  nf.rt.advance(100)
+  bu_answer(nf, pf, 200, "{\"ok\":true}")
+  bu_settle(nf)
+  let delta_asks = nf.conn_paths_asks - before_asks
+  bu_must(delta_asks <= 12, "fast 4 MiB upload must not ask conn.paths per 64 KiB chunk: delta=" + delta_asks.to_string())
+  bu_must(mf.speed(LF_B, r_fast).is_some(), "fast 4 MiB upload recorded speed")
+  bu_close(nf, cf)
+
+  // Mid-transfer path migration must NOT attribute completion speed to the old relay key.
+  let r_old = "https://old.example.test/"
+  let r_new = "https://new.example.test/"
+  let (nm, cm, mm, lm) = bu_fixture([r_old])
+  let wm : Array[Int] = []
+  let om : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(nm, cm, "/uploads/parts?id=mig&offset=0", 396288, wm, om)
+  bu_settle(nm)
+  nm.conn_paths_override.set(bu_conn_id(lm), r_new)
+  nm.rt.advance(3500)
+  bu_answer(nm, bu_parts(nm)[0], 200, "{\"ok\":true}")
+  bu_settle(nm)
+  bu_must(mm.speed(LF_B, r_old).is_none(), "migrated link must not record speed on old relay key")
+  bu_close(nm, cm)
+}
+
+test "bulk upload race: 4xx/5xx not retried, may()==false aborts cleanly, and POST /uploads?name= excluded" {
+  // 4xx and 5xx not retried.
+  for status in [409, 503] {
+    let a = "https://a.example.test/"
+    let (net, ctrl, _, _) = bu_fixture([a])
+    let w : Array[Int] = []
+    let o : Array[effect::Exit[HttpReply]] = []
+    bu_post_part(net, ctrl, "/uploads/parts?id=st_" + status.to_string() + "&offset=0", 1024, w, o)
+    bu_settle(net)
+    let ps = bu_parts(net)
+    bu_must(ps.length() == 1, "one request sent")
+    bu_answer(net, ps[0], status, "{\"error\":\"no\"}")
+    bu_settle(net)
+    bu_must(o.length() == 1 && bu_parts(net).length() == 1, "status " + status.to_string() + " not retried")
+    match o[0] {
+      effect::Exit::Succeeded(rep) => bu_must(rep.status == status, "exact status returned")
+      _ => panic("bulk_upload_race_test: expected HTTP reply")
+    }
+    bu_close(net, ctrl)
+  }
+  // may()==false aborts cleanly instead of hanging on old link.
+  let a = "https://a.example.test/"
+  let b = "https://b.example.test/"
+  let (net, ctrl, m, link_a) = bu_fixture([a, b])
+  bu_seed_primary_fast(net, m, link_a)
+  let cid_a = bu_conn_id(link_a)
+  let allowed = [true]
+  let w : Array[Int] = []
+  let o : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=may&offset=0", 396288, w, o, may=fn() -> Bool { allowed[0] })
+  bu_settle(net)
+  allowed[0] = false
+  net.muted.set(cid_a, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=2500)
+  bu_must(o.length() == 1 && o[0] is effect::Exit::Interrupted, "may()==false settled Interrupted cleanly")
+  bu_must(bu_parts(net).length() == 1, "may()==false did not open retry request")
+  bu_close(net, ctrl)
+
+  // POST /uploads?name= MUST NOT enter request_bulk_k (no retry on race=new).
+  let (n2, c2, m2, l2) = bu_fixture([a, b])
+  bu_seed_primary_fast(n2, m2, l2)
+  let cid2 = bu_conn_id(l2)
+  let w2 : Array[Int] = []
+  let o2 : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(n2, c2, "/uploads?name=photo.png", 1024, w2, o2)
+  bu_settle(n2)
+  let mut upload_count = 0
+  for r in n2.reqs {
+    if r.path.starts_with("/admin/api/uploads?name=") { upload_count += 1 }
+  }
+  bu_must(upload_count == 1, "non-idempotent POST /uploads?name= sent once")
+  n2.muted.set(cid2, true)
+  m2.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(n2, ms=2500)
+  upload_count = 0
+  for r in n2.reqs {
+    if r.path.starts_with("/admin/api/uploads?name=") { upload_count += 1 }
+  }
+  bu_must(upload_count == 1, "POST /uploads?name= must NEVER retry on race=new")
+  bu_close(n2, c2)
+}
+
+fn bu_fixture_hold_secondary(a : String, b : String) -> (BuNet, MeshStationTransport, mesh::Mesh, mesh::Link, Int, Int) {
+  let net = bu_net([a, b])
+  // Hold relay `b`'s very first hello so `a` admits as primary A and `b` stays un-admitted as secondary B.
+  net.hold_admit_relay.set(b, true)
+  let cfg = MeshStationConfig::new(
+    LF_WS,
+    LF_B,
+    [a, b],
+    fn(_id : String, _fresh : Bool, _claim : EndpointClaim, k : (effect::Exit[String]) -> Unit) -> Unit {
+      k(effect::Exit::Succeeded("member"))
+    },
+    link_scope=LF_WS,
+    off=Some(["direct"]),
+    relay_only=true,
+  )
+  let (ctrl, _) = shell_mesh_transport(net.sh, cfg)
+  let out : Array[effect::Exit[mesh::Link]] = []
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.connect_k(fn(ex : effect::Exit[mesh::Link]) -> Unit {
+      out.push(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  bu_settle(net, ms=6000)
+  let link_a = if out.length() == 1 {
+    match out[0] {
+      effect::Exit::Succeeded(l) => l
+      _ => panic("bulk_upload_race_test: primary A did not connect")
+    }
+  } else {
+    panic("bulk_upload_race_test: primary A connect pending")
+  }
+  let m = match ctrl.mesh_inst { Some(c) => c; None => panic("bulk_upload_race_test: mesh missing") }
+  let cid_a = bu_conn_id(link_a)
+  let rel_a = net.conn_relay.get(cid_a).unwrap_or(a)
+  bu_must(rel_a == a, "primary A connected on relay a")
+  bu_must(net.held_admits.length() >= 1, "un-admitted secondary B hello held")
+  let (cid_b, sid_b) = net.held_admits[0]
+  // Mark A slow and B fast so bulk_link_at(A, None) chooses un-admitted secondary B over primary A.
+  m.note_speed(LF_B, a, 524288, 4000)
+  m.note_speed(LF_B, b, 2097152, 500)
+  bu_must(m.is_current(link_a), "A stays primary")
+  let chosen = m.bulk_link_at(link_a, None)
+  bu_must(bu_conn_id(chosen) == cid_b && cid_b != cid_a, "bulk_link_at(A, None) selects un-admitted secondary B")
+  (net, ctrl, m, link_a, cid_b, sid_b)
+}
+
+// ---------------------------------------------------------------------------
+// R1 P1 ①: secondary explicit refusal NEVER falls back to primary A (0 parts on A).
+// ---------------------------------------------------------------------------
+test "bulk upload race: P1-1 secondary explicit refusal never falls back to primary A" {
+  for code in ["client_upgrade_required", "lock_unconfirmed"] {
+    let a = "https://a.example.test/"
+    let b = "https://b.example.test/"
+    let (net, ctrl, _m, _link_a, cid_b, sid_b) = bu_fixture_hold_secondary(a, b)
+    let w : Array[Int] = []
+    let o : Array[effect::Exit[HttpReply]] = []
+    bu_post_part(net, ctrl, "/uploads/parts?id=p1_1_" + code + "&offset=0", 396288, w, o)
+    bu_settle(net)
+    bu_must(bu_parts(net).length() == 0 && o.length() == 0, "waiting on un-admitted secondary B hello")
+    bu_release_admit(net, cid_b, sid_b, "{\"error\":\"refused\",\"code\":\"" + code + "\"}")
+    bu_settle(net)
+    bu_must(bu_parts(net).length() == 0, "primary A received 0 part requests after secondary refusal " + code)
+    bu_must(o.length() == 1, "settled once on secondary refusal " + code)
+    match o[0] {
+      effect::Exit::Failed(e) =>
+      if code == "client_upgrade_required" {
+        bu_must(mesh::code_of(e) == "client_upgrade_required", "exact client_upgrade_required returned: " + mesh::code_of(e))
+      } else {
+        bu_must(effect_error_text(e).starts_with("lock_unconfirmed:"), "exact lock_unconfirmed returned: " + effect_error_text(e))
+      }
+      _ => panic("bulk_upload_race_test: expected refusal " + code)
+    }
+    bu_close(net, ctrl)
+  }
+}
+
+// ---------------------------------------------------------------------------
+// R1 P1 ②: both primary A and un-admitted secondary B lost together -> redials C (0 on B, 1 on C).
+// ---------------------------------------------------------------------------
+test "bulk upload race: P1-2 primary and un-admitted secondary lost together redials C" {
+  let a = "https://a.example.test/"
+  let b = "https://b.example.test/"
+  let (net, ctrl, m, link_a, cid_b, _sid_b) = bu_fixture_hold_secondary(a, b)
+  let cid_a = bu_conn_id(link_a)
+  let w : Array[Int] = []
+  let o : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=p1_2&offset=0", 396288, w, o)
+  bu_settle(net)
+  bu_must(bu_parts(net).length() == 0 && o.length() == 0, "waiting on B hello")
+  // Lose both A and B together (as race=neither -> let_go() does).
+  net.hold_admit_relay.remove(b)
+  m.drop_link(LF_B, link_scope=LF_WS, reason="closed")
+  bu_settle(net, ms=500)
+  let parts = bu_parts(net)
+  bu_must(parts.length() == 1 && parts[0].cid != cid_a && parts[0].cid != cid_b, "redialled C directly with 0 on B and 1 on C: got " + parts.length().to_string())
+  bu_answer(net, parts[0], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(o.length() == 1 && o[0] is effect::Exit::Succeeded(_), "succeeded on C")
+  bu_close(net, ctrl)
+}
+
+// ---------------------------------------------------------------------------
+// R1 P1 ③: cancelling one connect_k waiter never closes a shared/live connection.
+// ---------------------------------------------------------------------------
+test "bulk upload race: P1-3 cancelling connect_k waiter preserves live shared link and sibling waiter" {
+  // (a) Live stream on admitted connection B stays intact when a new connect_k waiter is cancelled.
+  let a = "https://a.example.test/"
+  let (net, ctrl, m, link_b) = bu_fixture([a])
+  let cid_b = bu_conn_id(link_b)
+  let live_out : Array[effect::Exit[HttpReply]] = []
+  let live_tr = StationTransport::from_link(link_b)
+  let _ = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (live_tr.request_k)("GET", "/overview", [], Bytes::new(0), fn(ex : effect::Exit[HttpReply]) -> Unit {
+      live_out.push(ex)
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  bu_settle(net)
+  let mut live_req : Option[BuReq] = None
+  for r in net.reqs {
+    if r.path == "/admin/api/overview" { live_req = Some(r) }
+  }
+  let ov = match live_req { Some(r) => r; None => panic("missing live overview stream") }
+  // Force a new connect_k dial held in admitted_k and cancel it immediately.
+  ctrl.active_link = None
+  net.hold_next_admit = true
+  let wait_fiber = net.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    ctrl.connect_k(fn(_ex : effect::Exit[mesh::Link]) -> Unit { fk(effect::Exit::Succeeded(())) })
+  })
+  bu_settle(net)
+  wait_fiber.interrupt()
+  bu_settle(net)
+  bu_must(!net.gone.contains(cid_b), "live admitted link B was NOT closed by cancelling connect_k waiter")
+  bu_answer(net, ov, 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(live_out.length() == 1 && live_out[0] is effect::Exit::Succeeded(_), "existing stream on B completed cleanly")
+  let _ = m
+  bu_close(net, ctrl)
+
+  // (b) Two waiters share one pending_connect; cancelling waiter #1 leaves waiter #2 to succeed.
+  let (n2, c2, _, _) = bu_fixture([a])
+  c2.active_link = None
+  c2.drop_link(reason="reset")
+  n2.hold_next_admit = true
+  let out1 : Array[effect::Exit[mesh::Link]] = []
+  let out2 : Array[effect::Exit[mesh::Link]] = []
+  let f1 = n2.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    c2.connect_k(fn(ex : effect::Exit[mesh::Link]) -> Unit { out1.push(ex); fk(effect::Exit::Succeeded(())) })
+  })
+  let _ = n2.rt.fork_quiet(fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    c2.connect_k(fn(ex : effect::Exit[mesh::Link]) -> Unit { out2.push(ex); fk(effect::Exit::Succeeded(())) })
+  })
+  bu_settle(n2)
+  bu_must(n2.held_admits.length() == 1, "shared pending_connect waiting in admitted_k")
+  let (cid2, sid2) = n2.held_admits[0]
+  f1.interrupt()
+  bu_settle(n2)
+  bu_must(!n2.gone.contains(cid2), "cancelling one of two waiters did not close dial")
+  bu_release_admit(n2, cid2, sid2, "{\"ok\":true}")
+  bu_settle(n2)
+  bu_must(out2.length() == 1 && out2[0] is effect::Exit::Succeeded(_), "sibling waiter completed cleanly")
+  bu_close(n2, c2)
+}
+
+// ---------------------------------------------------------------------------
+// R1 P1 ④: B just marked is_retiring() (not ended yet) hits stream EOF -> still switches to C.
+// ---------------------------------------------------------------------------
+test "bulk upload race: P1-4 B retiring with concurrent stream EOF still switches to C" {
+  let a = "https://a.example.test/"
+  let (net, ctrl, m, link_a) = bu_fixture([a])
+  let cid_a = bu_conn_id(link_a)
+  let w : Array[Int] = []
+  let o : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(net, ctrl, "/uploads/parts?id=p1_4&offset=0", 396288, w, o)
+  bu_settle(net)
+  let p1 = bu_parts(net)
+  bu_must(p1.length() == 1 && p1[0].cid == cid_a, "first part on A")
+  // Switch A -> B.
+  net.muted.set(cid_a, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  bu_settle(net, ms=2500)
+  let link_b = match m.current(LF_B, link_scope=LF_WS) { Some(l) => l; None => panic("missing B") }
+  let cid_b = bu_conn_id(link_b)
+  let p2 = bu_parts(net)
+  bu_must(p2.length() == 2 && p2[1].cid == cid_b, "second part on B")
+  // Trigger B -> C; as soon as B is retiring (before ended()), immediately EOF p2[1] then p1[0].
+  net.muted.set(cid_b, true)
+  m.wake(network=true, retry=true, away_ms=60000L, checks=false)
+  let mut steps = 0
+  while !link_b.is_retiring() && steps < 300 {
+    bu_settle(net, ms=10)
+    steps += 1
+  }
+  bu_must(link_b.is_retiring() && !net.gone.contains(cid_b), "B just marked retiring and not ended yet")
+  bu_end(net, p2[1].sid)
+  bu_end(net, p1[0].sid)
+  bu_settle(net, ms=200)
+  let p3 = bu_parts(net)
+  bu_must(p3.length() == 3 && p3[2].cid != cid_a && p3[2].cid != cid_b, "C received part despite concurrent B EOF: got " + p3.length().to_string())
+  bu_answer(net, p3[2], 200, "{\"ok\":true}")
+  bu_settle(net)
+  bu_must(o.length() == 1 && o[0] is effect::Exit::Succeeded(_), "settled on C")
+  bu_close(net, ctrl)
+}
+
+// ---------------------------------------------------------------------------
+// R1 polish: may()==false after head; early slow sample before head; 4-attempt retry cap.
+// ---------------------------------------------------------------------------
+test "bulk upload race: may false after head, early slow sample before head, and retry cap" {
+  // may() flips false after response head (hold=true): cancels stream, skips note_speed, settles Interrupted.
+  let r1 = "https://mayhead.example.test/"
+  let (n1, c1, m1, _) = bu_fixture([r1])
+  let allow = [true]
+  let w1 : Array[Int] = []
+  let o1 : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(n1, c1, "/uploads/parts?id=mayhead&offset=0", 524288, w1, o1, may=fn() -> Bool { allow[0] })
+  bu_settle(n1)
+  let p1 = bu_parts(n1)[0]
+  bu_answer(n1, p1, 200, "part-body", hold=true)
+  allow[0] = false
+  bu_settle(n1)
+  bu_must(o1.length() == 1 && o1[0] is effect::Exit::Interrupted, "may()==false after head settles Interrupted")
+  bu_must(m1.speed(LF_B, r1).is_none(), "may()==false after head must not record speed")
+  bu_close(n1, c1)
+
+  // Early slow sample recorded BEFORE response head arrives once >=256 KiB written and >=3000ms elapsed.
+  let r2 = "https://early.example.test/"
+  let (n2, c2, m2, _) = bu_fixture([r2])
+  n2.hold_write_at = 262144
+  let w2 : Array[Int] = []
+  let o2 : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(n2, c2, "/uploads/parts?id=early&offset=0", 396288, w2, o2)
+  bu_settle(n2)
+  bu_must(n2.held_writes.length() >= 1, "subsequent write held after 256 KiB")
+  bu_must(m2.speed(LF_B, r2).is_none(), "no early slow sample before 3000ms")
+  n2.rt.advance(3200)
+  // Release one held write callback so `wrote` observes >=256 KiB at elapsed >=3000ms while head has NOT arrived.
+  let hw = n2.held_writes[0]
+  n2.held_writes.remove(0)
+  n2.sh.answer(hw, base_codec::json_obj([]))
+  bu_settle(n2)
+  match m2.speed(LF_B, r2) {
+    Some(bps) => bu_must(bps < mesh::bulk_slow_bps && o2.length() == 0, "early slow sample recorded before response head")
+    None => panic("bulk_upload_race_test: expected early slow sample before response head")
+  }
+  bu_close(n2, c2)
+
+  // Retry cap: initial attempt + STATION_LOST_TRIES (3) retries = 4 total, never a 5th.
+  let r3 = "https://cap.example.test/"
+  let (n3, c3, m3, _) = bu_fixture([r3])
+  let w3 : Array[Int] = []
+  let o3 : Array[effect::Exit[HttpReply]] = []
+  bu_post_part(n3, c3, "/uploads/parts?id=cap&offset=0", 1024, w3, o3)
+  bu_settle(n3)
+  for _ in 0..<(STATION_LOST_TRIES + 1) {
+    let cur = m3.current(LF_B, link_scope=LF_WS)
+    match cur {
+      Some(l) => {
+        m3.drop_link(LF_B, link_scope=LF_WS, reason="closed")
+        let _ = l
+      }
+      None => ()
+    }
+    bu_settle(n3, ms=100)
+  }
+  bu_must(bu_parts(n3).length() == STATION_LOST_TRIES + 1, "exactly 4 total attempts (initial + 3 retries), no 5th: got " + bu_parts(n3).length().to_string())
+  bu_must(o3.length() == 1 && o3[0] is effect::Exit::Failed(_), "failed cleanly after exhausting STATION_LOST_TRIES")
+  bu_close(n3, c3)
+}
