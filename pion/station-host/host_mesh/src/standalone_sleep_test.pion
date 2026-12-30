@@ -661,9 +661,62 @@ test "standalone sleep: fail-open retry commits on second attempt, local_asked 5
   p_bg.request_head(q_bg, bg_head, 5000L, 105L)
   debug_assert(q_bg.background && p_bg.inbox.busy.activity_seq.load() == seq_bg0, "background inbound share.slots does not bump activity_seq")
   let q_fg = ss_dummy_exchange(2L, stage=Step::Read, connection=11L)
-  let fg_head = base_codec::json_obj([("workspace", base_codec::json_str("01HZZZZZZZZZZZZZZZZZZZZZZZ")), ("request", base_codec::json_obj([("method", base_codec::json_str("describe"))]))])
+  let fg_head = base_codec::json_obj([("workspace", base_codec::json_str("01HZZZZZZZZZZZZZZZZZZZZZZZ")), ("request", base_codec::json_obj([("method", base_codec::json_str("chat.post"))]))])
   p_bg.request_head(q_fg, fg_head, 5000L, 105L)
-  debug_assert(!q_fg.background && p_bg.inbox.busy.activity_seq.load() > seq_bg0, "foreground inbound describe bumps activity_seq")
+  debug_assert(!q_fg.background && p_bg.inbox.busy.activity_seq.load() > seq_bg0, "foreground inbound chat.post bumps activity_seq")
+
+  // Full-path describe health probe: stays awake while in flight, does NOT bump activity_seq, sleeps at 300s.
+  let desc_slept = AtomicInt::new(0)
+  let p_desc = ss_make_plane(w, "/ss-desc-probe", env_mode="serverless", idle_ms=300000L, on_sleep=Some(fn() -> Bool { desc_slept.store(1); true }))
+  p_desc.gate.shell_tap = Some(fn(_ : String, _ : String, _ : Option[Bytes]) -> Unit {})
+  p_desc.hub_on_change(1000L, 100L)
+  p_desc.hub_answers_tick(1000L, 100L)
+  let seq_desc0 = p_desc.inbox.busy.activity_seq.load()
+  let ic_d = InboundConn::{ conn: 55L, peer: "peer-probe", outsider: false, accept_call_id: 10L, in_flight: 0, idle_since: 0L }
+  p_desc.net.pool.inbound.set(55L, ic_d)
+  let q_acc_d = ss_dummy_exchange(10L, stage=Step::AcceptStream, connection=55L)
+  p_desc.pool_accept_stream(q_acc_d, 888L, 150000L, 250L)
+  debug_assert(ic_d.in_flight == 1 && !p_desc.standalone_idle(), "in-flight describe keeps station awake")
+  let q_desc = ss_dummy_exchange(11L, stage=Step::Read, connection=55L)
+  let desc_head = base_codec::json_obj([("workspace", base_codec::json_str("01HZZZZZZZZZZZZZZZZZZZZZZZ")), ("request", base_codec::json_obj([("method", base_codec::json_str("describe"))]))])
+  p_desc.request_head(q_desc, desc_head, 150000L, 250L)
+  debug_assert(q_desc.background, "inbound describe marked background for idle seq exemption")
+  let _ = p_desc.pool_release_inbound(q_desc, 150010L)
+  debug_assert(ic_d.in_flight == 0 && p_desc.inbox.busy.activity_seq.load() == seq_desc0, "describe probe never advances activity_seq")
+  p_desc.net.active.clear()
+  p_desc.hub_answers_tick(301000L, 401L)
+  debug_assert(desc_slept.load() == 1, "sleeps at original 300s idle deadline despite describe probe")
+
+  // In-flight describe at the threshold keeps the station awake until released.
+  let desc2_slept = AtomicInt::new(0)
+  let p_desc2 = ss_make_plane(w, "/ss-desc-inflight", env_mode="serverless", idle_ms=300000L, on_sleep=Some(fn() -> Bool { desc2_slept.store(1); true }))
+  p_desc2.gate.shell_tap = Some(fn(_ : String, _ : String, _ : Option[Bytes]) -> Unit {})
+  p_desc2.hub_on_change(1000L, 100L)
+  p_desc2.hub_answers_tick(1000L, 100L)
+  let ic_d2 = InboundConn::{ conn: 56L, peer: "peer-probe", outsider: false, accept_call_id: 12L, in_flight: 0, idle_since: 0L }
+  p_desc2.net.pool.inbound.set(56L, ic_d2)
+  p_desc2.pool_accept_stream(ss_dummy_exchange(12L, stage=Step::AcceptStream, connection=56L), 889L, 300500L, 400L)
+  let q_desc2 = ss_dummy_exchange(13L, stage=Step::Read, connection=56L)
+  p_desc2.request_head(q_desc2, desc_head, 300500L, 400L)
+  p_desc2.hub_answers_tick(301000L, 401L)
+  debug_assert(desc2_slept.load() == 0, "does not sleep while describe probe is in flight at threshold")
+
+  // EnrollState::is_busy blocks WaitAnswer / WriteReply / active Watching, allows idle Watching / WaitClosed.
+  let p_en = ss_make_plane(w, "/ss-enroll-busy", env_mode="serverless", idle_ms=1000L, on_sleep=Some(fn() -> Bool { true }))
+  let mk_ec = fn(stage : EnrollStage, wcid : Int64) -> EnrollConn {
+    EnrollConn::{ id: 1L, conn: 1L, remote: "r", stream: 1L, stage, deadline: 0L, call_id: 0L, write_call_id: wcid, write_deadline: 0L, chunks: [], head_off: 0, bytes_len: 0, scan_ci: 0, scan_before: 0 }
+  }
+  debug_assert(p_en.standalone_idle(), "empty enroll state idle")
+  p_en.mesh_ops.enroll.conns.set(1L, mk_ec(EnrollStage::WaitAnswer, 0L))
+  debug_assert(!p_en.standalone_idle(), "enroll WaitAnswer blocks sleep")
+  p_en.mesh_ops.enroll.conns.set(1L, mk_ec(EnrollStage::WriteReply(true), 0L))
+  debug_assert(!p_en.standalone_idle(), "enroll WriteReply blocks sleep")
+  p_en.mesh_ops.enroll.conns.set(1L, mk_ec(EnrollStage::Watching, 42L))
+  debug_assert(!p_en.standalone_idle(), "enroll Watching with pending write blocks sleep")
+  p_en.mesh_ops.enroll.conns.set(1L, mk_ec(EnrollStage::Watching, 0L))
+  debug_assert(p_en.standalone_idle(), "idle enroll Watching allows sleep")
+  p_en.mesh_ops.enroll.conns.set(1L, mk_ec(EnrollStage::WaitClosed, 0L))
+  debug_assert(p_en.standalone_idle(), "enroll WaitClosed allows sleep")
 }
 
 test "standalone sleep: applied.outbound work reply queued behind non-work frame blocks sleep until sent; rescue dial and forward cleanup" (w : World) {
@@ -672,16 +725,19 @@ test "standalone sleep: applied.outbound work reply queued behind non-work frame
   p.client.ws_handle = Some(7)
   p.hub_on_change(1000L, 100L)
   p.hub_answers_tick(1000L, 100L)
-  // Queue a non-work frame first, then an org_rpc_reply (as applied.outbound produces) behind it.
+  // Queue a non-work frame and start sending it; then deliver a real unauthorized org_rpc WS text frame
+  // so station_cloud::apply_frame emits a 403 org_rpc_reply into applied.outbound -> enqueue_cloud_text.
   p.enqueue_cloud_text("ping")
-  p.enqueue_cloud_text("{\"type\":\"org_rpc_reply\",\"id\":\"r1\",\"status\":403,\"body\":{}}")
-  debug_assert(p.hub.pending_work_replies == 1 && !p.standalone_idle(), "queued org_rpc_reply blocks sleep")
-  p.hub_answers_tick(2100L, 102L)
-  debug_assert(slept.load() == 0, "still awake with org_rpc_reply behind non-work frame")
-  // Pop non-work frame -> send completes -> org_rpc_reply starts sending.
   p.send_next(7)
   let s_nonwork = p.sending
-  debug_assert(p.hub.pending_work_replies == 1 && !p.hub.sending_work_reply && !p.standalone_idle(), "org_rpc_reply still queued behind sending non-work frame")
+  p.reading = 99L
+  let org_rpc_payload = base_codec::json_stringify(base_codec::json_obj([
+    ("text", base_codec::json_str("{\"type\":\"org_rpc\",\"id\":\"r1\"}")),
+  ]))
+  p.completed(None, host_shim::ShellDone::{ id: 99L, error: "", json: org_rpc_payload, bytes: None }, 1500L, 101L)
+  debug_assert(p.hub.pending_work_replies == 1 && !p.hub.sending_work_reply && !p.standalone_idle(), "applied.outbound org_rpc_reply queued behind sending non-work frame blocks sleep")
+  p.hub_answers_tick(2100L, 102L)
+  debug_assert(slept.load() == 0, "still awake with org_rpc_reply behind non-work frame")
   p.completed(None, host_shim::ShellDone::{ id: s_nonwork, error: "", json: "{}", bytes: None }, 2200L, 102L)
   let s_work = p.sending
   debug_assert(p.hub.pending_work_replies == 0 && p.hub.sending_work_reply && !p.standalone_idle(), "sending org_rpc_reply keeps station awake")

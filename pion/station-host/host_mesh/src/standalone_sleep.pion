@@ -149,7 +149,7 @@ fn Plane::standalone_idle(self : Plane) -> Bool {
   match self.front { Some(f) if f.ready.length() > 0 => return false; _ => () }
   if self.hub.pending_work_replies > 0 || self.hub.sending_work_reply { return false }
   if self.members.doors.length() > 0 || self.members.asked.length() > 0 || self.members.streams.length() > 0 || self.members.duplex.length() > 0 || self.members.local.length() > 0 || self.members.tool_asks.length() > 0 { return false }
-  if self.tools.is_busy() || self.mesh_ops.tools_alpn.streams.length() > 0 { return false }
+  if self.tools.is_busy() || self.mesh_ops.tools_alpn.streams.length() > 0 || self.mesh_ops.enroll.is_busy() { return false }
   if self.forwards.by_local.length() > 0 || self.forwards.pending.length() > 0 || self.forwards.conns.length() > 0 || self.forwards.calls.length() > 0 || self.forwards.admitting.length() > 0 { return false }
   if self.rescue.dials.length() > 0 { return false }
   if self.net.waiting.length() > 0 || self.net.bus.pending.length() > 0 || self.net.bus.slot_waiting.length() > 0 || self.net.bus.rig_held.length() > 0 { return false }

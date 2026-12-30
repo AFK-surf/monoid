@@ -70,43 +70,46 @@ test "r3 sleep gate: schedules_wait keeps activity_seq steady when idle, refuses
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "r3 sleep gate: deliver_pending unclaims, arms look_again, preserves retries, and redelivers after abort_sleep" (w : World) {
-  station_sys::set_world(w)
-  host_shim::set_world(w)
-  let dir = hs_dir("r3-pending-gate")
-  hs_config(dir, false, false)
-  let owner = wt_test_owner(dir)
-  let plane = host_mesh::PlaneInbox::new()
-  plane.busy_sessions(0, 0, false)
-  let seq = plane.busy.activity_seq.load()
-  debug_assert(plane.busy.try_commit_sleep(seq, fn() { true }), "commit sleep gate")
-  owner.notices.sleep_plane = Some(plane)
+test "r3 sleep gate: deliver_pending unclaims, preserves nudging, arms look_again, and auto-fires via fire_due_waiting after abort_sleep" (w : World) {
+  bpr_run(w, "r3-pending-gate", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    jno_must_run(db, "UPDATE threads SET title='Named'", [])
+    let _ = rn_said(db, owner)
+    let plane = host_mesh::PlaneInbox::new()
+    plane.busy_sessions(0, 0, false)
+    let seq = plane.busy.activity_seq.load()
+    debug_assert(plane.busy.try_commit_sleep(seq, fn() { true }), "commit sleep gate")
+    owner.notices.sleep_plane = Some(plane)
+    owner.nudging.set("s1", Nudging::new())
+    let turns0 = aaa_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='s1'")
+    br_ready(owner)
 
-  let store = hs_store(dir)
-  let db = store.db
-  let eng = r2_test_engine(dir, owner.events)
-  let key = "chat:c-sleep-gate-pending"
-  let tid = csh_chat_seed_native(db, dir, key, "ws1", 1)
-  tc_say(db, key, tid, 2, "hello while sleeping")
-
-  scope(w, fn(s : Scope) -> Unit {
-    let res = deliver_pending(w, s, eng, db, owner, only_keys=Some([key]))
+    let res = deliver_pending(w, s, engine, db, owner, only_keys=Some(["s1"]))
     debug_assert(res.is_ok(), "deliver_pending defers cleanly")
-  })
-  debug_assert(!owner.failed_input.contains(key), "sleep gate never calls fail_input")
-  debug_assert(!owner.failover.in_flight_claims.contains(key), "sleep gate releases claim on key")
-  debug_assert(owner.failover.look_again.due_mono_ms >= 0L && owner.failover.look_again.left > 0, "sleep gate schedules look_again retry")
-  debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='" + key + "'") == 0L, "no turn row written while sleep committed")
+    debug_assert(!owner.failed_input.contains("s1"), "sleep gate never calls fail_input")
+    debug_assert(owner.nudging.contains("s1"), "sleep gate preserves prior nudging state")
+    debug_assert(!owner.failover.in_flight_claims.contains("s1"), "sleep gate releases claim on s1")
+    let due_wait = owner.failover.look_again.due_mono_ms - clock.now_mono()
+    debug_assert(owner.failover.look_again.due_mono_ms >= 0L && due_wait > 0L && owner.failover.look_again.left > 0, "sleep gate schedules look_again retry")
+    debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='s1'") == turns0, "no new turn row written while sleep committed")
+    debug_assert(bpr_launched(told).length() == 0, "no runner launched while sleep committed")
 
-  // After abort_sleep, redelivering with no new external event starts the pending turn cleanly.
-  plane.busy.abort_sleep()
-  scope(w, fn(s : Scope) -> Unit {
-    let res = deliver_pending(w, s, eng, db, owner)
-    debug_assert(res.is_ok(), "deliver_pending retries cleanly after abort_sleep")
+    // After abort_sleep, advance ActorClock through fire_due_waiting (never manually calling deliver_pending):
+    // 0 new turns before due, 1 new turn at due with due_mono_ms cleared, still 1 new turn on next tick.
+    plane.busy.abort_sleep()
+    clock.advance(due_wait - 1L)
+    br_ready(owner)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='s1'") == turns0, "not retried before look_again due")
+    clock.advance(1L)
+    br_ready(owner)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='s1'") == turns0 + 1L, "pending turn auto-started once at due")
+    debug_assert(bpr_launched(told).length() == 1, "runner launched once at due")
+    debug_assert(owner.failover.look_again.due_mono_ms < 0L, "look_again due cleared after success")
+    clock.advance(1000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='s1'") == turns0 + 1L, "did not start a second turn on next tick")
   })
-  debug_assert(aaa_count(db, "SELECT COUNT(*) AS n FROM turns WHERE session_key='" + key + "'") == 1L, "pending turn started once after abort_sleep")
-
-  eng.close()
-  store.close()
-  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
