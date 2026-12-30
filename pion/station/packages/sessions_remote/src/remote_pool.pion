@@ -187,7 +187,7 @@ pub fn make_slot_json(
 pub fn RemoteCtx::compute_pool_hint_k(
   self : RemoteCtx,
   dir : String,
-  k : (effect::Exit[Option[(String, String)]]) -> Unit,
+  async k : (effect::Exit[Option[(String, String)]]) -> Unit,
 ) -> Unit {
   let host = self.remote_host()
   dirsync_git_out_k(host, dir, ["rev-parse", "--is-inside-work-tree", "--show-prefix", "--path-format=absolute", "--git-common-dir"], fn(gex) {

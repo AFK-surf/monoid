@@ -441,7 +441,7 @@ pub fn RemoteCtx::ask_k(
   self : RemoteCtx,
   station : String,
   request : base_codec::Json,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   self.rnode_k("ask", [sessions_core::jstr(station), request], k)
 }
@@ -452,7 +452,7 @@ pub fn RemoteCtx::work_k(
   self : RemoteCtx,
   station : String,
   request : base_codec::Json,
-  k : (effect::Exit[base_codec::Json]) -> Unit,
+  async k : (effect::Exit[base_codec::Json]) -> Unit,
 ) -> Unit {
   self.ask_k(station, with_field(request, "wake", sessions_core::jbool(true)), k)
 }
@@ -1063,7 +1063,7 @@ pub fn RemoteCtx::bounded_k[X](
   self : RemoteCtx,
   d : effect::Deferred[X],
   ms : Double,
-  k : (effect::Exit[Option[X]]) -> Unit,
+  async k : (effect::Exit[Option[X]]) -> Unit,
 ) -> Unit {
   if d.is_done() {
     let res = match d.poll() {
