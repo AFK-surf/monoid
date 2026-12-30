@@ -382,6 +382,77 @@ test "4H-16a station.poster: of its station once, kept and answered of the devic
   sqlite.dispose()
 }
 
+test "4H-16a station.poster: retries 503/429/408 with backoff, fails after 3 attempts, and aborts on epoch or authGen change" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  let q = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"retry.mp4\"}"
+  let path = "/sessions/s1/poster?name=retry.mp4"
+
+  // 1. 503 -> 250ms -> 200 succeeds and writes kept file.
+  ch_must(ch_call(core, 21, "station.poster", q).is_none(), "starts async")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path) == 1, "first attempt sent")
+  st1.answer("GET", path, 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path) == 1, "waits for backoff before retrying")
+  let _ = rt.advance(250)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path) == 2, "second attempt sent after 250ms")
+  st1.answer("GET", path, 200, "JPEG-OK")
+  let _ = rt.run_ready()
+  ch_must(bc_s(ch_later(core, 21)).contains("\"type\":\"image/jpeg\""), "recovered on retry")
+  ch_must(core.kept_file(ch_st("st1"), "s1", "retry.mp4", "poster") == Some(("image/jpeg", file_base64("JPEG-OK".to_bytes()))), "kept after retry")
+
+  // 2. Three consecutive 503s (initial + 2 retries at 250ms and 750ms) return error.
+  let q2 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"fail3.mp4\"}"
+  let path2 = "/sessions/s1/poster?name=fail3.mp4"
+  ch_must(ch_call(core, 22, "station.poster", q2).is_none(), "fail3 starts async")
+  let _ = rt.run_ready()
+  st1.answer("GET", path2, 503, "{\"error\":\"busy1\"}")
+  let _ = rt.run_ready()
+  let _ = rt.advance(250)
+  let _ = rt.run_ready()
+  st1.answer("GET", path2, 503, "{\"error\":\"busy2\"}")
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path2) == 2, "waits 750ms before third attempt")
+  let _ = rt.advance(750)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path2) == 3, "third attempt sent after 750ms")
+  st1.answer("GET", path2, 503, "{\"error\":\"busy3\"}")
+  let _ = rt.run_ready()
+  ch_must(bc_s(ch_later(core, 22)).contains("\"error\""), "error after 3 consecutive 503s")
+  ch_must(st1.count("GET", path2) == 3, "no fourth attempt")
+
+  // 3. Epoch change during backoff aborts retry without sending another request.
+  let q3 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"epoch.mp4\"}"
+  let path3 = "/sessions/s1/poster?name=epoch.mp4"
+  ch_must(ch_call(core, 23, "station.poster", q3).is_none(), "epoch starts async")
+  let _ = rt.run_ready()
+  st1.answer("GET", path3, 503, "{\"error\":\"busy\"}")
+  let _ = rt.run_ready()
+  core.account_epoch = core.account_epoch + 1L
+  let _ = rt.advance(250)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path3) == 1, "epoch change stopped retry")
+  ch_must(bc_s(ch_later(core, 23)).contains("\"error\""), "epoch change answered error")
+  core.account_epoch = core.account_epoch - 1L
+
+  // 4. authGen change during backoff aborts retry without sending another request.
+  let q4 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"authgen.mp4\"}"
+  let path4 = "/sessions/s1/poster?name=authgen.mp4"
+  ch_must(ch_call(core, 24, "station.poster", q4).is_none(), "authgen starts async")
+  let _ = rt.run_ready()
+  st1.answer("GET", path4, 429, "{\"error\":\"slow\"}")
+  let _ = rt.run_ready()
+  let ws4 = core.membership.station_workspace(ch_st("st1"), fallback_ws=core.workspace)
+  let _ = core.auth.bump_workspace(ws4)
+  let _ = rt.advance(250)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path4) == 1, "authGen change stopped retry")
+  ch_must(bc_s(ch_later(core, 24)).contains("\"error\""), "authGen change answered error")
+}
+
 test "4H-16a composer.picture: none of a file not in the draft, pasted, or not kept here" {
   let rt = effect::Runtime::new()
   let st1 = ChStation::new()

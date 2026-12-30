@@ -376,6 +376,113 @@ test "a video of a chat made as nodes played to its end and closed: opened again
 }
 
 ///|
+test "video poster survives preview open/close, trim_idle, budget eviction, fast unshown close, and empty grab without refetch, then evicts on unmount" {
+  sfbase::file_viewer_reset()
+  let images = sfbase::ChatImages::new()
+  let asks : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let shown = signals::signal(false)
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+    images.poster(station, owner, name, fn(_, done) {
+      asks.push(done)
+    })
+  }, read_going: fn(_, _, _, _) { } }
+  let video = video_one()
+  let id = sfbase::poster_image_id("st", "ag", video.name)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      ui::old_views_here(c)
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore
+      let col = v.box(fn(c) { c.width(.Is(Some(390.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail").padding(.Is((0.0, 200.0, 0.0, 0.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let popup = v.box(fn(p) { p.over(.Is(true), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { if shown.get() { [video] } else { [] } }, fn() { false }, fn() { Option::None }, fn() { "" })
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=1, finish=true, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  shown.set(true)
+  t.run_for(ui::move_most_ms)
+  if asks.length() != 1 { panic("expected 1 initial poster ask, got \{asks.length()}") }
+  (asks[0])(Ok((codec::Json::Object(collections::ordered_map_new()), Some(pv_png()))))
+  t.run_for(ui::move_most_ms)
+  let poster_key = collections::opt_unwrap(images.keys.get(id))
+  if !ui::has_image(poster_key) { panic("poster key must be loaded") }
+  // 1) Open and close preview with grabbed frame -> pv_frames now holds mem:pv-frame/...
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let v = collections::opt_unwrap(sfbase::viewer.get())
+  let pv_id = v.id()
+  let n = pv_player(t)
+  t.set_player(n, position=3200.0, duration=42000.0)
+  t.draw()
+  t.back()
+  if !t.view_said("{\"still\":{\"view\":\{n}},\"b\":\"\{pv_hex(pv_png())}\"}") { panic("still grab reply") }
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, pv_id) {
+    Some((k, at)) if k != "" && at == 3200.0 => ()
+    _ => panic("expected grabbed frame in pv_frames")
+  }
+  // 2) trim_idle and budget eviction MUST keep poster_id resident while node is mounted.
+  images.trim_idle()
+  images.set_budget(0)
+  if collections::ordered_map_get_mapkey(images.keys, id) != Some(poster_key) || !ui::has_image(poster_key) {
+    panic("poster_id was evicted while video node remained mounted over pv_frames")
+  }
+  // 3a) Reopen and close immediately while still flying in: keeps pv_frames & poster.
+  pv_video_tap(t)
+  t.draw()
+  t.back()
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, pv_id) {
+    Some((k, at)) if k != "" && at == 3200.0 => ()
+    _ => panic("fast close during flight-in must keep existing pv_frames entry")
+  }
+  // 3b) Reopen, finish flight-in, and close before player loads duration (duration=0, position=0): keeps pv_frames & poster.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n2 = pv_player(t)
+  t.set_player(n2, position=0.0, duration=0.0)
+  t.draw()
+  t.back()
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, pv_id) {
+    Some((k, at)) if k != "" && at == 3200.0 => ()
+    _ => panic("fast close before duration loads must keep existing pv_frames entry")
+  }
+  if asks.length() != 1 { panic("fast closes must not refetch poster, asks=\{asks.length()}") }
+  // 4) Reopen, advance, close with empty grab -> falls back to original cached poster with ZERO refetch and NO retry button.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n3 = pv_player(t)
+  t.set_player(n3, position=4000.0, duration=42000.0)
+  t.draw()
+  t.back()
+  if !t.view_said("{\"still\":{\"view\":\{n3}},\"b\":\"\"}") { panic("empty grab reply") }
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  if asks.length() != 1 { panic("empty grab fallback must not refetch poster, asks=\{asks.length()}") }
+  if t.query(.Button, label=sf::t("common.retry")) is Some(_) { panic("unexpected retry button") }
+  if !ui::has_image(poster_key) { panic("poster key missing after empty grab fallback") }
+  // 5) Unmount node -> trim_idle can evict poster_id cleanly (no leak).
+  shown.set(false)
+  t.run_for(ui::move_most_ms)
+  images.trim_idle()
+  if collections::ordered_map_get_mapkey(images.keys, id) is Some(_) || ui::has_image(poster_key) {
+    panic("poster_id must be evicted after node unmounts")
+  }
+}
+
+///|
 test "a tall picture of a chat made as nodes, cut from its top in its box: the viewer flies from its top and back there" {
   let tall = files_one("pic.png", width=200.0, height=4000.0)
   let t = pv_chat(fn() { [tall] })

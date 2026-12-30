@@ -82,7 +82,15 @@ fn poster_ready(path : String) -> Bool {
   ok
 }
 
-fn poster_ensure_with(flight : PosterFlight, video : String, thumbs_dir : String, make : (String) -> Unit, wait : Bool = true) -> Option[String] {
+fn poster_ensure_with(
+  flight : PosterFlight,
+  video : String,
+  thumbs_dir : String,
+  make : (String) -> Unit,
+  wait : Bool = true,
+  can_continue : () -> Bool = fn() { true },
+  on_wait : () -> Unit = fn() { () },
+) -> Option[String] {
   if path_stat_kind(video) != "file" {
     return None
   }
@@ -90,21 +98,34 @@ fn poster_ensure_with(flight : PosterFlight, video : String, thumbs_dir : String
   if poster_ready(poster_path) {
     return Some(poster_path)
   }
-  match flight.acquire(poster_path) {
-    PosterLease::Waiter(ch) => {
-      if !wait { return None }
-      let _ = ch.recv()
-      if poster_ready(poster_path) { Some(poster_path) } else { None }
+  let mut made = false
+  while true {
+    if poster_ready(poster_path) {
+      return Some(poster_path)
     }
-    PosterLease::Leader(ch) => {
-      if !poster_ready(poster_path) {
-        let _ = station_sys::mkdir_p(thumbs_dir)
-        make(poster_path)
+    if path_stat_kind(video) != "file" {
+      return None
+    }
+    match flight.acquire(poster_path) {
+      PosterLease::Waiter(ch) => {
+        if !wait { return None }
+        on_wait()
+        let _ = ch.recv()
+        if poster_ready(poster_path) { return Some(poster_path) }
+        if made || !can_continue() { return None }
       }
-      flight.release(poster_path, ch)
-      if poster_ready(poster_path) { Some(poster_path) } else { None }
+      PosterLease::Leader(ch) => {
+        if !poster_ready(poster_path) && !made {
+          made = true
+          let _ = station_sys::mkdir_p(thumbs_dir)
+          make(poster_path)
+        }
+        flight.release(poster_path, ch)
+        return if poster_ready(poster_path) { Some(poster_path) } else { None }
+      }
     }
   }
+  None
 }
 
 enum SessionPreviewKind {
@@ -617,7 +638,7 @@ fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String)
     ], 30000)
     if result.is_ok() && work.left(30000) > 0 && poster_ready(tmp) && station_sys::rename(tmp, poster_path) { return }
     let _ = station_sys::unlink(tmp)
-  }, wait=work.deadline == 0L)
+  }, wait=work.deadline == 0L, can_continue=fn() { work.left(1) > 0 })
 }
 
 // The same, telling a movie no poster comes of (`Ok(None)`: each maker tried ran to its end with none, or is not here)
@@ -644,19 +665,27 @@ fn session_poster_known(work : PosterWork, video : String, thumbs_dir : String) 
   }
 }
 
-fn run_session_poster(w : World, stop : host_runtime::CancelToken, flight : PosterFlight, uploads_dir : String, base : String, thumbs_dir : String, ask : host_mesh::MemberAsk) -> Unit {
-  let video = uploads_dir + "/" + base
-  let poster_path = match ensure_session_poster(poster_work(w, host_runtime::CancelToken::any(stop, ask.cancel), flight, 0L), video, thumbs_dir) {
-    Some(p) => p
-    None => {
+fn run_session_poster_with(work : PosterWork, video : String, thumbs_dir : String, ask : host_mesh::MemberAsk) -> Unit {
+  let poster_path = match session_poster_known(work, video, thumbs_dir) {
+    Ok(Some(p)) => p
+    Ok(None) => {
       ask.answer(404, "application/json", generic_body(404, "no poster"))
+      return
+    }
+    Err(why) => {
+      ask.answer(503, "application/json", generic_body(503, why))
       return
     }
   }
   match station_sys::read_file_strict(poster_path) {
     Ok(b) if b.length() > 0 => ask.answer_headers(200, [("content-type", "image/jpeg"), ("cache-control", SESSION_FILE_CACHE_CONTROL)], b.to_string())
-    _ => ask.answer(404, "application/json", generic_body(404, "no poster"))
+    _ => ask.answer(503, "application/json", generic_body(503, "the poster could not be read"))
   }
+}
+
+fn run_session_poster(w : World, stop : host_runtime::CancelToken, flight : PosterFlight, uploads_dir : String, base : String, thumbs_dir : String, ask : host_mesh::MemberAsk) -> Unit {
+  let video = uploads_dir + "/" + base
+  run_session_poster_with(poster_work(w, host_runtime::CancelToken::any(stop, ask.cancel), flight, 0L), video, thumbs_dir, ask)
 }
 
 fn SessionPreviewJob::run(self : SessionPreviewJob, w : World) -> Unit {

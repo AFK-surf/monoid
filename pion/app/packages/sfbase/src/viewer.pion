@@ -1394,12 +1394,25 @@ pub fn Viewer::let_go(self : Viewer) -> Unit {
     marks_leave()
   }
   match self.close_phase.untracked() {
-    ClosePhase::Grabbing(_) =>
-    match self.view() {
-      Some(n) => n.give_up_grab()
-      Option::None => ()
+    ClosePhase::Grabbing(_) => {
+      match self.view() {
+        Some(n) => n.give_up_grab()
+        Option::None => ()
+      }
+      if self.chat_file() && self.shown_kind() == Some(KVideo) {
+        keep_left_at_ms(self.id(), self.left_at)
+      }
     }
-    ClosePhase::Decoding(key, _) => pv_frame_dropped(key)
+    ClosePhase::Decoding(key, _) => {
+      let already_kept = match collections::ordered_map_get_mapkey(pv_frames, self.id()) {
+        Some((cur, _)) => cur == key
+        Option::None => false
+      }
+      pv_frame_dropped(key)
+      if self.chat_file() && self.shown_kind() == Some(KVideo) && !already_kept {
+        keep_left_at_ms(self.id(), self.left_at)
+      }
+    }
     _ => ()
   }
   self.set_close_phase(ClosePhase::Leaving)
@@ -2503,10 +2516,6 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
     if self.shown_kind() == Some(KImage) {
       self.zoom.stop_glide(at=now)
     }
-    // a chat's video left where it was played to: opened again, on from there, whether it goes back into its
-    // thumbnail (which keeps the frame it shows as well, left_with_picture) or fades out, its thumbnail not on the
-    // screen (its frame kept before, if any, kept with it)
-    self.keep_left_at()
     // an image or film shrinks back into its thumbnail when the chat shows it as a node of the window's tree
     // (View::shared), else it fades out
     match self.shown_kind() {
@@ -2514,6 +2523,7 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
       // it by the window's tree (viewer_tree.mbt's image_layer: View::shared, the thumbnail's end that stays), out of
       // the way of the chat's bar and composer as that end is (Tree::stays_clear)
       Some(.KImage) if self.in_tree && tree_thumb_seen(self.thumb_id()) => {
+        self.keep_left_at()
         // (the way in's end forgotten: the way back's told as it sets out)
         self.tree_way_end.set(-1.0)
         self.tree_back.set(true)
@@ -2528,17 +2538,28 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
       // to grab, at once with its still
       Some(.KVideo) if self.in_tree && self.chat_file() && tree_thumb_seen(self.thumb_id()) =>
       match self.view() {
-        // (still flying in: back from where that has got to at once, no frame grabbed of a player not seen whole)
-        Some(n) if !(self.tree_way.untracked() && now < self.tree_way_end.untracked()) && n.here() && n.shown() && !n.grabbing() => {
-          self.set_close_phase(ClosePhase::Grabbing(now))
-          self.left_at = left_from(n)
-          c.tell("preview-grab", fn() { n.grab_shown(kept_frame_side) })
+        // (still flying in: back from where that has got to at once, no frame grabbed of a player not seen whole,
+        // and existing pv_frames left untouched)
+        Some(_) if self.tree_way.untracked() && now < self.tree_way_end.untracked() => self.tree_film_back(now)
+        Some(n) if n.here() && n.shown() && !n.grabbing() => {
+          if (self.start_at > 0.0 || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended() {
+            // (closed before the player loaded duration / seeked to its saved position: leave pv_frames untouched)
+            self.tree_film_back(now)
+          } else {
+            self.set_close_phase(ClosePhase::Grabbing(now))
+            self.left_at = left_from(n)
+            c.tell("preview-grab", fn() { n.grab_shown(kept_frame_side) })
+          }
         }
-        _ => self.tree_film_back(now)
+        _ => {
+          self.keep_left_at()
+          self.tree_film_back(now)
+        }
       }
       // the way in played backwards (web's fp: ease-out on the way in, the same curve run back on the way out): the
       // ground and the picture stay nearly whole at first, then go
       _ => {
+        self.keep_left_at()
         self.tree_way_end.set(-1.0)
         self.tree_way.set(false)
         self.fade.go(0.0, motion::tween(pv_fade_ms, ease=ui::Ease::Leave), at=now, loc="src/sfbase/viewer.pion@stillfail")
@@ -2644,6 +2665,9 @@ pub fn Viewer::left_with_frame(self : Viewer, at : Double) -> Unit {
   let n = match self.view() {
     Some(n) if n.here() => n
     _ => {
+      if self.chat_file() && self.shown_kind() == Some(KVideo) {
+        keep_left_at_ms(self.id(), self.left_at)
+      }
       self.fly_home(at)
       return
     }
@@ -2657,6 +2681,9 @@ pub fn Viewer::left_with_frame(self : Viewer, at : Double) -> Unit {
       ui::image_decode_ahead(key, kept_frame_side)
       self.set_close_phase(ClosePhase::Decoding(key, at))
     } else {
+      if self.chat_file() && self.shown_kind() == Some(KVideo) {
+        keep_left_at_ms(self.id(), self.left_at)
+      }
       self.fly_home(at)
     }
     None => ()
@@ -2672,13 +2699,17 @@ pub fn Viewer::left_with_picture(self : Viewer, decoded : Bool, at : Double) -> 
     ClosePhase::Decoding(k, _) => k
     _ => return
   }
-  if decoded {
+  let kept = decoded && self.left_at > 0.0
+  if kept {
     pv_frame_keep(self.id(), key, self.left_at)
   } else {
     pv_frame_dropped(key)
+    if self.chat_file() && self.shown_kind() == Some(KVideo) {
+      keep_left_at_ms(self.id(), self.left_at)
+    }
   }
   self.fly_home(at)
-  if !decoded {
+  if !kept {
     pv_frames_sweep(but=self)
   }
 }
@@ -2693,10 +2724,16 @@ pub fn Viewer::abort_close_wait(self : Viewer, at : Double) -> Unit {
         Some(n) => n.give_up_grab()
         Option::None => ()
       }
+      if self.chat_file() && self.shown_kind() == Some(KVideo) {
+        keep_left_at_ms(self.id(), self.left_at)
+      }
       self.fly_home(at)
     }
     ClosePhase::Decoding(key, _) => {
       pv_frame_dropped(key)
+      if self.chat_file() && self.shown_kind() == Some(KVideo) {
+        keep_left_at_ms(self.id(), self.left_at)
+      }
       self.fly_home(at)
       pv_frames_sweep(but=self)
     }
@@ -3860,6 +3897,9 @@ pub fn Viewer::still(self : Viewer, src : Source) -> String {
     return ""
   }
   pv_frame_track(self.id())
+  if self.draft_id() is Option::None {
+    src.images.track(poster_image_id(self.station, self.key, self.name))
+  }
   match collections::ordered_map_get_mapkey(pv_frames, self.id()) {
     // (where it was left kept with no frame of it: what shows of it as before)
     // (where it was left kept with no frame of it: what shows of it as before)
@@ -3923,10 +3963,7 @@ fn left_from(n : ui::NativeView) -> Double {
 /// as before) till the one it shows is grabbed (Viewer::left_with_picture), a frame kept from where it was left before
 /// not shown for where it is now. Back at its start (taken back there, or played through), nothing kept: from its
 /// start, its still.
-fn Viewer::keep_left_at(self : Viewer) -> Unit {
-  guard self.chat_file() && self.shown_kind() == Some(KVideo) && self.view() is Some(n) else { return }
-  let at = left_from(n)
-  let id = self.id()
+fn keep_left_at_ms(id : String, at : Double) -> Unit {
   if at > 0.0 {
     pv_frame_keep(id, "", at)
   } else if collections::ordered_map_get_mapkey(pv_frames, id) is Some((was, _)) {
@@ -3935,6 +3972,14 @@ fn Viewer::keep_left_at(self : Viewer) -> Unit {
     pv_frame_dropped(was)
     pv_frame_tell(id)
   }
+}
+
+fn Viewer::keep_left_at(self : Viewer) -> Unit {
+  guard self.chat_file() && self.shown_kind() == Some(KVideo) && self.view() is Some(n) else { return }
+  if !n.shown() || ((self.start_at > 0.0 || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended()) {
+    return
+  }
+  keep_left_at_ms(self.id(), left_from(n))
 }
 
 ///|
@@ -4218,6 +4263,9 @@ fn video_still_known(src : Source, station : String, owner : String, a : Attachm
 
   if told {
     pv_frame_track(thumb)
+    if !a.path.starts_with("draft:") {
+      src.images.track(poster_image_id(station, owner, base_name(a.path)))
+    }
   }
   match collections::ordered_map_get_mapkey(pv_frames, thumb) {
     // (where it was left kept with no frame of it: its still as before)
