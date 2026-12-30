@@ -34,8 +34,8 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_sessions/logins.pion", "Logins::start", "spawn_login_child", 1, "Logins::start", "a CLI signed in on this machine"),
   ("host_sessions/member_session_preview.pion", "read_git_blob", "child_spawn", 1, "", "no account's"),
   ("host_sessions/member_session_preview.pion", "run_session_peek", "run_output", 1, "", "no account's"),
-  ("host_sessions/member_session_preview.pion", "try_qlmanage_poster_in", "command", 2, "", "no account's"),
-  ("host_sessions/member_session_preview.pion", "ensure_session_poster", "command_bytes", 1, "", "no account's"),
+  ("host_sessions/member_session_preview.pion", "try_qlmanage_poster", "command", 2, "", "no account's"),
+  ("host_sessions/member_session_preview.pion", "ensure_session_poster", "command", 1, "", "no account's"),
   ("host_sessions/preset_clones.pion", "run_preset_clone", "child_spawn", 1, "", "no account's"),
   ("host_sessions/profile_check.pion", "run_status_cmd", "child_spawn", 1, "", "the runner itself, its callers listed"),
   ("host_sessions/profile_check.pion", "check_profile_checked", "run_status_cmd", 6, "check_profile_checked", "the checks"),
@@ -53,7 +53,6 @@ let ACCOUNT_STARTS : Array[(String, String, String, Int, String, String)] = [
   ("host_sessions/sync_changes.pion", "run_git_capture", "with_child", 1, "", "no account's"),
   ("host_sessions/ultra_signin.pion", "ultra_check", "run_status_cmd", 1, "ultra_check", "a check"),
   ("host_sessions/video_post.pion", "poster_work", "run_output", 1, "", "no account's"),
-  ("host_sessions/video_post.pion", "poster_work", "command_bytes", 1, "", "no account's"),
   ("host_sessions/video_post.pion", "probe_video", "command", 1, "", "no account's"),
   ("host_upkeep/account_child_env.pion", "account_command", "command", 1, "", "the way itself"),
   ("host_upkeep/account_child_env.pion", "account_output", "spawn_held", 1, "", "the way itself"),
@@ -159,7 +158,7 @@ let ACCOUNT_ENVS : Array[(String, String, String, Int)] = [
   ("host_main/admin_parts.pion", "check_vertex_agy_profile", "account_child_env", 1),
 ]
 
-let START_CALLS : Array[String] = ["child_spawn", "spawn_held", "proc_spawn", "with_child", "with_child_status", "run_status_cmd", "command", "command_bytes", "command_with_stdin", "run_lines", "run_nul_lines_streaming", "run_output", "spawn_login_child", "account_command"]
+let START_CALLS : Array[String] = ["child_spawn", "spawn_held", "proc_spawn", "with_child", "with_child_status", "run_status_cmd", "command", "command_with_stdin", "run_lines", "run_nul_lines_streaming", "run_output", "spawn_login_child", "account_command"]
 
 let ENV_CALLS : Array[String] = ["account_child_env", "account_command", "sign_in_env", "codex_reset_launch"]
 

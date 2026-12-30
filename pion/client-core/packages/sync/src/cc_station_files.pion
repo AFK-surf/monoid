@@ -100,8 +100,8 @@ fn StationFiles::take_id(self : StationFiles) -> Int64 {
   self.next_id
 }
 
-fn file_fail(e : protocol::CoreError, status : Int, retryable : Bool = false) -> FileFail {
-  FileFail::{ error: e, status: status, retryable: retryable }
+fn file_fail(e : protocol::CoreError, status : Int) -> FileFail {
+  FileFail::{ error: e, status: status }
 }
 
 fn reply_header(reply : HttpReply, name : String) -> Option[String] {
@@ -207,7 +207,7 @@ fn ClientCore::station_file_request(
       }
       match ex {
         effect::Exit::Succeeded(reply) => k(Ok(reply))
-        effect::Exit::Failed(e) => k(Err(file_fail(station_transport_failure(e, self.lang, self.cloud_origin), 0, is_retryable_station_transport_error(e, self.lang, self.cloud_origin))))
+        effect::Exit::Failed(e) => k(Err(file_fail(station_transport_failure(e, self.lang, self.cloud_origin), 0)))
         effect::Exit::Interrupted => k(Err(file_fail(host_failure(self.lang, "interrupted"), 0)))
       }
     })
@@ -708,7 +708,7 @@ fn ClientCore::kept_first_k(
     }))
   }
   let changed = fn() -> Unit {
-    k(Err(FileFail::{ error: protocol::CoreError::{ code: "changed", message: i18n_file_unreadable(self.lang) }, status: 0, retryable: false }))
+    k(Err(FileFail::{ error: protocol::CoreError::{ code: "changed", message: i18n_file_unreadable(self.lang) }, status: 0 }))
   }
   self.kept_first_step(KeptFirst::{ offset, length, quiet, end, look, next, read, keep, same, k, heard, sink, out, type_, got, from_here, retries, answered, changed, held }, offset)
 }

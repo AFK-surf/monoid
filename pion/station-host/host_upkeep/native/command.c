@@ -840,8 +840,6 @@ static char *run_command(const char *packed, int len, int argc,
                 if (probe_exit) *probe_exit = code;
                 if (code == 0 || probe_exit) {
                     out = buffer; buffer = NULL; *size = used;
-                } else {
-                    *size = -1000 - code;
                 }
             }
             pid = -1;

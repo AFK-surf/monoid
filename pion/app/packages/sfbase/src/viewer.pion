@@ -481,45 +481,13 @@ pub fn bytes_first_frame_node(v : view::View, id : String, name : String, bytes 
   })
 }
 
-fn first_frame_start(v : view::View, id : String, size : Double, open : () -> ui::NativeView) -> Unit {
-  if collections::ordered_map_contains_mapkey(pv_first, id) || size <= 0.0 || size > big_file {
-    return
-  }
-  let f : FirstFrame = FirstFrame::{ view: Option::None, picture: "" }
-  pv_first.set(id, f)
-  let n = open()
-  if !n.here() {
-    f.picture = "!"
-    first_told()
-    pv_first_asked(id)
-    return
-  }
-  f.view = Some(n)
-  pv_first_arm(v, id)
-  first_told()
-}
-
-pub fn video_first_frame_retry(id : String) -> Unit {
-  match collections::ordered_map_get_mapkey(pv_first, id) {
-    Some(f) if f.view is Option::None && (f.picture == "!" || (f.picture != "" && ui::image_state(f.picture) == -1)) => {
-      if f.picture != "" && f.picture != "!" {
-        ui::forget_image(f.picture)
-      }
-      pv_first.remove(id)
-      pv_first_used.remove(id)
-      first_told()
-    }
-    _ => ()
-  }
-}
-
 ///|
 /// first_frame_node's grab of the video `open` makes (`id` naming it, `name` its file's, `size` its bytes').
 fn first_frame_by(v : view::View, id : String, name : String, size : Double, open : () -> ui::NativeView) -> () -> String {
   let picture = fn() {
     pv_first_told.get() |> ignore
     match collections::ordered_map_get_mapkey(pv_first, id) {
-      Some(f) => if f.picture != "" && f.picture != "!" && ui::image_state(f.picture) == -1 { "!" } else { f.picture }
+      Some(f) => f.picture
       Option::None => ""
     }
   }
@@ -542,69 +510,36 @@ fn first_frame_by(v : view::View, id : String, name : String, size : Double, ope
     if size <= 0.0 || size > big_file {
       return picture
     }
-    first_frame_start(v, id, size, open)
-  } else {
-    pv_first_arm(v, id)
+    let f : FirstFrame = FirstFrame::{ view: Option::None, picture: "" }
+    pv_first.set(id, f)
+    let n = open()
+    if !n.here() {
+      f.picture = "!"
+      pv_first_asked(id)
+      return picture
+    }
+    f.view = Some(n)
   }
+  pv_first_arm(v, id)
   // (its decoder's wait, as it stands: let go as another is set or it is settled)
   let stall : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
-  let stall_for : signals::Ref[Option[ui::NativeView]] = signals::ref_new(Option::None)
-  let stall_bytes : signals::Ref[Double] = signals::ref_new(-1.0)
-  let stall_decode : signals::Ref[Double] = signals::ref_new(-1.0)
-  let clear_stall = fn() {
-    (stall.v)()
-    stall.v = fn() { }
-    stall_for.v = Option::None
-    stall_bytes.v = -1.0
-    stall_decode.v = -1.0
-  }
   let waiting = fn() {
-    pv_first_told.get() |> ignore
     match collections::ordered_map_get_mapkey(pv_first, id) {
       Some(f) => f.view
       Option::None => None
     }
   }
-  v.reacts(fn() { collections::opt_map(waiting(), fn(n) { (n.grabs_told(), n.state(), n.shown(), n.bytes(), n.decode_since()) }) }, fn(told) {
-    guard told is Some(_) && collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) else {
-      clear_stall()
-      return
-    }
+  v.reacts(fn() { collections::opt_map(waiting(), fn(n) { (n.grabs_told(), n.state()) }) }, fn(told) {
+    guard told is Some(_) && collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) else { return }
     match n.grabbed() {
-      Some(png) => {
-        clear_stall()
-        first_settled(f, n, id, name, png)
-      }
+      Some(png) => first_settled(f, n, id, name, png)
       Option::None =>
       if n.state() < 0 && !n.grabbing() {
-        clear_stall()
         first_settled(f, n, id, name, "".to_bytes())
-      } else if ui::platform() == 4 {
-        if n.shown() && !n.grabbing() {
-          pv_first_arm(v, id)
-        }
-        let same = stall_for.v is Some(prev) && physical_equal(prev, n)
-        let bytes = n.bytes()
-        let dec = n.decode_since()
-        let dec_started = dec >= 0.0 && (!same || dec != stall_decode.v)
-        if !same || bytes > stall_bytes.v || dec_started {
-          stall_for.v = Some(n)
-          stall_bytes.v = bytes
-          stall_decode.v = dec
-          (stall.v)()
-          let base_ms = if dec_started { dec } else { v.cause_at() }
-          stall.v = v.at_moment(base_ms + player::media_decode_wait_ms, fn() {
-            if f.view is Some(m) && physical_equal(m, n) {
-              clear_stall()
-              first_settled(f, n, id, name, "".to_bytes())
-            }
-          }, loc="src/sfbase/viewer.pion@stillfail")
-        }
       } else if n.state() == 2 && n.decode_since() >= 0.0 {
         (stall.v)()
         stall.v = v.at_moment(n.decode_since() + player::media_decode_wait_ms, fn() {
           if f.view is Some(m) && physical_equal(m, n) {
-            clear_stall()
             first_settled(f, n, id, name, "".to_bytes())
           }
         }, loc="src/sfbase/viewer.pion@stillfail")
@@ -1459,31 +1394,15 @@ pub fn Viewer::let_go(self : Viewer) -> Unit {
     marks_leave()
   }
   match self.close_phase.untracked() {
-    ClosePhase::Grabbing(_) => {
-      match self.view() {
-        Some(n) => n.give_up_grab()
-        Option::None => ()
-      }
-      if self.chat_file() && self.shown_kind() == Some(KVideo) {
-        keep_left_at_ms(self.id(), self.left_at, keep_fallback_on_zero=!self.has_fallback_still())
-      }
+    ClosePhase::Grabbing(_) =>
+    match self.view() {
+      Some(n) => n.give_up_grab()
+      Option::None => ()
     }
-    ClosePhase::Decoding(key, _) => {
-      let already_kept = match collections::ordered_map_get_mapkey(pv_frames, self.id()) {
-        Some((cur, _)) => cur == key
-        Option::None => false
-      }
-      pv_frame_dropped(key)
-      if self.chat_file() && self.shown_kind() == Some(KVideo) && !already_kept {
-        keep_left_at_ms(self.id(), self.left_at, keep_fallback_on_zero=!self.has_fallback_still())
-      }
-    }
+    ClosePhase::Decoding(key, _) => pv_frame_dropped(key)
     _ => ()
   }
   self.set_close_phase(ClosePhase::Leaving)
-  pv_resumed_from.remove(self.serial)
-  pv_user_sought_zero.remove(self.serial)
-  pv_fallback_still.remove(self.serial)
   match self.media {
     Some(m) => {
       m.close()
@@ -2387,12 +2306,6 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
         let m = sf::new_media("preview-media/" + v.serial.to_string())
         let start = if v.start_at > 0.0 { v.start_at } else { 0.0 }
         v.start_at = -1.0
-        if start > 0.0 {
-          pv_resumed_from.set(v.serial, start)
-        } else {
-          pv_resumed_from.remove(v.serial)
-        }
-        pv_user_sought_zero.remove(v.serial)
         m.open(player::MediaTrack::{
           name: v.file.name,
           mime: v.mime,
@@ -2590,6 +2503,10 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
     if self.shown_kind() == Some(KImage) {
       self.zoom.stop_glide(at=now)
     }
+    // a chat's video left where it was played to: opened again, on from there, whether it goes back into its
+    // thumbnail (which keeps the frame it shows as well, left_with_picture) or fades out, its thumbnail not on the
+    // screen (its frame kept before, if any, kept with it)
+    self.keep_left_at()
     // an image or film shrinks back into its thumbnail when the chat shows it as a node of the window's tree
     // (View::shared), else it fades out
     match self.shown_kind() {
@@ -2597,7 +2514,6 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
       // it by the window's tree (viewer_tree.mbt's image_layer: View::shared, the thumbnail's end that stays), out of
       // the way of the chat's bar and composer as that end is (Tree::stays_clear)
       Some(.KImage) if self.in_tree && tree_thumb_seen(self.thumb_id()) => {
-        self.keep_left_at()
         // (the way in's end forgotten: the way back's told as it sets out)
         self.tree_way_end.set(-1.0)
         self.tree_back.set(true)
@@ -2612,28 +2528,17 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
       // to grab, at once with its still
       Some(.KVideo) if self.in_tree && self.chat_file() && tree_thumb_seen(self.thumb_id()) =>
       match self.view() {
-        // (still flying in: back from where that has got to at once, no frame grabbed of a player not seen whole,
-        // and existing pv_frames left untouched)
-        Some(_) if self.tree_way.untracked() && now < self.tree_way_end.untracked() => self.tree_film_back(now)
-        Some(n) if n.here() && n.shown() && !n.grabbing() => {
-          if (self.unconfirmed_zero() || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended() {
-            // (closed before the player loaded duration / seeked to its saved position: leave pv_frames untouched)
-            self.tree_film_back(now)
-          } else {
-            self.set_close_phase(ClosePhase::Grabbing(now))
-            self.left_at = left_from(n)
-            c.tell("preview-grab", fn() { n.grab_shown(kept_frame_side) })
-          }
+        // (still flying in: back from where that has got to at once, no frame grabbed of a player not seen whole)
+        Some(n) if !(self.tree_way.untracked() && now < self.tree_way_end.untracked()) && n.here() && n.shown() && !n.grabbing() => {
+          self.set_close_phase(ClosePhase::Grabbing(now))
+          self.left_at = left_from(n)
+          c.tell("preview-grab", fn() { n.grab_shown(kept_frame_side) })
         }
-        _ => {
-          self.keep_left_at()
-          self.tree_film_back(now)
-        }
+        _ => self.tree_film_back(now)
       }
       // the way in played backwards (web's fp: ease-out on the way in, the same curve run back on the way out): the
       // ground and the picture stay nearly whole at first, then go
       _ => {
-        self.keep_left_at()
         self.tree_way_end.set(-1.0)
         self.tree_way.set(false)
         self.fade.go(0.0, motion::tween(pv_fade_ms, ease=ui::Ease::Leave), at=now, loc="src/sfbase/viewer.pion@stillfail")
@@ -2739,9 +2644,6 @@ pub fn Viewer::left_with_frame(self : Viewer, at : Double) -> Unit {
   let n = match self.view() {
     Some(n) if n.here() => n
     _ => {
-      if self.chat_file() && self.shown_kind() == Some(KVideo) {
-        keep_left_at_ms(self.id(), self.left_at, keep_fallback_on_zero=!self.has_fallback_still())
-      }
       self.fly_home(at)
       return
     }
@@ -2755,9 +2657,6 @@ pub fn Viewer::left_with_frame(self : Viewer, at : Double) -> Unit {
       ui::image_decode_ahead(key, kept_frame_side)
       self.set_close_phase(ClosePhase::Decoding(key, at))
     } else {
-      if self.chat_file() && self.shown_kind() == Some(KVideo) {
-        keep_left_at_ms(self.id(), self.left_at, keep_fallback_on_zero=!self.has_fallback_still())
-      }
       self.fly_home(at)
     }
     None => ()
@@ -2773,17 +2672,13 @@ pub fn Viewer::left_with_picture(self : Viewer, decoded : Bool, at : Double) -> 
     ClosePhase::Decoding(k, _) => k
     _ => return
   }
-  let kept = decoded && (self.left_at > 0.0 || !self.has_fallback_still())
-  if kept {
+  if decoded {
     pv_frame_keep(self.id(), key, self.left_at)
   } else {
     pv_frame_dropped(key)
-    if self.chat_file() && self.shown_kind() == Some(KVideo) {
-      keep_left_at_ms(self.id(), self.left_at, keep_fallback_on_zero=!self.has_fallback_still())
-    }
   }
   self.fly_home(at)
-  if !kept {
+  if !decoded {
     pv_frames_sweep(but=self)
   }
 }
@@ -2798,16 +2693,10 @@ pub fn Viewer::abort_close_wait(self : Viewer, at : Double) -> Unit {
         Some(n) => n.give_up_grab()
         Option::None => ()
       }
-      if self.chat_file() && self.shown_kind() == Some(KVideo) {
-        keep_left_at_ms(self.id(), self.left_at, keep_fallback_on_zero=!self.has_fallback_still())
-      }
       self.fly_home(at)
     }
     ClosePhase::Decoding(key, _) => {
       pv_frame_dropped(key)
-      if self.chat_file() && self.shown_kind() == Some(KVideo) {
-        keep_left_at_ms(self.id(), self.left_at, keep_fallback_on_zero=!self.has_fallback_still())
-      }
       self.fly_home(at)
       pv_frames_sweep(but=self)
     }
@@ -3962,10 +3851,6 @@ pub fn Viewer::drag_zoomed(self : Viewer, z : motion::Zoom, strip : motion::Way,
 
 // ── a video ────────────────────────────────────────────────────────────
 
-fn still_key_usable(k : String) -> Bool {
-  k != "" && k != "!" && ui::image_state(k) != -1
-}
-
 ///|
 /// The chat's still of a video, as the chat shows it: the frame it was left at when it was
 /// closed into its thumbnail, else what its thumbnail shows, else the station's poster (its first frame); an image's
@@ -3975,54 +3860,43 @@ pub fn Viewer::still(self : Viewer, src : Source) -> String {
     return ""
   }
   pv_frame_track(self.id())
-  let fallback = match sent_picture_told(self.station, self.file) {
-    Some(k) if still_key_usable(k) => k
-    _ => match self.draft_id() {
-      Some(id) =>
-      match writing_picture_told(id) {
-        Some(k) if still_key_usable(k) => k
-        _ => {
-          pv_first_told.get() |> ignore
-          match collections::ordered_map_get_mapkey(pv_first, "draft/" + id) {
-            Some(f) if still_key_usable(f.picture) => f.picture
-            _ => ""
-          }
-        }
-      }
-      Option::None => {
-        let pid = poster_image_id(self.station, self.key, self.name)
-        src.images.keep_tracked(pid)
-        match collections::ordered_map_get_mapkey(src.images.keys, pid) {
-          Some(k) if still_key_usable(k) => k
-          _ => {
-            let direct = src.poster_told(self.station, self.key, self.name)
-            if still_key_usable(direct) {
-              direct
-            } else {
-              pv_first_told.get() |> ignore
-              match collections::ordered_map_get_mapkey(pv_first, self.id()) {
-                Some(f) if still_key_usable(f.picture) => f.picture
-                _ => ""
-              }
-            }
-          }
+  match collections::ordered_map_get_mapkey(pv_frames, self.id()) {
+    // (where it was left kept with no frame of it: what shows of it as before)
+    // (where it was left kept with no frame of it: what shows of it as before)
+    Some((k, _)) if k != "" => return k
+    _ => ()
+  }
+  // (one sent from here: the picture it was picked as, where no thumbnail of it was drawn)
+  match sent_picture_told(self.station, self.file) {
+    Some(k) if k != "" && k != "!" => return k
+    _ => ()
+  }
+  // (one still in a draft: what was picked of it, else the first frame drawn here of its bytes; never a station's)
+  match self.draft_id() {
+    Some(id) =>
+    match writing_picture_told(id) {
+      Some(k) if k != "" && k != "!" => return k
+      _ => {
+        pv_first_told.get() |> ignore
+        return match collections::ordered_map_get_mapkey(pv_first, "draft/" + id) {
+          Some(f) if f.picture != "!" => f.picture
+          _ => ""
         }
       }
     }
+    Option::None => ()
   }
-  pv_fallback_still.set(self.serial, fallback)
-  match collections::ordered_map_get_mapkey(pv_frames, self.id()) {
-    // (where it was left kept with no frame of it: what shows of it as before)
-    Some((k, _)) if still_key_usable(k) => return k
-    _ => ()
-  }
-  fallback
-}
-
-fn Viewer::has_fallback_still(self : Viewer) -> Bool {
-  match collections::ordered_map_get_mapkey(pv_fallback_still, self.serial) {
-    Some(k) => k != "" && ui::image_any_ready(k)
-    Option::None => false
+  match src.poster_told(self.station, self.key, self.name) {
+    // none made by the station: the first frame the chat drew of it, if it did
+    // none made by the station: the first frame the chat drew of it, if it did
+    "!" => {
+      pv_first_told.get() |> ignore
+      match collections::ordered_map_get_mapkey(pv_first, self.id()) {
+        Some(f) if f.picture != "!" => f.picture
+        _ => ""
+      }
+    }
+    k => k
   }
 }
 
@@ -4049,44 +3923,18 @@ fn left_from(n : ui::NativeView) -> Double {
 /// as before) till the one it shows is grabbed (Viewer::left_with_picture), a frame kept from where it was left before
 /// not shown for where it is now. Back at its start (taken back there, or played through), nothing kept: from its
 /// start, its still.
-fn keep_left_at_ms(id : String, at : Double, keep_fallback_on_zero : Bool = false) -> Unit {
-  if at > 0.0 {
-    let keep = match collections::ordered_map_get_mapkey(pv_frames, id) {
-      Some((cur, _)) if still_key_usable(cur) => cur
-      _ => ""
-    }
-    pv_frame_keep(id, keep, at)
-  } else if collections::ordered_map_get_mapkey(pv_frames, id) is Some((was, _)) {
-    if keep_fallback_on_zero && still_key_usable(was) {
-      pv_frame_keep(id, was, 0.0)
-    } else {
-      pv_frames.remove(id)
-      pv_frames_used.remove(id)
-      pv_frame_dropped(was)
-      pv_frame_tell(id)
-    }
-  }
-}
-
-fn pv_mark_seek_zero(serial : Int) -> Unit {
-  pv_user_sought_zero.set(serial, true)
-}
-
-fn pv_clear_seek_zero(serial : Int) -> Unit {
-  pv_user_sought_zero.remove(serial)
-}
-
-fn Viewer::unconfirmed_zero(self : Viewer) -> Bool {
-  (self.start_at > 0.0 || collections::ordered_map_contains_mapkey(pv_resumed_from, self.serial)) &&
-  !collections::ordered_map_contains_mapkey(pv_user_sought_zero, self.serial)
-}
-
 fn Viewer::keep_left_at(self : Viewer) -> Unit {
   guard self.chat_file() && self.shown_kind() == Some(KVideo) && self.view() is Some(n) else { return }
-  if !n.shown() || ((self.unconfirmed_zero() || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended()) {
-    return
+  let at = left_from(n)
+  let id = self.id()
+  if at > 0.0 {
+    pv_frame_keep(id, "", at)
+  } else if collections::ordered_map_get_mapkey(pv_frames, id) is Some((was, _)) {
+    pv_frames.remove(id)
+    pv_frames_used.remove(id)
+    pv_frame_dropped(was)
+    pv_frame_tell(id)
   }
-  keep_left_at_ms(self.id(), left_from(n), keep_fallback_on_zero=!self.has_fallback_still())
 }
 
 ///|
@@ -4298,9 +4146,6 @@ pub fn file_viewer_reset() -> Unit {
   pv_frames_used.clear()
   pv_frames_tick.v = 0
   pv_frames_gone.clear()
-  pv_resumed_from.clear()
-  pv_user_sought_zero.clear()
-  pv_fallback_still.clear()
   pv_first_clear()
   pv_first_used.clear()
   pv_first_shown.clear()
@@ -4347,14 +4192,8 @@ pub fn video_still_node(v : view::View, src : Source, station : String, owner : 
   let grab = fn() { known() == "!" && !src.images.unreached_told(id) }
   let first : signals::Signal[Option[() -> String]] = signals::signal_ref(Option::None)
   v.reacts(grab, fn(none) {
-    if none {
-      if first.untracked() is Option::None {
-        first.set(Some(first_frame_node(v, src, station, owner, a, thumb)))
-      } else if !collections::ordered_map_contains_mapkey(pv_first, thumb) {
-        first_frame_start(v, thumb, a.size, fn() { first_player(src, station, owner, a) })
-      } else {
-        pv_first_arm(v, thumb)
-      }
+    if none && first.untracked() is Option::None {
+      first.set(Some(first_frame_node(v, src, station, owner, a, thumb)))
     }
   })
   fn() {
@@ -4379,17 +4218,15 @@ fn video_still_known(src : Source, station : String, owner : String, a : Attachm
 
   if told {
     pv_frame_track(thumb)
-    if !a.path.starts_with("draft:") {
-      src.images.keep_tracked(poster_image_id(station, owner, base_name(a.path)))
-    }
   }
   match collections::ordered_map_get_mapkey(pv_frames, thumb) {
     // (where it was left kept with no frame of it: its still as before)
-    Some((k, _)) if still_key_usable(k) => k
+    // (where it was left kept with no frame of it: its still as before)
+    Some((k, _)) if k != "" => k
     _ =>
     match (if told { sent_picture_told(station, a) } else { sent_picture(station, a) }) {
-      Some(k) if still_key_usable(k) => k
-      _ => if told { src.poster_told(station, owner, base_name(a.path)) } else { (src.poster)(station, owner, base_name(a.path)) }
+      Some(k) => k
+      Option::None => if told { src.poster_told(station, owner, base_name(a.path)) } else { (src.poster)(station, owner, base_name(a.path)) }
     }
   }
 }
@@ -4557,11 +4394,8 @@ fn pv_first_unshown(id : String) -> Unit {
 /// Arming per mounted node guarantees a second node still triggers the grab if the first unmounts before `at_moment`.
 fn pv_first_arm(v : view::View, id : String) -> Unit {
   if collections::ordered_map_get_mapkey(pv_first, id) is Some(f) && f.view is Some(n) && !n.grabbing() {
-    if ui::platform() == 4 && !n.shown() {
-      return
-    }
     v.at_moment(v.cause_at(), fn() {
-      if collections::ordered_map_get_mapkey(pv_first, id) is Some(cur) && cur.view is Some(m) && physical_equal(m, n) && !n.grabbing() && (ui::platform() != 4 || n.shown()) {
+      if collections::ordered_map_get_mapkey(pv_first, id) is Some(cur) && cur.view is Some(m) && physical_equal(m, n) && !n.grabbing() {
         n.grab_frame(0.0)
       }
     }, loc="src/sfbase/viewer.pion@stillfail")
