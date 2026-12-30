@@ -737,14 +737,28 @@ fn followed_taken(owner : TurnOwner, req : Option[Request]) -> Option[Request] {
 fn left_followed(owner : TurnOwner, key : String, stamp : String) -> Unit {
   match owner.warm.get(key) {
     Some(r) if r.stamp == stamp => {
+      let recycle = r.recycle_on_end
+      let leaving = host_runtime::cancelled(r.leave)
       owner.warm_drop(key)
       sync_owner_read_procs(owner)
       let said = match r.told.try_recv() { Ok(Some(t)) => t; _ => "" }
+      if recycle {
+        if r.id != "" { mark_who_stale(station_drivers::runners_dir(owner.data, "/"), r.id) }
+        if !leaving {
+          if owner.data != "" && r.id != "" {
+            owner.leave_runner(r.id, key, owner.mono_ms(), agent=said)
+            if !owner.end_left_one(r.id) {
+              owner.keep_left(r.id, owner.mono_ms())
+            }
+          }
+          return
+        }
+      }
       owner.leave_runner(r.id, key, owner.mono_ms() + owner.warm_grace, agent=said)
       match owner.failover.going_tasks.get(key) { Some(g) if g.stamp == stamp => background_left(owner, key, g.tasks); _ => () }
       // (a CMFT session reopened while this followed turn ran: its process ended now its turn ended, never taken up by
       // the next turn; one left as this process hands over is the next's, the reopen owed with it)
-      if !host_runtime::cancelled(r.leave) && owner.cmft.reopen_on_end.contains(key) {
+      if !leaving && owner.cmft.reopen_on_end.contains(key) {
         let _ = owner.cmft.reopen_on_end.remove(key)
         end_left_of(owner, key)
       }

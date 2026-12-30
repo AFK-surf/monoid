@@ -599,7 +599,15 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if let Err(e) = stopped_back_read(db, owner) { not_looked("the turns taken back not read: " + e.message) }
       })
       let turns_open = turns_left(db)
+      let org_artifacts_retry = OrgArtifactsRetry::new()
       adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen,by_stop=last_stop.is_some())
+      // Reconcile leftover/adopted Claude runners against any workspace already enforcing `no_claude_artifacts: true`.
+      let startup_art_ws = org_no_claude_artifacts_workspaces(cloud_of(data))
+      if startup_art_ws != "" {
+        if recycle_claude_for_org_artifacts(db, owner, startup_art_ws).is_err() {
+          org_artifacts_retry.schedule(startup_art_ws, owner.mono_ms())
+        }
+      }
       restore_handed_live_now(owner, remoting.events, handed)
       if looked_back || !owner.leaving() {
         let under_way = match turns_open { Ok(l) => l.open.length() > 0; Err(_) => true }
@@ -1257,6 +1265,18 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if starter_ms >= 0L && (wait_ms < 0L || starter_ms < wait_ms) { wait_ms = starter_ms }
         let local_ov_ms = profiles.pending_overviews.local_delay_ms(owner.mono_ms())
         if local_ov_ms >= 0L && (wait_ms < 0L || local_ov_ms < wait_ms) { wait_ms = local_ov_ms }
+        match org_artifacts_retry.take_due(owner.mono_ms()) {
+          Some(ws_lines) => {
+            if recycle_claude_for_org_artifacts(db, owner, ws_lines).is_ok() {
+              org_artifacts_retry.clear()
+            } else {
+              org_artifacts_retry.schedule(ws_lines, owner.mono_ms())
+            }
+          }
+          None => ()
+        }
+        let org_art_ms = org_artifacts_retry.delay_ms(owner.mono_ms())
+        if org_art_ms >= 0L && (wait_ms < 0L || org_art_ms < wait_ms) { wait_ms = org_art_ms }
         watch.at_phase(PHASE_TIMERS_OWED)
         // timer: a retry with a backoff (owed_ends.pion)
         let owed_ms = engine.owed.delay(owner.mono_ms())
@@ -1927,8 +1947,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               Some(PersonChangedOverview) => run_publish_overview(serving, true)
               Some(OrgArtifactsChanged(ws_lines)) => {
                 if recycle_claude_for_org_artifacts(db, owner, ws_lines).is_err() {
-                  let _ = owner.box.try_send(Request::OrgArtifactsChanged(ws_lines))
-                  wake()
+                  org_artifacts_retry.schedule(ws_lines, owner.mono_ms())
+                } else {
+                  org_artifacts_retry.clear()
                 }
                 run_publish_overview(serving, true)
               }

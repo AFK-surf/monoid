@@ -241,18 +241,24 @@ test "org agent_limits no_claude_artifacts: P1-2 takeover with runtime_session_i
   oal_seed_chat(db, "s_org_pool", "tok3", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.3", "Org Pool")
   oal_seed_chat(db, "s_org_left", "tok4", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.4", "Org Left")
   oal_seed_chat(db, "s_normal_claude", "tok5", "ws_normal", "kai@example.com", "u2", "kai@example.com", "C2", "2.1", "Normal Claude")
-  // P1-2: real terminal takeover has cwd != "", runtime_session_id != "", and a matching runtime_sessions row.
-  let _ = db.run("UPDATE sessions SET cwd='/tmp/proj', runtime_session_id='rs-takeover' WHERE key='s_org_takeover'", [])
-  let _ = db.run("INSERT INTO runtime_sessions(id, session_key, runtime, profile, created_at) VALUES('rs-takeover', 's_org_takeover', 'claude', 'cc-own', 1000)", [])
-  let _ = db.run("UPDATE sessions SET profile='cc-own' WHERE key IN ('s_org_idle','s_org_pool','s_org_left')", [])
+  // P1-2: real terminal takeover has cwd != "", runtime_session_id != "", and a matching runtime_sessions row (`at` column).
+  debug_assert(db.run("UPDATE sessions SET cwd='/tmp/proj', runtime_session_id='rs-takeover' WHERE key='s_org_takeover'", []).is_ok(), "seed takeover session")
+  debug_assert(db.run("INSERT INTO runtime_sessions(id, session_key, runtime, profile, at) VALUES('rs-takeover', 's_org_takeover', 'claude', 'cc-own', 1000)", []).is_ok(), "seed takeover runtime_sessions row")
+  debug_assert(db.run("UPDATE sessions SET profile='cc-own' WHERE key IN ('s_org_idle','s_org_pool','s_org_left')", []).is_ok(), "seed profiles")
+
+  // P1-2: cleared terminal context managed session (`cwd != ""`, `is_takeover == false`, new `runtime_session_id != ""`).
+  oal_seed_chat(db, "s_org_cleared_term", "tok6", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.5", "Cleared Term")
+  debug_assert(db.run("UPDATE sessions SET cwd='/tmp/proj2', runtime_session_id='rs-new-managed', profile='cc-own' WHERE key='s_org_cleared_term'", []).is_ok(), "seed cleared terminal session")
 
   let owner = wt_test_owner(root)
   let (w_idle, stop_idle) = onca_mk_warm("claude-idle", claude_artifacts=true)
-  let (w_takeover, stop_takeover) = onca_mk_warm("claude-takeover", claude_artifacts=true, is_takeover=false)
+  let (w_takeover, stop_takeover) = onca_mk_warm("claude-takeover", claude_artifacts=true, is_takeover=true)
+  let (w_cleared_term, stop_cleared_term) = onca_mk_warm("claude-cleared", claude_artifacts=true, is_takeover=false)
   let (w_pool, stop_pool) = onca_mk_warm("claude-pool", claude_artifacts=false, holding_background=true)
   let (w_normal, stop_normal) = onca_mk_warm("claude-normal", claude_artifacts=true)
   owner.warm.set("s_org_idle", w_idle)
   owner.warm.set("s_org_takeover", w_takeover)
+  owner.warm.set("s_org_cleared_term", w_cleared_term)
   owner.warm.set("s_org_pool", w_pool)
   owner.warm.set("s_normal_claude", w_normal)
   // P1-3: leftover runner in owner.left for s_org_left.
@@ -279,22 +285,27 @@ test "org agent_limits no_claude_artifacts: P1-2 takeover with runtime_session_i
   debug_assert(!saw_extra_overview, "P2-1: OrgArtifactsTell must not emit redundant PersonChangedOverview")
 
   let recycled = match recycle_claude_for_org_artifacts(db, owner, "ws_org") { Ok(n) => n; Err(e) => panic(e) }
-  debug_assert(recycled == 2, "expected 2 recycled (s_org_idle + s_org_left), got " + recycled.to_string())
+  debug_assert(recycled == 3, "expected 3 recycled (s_org_idle + s_org_cleared_term + s_org_left), got " + recycled.to_string())
   debug_assert(host_runtime::cancelled(stop_idle), "ws_org non-compliant idle Claude must be cancelled")
-  debug_assert(!host_runtime::cancelled(stop_takeover), "P1-2: terminal takeover with runtime_session_id must NOT be cancelled")
+  debug_assert(host_runtime::cancelled(stop_cleared_term), "P1-2: cleared terminal context managed Claude must be cancelled")
+  debug_assert(!host_runtime::cancelled(stop_takeover), "P1-2: terminal takeover with is_takeover=true must NOT be cancelled")
   debug_assert(!host_runtime::cancelled(stop_pool), "P1-3: already-disabled pool Claude with background work must NOT be cancelled")
   debug_assert(!host_runtime::cancelled(stop_normal), "ws_normal Claude must NOT be cancelled")
   debug_assert(!owner.left.contains("claude-left-org"), "P1-3: owner.left Claude runner must be ended/removed")
 
-  // P1-3: Flip true -> false must NOT interrupt holding_background runner, but DOES recycle idle non-bg runner.
+  // P1-3: Flip true -> false must NOT interrupt holding_background warm runner or going_tasks owner.left runner,
+  // but DOES recycle idle non-bg warm runner whose profile allows Artifacts.
   oal_write(root + "/mesh/cloud.json", before_json)
   host_native::cloud_changed(root + "/mesh/cloud.json")
   let (w_idle_off, stop_idle_off) = onca_mk_warm("claude-idle-off", claude_artifacts=false, holding_background=false)
   owner.warm.set("s_org_idle", w_idle_off)
+  owner.left.set("claude-left-bg", LeftRunner::{ due: 999999L, key: "s_org_left", agent: "" })
+  background_left(owner, "s_org_left", "bg-1")
   let recycled_back = match recycle_claude_for_org_artifacts(db, owner, "ws_org") { Ok(n) => n; Err(e) => panic(e) }
   debug_assert(recycled_back == 1, "true->false recycles only idle non-bg runner whose profile allows Artifacts")
   debug_assert(host_runtime::cancelled(stop_idle_off), "idle disabled runner recycled when policy lifts")
   debug_assert(!host_runtime::cancelled(stop_pool), "holding_background runner not interrupted when policy lifts")
+  debug_assert(owner.left.contains("claude-left-bg"), "P1-3: owner.left runner with going_tasks must NOT be killed on true->false")
 
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
@@ -327,7 +338,7 @@ test "org agent_limits no_claude_artifacts: P1-4 deferred Windows RunnerPending 
   host_native::cloud_changed(root + "/mesh/cloud.json")
   let row : Map[String, base_codec::Json] = Map::new()
   row.set("ws", base_codec::json_str("ws_org"))
-  let updated = enforce_deferred_claude_artifacts(w, root, row, initial_spec)
+  let updated = enforce_deferred_claude_artifacts(w, root, row, "cc-own", initial_spec)
   debug_assert(updated.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "P1-4: deferred spec enforces CLAUDE_CODE_DISABLE_ARTIFACT=1")
   debug_assert(updated.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "P1-4: deferred spec merges enableArtifact:false into settings_json")
   let mut saw_settings_arg = false
@@ -339,10 +350,69 @@ test "org agent_limits no_claude_artifacts: P1-4 deferred Windows RunnerPending 
   }
   debug_assert(saw_settings_arg, "P1-4: deferred spec updates --settings CLI arg")
 
+  // P1-5: Bidirectional true -> false re-enables Artifacts for own profile, while keeping pool/disabled profile off.
+  oal_write(root + "/mesh/cloud.json", cloud_off)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  let lifted_own = enforce_deferred_claude_artifacts(w, root, row, "cc-own", updated)
+  debug_assert(lifted_own.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "P1-5: true->false strips CLAUDE_CODE_DISABLE_ARTIFACT for own profile")
+  debug_assert(!lifted_own.settings_json.unwrap_or("").contains("\"enableArtifact\""), "P1-5: true->false strips enableArtifact from settings_json")
+  let lifted_pool = enforce_deferred_claude_artifacts_with(updated, cloud_of(root), Some("ws_org"), Some("ws_org"), profile_allows_artifacts=false)
+  debug_assert(lifted_pool.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "P1-5: true->false keeps pool/disabled profile off")
+  debug_assert(lifted_pool.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "P1-5: true->false keeps enableArtifact:false for pool profile")
+
   // Terminal takeover (opening_meta_json == None) stays untouched even after flip.
+  oal_write(root + "/mesh/cloud.json", cloud_on)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
   let takeover_spec = match station_drivers::build_claude_launch(station_drivers::OpenOptions::{ ..opts, instructions: "" }) { Ok(s) => s; Err(e) => panic(e) }
-  let takeover_after = enforce_deferred_claude_artifacts(w, root, row, takeover_spec)
+  let takeover_after = enforce_deferred_claude_artifacts(w, root, row, "cc-own", takeover_spec)
   debug_assert(takeover_after.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "P1-4: deferred terminal takeover stays untouched")
 
+  let _ = (station_jobs::sys_fs().remove_dir_all)(root)
+}
+
+test "org agent_limits no_claude_artifacts: P0 self_started real-time check, P1-1 left_followed recycle_on_end, P1-4 retry backoff" (w : World) {
+  station_sys::set_world(w)
+  let root = oal_dir("no-artifacts-p0-p11")
+  let cloud_on = "{\"station\":\"st_a\",\"workspace\":\"ws_org\",\"workspace_name\":\"Acme Org\",\"name\":\"st_a\"," +
+  "\"agent_limits\":{\"own_chats\":false,\"own_feishu\":false,\"no_claude_artifacts\":true,\"rev\":2},\"joined\":[]}"
+  oal_write(root + "/mesh/cloud.json", cloud_on)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+
+  let store = match station_store::Store::open(root + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  oal_seed_chat(db, "s_self", "tok-s", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.1", "Self Claude")
+  let owner = wt_test_owner(root)
+  let engine = r2_test_engine(root, owner.events)
+
+  // P0: Even before OrgArtifactsChanged arrives (signature != "" and recycle_on_end == false, idle, no active turn),
+  // self_started checks live cloud.json, refuses the turn, marks stale, and cancels idle runner.
+  let (w_self, stop_self) = onca_mk_warm("claude-self", claude_artifacts=true)
+  owner.warm.set("s_self", w_self)
+  debug_assert(self_started(w, engine, db, owner, "s_self", w_self.stamp) is None, "P0: self_started refuses when live cloud.json has no_claude_artifacts=true")
+  debug_assert(w_self.signature == "", "P0: self_started clears stale signature")
+  debug_assert(w_self.recycle_on_end, "P0: self_started sets recycle_on_end=true")
+  debug_assert(host_runtime::cancelled(stop_self), "P0: self_started cancels idle non-compliant runner")
+
+  // P1-1: left_followed consumes recycle_on_end when not leaving (does not put back into owner.left).
+  let (w_fol, _stop_fol) = onca_mk_warm("claude-followed", claude_artifacts=true)
+  w_fol.recycle_on_end = true
+  owner.warm.set("s_fol", w_fol)
+  left_followed(owner, "s_fol", w_fol.stamp)
+  debug_assert(!owner.warm.contains("s_fol"), "P1-1: left_followed drops warm slot")
+  debug_assert(!owner.left.contains("claude-followed"), "P1-1: left_followed ends recycle_on_end runner instead of leaving in owner.left")
+
+  // P1-4: OrgArtifactsRetry bounded exponential backoff (500ms -> 1000ms -> capped 15000ms) and clear.
+  let retry = OrgArtifactsRetry::new()
+  debug_assert(retry.delay_ms(1000L) == -1L && retry.take_due(1000L) is None, "empty retry has no due")
+  retry.schedule("ws_org\nws_org", 1000L)
+  debug_assert(retry.delay_ms(1000L) == 500L && retry.take_due(1499L) is None, "first backoff is 500ms")
+  debug_assert(retry.take_due(1500L) == Some("ws_org"), "due at 1500ms deduplicated")
+  retry.schedule("ws_org", 1500L)
+  debug_assert(retry.delay_ms(1500L) == 1000L, "second backoff doubles to 1000ms")
+  retry.clear()
+  debug_assert(retry.delay_ms(2000L) == -1L, "clear resets retry state")
+
+  engine.close()
+  store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
