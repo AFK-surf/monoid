@@ -215,6 +215,7 @@ extern "C" fn stq_memory_used() -> Int64
 extern "C" fn stq_memory_highwater(reset : Int) -> Int64
 extern "C" fn stq_db_memory_used() -> Int64
 extern "C" fn stq_db_release_memory(db : Int64) -> Int
+extern "C" fn stq_refresh_cache_mem(db : Int64) -> Int64
 extern "C" fn stq_db_rest(db : Int64) -> Int
 extern "C" fn stq_meter_entry(db : Int64, hash : Int64, text : Ptr, len : Int) -> Int
 extern "C" fn stq_meter_note(stmt : Int64, db : Int64, idx : Int, us : Int64, ended_us : Int64, preempted : Int) -> Int64
@@ -522,6 +523,12 @@ pub fn Db::release_memory(self : Db) -> Int {
   unsafe { stq_db_release_memory(self.handle) }
 }
 
+/// Refreshes this connection's page-cache contribution to `db_memory_used()` without walking schemas or statements
+/// or advancing the periodic tick counter. Returns 0 if closed or invalid.
+pub fn Db::refresh_cache_mem(self : Db) -> Int64 {
+  unsafe { stq_refresh_cache_mem(self.handle) }
+}
+
 /// Lets go of the connection's parsed schema too (`stq_db_rest`), on the thread holding it, none of its statements
 /// stepping: it stays open as it was set, and its next statement reads the schema again.
 pub fn Db::rest(self : Db) -> Int {
@@ -744,6 +751,11 @@ pub unsafe fn Stmt::column_blob_with(self : Stmt, index : Int, out_len : Ptr) ->
   ptr_write_i64(out_len, 0L, 0L)
   let p = stq_column_blob_borrowed(self.handle, index, out_len)
   copy_borrowed_bytes(p, out_len)
+}
+
+/// Number of SQLite connections currently open in this process (single lock acquisition).
+pub fn open_conns() -> Int64 {
+  unsafe { stq_table_use(0) }
 }
 
 /// The handle tables' use: connections open now and the most at once, statements prepared now and the most at once

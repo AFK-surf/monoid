@@ -1840,6 +1840,17 @@ pub fn Db::release_memory(self : Db) -> Unit {
   let _ = self.raw.release_memory()
 }
 
+/// Cumulative page cache misses for this connection (`SQLITE_DBSTATUS_CACHE_MISS`), 0 if closed.
+pub fn Db::cache_misses(self : Db) -> Int64 {
+  if self.closed { 0L } else { self.raw.cache_misses() }
+}
+
+/// Refreshes this connection's page-cache contribution to `sqlite_ffi::db_memory_used()` without walking schemas
+/// or statements. Returns 0 if closed.
+pub fn Db::refresh_cache_mem(self : Db) -> Int64 {
+  if self.closed { 0L } else { self.raw.refresh_cache_mem() }
+}
+
 /// How many times all connections of the process were asked for their pages (`release_all_memory`).
 let LET_GO : AtomicInt = AtomicInt::new(0)
 
