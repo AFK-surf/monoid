@@ -55,12 +55,16 @@ APP_DIR="$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(CDPATH= cd -- "$APP_DIR/../.." && pwd)"
 
 EXPORT_PREBUILT_META=0
+COMPILE_RT_ONLY=0
 if [ "${1:-}" = "--export-prebuilt-meta" ]; then
   EXPORT_PREBUILT_META=1
   shift
+elif [ "${1:-}" = "--compile-rt" ]; then
+  COMPILE_RT_ONLY=1
+  shift
 fi
 
-[ "$#" -ge 2 ] || { echo "usage: $0 [--export-prebuilt-meta] <macos|ios-sim|ios|linux|windows|android> <out_program> [core link args...]" >&2; exit 2; }
+[ "$#" -ge 2 ] || { echo "usage: $0 [--export-prebuilt-meta|--compile-rt] <macos|ios-sim|ios|linux|windows|android> <out_program> [core link args...]" >&2; exit 2; }
 PLATFORM="$1"
 OUT="$2"
 shift 2
@@ -169,7 +173,7 @@ esac
 
 USE_PREBUILT_BIN=0
 USE_PREBUILT_META=0
-if [ "$EXPORT_PREBUILT_META" != 1 ] && { [ "$PLATFORM" = windows ] || [ "$PLATFORM" = linux ]; } &&
+if [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$COMPILE_RT_ONLY" != 1 ] && { [ "$PLATFORM" = windows ] || [ "$PLATFORM" = linux ]; } &&
   [ -n "${STILLFAIL_PREBUILT_LIB:-}" ] && [ -s "${STILLFAIL_PREBUILT_LIB}" ] &&
   [ -n "${STILLFAIL_PREBUILT_RT:-}" ] && [ -s "${STILLFAIL_PREBUILT_RT}" ]; then
   USE_PREBUILT_BIN=1
@@ -181,7 +185,7 @@ if [ "$EXPORT_PREBUILT_META" != 1 ] && { [ "$PLATFORM" = windows ] || [ "$PLATFO
 fi
 
 # libghostty-vt for the target (the app's terminals), before anything is built: a link without it fails at once.
-if [ "$EXPORT_PREBUILT_META" != 1 ]; then
+if [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$COMPILE_RT_ONLY" != 1 ]; then
   case "$PLATFORM" in
     macos) GVT_TARGET=darwin-arm64 ;;
     ios) GVT_TARGET=ios-arm64 ;;
@@ -216,7 +220,7 @@ if [ "$USE_PREBUILT_BIN" = 1 ]; then
   [ "$PLATFORM" != windows ] || ! command -v cygpath > /dev/null 2>&1 || RT="$(cygpath -m "$RT")"
 elif [ "$PLATFORM" = windows ] && [ -n "$RT" ] && command -v cygpath > /dev/null 2>&1; then
   RT="$(cygpath -m "$RT")"
-elif { [ "$EXPORT_PREBUILT_META" != 1 ] || [ "${STILLFAIL_EXPORT_RT:-0}" = 1 ]; } && [ -z "$RT" ]; then
+elif [ "$COMPILE_RT_ONLY" = 1 ] || { { [ "$EXPORT_PREBUILT_META" != 1 ] || [ "${STILLFAIL_EXPORT_RT:-0}" = 1 ]; } && [ -z "$RT" ]; }; then
   PIONC_DIR="$(CDPATH= cd -- "$(dirname "$PIONC_BIN")" && pwd)"
   # (a bootstrapped pionc keeps its libpionrt.a beside it, where a link such as ~/.pion/bin/pionc points)
   PIONC_REAL_DIR="$PIONC_DIR"
@@ -230,7 +234,7 @@ elif { [ "$EXPORT_PREBUILT_META" != 1 ] || [ "${STILLFAIL_EXPORT_RT:-0}" = 1 ]; 
   [ -f "$RT_SRC" ] || [ ! -f "$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c" ] || RT_SRC="$PIONC_REAL_DIR/../share/pion/runtime/pion_rt.c"
   if [ -f "$RT_SRC" ]; then
     case "$PLATFORM" in windows) RT_NAME=pion_rt.obj ;; *) RT_NAME=pion_rt.o ;; esac
-    if [ "$EXPORT_PREBUILT_META" = 1 ]; then RT="$OUT/$RT_NAME"; else RT="$WORK/$RT_NAME"; fi
+    if [ "$COMPILE_RT_ONLY" = 1 ]; then RT="$OUT" RT_LOG="$WORK/pion_rt_compile.log"; elif [ "$EXPORT_PREBUILT_META" = 1 ]; then RT="$OUT/$RT_NAME" RT_LOG="$WORK/pion_rt.log"; else RT="$WORK/$RT_NAME" RT_LOG="$WORK/pion_rt.log"; fi
     RT_DIR="$(dirname "$RT_SRC")"
     RT_COMPILE_SRC="$RT_SRC"
     RT_INC_FLAG=""
@@ -244,16 +248,27 @@ elif { [ "$EXPORT_PREBUILT_META" != 1 ] || [ "${STILLFAIL_EXPORT_RT:-0}" = 1 ]; 
     # -O3, not build-runtime.sh's -O2/-Os: that one holds libpionrt.a under its 64 KB gate, which an app's runtime is not
     # bound by, and the hot paths (RC, allocation, maps, array pushes) carry no PION_MINSIZE to keep them small.
     # shellcheck disable=SC2086 # CC_CMD is a command and its flags
-    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -DPION_RT_WITH_MATH ${RT_INC_FLAG:+"$RT_INC_FLAG"} -c "$RT_COMPILE_SRC" -o "$RT" > "$WORK/pion_rt.log" 2>&1 &
+    $CC_CMD -O3 ${PION_RT_CFLAGS:-} -DPION_RT_WITH_MATH ${RT_INC_FLAG:+"$RT_INC_FLAG"} -c "$RT_COMPILE_SRC" -o "$RT" > "$RT_LOG" 2>&1 &
     PID_RT=$!
-  elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
+  elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$COMPILE_RT_ONLY" != 1 ] && [ "$PLATFORM" = macos ] && [ -f "$PIONC_REAL_DIR/libpionrt.a" ]; then
     RT="$PIONC_REAL_DIR/libpionrt.a"
-  elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$PLATFORM" = macos ] && [ -f "$PIONC_DIR/../lib/libpionrt.a" ]; then
+  elif [ "$EXPORT_PREBUILT_META" != 1 ] && [ "$COMPILE_RT_ONLY" != 1 ] && [ "$PLATFORM" = macos ] && [ -f "$PIONC_DIR/../lib/libpionrt.a" ]; then
     RT="$PIONC_DIR/../lib/libpionrt.a"
   else
     echo "link-stillfail.sh: no Pion runtime for $PLATFORM (set PION_RT_SRC to pion_rt.c, or PION_RT_LIB)" >&2
     exit 1
   fi
+fi
+if [ "$COMPILE_RT_ONLY" = 1 ]; then
+  RC_RT=0
+  if [ -n "$PID_RT" ]; then
+    wait "$PID_RT" || RC_RT=$?
+    cat "$RT_LOG" >&2
+  fi
+  trap - INT TERM
+  [ "$RC_RT" -eq 0 ] || exit "$RC_RT"
+  [ -s "$OUT" ] || { echo "link-stillfail.sh: --compile-rt produced no $OUT" >&2; exit 1; }
+  exit 0
 fi
 
 # The static library.

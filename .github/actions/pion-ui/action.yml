@@ -56,8 +56,12 @@ inputs:
     description: "save: true keeps the CAS's test binaries and their metadata (a job that runs `pionc test`), else dropped before saving"
     required: false
     default: 'false'
+  bucket-minutes:
+    description: "UTC bucket width in minutes for rolling release CAS keys (1..1440; default 240 = 4-hour UTC buckets)"
+    required: false
+    default: '240'
   partial:
-    description: "save: true when the build was cut or failed; saves under <prefix>-<run_id>-<run_attempt> (same cache-prune kind as the 4h bucket key) so prefix restore-keys reuse warmed CAS without poisoning the immutable bucket key"
+    description: "save: true when the build was cut or failed; saves under <prefix>-<run_id>-<run_attempt> (same cache-prune kind as the UTC bucket key) so prefix restore-keys reuse warmed CAS without poisoning the immutable bucket key"
     required: false
     default: 'false'
 outputs:
@@ -65,7 +69,7 @@ outputs:
     description: pion/app/TOOLCHAIN's pion commit
     value: ${{ steps.pin.outputs.pion_sha }}
   cas-key:
-    description: The CAS key for this pin, lockfiles and 4-hour UTC bucket
+    description: The CAS key for this pin, lockfiles and UTC bucket
     value: ${{ steps.pin.outputs.cas_key }}
   cas-hit:
     description: Whether that key was restored exactly
@@ -80,6 +84,7 @@ runs:
       shell: bash
       env:
         SEED: ${{ inputs.seed }}
+        BUCKET_MINUTES: ${{ inputs.bucket-minutes }}
       run: |
         set -eu
         if [ "$RUNNER_OS" = Windows ] && [ -f pion/app/scripts/win_git_cache.py ]; then
@@ -99,10 +104,19 @@ runs:
         if command -v sha256sum > /dev/null 2>&1; then sum="sha256sum"; else sum="shasum -a 256"; fi
         locks="$(cat pion/ui/pion.lock pion/app/pion.lock | $sum | cut -c1-16)"
         test "${#locks}" -eq 16
-        # Refresh each release slot's CAS in 4-hour UTC buckets (<=6 saves/day/slot) instead of freezing forever on
-        # the first push after a pin/lock bump or writing a new ~250 MB multi-slot set on every Pion commit.
-        hour="$(date -u +%H)"
-        bucket="$(date -u +%Y%m%d)-$(( 10#$hour / 4 ))"
+        # Refresh each release slot's CAS in UTC buckets (default 240 min = <=6 saves/day/slot; faster slots may pass
+        # bucket-minutes in 1..1440) instead of freezing forever on the first push after a pin/lock bump or writing a
+        # new ~250 MB multi-slot set on every Pion commit.
+        case "$BUCKET_MINUTES" in
+          ''|*[!0-9]*) echo "::error::pion-ui: bucket-minutes must be an integer in 1..1440, got '$BUCKET_MINUTES'"; exit 1 ;;
+        esac
+        bucket_mins=$(( 10#$BUCKET_MINUTES ))
+        if [ "$bucket_mins" -lt 1 ] || [ "$bucket_mins" -gt 1440 ]; then
+          echo "::error::pion-ui: bucket-minutes must be in 1..1440, got '$BUCKET_MINUTES'"
+          exit 1
+        fi
+        read -r ymd hour minute <<< "$(date -u '+%Y%m%d %H %M')"
+        bucket="$ymd-$(( (10#$hour * 60 + 10#$minute) / bucket_mins ))"
         seed_sha=""
         [ -z "$SEED" ] || seed_sha="${SEED}${sha}-"
         {
