@@ -556,3 +556,70 @@ test "chat_row_typed_of and chat_peek_typed_of read native mark, last_said, and 
   if chat_row_typed_of(Option::None).is_some() || chat_row_typed_of(Some(codec::Json::Null)).is_some() { panic("none expected for chatRow") }
   if chat_peek_typed_of(Option::None).is_some() || chat_peek_typed_of(Some(codec::Json::Null)).is_some() { panic("none expected for chatPeek") }
 }
+
+///|
+test "terminals_view and helpers read native mark, last_said, and wire JSON without JSON round-trip" {
+  let raw = "{\"terminals\":[{\"id\":\"t1\",\"by\":\"Lin\",\"byEmail\":\"lin@example.com\",\"at\":1794650000000,\"cwd\":\"/work/proj\",\"chat\":\"c1\",\"typing\":\"Lin\",\"looking\":[\"Ana\"],\"ended\":false}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true,\"denied\":false}"
+  guard terminals_view(Some(tt_codec(raw))) is Some(tv) else { panic("wire terminals not decoded") }
+  if tv.terminals.length() != 1 || !tv.open || !tv.known || !tv.confirmed || tv.outdated || tv.denied != Some(false) {
+    panic("terminals fields mismatch")
+  }
+  let mark = codec::Json::String("terminals mark 1")
+  guard core_bus::view_read("terminals", raw) is Some(view) else { panic("terminals view_read") }
+  if core_bus::view_is_sensitive(view) { panic("terminals must not be sensitive") }
+  let empty : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+  let st_fresh = TopicState::{ value: Some(mark), error: Option::None, version: 1, waiting: false }
+  let st_kept = TopicState::{ value: Some(mark), error: Option::None, version: -2, waiting: false }
+  let stations = Some(tt_codec("[{\"station\":\"ws1/st1\",\"name\":\"Willow\"}]"))
+  dl_marked(mark, view, fn() {
+    if terminals_view(Some(mark)) != Some(tv) { panic("native mark terminals_view mismatch") }
+    if !st_fresh.is_confirmed_known() { panic("native mark is_confirmed_known fresh") }
+    if st_kept.is_confirmed_known() { panic("native mark is_confirmed_known kept") }
+    if !cap_settled(st_fresh) { panic("native mark cap_settled fresh") }
+    if cap_settled(st_kept) { panic("native mark cap_settled kept") }
+    if terminals_said(st_fresh) != Some(tv) { panic("native mark terminals_said fresh") }
+    if new_terminal_waits(st_fresh) { panic("native mark new_terminal_waits fresh") }
+    let r_kept = settings::Read::{ value: st_kept.value, error: st_kept.error, version: st_kept.version }
+    if settings::station_wait_words(stations, "ws1/st1", r_kept) != sf::t("web-pages.remote.connectWaiting", args=[("name", "Willow")]) {
+      panic("unexpected station_wait_words for kept terminals")
+    }
+  })
+  let raw_denied = "{\"terminals\":[],\"outdated\":false,\"open\":true,\"known\":false,\"confirmed\":false,\"denied\":true}"
+  let mark_d = codec::Json::String("terminals mark denied")
+  guard core_bus::view_read("terminals", raw_denied) is Some(view_d) else { panic("terminals denied view_read") }
+  dl_marked(mark_d, view_d, fn() {
+    guard terminals_view(Some(mark_d)) is Some(tv_d) else { panic("denied terminals_view missing") }
+    if tv_d.denied != Some(true) || !tv_d.open || tv_d.known || tv_d.confirmed || tv_d.outdated {
+      panic("denied fields masked or altered")
+    }
+    let r_d = settings::Read::{ value: Some(mark_d), error: Option::None, version: 1 }
+    if settings::station_wait_words(stations, "ws1/st1", r_d) != sf::t("web-pages.remote.connectDenied", args=[("name", "Willow")]) {
+      panic("denied wait words masked by open:true")
+    }
+    let st_d = TopicState::{ value: Some(mark_d), error: Option::None, version: 1, waiting: false }
+    if !cap_settled(st_d) { panic("denied should be cap_settled") }
+    if new_terminal_waits(st_d) { panic("denied should not wait") }
+  })
+  let raw_old = "{\"terminals\":[],\"outdated\":true,\"open\":false,\"known\":true,\"confirmed\":true}"
+  let mark_o = codec::Json::String("terminals mark old")
+  guard core_bus::view_read("terminals", raw_old) is Some(view_o) else { panic("terminals outdated view_read") }
+  dl_marked(mark_o, view_o, fn() {
+    let st_old = TopicState::{ value: Some(mark_o), error: Option::None, version: 1, waiting: false }
+    if st_old.is_confirmed_known() { panic("outdated should not be confirmed_known") }
+    if !cap_settled(st_old) { panic("outdated should be cap_settled") }
+    if new_terminal_waits(st_old) { panic("outdated should not wait") }
+    let r_o = settings::Read::{ value: Some(mark_o), error: Option::None, version: 1 }
+    if settings::station_wait_words(stations, "ws1/st1", r_o) != sf::t("web-pages.remote.why.outdated") {
+      panic("outdated wait words")
+    }
+  })
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "terminals", params: empty, key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = terminals_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(tv) else { panic("last_said terminals mismatch") }
+  if terminals_view(Some(tt_codec("{\"terminals\":[{\"id\":\"t1\",\"by\":\"Lin\",\"at\":1,\"cwd\":\"/\",\"looking\":[],\"ended\":null}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}"))) is Some(_) {
+    panic("null ended accepted")
+  }
+  if terminals_view(Option::None) is Some(_) || terminals_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

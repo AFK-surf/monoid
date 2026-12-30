@@ -3,14 +3,21 @@ import "collections"
 import "core_bus"
 import "json"
 
-/// Topic `name`'s value `v` as the struct the core made it (`core_bus::is_view_topic`): the one it came with, one kept
-/// beside it as it was last said, or read of its JSON (a source of made-up words, a recording).
-fn view_said(name : String, v : Option[codec::Json]) -> Option[core_bus::TypedView] {
+/// Existing typed view for `v` without JSON parsing (native `view_mark` or `last_said` only).
+fn view_typed_existing(v : Option[codec::Json]) -> Option[core_bus::TypedView] {
   guard v is Some(value) else { return Option::None }
   if (chats_typed_lookup.v)(value) is Some(view) { return Some(view) }
   for l in last_said.v {
     if physical_equal(l.value, value) && l.typed is Some(view) { return Some(view) }
   }
+  Option::None
+}
+
+/// Topic `name`'s value `v` as the struct the core made it (`core_bus::is_view_topic`): the one it came with, one kept
+/// beside it as it was last said, or read of its JSON (a source of made-up words, a recording).
+fn view_said(name : String, v : Option[codec::Json]) -> Option[core_bus::TypedView] {
+  guard v is Some(value) else { return Option::None }
+  if view_typed_existing(v) is Some(view) { return Some(view) }
   (json_read_once.v)(value, name, fn() { core_bus::view_read(name, value.stringify()) })
 }
 
@@ -392,4 +399,14 @@ pub fn chat_row_of(v : Option[codec::Json]) -> Option[ChatItem] {
 /// `chatPeek` as `ChatItem` (`chat_item_from_typed`).
 pub fn chat_peek_of(v : Option[codec::Json]) -> Option[ChatItem] {
   collections::opt_map(chat_peek_typed_of(v), chat_item_from_typed)
+}
+
+/// Existing typed `terminals` view for `v` without JSON parsing (native `view_mark` or `last_said` only).
+pub fn terminals_typed_only(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalsView] {
+  match view_typed_existing(v) { Some(core_bus::TypedView::Terminals(x)) => Some(x); _ => Option::None }
+}
+
+/// A station's terminals (`terminals`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn terminals_view(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalsView] {
+  match view_said("terminals", v) { Some(core_bus::TypedView::Terminals(x)) => Some(x); _ => Option::None }
 }

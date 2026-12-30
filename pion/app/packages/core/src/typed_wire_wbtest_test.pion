@@ -48,6 +48,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Chat(_)) => "chat;" + head.stringify()
     Some(core_bus::TypedView::JobLog(_)) => "jobLog;" + head.stringify()
     Some(core_bus::TypedView::VaultUses(_)) => "vaultUses;" + head.stringify()
+    Some(core_bus::TypedView::Terminals(_)) => "terminals;" + head.stringify()
     Some(core_bus::TypedView::LinkRooms(_)) => "linkRooms;" + head.stringify()
     Some(core_bus::TypedView::PluginChats(_)) => "pluginChats;" + head.stringify()
     Some(core_bus::TypedView::ChatListPluginData(_)) => "chatListPluginData;" + head.stringify()
@@ -1234,6 +1235,41 @@ test "screenCard typed view: native view_mark head round-trips through typed_of 
   }
   if core_bus::view_read("screenCard", "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":-1,\"height\":0}") is Some(_) { panic("negative width accepted") }
   if core_bus::view_read("screenCard", "{\"kind\":\"desktop\",\"title\":\"D\",\"line\":\"L\",\"link\":\"/l\",\"gone\":false,\"peek\":false,\"width\":0,\"height\":4294967296}") is Some(_) { panic("over-u32 height accepted") }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "terminals typed view: native view_mark head round-trips through typed_of and view_text" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let params = collections::ordered_map_from_array([("station", codec::Json::String("ws1/st1"))])
+  let s = client.subscribe("terminals", params=params)
+  let raw = "{\"terminals\":[{\"id\":\"t1\",\"by\":\"Lin\",\"byEmail\":\"lin@example.com\",\"at\":1794650000000,\"cwd\":\"/work/proj\",\"chat\":\"c1\",\"typing\":\"Lin\",\"looking\":[\"Ana\"],\"ended\":false}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true,\"denied\":false}"
+  guard core_bus::view_read("terminals", raw) is Some(core_bus::TypedView::Terminals(snap)) else { panic("bad terminals view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Terminals(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("terminals not taken") }
+  guard s.value is Some(head) else { panic("no terminals value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  let head_text = head.stringify()
+  if tw_rows(s.value) != "terminals;" + head_text { panic("tw_rows terminals") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::Terminals(v)) => {
+      if !physical_equal(v, snap) || v.terminals.length() != 1 || v.terminals.items[0].id != "t1" || !v.open || !v.known || !v.confirmed || v.outdated || v.denied != Some(false) {
+        panic("terminals mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Terminals(v))
+      if tname != "terminals" || wire != raw {
+        panic("terminals wire mismatch: " + wire)
+      }
+      if !core_bus::same_view(core_bus::view_read("terminals", wire), Some(core_bus::TypedView::Terminals(v))) {
+        panic("terminals wire round-trip")
+      }
+    }
+    _ => panic("terminals not found by head")
+  }
+  if core_bus::view_read("terminals", "{\"terminals\":[{\"id\":\"t1\",\"by\":\"Lin\",\"at\":1,\"cwd\":\"/\",\"looking\":[],\"ended\":null}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}") is Some(_) { panic("null ended accepted") }
   tw_off()
   serve_end()
   client.reset()

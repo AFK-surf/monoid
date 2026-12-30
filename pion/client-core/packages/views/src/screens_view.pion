@@ -595,18 +595,18 @@ pub fn project_screens(env : ScreensEnv, held : Option[ScreensHeld], online : Bo
 
 /// The `terminals` topic (`terminalsView`): the station's terminals as it said them last, and whether the viewer may
 /// open one and type (`open`).
-pub fn project_terminals(held : Option[TerminalsHeld], open : Bool, confirmed : Bool, denied : Bool) -> base_codec::Json {
+pub fn project_terminals(held : Option[TerminalsHeld], open : Bool, confirmed : Bool, denied : Bool) -> core_bus::TypedTerminalsView {
   if denied {
-    return base_codec::json_obj([
-      ("terminals", base_codec::json_arr([])),
-      ("outdated", base_codec::json_bool(false)),
-      ("open", base_codec::json_bool(open)),
-      ("known", base_codec::json_bool(false)),
-      ("confirmed", base_codec::json_bool(false)),
-      ("denied", base_codec::json_bool(true)),
-    ])
+    return core_bus::TypedTerminalsView::{
+      terminals: core_bus::Rows::of([]),
+      outdated: false,
+      open,
+      known: false,
+      confirmed: false,
+      denied: Some(true),
+    }
   }
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedTerminalItem] = []
   let (list, outdated, known) = match held {
     Some(h) => (h.terminals, h.outdated, true)
     None => ([], false, false)
@@ -616,27 +616,13 @@ pub fn project_terminals(held : Option[TerminalsHeld], open : Bool, confirmed : 
     let id = match sv_str(v, "id") { Some(s) => s; None => continue }
     let by = match sv_str(v, "by") { Some(s) => s; None => continue }
     let cwd = match sv_str(v, "cwd") { Some(s) => s; None => continue }
-    let fields : Array[(String, base_codec::Json)] = [("id", base_codec::json_str(id)), ("by", base_codec::json_str(by))]
-    match sv_str(v, "byEmail") {
-      Some(e) => fields.push(("byEmail", base_codec::json_str(e)))
-      None => ()
+    let by_email = sv_str(v, "byEmail")
+    let at = match base_codec::json_get(v, "at") {
+      Some(base_codec::Json::Num(n, _)) => if n.is_finite() { n } else { 0.0 }
+      _ => 0.0
     }
-    fields.push((
-      "at",
-      match base_codec::json_get(v, "at") {
-        Some(base_codec::Json::Num(n, r)) => base_codec::Json::Num(n, r)
-        _ => base_codec::json_int(0)
-      },
-    ))
-    fields.push(("cwd", base_codec::json_str(cwd)))
-    match sv_str(v, "chat") {
-      Some(c) => fields.push(("chat", base_codec::json_str(c)))
-      None => ()
-    }
-    match sv_str(v, "typing") {
-      Some(t) => fields.push(("typing", base_codec::json_str(t)))
-      None => ()
-    }
+    let chat = sv_str(v, "chat")
+    let typing = sv_str(v, "typing")
     let looking : Array[String] = []
     match base_codec::json_get(v, "looking") {
       Some(base_codec::Json::Arr(xs)) => {
@@ -649,19 +635,27 @@ pub fn project_terminals(held : Option[TerminalsHeld], open : Bool, confirmed : 
       }
       _ => ()
     }
-    fields.push(("looking", sv_strs(looking)))
-    if base_codec::json_get(v, "ended").is_some() {
-      fields.push(("ended", base_codec::json_bool(true)))
-    }
-    items.push(base_codec::json_obj(fields))
+    let ended = base_codec::json_get(v, "ended").is_some()
+    items.push(core_bus::TypedTerminalItem::{
+      id,
+      by,
+      by_email,
+      at,
+      cwd,
+      chat,
+      typing,
+      looking: core_bus::Rows::of(looking),
+      ended,
+    })
   }
-  base_codec::json_obj([
-    ("terminals", base_codec::json_arr(items)),
-    ("outdated", base_codec::json_bool(outdated)),
-    ("open", base_codec::json_bool(open)),
-    ("known", base_codec::json_bool(known)),
-    ("confirmed", base_codec::json_bool(known && confirmed)),
-  ])
+  core_bus::TypedTerminalsView::{
+    terminals: core_bus::Rows::of(items),
+    outdated,
+    open,
+    known,
+    confirmed: known && confirmed,
+    denied: None,
+  }
 }
 
 /// What a link to one of a station's screens shows in a message (the `screenCard` topic, `screens.ts` `screenCard`):

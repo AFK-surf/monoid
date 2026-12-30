@@ -1928,6 +1928,15 @@ pub let workspaces_view_read : signals::Ref[(Option[codec::Json]) -> Option[core
 /// Stations that could be added to a workspace (`joinable`), read so too (sensitive).
 pub let joinable_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedJoinableView]] = signals::ref_new(fn(_) { Option::None })
 
+///|
+/// The `terminals` topic as the struct the core made (`sfbase::terminals_view` fills this once linked).
+pub let terminals_view_read : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedTerminalsView]] = signals::ref_new(fn(_) { Option::None })
+
+///|
+/// Existing typed `terminals` view without JSON parsing (checks native `view_mark` / `last_said` only; safe for
+/// topic-agnostic `screens`/`terminals` helpers).
+pub let terminals_typed_only : signals::Ref[(Option[codec::Json]) -> Option[core_bus::TypedTerminalsView]] = signals::ref_new(fn(_) { Option::None })
+
 fn joinable_now(core : Core, here : Here) -> Option[core_bus::TypedJoinableView] {
   (joinable_view_read.v)((core.topic)("joinable", collections::ordered_map_from_array([("workspace", str(here.workspace))])).get().value)
 }

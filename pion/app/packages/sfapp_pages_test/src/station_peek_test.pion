@@ -319,17 +319,24 @@ test "a machine's card opens its 屏幕 whole at the first press of a run, on a 
     settings::obj(all)
   }
   let screen = settings::obj([("id", settings::str("desktop")), ("kind", settings::str("desktop")), ("title", settings::str("Willow 的屏幕"))])
-  let terminal = settings::obj([("id", settings::str("term-1")), ("by", settings::str("lin")), ("cwd", settings::str("/work/proj"))])
+  let terminal = settings::obj([("id", settings::str("term-1")), ("by", settings::str("lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", settings::str("/work/proj")), ("looking", codec::Json::Array([]))])
   let kept = fn(name : String) {
     Some(if name == "screens" { said([("control", codec::Json::True), ("screens", codec::Json::Array([screen]))]) } else { said([("open", codec::Json::True), ("terminals", codec::Json::Array([terminal]))]) })
   }
-  let empty = fn(name : String) { Some(said([(name, codec::Json::Array([]))])) }
+  let empty = fn(name : String) {
+    let all = if name == "terminals" {
+      [(name, codec::Json::Array([])), ("open", codec::Json::False)]
+    } else {
+      [(name, codec::Json::Array([]))]
+    }
+    Some(said(all))
+  }
   let answered = ("confirmed", codec::Json::True)
   // (the screens' say what is to be updated for, in the core's words; the terminals' none)
   let (note, old) = ("此 station 需要更新才能远程查看屏幕", sf::t("web-pages.remote.why.outdated"))
   let too_old = fn(name : String, more : Array[(String, codec::Json)]) {
     let all = [(name, codec::Json::Array([])), ("outdated", codec::Json::True)]
-    if name == "screens" { all.push(("note", codec::Json::String(note))) }
+    if name == "screens" { all.push(("note", codec::Json::String(note))) } else { all.push(("open", codec::Json::False)) }
     for m in more { all.push(m) }
     Some(said(all))
   }
