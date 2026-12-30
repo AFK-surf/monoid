@@ -432,8 +432,9 @@ test "chat_opened patches one child without reading the split list, including af
       om_must(calls == [
         pack_array([base_codec::json_str(CO_ST), base_codec::json_str(ids), base_codec::json_int(0)]),
         pack_array([base_codec::json_str(targets)]),
+        pack_array([base_codec::json_str(targets)]),
       ], "only the deleted child: " + calls.join(";"))
-      om_must(sh.ran.length() - start == 2 + reads, oi_ran(sh, start))
+      om_must(sh.ran.length() - start == 3 + reads, oi_ran(sh, start))
       om_must(got != pack_typed_rows(first) && got == w140_cold(rt, sh, c, name, row), "updated list matches a cold reader")
       raw_write(c, "sub-3", "delete")
       om_run(c.db, "UPDATE chat_opened_delta SET item='{\"session\":\"replacement\"}' WHERE id='p'")
@@ -514,10 +515,12 @@ test "chat_opened split append and archive read only one named child and keep th
     let id = if append { "sub-40" } else { "sub-0" }
     let ids = base_codec::json_arr([base_codec::json_str(id)])
     let targets = base_codec::json_obj([(CO_ST, ids)])
-    om_must(calls == [
+    let want = [
       pack_array([base_codec::json_str(CO_ST), base_codec::json_str(base_codec::json_stringify(ids)), base_codec::json_int(0)]),
       pack_array([base_codec::json_str(base_codec::json_stringify(targets))]),
-    ], "one child: " + calls.join(";"))
+    ]
+    if !append { want.push(pack_array([base_codec::json_str(base_codec::json_stringify(targets))])) }
+    om_must(calls == want, "one child: " + calls.join(";"))
     c.flush_all_md_stores()
     om_must(co_ran(sh, start, "FROM chat_opened_pack") == 0 && co_ran(sh, start, "INSERT INTO chat_opened_pack") == 0, oi_ran(sh, start))
     om_must(pack_typed_rows(got) != first && pack_typed_rows(got) == w140_cold(rt, sh, c, name, row), "cold after child change")

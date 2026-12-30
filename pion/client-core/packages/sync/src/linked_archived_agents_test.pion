@@ -134,7 +134,7 @@ test "an archived chat kept here: its links say its agents' makers, kept as its 
   let from = s.ran.length()
   let again = laa_draw(core, laa_view(["old-g", "old-o", "old-a"]), DrawReads::new())
   laa_must(laa_chats(again) == said, "the same again")
-  laa_must(co_ran(s, from, store::sql_chat_records_many()) == 0 && co_ran(s, from, store::sql_chat_named_many()) == 0, "no row of chat read again")
+  laa_must(co_ran(s, from, store::sql_chat_records_many()) == 0 && co_ran(s, from, store::sql_chat_named_many()) + co_ran(s, from, store::sql_chat_opened_active_many()) + co_ran(s, from, store::sql_chat_opened_fallback_many()) == 0, "no row of chat read again")
   // (the opened list's read of the same targets: no archived record, as before)
   let opened = laa_ok(store::chat_named_many(core.db, [("ws/a", "old-g")], false, opened_meta=Some(core.opened_meta)))
   laa_must(match opened.get("ws/a\u{1}old-g") { Some(n) => n.archived && n.json.is_none(); None => false }, "the opened list reads no archived record")
