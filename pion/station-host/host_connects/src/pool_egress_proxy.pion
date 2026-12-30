@@ -154,20 +154,25 @@ fn pool_egress_log_upstream_fail(
   host_runtime::log_out(pool_egress_format_upstream_fail_log(up, target_host, target_port, reason))
 }
 
-fn pool_egress_dial_upstream_connect_timeout(
+fn pool_egress_dial_upstream_connect_with(
   up : UpstreamProxyTarget,
   target_host : String,
   target_port : Int,
   wake : Int,
   timeout_ms : Int,
+  dial_fn : (String, Int, Int, Int) -> Int,
+  write_fn : (Int, Int, String) -> Bool,
+  read_head_fn : (Int, Int, Int) -> Result[(String, Bytes), String],
+  close_fn : (Int) -> Unit,
+  log_fn : (UpstreamProxyTarget, String, Int, String) -> Unit,
 ) -> Option[(Int, Bytes)] {
   if timeout_ms <= 0 {
-    pool_egress_log_upstream_fail(up, target_host, target_port, "invalid_timeout")
+    log_fn(up, target_host, target_port, "invalid_timeout")
     return None
   }
-  let fd = unsafe { hc_tcp_dial_bound("".as_cstr(), up.host.as_cstr(), up.port, wake, timeout_ms) }
+  let fd = dial_fn(up.host, up.port, wake, timeout_ms)
   if fd < 0 {
-    pool_egress_log_upstream_fail(up, target_host, target_port, "dial_failed")
+    log_fn(up, target_host, target_port, "dial_failed")
     return None
   }
   let authority = if target_host.contains(":") {
@@ -182,26 +187,47 @@ fn pool_egress_dial_upstream_connect_timeout(
     req.write_string("Proxy-Authorization: " + auth + "\r\n")
   }
   req.write_string("\r\n")
-  if !pool_egress_write_str(fd, wake, req.to_string()) {
-    pool_egress_log_upstream_fail(up, target_host, target_port, "write_failed")
-    unsafe { hc_unix_close(fd) }
+  if !write_fn(fd, wake, req.to_string()) {
+    log_fn(up, target_host, target_port, "write_failed")
+    close_fn(fd)
     return None
   }
-  let (raw_head, trailing) = match pool_egress_read_head_timeout(fd, wake, timeout_ms) {
+  let (raw_head, trailing) = match read_head_fn(fd, wake, timeout_ms) {
     Ok(pair) => pair
     Err(err) => {
-      pool_egress_log_upstream_fail(up, target_host, target_port, "read_failed: " + err)
-      unsafe { hc_unix_close(fd) }
+      log_fn(up, target_host, target_port, "read_failed: " + err)
+      close_fn(fd)
       return None
     }
   }
   let status_reason = pool_egress_upstream_status_reason(raw_head)
   if status_reason != "status=200" {
-    pool_egress_log_upstream_fail(up, target_host, target_port, status_reason)
-    unsafe { hc_unix_close(fd) }
+    log_fn(up, target_host, target_port, status_reason)
+    close_fn(fd)
     return None
   }
   Some((fd, trailing))
+}
+
+fn pool_egress_dial_upstream_connect_timeout(
+  up : UpstreamProxyTarget,
+  target_host : String,
+  target_port : Int,
+  wake : Int,
+  timeout_ms : Int,
+) -> Option[(Int, Bytes)] {
+  pool_egress_dial_upstream_connect_with(
+    up,
+    target_host,
+    target_port,
+    wake,
+    timeout_ms,
+    fn(host, port, w, t) { unsafe { hc_tcp_dial_bound("".as_cstr(), host.as_cstr(), port, w, t) } },
+    pool_egress_write_str,
+    pool_egress_read_head_timeout,
+    fn(f) { unsafe { hc_unix_close(f) } },
+    pool_egress_log_upstream_fail,
+  )
 }
 
 fn pool_egress_dial_upstream_connect(
@@ -373,42 +399,52 @@ fn pool_egress_reply_close(fd : Int, wake : Int, status : String) -> Unit {
   unsafe { hc_unix_close(fd) }
 }
 
-fn pool_egress_read_head_timeout(fd : Int, wake : Int, timeout_ms : Int) -> Result[(String, Bytes), String] {
-  let deadline = clock_monotonic_us() + timeout_ms.to_int64() * 1000L
-  let mut buf = Bytes::new(0)
+fn pool_egress_unix_read_chunk(fd : Int, wake : Int, timeout_ms : Int) -> (Int, Bytes) {
   let tmp = unsafe { ptr_alloc(4096L) }
+  let n = unsafe { hc_unix_read_wait(fd, wake, timeout_ms, tmp, 4096) }
+  let chunk = if n > 0 { unsafe { bytes_from_ptr(tmp, n) } } else { Bytes::new(0) }
+  unsafe { ptr_free(tmp) }
+  (n, chunk)
+}
+
+fn pool_egress_read_head_with(
+  fd : Int,
+  wake : Int,
+  timeout_ms : Int,
+  now_us : () -> Int64,
+  read_wait : (Int, Int, Int) -> (Int, Bytes),
+) -> Result[(String, Bytes), String] {
+  let deadline = now_us() + timeout_ms.to_int64() * 1000L
+  let mut buf = Bytes::new(0)
   while true {
-    let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+    let rem = ((deadline - now_us() + 999L) / 1000L).to_int()
     if rem <= 0 {
-      unsafe { ptr_free(tmp) }
       return Err("408 Request Timeout")
     }
-    let n = unsafe { hc_unix_read_wait(fd, wake, rem, tmp, 4096) }
+    let (n, chunk) = read_wait(fd, wake, rem)
     if n == -3 {
-      unsafe { ptr_free(tmp) }
       return Err("cancelled")
     }
     if n == -2 { continue }
     if n <= 0 {
-      unsafe { ptr_free(tmp) }
       return Err("400 Bad Request")
     }
-    let chunk = unsafe { bytes_from_ptr(tmp, n) }
     buf = linux_x11_concat(buf, chunk)
     let raw = buf.to_string()
     let idx = raw.index_of("\r\n\r\n")
     if idx >= 0 {
-      unsafe { ptr_free(tmp) }
       if idx > POOL_EGRESS_HEADER_MOST { return Err("431 Request Header Fields Too Large") }
       return Ok((raw.slice(0, idx), buf.slice(idx + 4, buf.length())))
     }
     if buf.length() > POOL_EGRESS_HEADER_MOST {
-      unsafe { ptr_free(tmp) }
       return Err("431 Request Header Fields Too Large")
     }
   }
-  unsafe { ptr_free(tmp) }
   Err("400 Bad Request")
+}
+
+fn pool_egress_read_head_timeout(fd : Int, wake : Int, timeout_ms : Int) -> Result[(String, Bytes), String] {
+  pool_egress_read_head_with(fd, wake, timeout_ms, fn() { clock_monotonic_us() }, pool_egress_unix_read_chunk)
 }
 
 fn pool_egress_read_head(fd : Int, wake : Int) -> Result[(String, Bytes), String] {
