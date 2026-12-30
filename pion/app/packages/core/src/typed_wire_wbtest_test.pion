@@ -1912,3 +1912,314 @@ test "shareIn typed view: native view_mark head round-trips through typed_of pre
   serve_end()
   client.reset()
 }
+
+///|
+test "typed_of enforces physical_equal on forged same-text String heads and handles collisions" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  guard core_bus::view_read("chats", tw_list(1, "real")) is Some(core_bus::TypedView::Chats(snap1)) else { panic("snap1") }
+  guard core_bus::view_read("chats", tw_list(1, "collide")) is Some(core_bus::TypedView::Chats(snap2)) else { panic("snap2") }
+  let tag_text = "view-collision-test"
+  let h1 = codec::Json::String(tag_text)
+  let h2 = codec::Json::String(tag_text)
+  let forged = codec::Json::String("view-collision-" + "test")
+  typed_came(h1, core_bus::TypedView::Chats(snap1))
+  match typed_of(h1) {
+    Some(core_bus::TypedView::Chats(v)) if physical_equal(v, snap1) => ()
+    _ => panic("h1 lookup failed")
+  }
+  if typed_of(forged) is Some(_) {
+    panic("forged same-text String head matched typed_of")
+  }
+  if typed_of(h2) is Some(_) {
+    panic("distinct same-text String head matched before insert")
+  }
+  // Insert colliding h2: both h1 and h2 resolve to their own view, forged still misses.
+  typed_came(h2, core_bus::TypedView::Chats(snap2))
+  match typed_of(h1) {
+    Some(core_bus::TypedView::Chats(v)) if physical_equal(v, snap1) => ()
+    _ => panic("h1 lookup failed after collision")
+  }
+  match typed_of(h2) {
+    Some(core_bus::TypedView::Chats(v)) if physical_equal(v, snap2) => ()
+    _ => panic("h2 lookup failed after collision")
+  }
+  if typed_of(forged) is Some(_) {
+    panic("forged same-text String head matched after collision")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "typed_rekey keeps typed_of and typed_prune consistent across String, Object, and colliding String heads" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  guard core_bus::view_read("chats", tw_list(1, "rk1")) is Some(core_bus::TypedView::Chats(snap1)) else { panic("snap1") }
+  guard core_bus::view_read("chats", tw_list(1, "rk2")) is Some(core_bus::TypedView::Chats(snap2)) else { panic("snap2") }
+  let s1 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("rk1"))]))
+  let s2 = client.subscribe("chats", params=collections::ordered_map_from_array([("scope", codec::Json::String("rk2"))]))
+  let h_str = view_mark()
+  typed_came(h_str, core_bus::TypedView::Chats(snap1))
+  let h_obj = codec::Json::Object(collections::ordered_map_new())
+  // String -> Object
+  typed_rekey(h_str, h_obj)
+  if typed_of(h_str) is Some(_) { panic("old String head survived rekey to Object") }
+  match typed_of(h_obj) {
+    Some(core_bus::TypedView::Chats(v)) if physical_equal(v, snap1) => ()
+    _ => panic("Object head missing after rekey")
+  }
+  // Object -> colliding String (same text as an existing held head)
+  let shared_text = "rekey-collide-tag"
+  let h_existing = codec::Json::String(shared_text)
+  let h_collide = codec::Json::String(shared_text)
+  typed_came(h_existing, core_bus::TypedView::Chats(snap2))
+  s2.value = Some(h_existing)
+  typed_rekey(h_obj, h_collide)
+  s1.value = Some(h_collide)
+  if typed_of(h_obj) is Some(_) { panic("old Object head survived rekey to String") }
+  match (typed_of(h_existing), typed_of(h_collide)) {
+    (Some(core_bus::TypedView::Chats(v2)), Some(core_bus::TypedView::Chats(v1))) if physical_equal(v2, snap2) && physical_equal(v1, snap1) => ()
+    _ => panic("colliding rekey lookup mismatch")
+  }
+  // Prune past typed_kept_most: both held heads stay indexed.
+  for i in 0..<(typed_kept_most + 6) {
+    let tmp = codec::Json::String("tmp-" + i.to_string())
+    typed_came(tmp, core_bus::TypedView::Chats(snap1))
+  }
+  if typed_of(h_existing) is None || typed_of(h_collide) is None {
+    panic("held rekeyed head evicted by typed_prune")
+  }
+  // Drop h_collide only; h_existing stays alive.
+  s1.value = Option::None
+  for i in 0..<(typed_kept_most + 6) {
+    let tmp = codec::Json::String("tmp2-" + i.to_string())
+    typed_came(tmp, core_bus::TypedView::Chats(snap1))
+  }
+  if typed_of(h_collide) is Some(_) { panic("unheld colliding head survived typed_prune") }
+  if typed_of(h_existing) is None { panic("still-held colliding peer evicted") }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "typed_sensitive_count stays exact through typed_came, typed_prune, typed_prune_sensitive, and typed_forget" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  if typed_sensitive_count.v != 0 { panic("initial count not zero: " + typed_sensitive_count.v.to_string()) }
+  let s = client.subscribe("vaultItems", params=collections::ordered_map_from_array([("workspace", codec::Json::String("w")), ("vault", codec::Json::String("v"))]))
+  tw_vault_items(s.id.to_int64(), "A", 1)
+  if typed_sensitive_count.v != 1 { panic("count after sensitive insert: " + typed_sensitive_count.v.to_string()) }
+  // Replace with another sensitive view -> old one evicted immediately, count stays 1.
+  tw_vault_items(s.id.to_int64(), "B", 1)
+  if typed_sensitive_count.v != 1 { panic("count after sensitive replace: " + typed_sensitive_count.v.to_string()) }
+  // Add an unheld sensitive view evicted by typed_prune (past typed_kept_most).
+  guard core_bus::view_read("vaultItems", tw_items_text("C")) is Some(sens_c) else { panic("sens_c") }
+  typed_came(view_mark(), sens_c)
+  if typed_sensitive_count.v != 2 { panic("count with extra sensitive: " + typed_sensitive_count.v.to_string()) }
+  guard core_bus::view_read("chats", tw_list(1, "n")) is Some(normal_view) else { panic("normal_view") }
+  for _ in 0..<(typed_kept_most + 3) {
+    typed_came(view_mark(), normal_view)
+  }
+  if typed_sensitive_count.v != 1 { panic("count after typed_prune evicted loose sensitive: " + typed_sensitive_count.v.to_string()) }
+  // Unsubscribe drops the held sensitive view via typed_prune_sensitive -> count becomes 0.
+  client.unsubscribe(s)
+  if typed_sensitive_count.v != 0 { panic("count after unsubscribe: " + typed_sensitive_count.v.to_string()) }
+  // typed_forget resets count to 0 even when sensitive entries are still held.
+  let s2 = client.subscribe("vaultItems", params=collections::ordered_map_from_array([("workspace", codec::Json::String("w")), ("vault", codec::Json::String("v2"))]))
+  tw_vault_items(s2.id.to_int64(), "D", 1)
+  if typed_sensitive_count.v != 1 { panic("count before forget: " + typed_sensitive_count.v.to_string()) }
+  typed_forget()
+  if typed_sensitive_count.v != 0 || typed_by_mark.length() != 0 || typed_other.length() != 0 {
+    panic("forget did not clear typed index and count")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "typed bus burst regression: 200 live subs + 100 kept + 970 typed frames stay bounded and indexed" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  client.keep(fn(name, _) { if name == "chats" { 200 } else { 0 } }, most=fn() { 200 })
+  guard core_bus::view_read("chats", tw_list(2, "burst")) is Some(core_bus::TypedView::Chats(snap)) else { panic("bad snap") }
+  let live_subs : Array[Sub] = []
+  let live_heads : Array[codec::Json] = []
+  for i in 0..<200 {
+    let p = collections::ordered_map_from_array([("scope", codec::Json::String("blive" + i.to_string()))])
+    let s = client.subscribe("chats", params=p)
+    let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Chats(snap)),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(mark, Option::None) { panic("live setup") }
+    live_subs.push(s)
+    match s.value {
+      Some(h) => live_heads.push(h)
+      None => panic("missing live head")
+    }
+  }
+  let kept_heads : Array[codec::Json] = []
+  for i in 0..<100 {
+    let p = collections::ordered_map_from_array([("scope", codec::Json::String("bkept" + i.to_string()))])
+    let s = client.subscribe("chats", params=p)
+    let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Chats(snap)),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(mark, Option::None) { panic("kept setup") }
+    match s.value {
+      Some(h) => kept_heads.push(h)
+      None => panic("missing kept head")
+    }
+    client.unsubscribe(s)
+    let unsub = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Unsubscribed(s.id.to_int64(), Some("bk:" + i.to_string())),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(unsub, Option::None) { panic("kept unsub") }
+  }
+  let target = live_subs[0]
+  for _ in 0..<970 {
+    let m = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{
+      kind: core_bus::CoreFrameKind::Typed(target.id.to_int64(), core_bus::TypedView::Chats(snap)),
+      conn: Some(7L),
+      auth_gen: Some(2),
+      vault_gen: None,
+    })
+    if !receive_said(m, Option::None) { panic("burst recv") }
+  }
+  if typed_heads.length() != 300 + typed_kept_most {
+    panic("expected 304 typed_heads, got " + typed_heads.length().to_string())
+  }
+  if typed_by_mark.length() + typed_other.length() != typed_heads.length() {
+    panic("typed index out of sync with typed_heads")
+  }
+  for i in 1..<live_heads.length() {
+    if typed_of(live_heads[i]) is None { panic("live head missing at " + i.to_string()) }
+  }
+  match target.value {
+    Some(h) => if typed_of(h) is None { panic("updated target head missing") }
+    None => panic("target value missing")
+  }
+  for i in 0..<kept_heads.length() {
+    if typed_of(kept_heads[i]) is None { panic("kept head missing at " + i.to_string()) }
+  }
+  client.keep(fn(_, _) { 0 })
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "typed_held_scratch is cleared on every exit of typed_prune, typed_prune_sensitive, json_reads_prune, and typed_forget" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  guard core_bus::view_read("chats", tw_list(1, "sc1")) is Some(core_bus::TypedView::Chats(snap)) else { panic("snap") }
+  // 1. typed_prune early-exit (n > most, loose <= most)
+  for i in 0..<(typed_kept_most + 2) {
+    let p = collections::ordered_map_from_array([("scope", codec::Json::String("sc" + i.to_string()))])
+    let s = client.subscribe("chats", params=p)
+    let h = view_mark()
+    typed_came(h, core_bus::TypedView::Chats(snap))
+    s.value = Some(h)
+  }
+  typed_prune(typed_kept_most)
+  if !typed_held_scratch.by_str.is_empty() || !typed_held_scratch.other.is_empty() || !typed_held_flags.is_empty() {
+    panic("scratch not cleared on typed_prune early exit")
+  }
+  // 2. typed_prune eviction path
+  typed_came(view_mark(), core_bus::TypedView::Chats(snap))
+  typed_prune(0)
+  if !typed_held_scratch.by_str.is_empty() || !typed_held_scratch.other.is_empty() || !typed_held_flags.is_empty() || !typed_rest_scratch.is_empty() {
+    panic("scratch not cleared on typed_prune eviction")
+  }
+  // 3. json_reads_prune
+  let s_obj = client.subscribe("station", params=collections::ordered_map_from_array([("scope", codec::Json::String("ws1")), ("station", codec::Json::String("ws1/st1"))]))
+  let obj_val = codec::Json::Object(collections::ordered_map_from_array([("k", codec::Json::String("v"))]))
+  s_obj.value = Some(obj_val)
+  json_read_once(obj_val, "test", fn() { Some(core_bus::TypedView::Chats(snap)) }) |> ignore
+  json_reads_prune()
+  if !typed_held_scratch.by_str.is_empty() || !typed_held_scratch.other.is_empty() || !typed_json_rest_scratch.is_empty() {
+    panic("scratch not cleared on json_reads_prune")
+  }
+  // 4. typed_prune_sensitive
+  guard core_bus::view_read("vaultItems", tw_items_text("S")) is Some(sens) else { panic("sens") }
+  typed_came(view_mark(), sens)
+  typed_prune_sensitive()
+  if !typed_held_scratch.by_str.is_empty() || !typed_held_scratch.other.is_empty() || !typed_rest_scratch.is_empty() {
+    panic("scratch not cleared on typed_prune_sensitive")
+  }
+  // 5. typed_forget
+  typed_forget()
+  if !typed_held_scratch.by_str.is_empty() || !typed_held_scratch.other.is_empty() || !typed_held_flags.is_empty() || !typed_rest_scratch.is_empty() || !typed_json_rest_scratch.is_empty() {
+    panic("scratch not cleared on typed_forget")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "typed_prune_sensitive rebuilds index so dropping newer sensitive view preserves older plain view on same head" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  guard core_bus::view_read("chats", tw_list(1, "plain")) is Some(core_bus::TypedView::Chats(v_plain)) else { panic("v_plain") }
+  guard core_bus::view_read("vaultItems", tw_items_text("Sens")) is Some(v_sens) else { panic("v_sens") }
+  let h = view_mark()
+  typed_came(h, core_bus::TypedView::Chats(v_plain))
+  typed_came(h, v_sens)
+  if typed_sensitive_count.v != 1 { panic("expected 1 sensitive entry") }
+  // Before prune, newest (sensitive) wins.
+  if !(typed_of(h) is Some(core_bus::TypedView::VaultItems(_))) { panic("expected sensitive before prune") }
+  // Unheld sensitive view is dropped; older plain view on same head must remain reachable.
+  typed_prune_sensitive()
+  if typed_sensitive_count.v != 0 { panic("sensitive count not zero after prune") }
+  match typed_of(h) {
+    Some(core_bus::TypedView::Chats(got)) if physical_equal(got, v_plain) => ()
+    _ => panic("expected older plain view after sensitive prune")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+///|
+test "typed_rekey at middle index preserves newest-first order matching typed_heads reverse scan" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  guard core_bus::view_read("chats", tw_list(1, "old")) is Some(core_bus::TypedView::Chats(v_old)) else { panic("v_old") }
+  guard core_bus::view_read("chats", tw_list(1, "new")) is Some(core_bus::TypedView::Chats(v_new)) else { panic("v_new") }
+  let h_old = view_mark()
+  let h_shared = codec::Json::String("shared-mid-rekey")
+  typed_came(h_old, core_bus::TypedView::Chats(v_old))
+  typed_came(h_shared, core_bus::TypedView::Chats(v_new))
+  // Rekey middle entry (index 0) to the exact same head ref as newer entry (index 1).
+  typed_rekey(h_old, h_shared)
+  match typed_of(h_shared) {
+    Some(core_bus::TypedView::Chats(got)) if physical_equal(got, v_new) => ()
+    _ => panic("middle typed_rekey overwrote newer entry in typed_by_mark")
+  }
+  if typed_by_mark.length() + typed_other.length() != typed_heads.length() {
+    panic("index length mismatch after middle typed_rekey")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
