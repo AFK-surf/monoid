@@ -1,8 +1,5 @@
 // Statements under a budget (the shell's `budget` and `sql.begin`/`sql.end`): at most so many
-// VM steps, so many milliseconds, and (`give_way`) none while the app's messages wait. A statement over it is
-// interrupted and what it wrote rolled back. A budget runs only where that rolls back nothing another wrote: a
-// statement alone outside any transaction, a read alone inside another's, or a step of the caller's own
-// (`within_step`), opened once a pending commit (`run_soon`) is settled; the shell refuses anything else.
+// VM steps, so many milliseconds, and (`give_way`) none while the app's messages wait.
 
 import "base_codec"
 import "shell"
@@ -25,8 +22,6 @@ fn Budget::json(self : Budget) -> base_codec::Json {
   base_codec::json_obj(fields)
 }
 
-/// How a call under a budget ended: done; out of its budget (what the shell said ran out: `by`, `steps`, `ms`, `fp`),
-/// what it wrote rolled back; not run (`in_transaction`, `step_open`); or failed.
 pub enum Within[T] {
   Done(T)
   Out(base_codec::Json)
@@ -48,9 +43,11 @@ fn within_of[T](e : shell::ShellError) -> Within[T] {
   Within::Failed(e)
 }
 
-/// What a rollback the shell did behind a statement drops: every derived read.
 fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
-  self.tx_open = false
+  self.tx_owner = TxOwner::Idle
+  self.savepoint_owners.clear()
+  self.host_sp_stack.clear()
+  self.savepoint_undo.clear()
   self.generation += 1L
   self.any_table_gen += 1L
   self.occupied = None
@@ -62,61 +59,106 @@ fn Sql::rolled_back(self : Sql, preempted_step : Bool = false) -> Unit {
 }
 
 fn Sql::note_within_error(self : Sql, sql : String, allow_multi : Bool) -> Unit {
-  let in_tx = self.soon_open || self.savepoint_depth > 0 || self.tx_open
+  let in_tx = owner_is_active(self.tx_owner) || self.sp_depth() > 0
   let may_have_started = allow_multi && sql_has_multi_stmt_or_nul(sql, sql_trim_one_semi(sql))
   if !self.closed && (in_tx || may_have_started) {
-    let mut rolled_back = false
-    if self.use_native {
-      if let shell::AskResult::Ok(base_codec::Json::Bool(b)) = self.native_in_transaction() {
-        self.tx_open = b
-        rolled_back = !b
-      }
-    } else if self.transaction_state() is SqlResult::Ok(Some(false)) {
-      rolled_back = true
-    }
+    let rolled_back = self.probe_tx_open() is SqlResult::Ok(Some(false))
     if rolled_back && !self.closed {
-      if self.use_native { self.tx_open = false }
+      let had_soon = owner_is_soon(self.tx_owner)
       self.generation += 1L
       self.any_table_gen += 1L
       self.occupied = None
-      if self.soon_open {
+      if had_soon {
         self.clear_rolled_back_soon()
+      } else {
+        self.tx_owner = TxOwner::Idle
+        self.savepoint_owners.clear()
+        self.host_sp_stack.clear()
+        self.savepoint_undo.clear()
       }
     }
   }
 }
 
-/// One read under budget `b` (inside a transaction of the caller's too: SQLite never rolls a transaction back for an
-/// interrupted read).
+/// One read under budget `b` (non-`ReadOnly` statements pass through the same gate, `note_write`, and post-driver checks as `run`/`exec`).
 pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base_codec::Json] = []) -> Within[Array[Array[base_codec::Json]]] {
+  if self.closed { return Within::Failed(shell::ShellError::{ message: "sql handle closed" }) }
+  if self.settling { return Within::Refused("settling") }
   let q = self.as_built(sql)
-  if self.use_native {
-    return match self.native_all(q, params_of_json(params), Some(b)) {
-      SqlResult::Err(e) => {
-        let w : Within[Array[Array[base_codec::Json]]] = within_of(e)
-        if !(w is Within::Out(_)) { self.note_within_error(q, false) }
-        w
+  let kind = match self.classify_and_gate(q, ExpectedOwner::Any, true) {
+    GateAction::Reject(msg) => return if self.closed { Within::Failed(shell::ShellError::{ message: msg }) } else { Within::Refused(msg) }
+    GateAction::SkipOk => return Within::Done([])
+    GateAction::RollbackAndErr(msg) => {
+      let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
+      return Within::Failed(shell::ShellError::{ message: msg })
+    }
+    GateAction::Proceed(k) => k
+  }
+  let is_pure_read = kind is StmtKind::ReadOnly
+  let ro_before = self.ro_epoch
+  let mut settle_bare = false
+  if !is_pure_read {
+    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback))
+    if settle_bare { self.settling = true }
+    match self.on_write { Some(f) => f(q); None => () }
+    let kind2 = match self.classify_and_gate(q, ExpectedOwner::Any, true, allow_settle=settle_bare) {
+      GateAction::Reject(msg) => {
+        if settle_bare { self.settling = false; self.maybe_finish_close() }
+        return if self.closed { Within::Failed(shell::ShellError::{ message: msg }) } else { Within::Refused(msg) }
       }
-      SqlResult::Ok(rows) => {
-        self.note_tx_sql(q, allow_multi=false)
-        Within::Done(rows)
+      GateAction::SkipOk => {
+        if settle_bare { self.settling = false; self.maybe_finish_close() }
+        return Within::Done([])
       }
+      GateAction::RollbackAndErr(msg) => {
+        if settle_bare { self.settling = false }
+        let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
+        return Within::Failed(shell::ShellError::{ message: msg })
+      }
+      GateAction::Proceed(k) => k
+    }
+    if settle_bare && (kind2 is StmtKind::TxCommit) && (self.read_only || self.is_tx_tainted()) {
+      self.settling = false
+      let msg = if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" }
+      let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
+      return Within::Failed(shell::ShellError::{ message: msg })
+    }
+    if !is_tx_control_kind(kind2) {
+      self.generation += 1L
+      self.note_write(q, false)
+      self.occupied = None
+      if self.tx_owner is TxOwner::Soon(_, _) { self.soon_write_count += 1L }
     }
   }
-  let args = base_codec::json_obj([
-    ("id", base_codec::json_int(self.id)),
-    ("sql", base_codec::json_str(q)),
-    ("params", base_codec::json_arr(params)),
-    ("budget", b.json()),
-  ])
-  match self.read_rows(args) {
+  let res = if self.use_native {
+    self.native_all(q, params_of_json(params), Some(b))
+  } else {
+    let args = base_codec::json_obj([
+      ("id", base_codec::json_int(self.id)),
+      ("sql", base_codec::json_str(q)),
+      ("params", base_codec::json_arr(params)),
+      ("budget", b.json()),
+    ])
+    self.read_rows(args)
+  }
+  match res {
     SqlResult::Err(e) => {
       let w : Within[Array[Array[base_codec::Json]]] = within_of(e)
-      if !(w is Within::Out(_)) { self.note_within_error(q, false) }
+      if !settle_bare && !(w is Within::Out(_)) && !(w is Within::Refused(_)) {
+        self.note_within_error(q, false)
+      }
+      if settle_bare { self.settling = false; self.maybe_finish_close() }
       w
     }
     SqlResult::Ok(rows) => {
-      self.note_tx_sql(q, allow_multi=false)
+      if !is_pure_read {
+        self.note_tx_sql(q, ro_before=ro_before, allow_multi=false)
+        if !is_tx_control_kind(kind) { self.note_wal_write(rows.length(), json_payload_bytes(params)) }
+      }
+      if settle_bare { self.settling = false; self.maybe_finish_close() }
+      if self.closed {
+        return Within::Failed(shell::ShellError::{ message: "sql handle closed" })
+      }
       Within::Done(rows)
     }
   }
@@ -126,10 +168,6 @@ struct GivenWay {
   mut preempted : Bool
 }
 
-/// `read`, each read it asks of this handle outside any transaction given up where the app's messages come to wait
-/// (`give_way`), and whether one was. A read given up answers its caller an error as any failed one does, so a caller
-/// may take it as nothing found: where one was, nothing `read` answered or kept may be used. A read inside a
-/// transaction (a pending commit's too) and every write run as ever.
 pub fn Sql::giving_way[T](self : Sql, read : () -> T) -> (T, Bool) {
   let outer = self.given_way
   let way = GivenWay::{ preempted: false }
@@ -140,32 +178,75 @@ pub fn Sql::giving_way[T](self : Sql, read : () -> T) -> (T, Bool) {
   (got, way.preempted)
 }
 
-/// The budget a read asked now runs under: none but within `giving_way`, and none inside a transaction.
 fn Sql::read_budget(self : Sql) -> Option[Budget] {
-  if self.given_way.is_none() || self.soon_open || self.tx_open || self.savepoint_depth > 0 { return None }
+  if self.given_way.is_none() || owner_is_active(self.tx_owner) || self.sp_depth() > 0 { return None }
   Some(budget(give_way=true))
 }
 
-/// Whether `e` says the shell runs no budget here (a transaction this handle was not told of): the read runs without.
 fn read_refused(e : shell::ShellError) -> Bool {
   e.message.starts_with(shell::ASK_REFUSED)
 }
 
-/// Whether a read that ran under `b` was given up (`e`): noted for `giving_way`, and no failure of the database.
 fn Sql::read_gave_way(self : Sql, b : Option[Budget], e : shell::ShellError) -> Bool {
   if b.is_none() || !e.message.starts_with(shell::ASK_PREEMPTED) { return false }
   match self.given_way { Some(way) => way.preempted = true; None => () }
   true
 }
 
-/// One write under budget `b`, outside any transaction (its pending commit settled first).
+/// One write under budget `b`, outside any transaction (its pending commit settled first when `Soon`).
 pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base_codec::Json] = []) -> Within[Int] {
-  if self.read_only {
-    return Within::Done(0)
+  if self.closed { return Within::Failed(shell::ShellError::{ message: "sql handle closed" }) }
+  if self.settling { return Within::Refused("settling") }
+  if self.undo_depth > 0 { return Within::Refused("undo") }
+  match self.classify_and_gate(sql, ExpectedOwner::Any, false) {
+    GateAction::Reject(msg) => return Within::Refused(msg)
+    GateAction::SkipOk => return Within::Done(0)
+    GateAction::RollbackAndErr(msg) => {
+      let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
+      return Within::Failed(shell::ShellError::{ message: msg })
+    }
+    GateAction::Proceed(_) => ()
   }
-  match self.flush_soon() {
-    SqlResult::Err(e) => return Within::Failed(e)
-    SqlResult::Ok(_) => ()
+  if self.tx_owner is TxOwner::Soon(_, _) {
+    match self.flush_soon() {
+      SqlResult::Err(e) => return Within::Failed(e)
+      SqlResult::Ok(_) => ()
+    }
+  }
+  let kind = match self.classify_and_gate(sql, ExpectedOwner::Any, false) {
+    GateAction::Reject(msg) => return if self.closed { Within::Failed(shell::ShellError::{ message: msg }) } else { Within::Refused(msg) }
+    GateAction::SkipOk => return Within::Done(0)
+    GateAction::RollbackAndErr(msg) => {
+      let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
+      return Within::Failed(shell::ShellError::{ message: msg })
+    }
+    GateAction::Proceed(k) => k
+  }
+  let ro_before = self.ro_epoch
+  let settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback))
+  if settle_bare { self.settling = true }
+  match self.on_write { Some(f) => f(sql); None => () }
+  let kind2 = match self.classify_and_gate(sql, ExpectedOwner::Any, false, allow_settle=settle_bare) {
+    GateAction::Reject(msg) => {
+      if settle_bare { self.settling = false; self.maybe_finish_close() }
+      return if self.closed { Within::Failed(shell::ShellError::{ message: msg }) } else { Within::Refused(msg) }
+    }
+    GateAction::SkipOk => {
+      if settle_bare { self.settling = false; self.maybe_finish_close() }
+      return Within::Done(0)
+    }
+    GateAction::RollbackAndErr(msg) => {
+      if settle_bare { self.settling = false }
+      let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
+      return Within::Failed(shell::ShellError::{ message: msg })
+    }
+    GateAction::Proceed(k) => k
+  }
+  if settle_bare && (kind2 is StmtKind::TxCommit) && (self.read_only || self.is_tx_tainted()) {
+    self.settling = false
+    let msg = if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" }
+    let _ : SqlResult[Unit] = self.rollback_tainted_bare(msg)
+    return Within::Failed(shell::ShellError::{ message: msg })
   }
   self.generation += 1L
   self.note_write(sql, false)
@@ -184,87 +265,127 @@ pub fn Sql::run_within(self : Sql, b : Budget, sql : String, params : Array[base
     shell::AskResult::Err(e) => {
       let w : Within[Int] = within_of(e)
       match w {
-        Within::Out(_) => self.rolled_back()
-        _ => self.note_within_error(sql, true)
+        Within::Out(_) => if !settle_bare { self.rolled_back() }
+        Within::Refused(_) => ()
+        _ => if !settle_bare { self.note_within_error(sql, true) }
       }
+      if settle_bare { self.settling = false; self.maybe_finish_close() }
       w
     }
-    shell::AskResult::Ok(base_codec::Json::Num(n, _)) => {
-      self.note_tx_sql(sql, allow_multi=false)
-      let changed = n.to_int()
-      if changed > 0 { self.note_wal_write(changed, json_payload_bytes(params)) }
-      Within::Done(changed)
-    }
-    shell::AskResult::Ok(_) => {
-      self.note_tx_sql(sql, allow_multi=false)
-      self.note_wal_write(0, json_payload_bytes(params))
-      Within::Done(0)
+    shell::AskResult::Ok(ans) => {
+      self.note_tx_sql(sql, ro_before=ro_before, allow_multi=false)
+      if settle_bare { self.settling = false; self.maybe_finish_close() }
+      if self.closed { return Within::Failed(shell::ShellError::{ message: "sql handle closed" }) }
+      match ans {
+        base_codec::Json::Num(n, _) => {
+          let changed = n.to_int()
+          if changed > 0 { self.note_wal_write(changed, json_payload_bytes(params)) }
+          Within::Done(changed)
+        }
+        _ => {
+          self.note_wal_write(0, json_payload_bytes(params))
+          Within::Done(0)
+        }
+      }
     }
   }
 }
 
-/// `f` as a step of the caller's own under budget `b`: `BEGIN IMMEDIATE`, `f`, `COMMIT` (a pending commit settled
-/// before). Out of its budget, the step rolled back whole, and every statement `f` asks after that refused till it
-/// returns. Refused while a transaction another opened is pending.
+/// `f` as a step of the caller's own under budget `b` (`TxOwner::Within(gen)`).
 pub fn Sql::within_step[T](self : Sql, b : Budget, f : (Sql) -> SqlResult[T]) -> Within[T] {
-  if self.read_only {
-    return Within::Refused("read_only")
+  if self.closed { return Within::Failed(shell::ShellError::{ message: "sql handle closed" }) }
+  if self.settling { return Within::Refused("settling") }
+  if self.undo_depth > 0 { return Within::Refused("undo") }
+  if self.read_only { return Within::Refused("read_only") }
+  if self.tx_owner is TxOwner::Soon(_, _) {
+    match self.flush_soon() {
+      SqlResult::Err(e) => return Within::Failed(e)
+      SqlResult::Ok(_) => ()
+    }
   }
-  match self.flush_soon() {
-    SqlResult::Err(e) => return Within::Failed(e)
-    SqlResult::Ok(_) => ()
-  }
+  if self.closed { return Within::Failed(shell::ShellError::{ message: "sql handle closed" }) }
+  if self.settling { return Within::Refused("settling") }
+  if self.undo_depth > 0 { return Within::Refused("undo") }
+  if self.read_only { return Within::Refused("read_only") }
+  if owner_is_active(self.tx_owner) { return Within::Refused("in_transaction") }
   let id = base_codec::json_int(self.id)
-  // (the step's opening and its end are no statements the caller asked: not counted, `sql::statements`)
+  let ro_before = self.ro_epoch
   let begun = if self.use_native { self.native_begin(b) } else { self.shell.ask("sql.begin", base_codec::json_obj([("id", id), ("budget", b.json())])) }
   match begun {
     shell::AskResult::Err(e) => return within_of(e)
     shell::AskResult::Ok(_) => ()
   }
-  // Like BEGIN IMMEDIATE, opening a step writes no table. Its statements name their
-  // own targets, and rolled_back below still invalidates every table on failure.
-  self.tx_open = true
+  let gen = self.enter_tx(fn(g : Int64) -> TxOwner { TxOwner::Within(g) })
+  self.tx_ro_epoch = ro_before
+  let owner = TxOwner::Within(gen)
   self.generation += 1L
   self.begin_watched_step()
   let body = f(self)
-  let commit = match body { SqlResult::Ok(_) => true; SqlResult::Err(_) => false }
+  if !owner_same(self.tx_owner, owner) {
+    // Original step transaction was already ended (e.g. auto-rollback).
+    // Close the driver's step flag (`commit=false`) only if no replacement owner took over; never touch a replacement owner.
+    if self.tx_owner is TxOwner::Idle && !self.driver_closed {
+      self.settling = true
+      let _ = if self.use_native { self.native_end(false) } else { self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(false))])) }
+      self.settling = false
+      self.maybe_finish_close()
+    }
+    return Within::Failed(match body {
+      SqlResult::Err(e) => e
+      SqlResult::Ok(_) => shell::ShellError::{ message: "within step transaction lost" }
+    })
+  }
+  let commit = (body is SqlResult::Ok(_)) && !self.closed && !self.read_only && !self.is_tx_tainted() && self.tx_fatal_gen != gen
+  self.settling = true
   let ended = if self.use_native { self.native_end(commit) } else { self.shell.ask("sql.end", base_codec::json_obj([("id", id), ("commit", base_codec::json_bool(commit))])) }
+  self.settling = false
   match ended {
     shell::AskResult::Err(e) => {
-      self.rolled_back()
+      if owner_same(self.tx_owner, owner) { self.rolled_back() }
+      self.maybe_finish_close()
       Within::Failed(e)
     }
     shell::AskResult::Ok(ans) =>
     match base_codec::json_get(ans, "preempted") {
       Some(p) => {
-        self.rolled_back(preempted_step=true)
+        if owner_same(self.tx_owner, owner) { self.rolled_back(preempted_step=true) }
+        self.maybe_finish_close()
         Within::Out(p)
       }
       None =>
-      match body {
-        SqlResult::Ok(v) => {
-          self.tx_open = false
-          Within::Done(v)
+      if commit {
+        if owner_same(self.tx_owner, owner) {
+          self.tx_owner = TxOwner::Idle
+          self.savepoint_owners.clear()
+          self.host_sp_stack.clear()
+          self.savepoint_undo.clear()
         }
-        SqlResult::Err(e) => {
-          self.rolled_back()
-          Within::Failed(e)
+        if self.closed {
+          self.maybe_finish_close()
+          Within::Failed(shell::ShellError::{ message: "sql handle closed" })
+        } else {
+          match body {
+            SqlResult::Ok(v) => Within::Done(v)
+            SqlResult::Err(e) => Within::Failed(e)
+          }
         }
+      } else {
+        if owner_same(self.tx_owner, owner) { self.rolled_back() }
+        self.maybe_finish_close()
+        Within::Failed(match body {
+          SqlResult::Err(e) => e
+          SqlResult::Ok(_) => shell::ShellError::{ message: if self.closed { "sql handle closed" } else if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" } }
+        })
       }
     }
   }
 }
 
-/// What the statements on this shell's databases cost since last taken, by fingerprint (`take` starts again): the
-/// shell's `sql.meter` table.
 pub fn meter(sh : shell::Shell, take : Bool = false) -> SqlResult[base_codec::Json] {
   match native_for(sh) {
     Some((d, _)) => {
       let f = d.meter
-      return match f(take) {
-        Ok(j) => SqlResult::Ok(j)
-        Err(e) => SqlResult::Err(e)
-      }
+      return match f(take) { Ok(j) => SqlResult::Ok(j); Err(e) => SqlResult::Err(e) }
     }
     None => ()
   }
@@ -274,17 +395,13 @@ pub fn meter(sh : shell::Shell, take : Bool = false) -> SqlResult[base_codec::Js
   }
 }
 
-/// The statements asked of a shell (`exec`, `run`, `all`, budgeted or not), the writes among them.
 pub let STATEMENT_OPS : ImmArray[String] = ["sql.exec", "sql.run", "sql.all", "sql.all.bin"]
 pub let WRITE_OPS : ImmArray[String] = ["sql.exec", "sql.run"]
 
-/// The statements asked of `sh` so far, how many and their µs, the writes apart (`shell::AskTally`, only ever growing).
 pub fn statements(sh : shell::Shell) -> shell::AskTally {
   sh.tally_asks(STATEMENT_OPS.to_array(), WRITE_OPS.to_array())
 }
 
-/// Every statement this shell's databases ran so far and the µs they took, only ever growing (`sql.total`): `(calls,
-/// us)`.
 pub fn total(sh : shell::Shell) -> SqlResult[(Int64, Int64)] {
   match native_for(sh) {
     Some((d, _)) => {
@@ -307,8 +424,6 @@ pub fn total(sh : shell::Shell) -> SqlResult[(Int64, Int64)] {
   }
 }
 
-/// The pages this shell's databases read in from their files so far, only ever growing (`sql.total`'s `cache_miss`):
-/// none where the shell does not say it (the Rust shell's, the web's), never asked of it.
 pub fn total_cache_misses(sh : shell::Shell) -> Option[Int64] {
   match native_for(sh) {
     Some((d, _)) => {
@@ -319,7 +434,6 @@ pub fn total_cache_misses(sh : shell::Shell) -> Option[Int64] {
   }
 }
 
-/// A `sql.total` mark's `cache_miss` (`Shell::tallied`): none where it does not say it.
 pub fn mark_cache_miss(j : base_codec::Json) -> Option[Int64] {
   match base_codec::json_get(j, "cache_miss") {
     Some(base_codec::Json::Num(d, _)) => Some(d.to_int64())
@@ -327,8 +441,6 @@ pub fn mark_cache_miss(j : base_codec::Json) -> Option[Int64] {
   }
 }
 
-/// The statements of the longest duration (ties broken by steps descending, then fingerprint ascending) among those
-/// that ended in the last `ms` (a turn that held the core long, asked as it ends): `{top: [{fp, text, steps, us}], lost}`.
 pub fn turn_top(sh : shell::Shell, ms : Int64) -> SqlResult[base_codec::Json] {
   match native_for(sh) {
     Some((d, _)) => {

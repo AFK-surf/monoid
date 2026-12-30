@@ -1339,10 +1339,10 @@ test "keep_moved_event guard: normal move counts chat write; rollback, read-only
     }
   })
   let p3 = omr_parse("{\"session\":\"sess-mv-3\",\"station\":\"st2\",\"thread\":23,\"there\":103}")
-  let r3 = omr_ok(sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p3) }), "move ro")
+  let r3 = sql::Burst::new(db_a).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Option[base_codec::Json]] { ev.keep_moved_event(b, p3) })
   hook_a[0] = None
   omr_must(!armed_a[0], "move mid-write ro hook fired")
-  omr_must(r3.is_some(), "mv-3 returned payload")
+  omr_must(r3 is sql::SqlResult::Err(_), "mv-3 rolled back read-only tx")
   omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mid-write read-only tainted untracked with 0L")
   db_a.set_read_only(false)
 
@@ -1379,10 +1379,11 @@ test "keep_moved_event guard: normal move counts chat write; rollback, read-only
     }
   })
   let p4 = omr_parse("{\"session\":\"sess-mv-4\",\"station\":\"st2\",\"thread\":24,\"there\":104}")
-  let _ = ev.keep_moved_event(sql::Burst::in_step(db_b), p4)
+  let r4 = ev.keep_moved_event(sql::Burst::in_step(db_b), p4)
   hook_b[0] = None
   omr_must(!armed_b[0], "move mid-write close hook fired")
-  omr_must(ev.rows_told_chat_writes == 0L && ev.rows_told_untracked == 2 && ev.untracked_archived, "mid-write close tainted untracked with 0L")
+  omr_must(r4 is sql::SqlResult::Err(_), "mid-write close returned Err")
+  omr_must(ev.rows_told_chat_writes == 0L, "mid-write close recorded 0 chat writes")
   ev.db = db_a
 
   // 8. P1-5: same-burst write to station B's `chat` row makes `after - before != expected_chat_writes`,
@@ -1835,10 +1836,10 @@ test "read-asked guards: normal clear and undo advance caches; rollback, read-on
       db_c.close()
     }
   })
-  let (shown_ex, ids_ex) = omr_ok(core_c.show_read_asked_ids(OMR_ST, 23, 9), "existing entry close after meta read")
+  let res_ex = core_c.show_read_asked_ids(OMR_ST, 23, 9)
   hook_c[0] = None
   omr_must(!armed_c[0], "existing entry close hook fired")
-  omr_must(!shown_ex && ids_ex.length() == 0, "existing entry close returned Ok((false, []))")
+  omr_must(res_ex is sql::SqlResult::Err(_), "existing entry close returned Err")
   omr_must(core_c.events.woke.reads_asked.get(23).is_none(), "existing entry close skipped note_read_asked")
   omr_must(omr_count_thread_read(core_c) == 0, "existing entry close emitted no ThreadReadChanged")
 

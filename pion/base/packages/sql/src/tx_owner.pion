@@ -1,0 +1,424 @@
+// Single transaction ownership state machine, lexical statement classifier, and unified write gate.
+
+import "base_codec"
+import "shell"
+
+/// Exclusive owner of the connection's physical SQLite transaction.
+pub enum TxOwner {
+  Idle
+  Bare(Int64) // gen: bare BEGIN or standalone SAVEPOINT
+  Plain(Int64, Bool) // (gen, fresh_only): Burst::in_tx / Sql::in_fresh_tx
+  Soon(Int64, Int64) // (gen, batch_id): deferred batch
+  Within(Int64) // gen: Sql::within_step
+}
+
+enum StmtKind {
+  ReadOnly
+  Write
+  TxBegin
+  TxCommit
+  TxRollback
+  Savepoint
+  Release
+  RollbackTo
+  MultiStmt
+}
+
+enum ExpectedOwner {
+  Any
+  IdleOnly
+  Match(TxOwner)
+}
+
+enum GateAction {
+  Proceed(StmtKind)
+  SkipOk
+  Reject(String)
+  RollbackAndErr(String)
+}
+
+fn owner_gen(o : TxOwner) -> Int64 {
+  match o {
+    TxOwner::Idle => 0L
+    TxOwner::Bare(g) | TxOwner::Plain(g, _) | TxOwner::Soon(g, _) | TxOwner::Within(g) => g
+  }
+}
+fn owner_is_active(o : TxOwner) -> Bool { !(o is TxOwner::Idle) }
+fn owner_is_managed(o : TxOwner) -> Bool { o is TxOwner::Plain(_, _) || o is TxOwner::Soon(_, _) || o is TxOwner::Within(_) }
+fn owner_is_soon(o : TxOwner) -> Bool { o is TxOwner::Soon(_, _) }
+fn owner_is_fresh(o : TxOwner) -> Bool { o is TxOwner::Plain(_, true) }
+fn owner_same(a : TxOwner, b : TxOwner) -> Bool {
+  match (a, b) {
+    (TxOwner::Idle, TxOwner::Idle) => true
+    (TxOwner::Bare(ga), TxOwner::Bare(gb)) | (TxOwner::Within(ga), TxOwner::Within(gb)) => ga == gb
+    (TxOwner::Plain(ga, fa), TxOwner::Plain(gb, fb)) => ga == gb && fa == fb
+    (TxOwner::Soon(ga, ba), TxOwner::Soon(gb, bb)) => ga == gb && ba == bb
+    _ => false
+  }
+}
+
+fn Sql::next_tx_gen(self : Sql) -> Int64 { self.tx_gen += 1L; self.tx_gen }
+fn Sql::enter_tx(self : Sql, make : (Int64) -> TxOwner) -> Int64 { let g = self.next_tx_gen(); self.tx_owner = make(g); g }
+fn Sql::enter_bare_tx(self : Sql, ro_before : Int64) -> Unit {
+  let g = self.enter_tx(fn(n : Int64) -> TxOwner { TxOwner::Bare(n) })
+  self.tx_ro_epoch = ro_before
+  if self.ro_epoch != ro_before || self.read_only { self.tx_tainted_gen = g }
+}
+fn Sql::taint_current_tx(self : Sql) -> Unit { let g = owner_gen(self.tx_owner); if g > 0L { self.tx_tainted_gen = g } }
+fn Sql::is_tx_tainted(self : Sql) -> Bool { let g = owner_gen(self.tx_owner); g > 0L && (self.tx_tainted_gen == g || self.ro_epoch != self.tx_ro_epoch) }
+fn Sql::note_tx_fatal(self : Sql) -> Unit { let g = owner_gen(self.tx_owner); if g > 0L { self.tx_fatal_gen = g } }
+fn Sql::sp_depth(self : Sql) -> Int { self.savepoint_owners.length() }
+
+fn sql_is_space(u : Int) -> Bool { u == 32 || u == 9 || u == 10 || u == 13 }
+fn sql_is_tx_space(c : Int) -> Bool { c == 32 || c == 9 || c == 10 || c == 12 || c == 13 }
+fn sql_is_ident_start(u : Int) -> Bool { (u >= 65 && u <= 90) || (u >= 97 && u <= 122) || u == 95 }
+fn sql_is_ident(u : Int) -> Bool { sql_is_ident_start(u) || (u >= 48 && u <= 57) }
+fn sql_lower_char(u : Int) -> Int { if u >= 65 && u <= 90 { u + 32 } else { u } }
+fn sql_ascii_lower(s : String) -> String {
+  let sb = StringBuilder::new()
+  for i in 0..<s.length() { sb.write_byte(sql_lower_char(s.code_unit_at(i)).to_byte()) }
+  sb.to_string()
+}
+
+fn sql_next_word(s : String, start : Int) -> (String, Int) {
+  let mut i = start
+  while i < s.length() && sql_is_space(s.code_unit_at(i)) { i += 1 }
+  let ws = i
+  while i < s.length() && sql_is_ident(s.code_unit_at(i)) { i += 1 }
+  (sql_ascii_lower(s.slice(ws, i)), i)
+}
+
+fn sql_plain_name_end(s : String, start : Int) -> Int {
+  let mut at = start
+  while at < s.length() && sql_is_ident(s.code_unit_at(at)) {
+    if at == start && s.code_unit_at(at) >= 48 && s.code_unit_at(at) <= 57 { return start }
+    at += 1
+  }
+  at
+}
+
+fn sql_plain_savepoint(sql : String, prefix : String) -> Bool {
+  sql.starts_with(prefix) && sql.length() > prefix.length() && sql_plain_name_end(sql, prefix.length()) == sql.length()
+}
+
+fn sql_tx_control(sql : String) -> Bool {
+  sql == "BEGIN IMMEDIATE" || sql == "COMMIT" || sql == "ROLLBACK" ||
+  sql_plain_savepoint(sql, "SAVEPOINT ") || sql_plain_savepoint(sql, "RELEASE SAVEPOINT ") || sql_plain_savepoint(sql, "ROLLBACK TO SAVEPOINT ")
+}
+
+fn sql_skip_trivia(sql : String, start : Int, end : Int) -> Int {
+  let mut i = start
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if c == 0 { return -1 }
+    if sql_is_tx_space(c) || c == 65279 { i += 1 }
+    else if i + 2 < end && c == 239 && sql.code_unit_at(i + 1) == 187 && sql.code_unit_at(i + 2) == 191 { i += 3 }
+    else if c == 45 && i + 1 < end && sql.code_unit_at(i + 1) == 45 {
+      i += 2
+      while i < end { let ch = sql.code_unit_at(i); if ch == 0 { return -1 }; i += 1; if ch == 10 { break } }
+    } else if c == 47 && i + 1 < end && sql.code_unit_at(i + 1) == 42 {
+      i += 2; let mut closed = false
+      while i < end {
+        let ch = sql.code_unit_at(i); if ch == 0 { return -1 }
+        if ch == 42 && i + 1 < end && sql.code_unit_at(i + 1) == 47 { i += 2; closed = true; break }
+        i += 1
+      }
+      if !closed { return -1 }
+    } else { break }
+  }
+  i
+}
+
+/// Scan a single/double/backtick/bracket quoted literal or identifier at `start`; end `-1` on unclosed/NUL.
+fn sql_scan_quoted(sql : String, start : Int, end : Int, collect : Bool) -> (Int, String) {
+  let q = sql.code_unit_at(start)
+  let close = if q == 91 { 93 } else { q }
+  let sb = StringBuilder::new()
+  let mut i = start + 1
+  while i < end {
+    let c = sql.code_unit_at(i)
+    if c == 0 { return (-1, "") }
+    if c == close {
+      if q != 91 && i + 1 < end && sql.code_unit_at(i + 1) == close {
+        if collect { sb.write_byte(sql_lower_char(close).to_byte()) }
+        i += 2; continue
+      }
+      return (i + 1, if collect { sb.to_string() } else { "" })
+    }
+    if collect { sb.write_byte(if c < 128 { sql_lower_char(c).to_byte() } else { 63 as Byte }) }
+    i += 1
+  }
+  (-1, "")
+}
+
+/// Advance past a balanced `(...)` group starting at `start` (must point to `(`); `-1` on unclosed/NUL/bad quote/comment.
+fn sql_skip_parens(sql : String, start : Int, end : Int) -> Int {
+  let mut p = start + 1; let mut d = 1
+  while p < end && d > 0 {
+    p = sql_skip_trivia(sql, p, end); if p < 0 || p >= end { return -1 }
+    let ch = sql.code_unit_at(p)
+    if ch == 39 || ch == 34 || ch == 96 || ch == 91 { p = sql_scan_quoted(sql, p, end, false).0; if p < 0 { return -1 } }
+    else if ch == 40 { d += 1; p += 1 } else if ch == 41 { d -= 1; p += 1 } else { p += 1 }
+  }
+  if d == 0 { p } else { -1 }
+}
+
+/// Read an unquoted or quoted identifier (unescaping doubled quotes) as ASCII lowercase, with end offset.
+fn sql_read_ident(sql : String, start : Int, end : Int) -> Option[(String, Int)] {
+  let p = sql_skip_trivia(sql, start, end); if p < 0 || p >= end { return None }
+  let c = sql.code_unit_at(p)
+  if c == 34 || c == 96 || c == 91 || c == 39 {
+    let (pe, s) = sql_scan_quoted(sql, p, end, true)
+    return if pe < 0 { None } else { Some((s, pe)) }
+  }
+  if !sql_is_ident_start(c) { return None }
+  let mut i = p
+  while i < end && sql_is_ident(sql.code_unit_at(i)) { i += 1 }
+  Some((sql_ascii_lower(sql.slice(p, i)), i))
+}
+
+fn sql_read_kw(sql : String, start : Int, end : Int) -> (String, Int) {
+  let p = sql_skip_trivia(sql, start, end)
+  if p < 0 || p >= end || !sql_is_ident_start(sql.code_unit_at(p)) { return ("", p) }
+  let mut i = p
+  while i < end && sql_is_ident(sql.code_unit_at(i)) { i += 1 }
+  (sql_ascii_lower(sql.slice(p, i)), i)
+}
+
+/// Split SQL into top-level statement spans `(start, end)`, respecting quotes, comments, and
+/// `CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... END` bodies (with nested `CASE ... END` and dotted names).
+/// Returns `None` on NUL or unclosed quote/comment/trigger body.
+fn sql_scan_stmts(sql : String) -> Option[Array[(Int, Int)]] {
+  let n = sql.length(); let out : Array[(Int, Int)] = []; let mut pos = 0
+  while pos < n {
+    let start = sql_skip_trivia(sql, pos, n); if start < 0 { return None }; if start >= n { break }
+    let mut i = start; let mut trig = 0; let mut paren = 0; let mut cases = 0; let mut after_dot = false; let mut stmt_end = n
+    while i < n {
+      i = sql_skip_trivia(sql, i, n); if i < 0 { return None }; if i >= n { stmt_end = n; break }
+      let c = sql.code_unit_at(i); if c == 0 { return None }
+      if c == 39 || c == 34 || c == 96 || c == 91 {
+        i = sql_scan_quoted(sql, i, n, false).0; if i < 0 { return None }
+        after_dot = false; continue
+      }
+      if c == 46 { after_dot = true; i += 1; continue }
+      if c == 40 { paren += 1; after_dot = false; i += 1; continue }
+      if c == 41 { if paren > 0 { paren -= 1 }; after_dot = false; i += 1; continue }
+      if c == 59 { after_dot = false; if trig == 3 { i += 1; continue }; stmt_end = i; i += 1; break }
+      if sql_is_ident_start(c) {
+        let ws = i; while i < n && sql_is_ident(sql.code_unit_at(i)) { i += 1 }
+        let w = sql_ascii_lower(sql.slice(ws, i)); let dotted = after_dot; after_dot = false
+        if !dotted {
+          if ws == start && w == "create" { trig = 1 }
+          else if trig == 1 { if w == "trigger" { trig = 2 } else if w != "temp" && w != "temporary" { trig = 0 } }
+          else if trig == 2 && w == "begin" && paren == 0 { trig = 3; cases = 0 }
+          else if trig == 3 { if w == "case" { cases += 1 } else if w == "end" { if cases > 0 { cases -= 1 } else { trig = 0 } } }
+        }
+        continue
+      }
+      after_dot = false; i += 1
+    }
+    if trig == 3 { return None }
+    out.push((start, stmt_end)); pos = i
+  }
+  Some(out)
+}
+
+fn is_read_only_pragma(name : String, has_paren : Bool) -> Bool {
+  if has_paren {
+    return match name {
+      "table_info" | "table_xinfo" | "index_list" | "index_info" | "index_xinfo" | "foreign_key_list" | "foreign_key_check" | "integrity_check" | "quick_check" | "table_list" => true
+      _ => false
+    }
+  }
+  match name {
+    "page_size" | "page_count" | "freelist_count" | "user_version" | "schema_version" | "data_version" | "journal_mode" | "synchronous" | "foreign_keys" | "busy_timeout" | "cache_size" | "temp_store" | "mmap_size" | "wal_autocheckpoint" | "auto_vacuum" | "encoding" | "compile_options" | "collation_list" | "database_list" | "integrity_check" | "quick_check" | "foreign_key_check" | "query_only" | "read_uncommitted" | "recursive_triggers" | "secure_delete" | "locking_mode" | "application_id" | "cell_size_check" | "soft_heap_limit" | "hard_heap_limit" | "threads" | "analysis_limit" | "max_page_count" | "legacy_file_format" | "reverse_unordered_selects" | "table_list" | "pragma_list" | "function_list" | "module_list" => true
+    _ => false
+  }
+}
+
+fn classify_pragma(sql : String, start : Int, end : Int) -> StmtKind {
+  let (first, p1) = match sql_read_ident(sql, start, end) { Some(pair) => pair; None => return StmtKind::Write }
+  let pa = sql_skip_trivia(sql, p1, end); if pa < 0 { return StmtKind::MultiStmt }
+  let (name, pe) = if pa < end && sql.code_unit_at(pa) == 46 {
+    match sql_read_ident(sql, pa + 1, end) { Some(pair) => pair; None => return StmtKind::Write }
+  } else { (first, pa) }
+  let tail = sql_skip_trivia(sql, pe, end); if tail < 0 { return StmtKind::MultiStmt }
+  if tail >= end { return if is_read_only_pragma(name, false) { StmtKind::ReadOnly } else { StmtKind::Write } }
+  if sql.code_unit_at(tail) == 40 && is_read_only_pragma(name, true) {
+    let close = sql_skip_parens(sql, tail, end); if close < 0 { return StmtKind::MultiStmt }
+    let after = sql_skip_trivia(sql, close, end)
+    if after >= end { return StmtKind::ReadOnly }; if after < 0 { return StmtKind::MultiStmt }
+  }
+  StmtKind::Write
+}
+
+fn classify_with(sql : String, start : Int, end : Int) -> StmtKind {
+  let mut p = sql_skip_trivia(sql, start, end); if p < 0 { return StmtKind::MultiStmt }
+  let (maybe_rec, p_rec) = sql_read_kw(sql, p, end); if maybe_rec == "recursive" { p = p_rec }
+  while true {
+    let (_, p_cte) = match sql_read_ident(sql, p, end) { Some(pair) => pair; None => return StmtKind::Write }
+    p = sql_skip_trivia(sql, p_cte, end); if p < 0 { return StmtKind::MultiStmt }
+    if p < end && sql.code_unit_at(p) == 40 { p = sql_skip_parens(sql, p, end); if p < 0 { return StmtKind::MultiStmt } }
+    let (kw_as, p_as) = sql_read_kw(sql, p, end); if kw_as != "as" { return StmtKind::Write }
+    let (kw_mat, p_mat) = sql_read_kw(sql, p_as, end)
+    p = if kw_mat == "not" {
+      let (kw_m2, p_m2) = sql_read_kw(sql, p_mat, end); if kw_m2 != "materialized" { return StmtKind::Write }; p_m2
+    } else if kw_mat == "materialized" { p_mat } else { p_as }
+    p = sql_skip_trivia(sql, p, end); if p < 0 || p >= end || sql.code_unit_at(p) != 40 { return StmtKind::Write }
+    p = sql_skip_parens(sql, p, end); if p < 0 { return StmtKind::MultiStmt }
+    p = sql_skip_trivia(sql, p, end); if p < 0 { return StmtKind::MultiStmt }
+    if p < end && sql.code_unit_at(p) == 44 { p += 1; continue }
+    let (head, _) = sql_read_kw(sql, p, end)
+    return if head == "select" || head == "values" { StmtKind::ReadOnly } else { StmtKind::Write }
+  }
+  StmtKind::Write
+}
+
+fn classify_span(sql : String, start : Int, end : Int) -> StmtKind {
+  let (w0, p0) = sql_read_kw(sql, start, end)
+  match w0 {
+    "" | "select" | "values" | "explain" => StmtKind::ReadOnly
+    "with" => classify_with(sql, p0, end)
+    "pragma" => classify_pragma(sql, p0, end)
+    "begin" => StmtKind::TxBegin
+    "commit" | "end" => StmtKind::TxCommit
+    "rollback" => if sql_read_kw(sql, p0, end).0 == "to" { StmtKind::RollbackTo } else { StmtKind::TxRollback }
+    "savepoint" => StmtKind::Savepoint
+    "release" => StmtKind::Release
+    _ => StmtKind::Write
+  }
+}
+
+fn classify_stmt(sql : String) -> StmtKind {
+  match sql_scan_stmts(sql) {
+    None => StmtKind::MultiStmt
+    Some(stmts) => if stmts.length() == 0 { StmtKind::ReadOnly } else if stmts.length() == 1 { classify_span(sql, stmts[0].0, stmts[0].1) } else { StmtKind::MultiStmt }
+  }
+}
+
+fn is_tx_control_kind(k : StmtKind) -> Bool {
+  k is StmtKind::TxBegin || k is StmtKind::TxCommit || k is StmtKind::TxRollback || k is StmtKind::Savepoint || k is StmtKind::Release || k is StmtKind::RollbackTo
+}
+
+fn multi_stmt_has_kind(sql : String, only_commit : Bool) -> Bool {
+  match sql_scan_stmts(sql) {
+    None => true
+    Some(stmts) => {
+      for sp in stmts {
+        let k = classify_span(sql, sp.0, sp.1)
+        if if only_commit { k is StmtKind::TxCommit } else { is_tx_control_kind(k) } { return true }
+      }
+      false
+    }
+  }
+}
+
+fn touches_managed_savepoint(sql : String, kind : StmtKind) -> Bool {
+  let (start, end) = match sql_scan_stmts(sql) { Some(s) if s.length() == 1 => s[0]; _ => return true }
+  let mut p = sql_read_kw(sql, start, end).1
+  if kind is StmtKind::Release { let (w1, p1) = sql_read_kw(sql, p, end); if w1 == "savepoint" { p = p1 } }
+  else if kind is StmtKind::RollbackTo {
+    let (w1, p1) = sql_read_kw(sql, p, end); if w1 != "to" { return true }
+    let (w2, p2) = sql_read_kw(sql, p1, end); p = if w2 == "savepoint" { p2 } else { p1 }
+  }
+  match sql_read_ident(sql, p, end) { Some((name, _)) => name.starts_with("burst_") || name == "host_step" || name.starts_with("host_step_"); None => true }
+}
+
+fn sql_is_plain_tx_end(sql : String) -> Bool {
+  let (start, end) = match sql_scan_stmts(sql) { Some(s) if s.length() == 1 => s[0]; _ => return false }
+  let (w0, p0) = sql_read_kw(sql, start, end); if w0 != "commit" && w0 != "end" && w0 != "rollback" { return false }
+  let tail = sql_skip_trivia(sql, p0, end); if tail < 0 { return false }; if tail >= end { return true }
+  let (w1, p1) = sql_read_kw(sql, tail, end)
+  w1 == "transaction" && sql_skip_trivia(sql, p1, end) >= end
+}
+
+fn sql_trim_one_semi(sql : String) -> Int {
+  let mut end = sql.length()
+  while end > 0 && sql_is_tx_space(sql.code_unit_at(end - 1)) { end -= 1 }
+  if end > 0 && sql.code_unit_at(end - 1) == 59 { end -= 1 }
+  while end > 0 && sql_is_tx_space(sql.code_unit_at(end - 1)) { end -= 1 }
+  end
+}
+
+fn sql_has_multi_stmt_or_nul(sql : String, end : Int) -> Bool {
+  for i in 0..<end { let c = sql.code_unit_at(i); if c == 59 || c == 0 { return true } }
+  false
+}
+
+/// Apply transaction ownership transition after a statement returned `Ok` from the driver.
+fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_multi : Bool = true) -> Unit {
+  if owner_is_managed(self.tx_owner) { return }
+  match classify_stmt(sql) {
+    StmtKind::ReadOnly | StmtKind::RollbackTo | StmtKind::Write => ()
+    StmtKind::TxBegin | StmtKind::Savepoint => if self.tx_owner is TxOwner::Idle { self.enter_bare_tx(ro_before) }
+    StmtKind::TxCommit | StmtKind::TxRollback => if self.tx_owner is TxOwner::Bare(_) && sql_is_plain_tx_end(sql) { self.tx_owner = TxOwner::Idle }
+    StmtKind::Release =>
+    if self.tx_owner is TxOwner::Bare(_) && self.sp_depth() == 0 && self.use_native {
+      if let shell::AskResult::Ok(base_codec::Json::Bool(false)) = self.native_in_transaction() { self.tx_owner = TxOwner::Idle }
+    }
+    StmtKind::MultiStmt =>
+    if allow_multi {
+      match sql_scan_stmts(sql) {
+        None => self.enter_bare_tx(ro_before)
+        Some(stmts) => {
+          let mut sim_open = owner_is_active(self.tx_owner); let mut sp_open = 0; let mut reentered = false
+          for sp in stmts {
+            match classify_span(sql, sp.0, sp.1) {
+              StmtKind::TxBegin => { sim_open = true; reentered = true }
+              StmtKind::Savepoint => { if !sim_open { reentered = true }; sim_open = true; sp_open += 1 }
+              StmtKind::Release => if sp_open > 0 { sp_open -= 1; if sp_open == 0 { sim_open = false } }
+              StmtKind::TxCommit | StmtKind::TxRollback => { sim_open = false; sp_open = 0 }
+              _ => ()
+            }
+          }
+          if reentered { if sim_open { self.enter_bare_tx(ro_before) } else { let _ = self.next_tx_gen(); self.tx_owner = TxOwner::Idle } }
+          else if !sim_open { self.tx_owner = TxOwner::Idle }
+        }
+      }
+    }
+  }
+}
+
+/// Unified entry gate for `exec`, `run`, `all`, `all_within`, `run_within`, and `query_each`.
+fn Sql::classify_and_gate(
+  self : Sql,
+  sql : String,
+  expected : ExpectedOwner,
+  is_query : Bool,
+  allow_settle : Bool = false,
+  internal_sp : Bool = false,
+) -> GateAction {
+  let kind = classify_stmt(sql); let is_pure_read = kind is StmtKind::ReadOnly
+  if self.closed && !(allow_settle && !self.driver_closed && (kind is StmtKind::TxRollback)) { return GateAction::Reject("sql handle closed") }
+  if self.settling && !allow_settle { return GateAction::Reject("sql transaction settling") }
+  if self.undo_depth > 0 && !is_pure_read { return GateAction::Reject("sql write refused during savepoint undo") }
+  match expected {
+    ExpectedOwner::Any => ()
+    ExpectedOwner::IdleOnly => if owner_is_active(self.tx_owner) { return GateAction::Reject("sql transaction already active") }
+    ExpectedOwner::Match(exp) => if !owner_same(self.tx_owner, exp) {
+      return GateAction::Reject(if owner_is_soon(exp) { "deferred batch rolled back" } else { "sql transaction owner changed" })
+    }
+  }
+  if owner_is_managed(self.tx_owner) && !allow_settle {
+    if kind is StmtKind::TxBegin || kind is StmtKind::TxCommit || kind is StmtKind::TxRollback ||
+    ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, false)) {
+      return GateAction::Reject("unmanaged transaction control in managed transaction")
+    }
+    if !internal_sp && (kind is StmtKind::Savepoint || kind is StmtKind::Release || kind is StmtKind::RollbackTo) && touches_managed_savepoint(sql, kind) {
+      return GateAction::Reject("cannot manipulate managed savepoint")
+    }
+  }
+  let bare_commit = (self.tx_owner is TxOwner::Bare(_)) && !allow_settle &&
+  ((kind is StmtKind::TxCommit) || ((kind is StmtKind::MultiStmt) && multi_stmt_has_kind(sql, true)))
+  if self.read_only {
+    if is_pure_read { return GateAction::Proceed(kind) }
+    if allow_settle { return if kind is StmtKind::TxRollback { GateAction::Proceed(kind) } else { GateAction::Reject("sql handle read-only") } }
+    if bare_commit { return GateAction::RollbackAndErr("sql handle read-only") }
+    if kind is StmtKind::TxCommit || kind is StmtKind::TxBegin || kind is StmtKind::Savepoint { return GateAction::Reject("sql handle read-only") }
+    if (kind is StmtKind::TxRollback || kind is StmtKind::Release || kind is StmtKind::RollbackTo) &&
+    (owner_is_active(self.tx_owner) || self.sp_depth() > 0) { return GateAction::Proceed(kind) }
+    return if is_query { GateAction::Reject("sql handle read-only") } else { GateAction::SkipOk }
+  }
+  if bare_commit && self.is_tx_tainted() { return GateAction::RollbackAndErr("sql transaction tainted read-only") }
+  GateAction::Proceed(kind)
+}

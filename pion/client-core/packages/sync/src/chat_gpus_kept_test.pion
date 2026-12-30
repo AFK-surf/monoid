@@ -378,6 +378,7 @@ test "chat_gpus kept: one station's part written, by this core, straight into SQ
   cgk_must(raw.said.contains("vm-5-0-0") && !raw.said.contains("vm-5-0-3"), "what the raw write moved is said: " + raw.said)
   let _ = cgk_hot(r, t, "after the raw write")
   // (in a transaction: what it wrote is said; rolled back, what was before)
+  let _ = r.core.db.flush_soon()
   match r.core.db.exec("BEGIN IMMEDIATE") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("begin: " + e.message) }
   cgk_raw_profiles(r, r.addrs[4], cgk_overview(5, 30, "1797107800000", machines=6))
   let inside = cgk_eval(r, t, "inside a transaction")
@@ -778,6 +779,7 @@ test "chat_gpus kept: a station's part written apart from the row its stream hol
   // (in a transaction rolled back)
   n += 1
   rewarm("17971075" + n.to_string() + "0000")
+  let _ = r.core.db.flush_soon()
   match r.core.db.exec("BEGIN IMMEDIATE") { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => panic("begin: " + e.message) }
   cgk_raw(r, statements[0], st)
   let inside = cgk_eval(r, t, "inside a transaction")
@@ -882,6 +884,7 @@ test "chat_gpus kept: readings keep a cold part, changed machines, raw slots and
   cgk_unheld(r)
   let changed = cgk_eval(r, t, "profilesPatch")
   cgk_must(changed.said != cold.said && changed.asked > 0, "machine changed")
+  let _ = r.core.db.flush_soon()
   let _ = pcb_ok(r.core.db.exec("BEGIN"))
   cgk_raw(r, "UPDATE station_profile SET json = replace(json,'vm-1-0-0','new-machine') WHERE address = ?1", st)
   cgk_must(cgk_eval(r, t, "raw slot").said.contains("new-machine"), "raw machine")

@@ -1,0 +1,159 @@
+// Real SQLite (disk close/reopen) adversarial tests for the single `TxOwner` state machine,
+// unified `classify_and_gate`, `settling`/`undo_depth` exclusivity, and `Sql::in_fresh_tx`.
+
+import "sql"
+
+fn txon_sched() -> (() -> Unit) -> (() -> Unit) {
+  fn(_due : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+}
+
+// P0-1 on real SQLite: in_fresh_tx + b.all("INSERT ... RETURNING *") + b.rollback() must NOT persist on disk.
+test "tx_owner_native P0-1: in_fresh_tx rollback discards INSERT RETURNING across close and reopen" {
+  let r = rig("-txo-p0-1")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT)"))
+  let res = db.in_fresh_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    let rows = ok(b.all("INSERT INTO t (k, v) VALUES (1, 'ghost') RETURNING k"))
+    must(rows.length() == 1 && sql::col_int(rows[0], 0) == 1, "RETURNING row visible in tx")
+    b.rollback()
+    sql::SqlResult::Ok(42)
+  })
+  must(res is sql::SqlResult::Err(_), "in_fresh_tx must return Err after b.rollback()")
+  must(!ok(db.in_transaction()), "tx returned to idle")
+  db.close()
+
+  let db2 = ok(sql::Sql::open(r.sh, "acct"))
+  let rows = ok(db2.all("SELECT k, v FROM t"))
+  must(rows.length() == 0, "ghost row must be absent after reopen")
+  db2.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+// P0-2 on real SQLite: ROLLBACK/COMMIT observer re-entrancy (`COMMIT`, `ROLLBACK; BEGIN; INSERT`) and
+// callback `db.close()` during `flush_soon()` must never corrupt or persist rolled-back rows on disk.
+test "tx_owner_native P0-2: observer re-entrancy and close during flush_soon leave disk clean" {
+  let r = rig("-txo-p0-2")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.run_soon("INSERT INTO t (k, v) VALUES (1, 'rb')", [], txon_sched()))
+  let saw_rb = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "ROLLBACK" && !saw_rb[0] {
+      saw_rb[0] = true
+      must(db.exec("COMMIT") is sql::SqlResult::Err(_), "reentrant COMMIT rejected")
+      must(db.exec("ROLLBACK; BEGIN; INSERT INTO t (k, v) VALUES (99, 'sneak')") is sql::SqlResult::Err(_), "reentrant multi-stmt rejected")
+      must(db.all("INSERT INTO t (k, v) VALUES (98, 'sneak2') RETURNING k") is sql::SqlResult::Err(_), "reentrant all DML rejected")
+    }
+  })
+  db.rollback_soon()
+  must(saw_rb[0], "ROLLBACK observer fired")
+  db.observe_writes(fn(_ : String) -> Unit {})
+
+  let _ = ok(db.run_soon("INSERT INTO t (k, v) VALUES (2, 'closed')", [], txon_sched()))
+  let losses0 = db.soon_rollback_count()
+  let commits0 = db.soon_commit_count()
+  let saw_commit = [false]
+  db.observe_writes(fn(stmt : String) -> Unit {
+    if stmt == "COMMIT" && !saw_commit[0] {
+      saw_commit[0] = true
+      db.close()
+      must(db.flush_soon() is sql::SqlResult::Err(_), "reentrant flush rejected")
+    }
+  })
+  let flush_res = db.flush_soon()
+  must(saw_commit[0] && (flush_res is sql::SqlResult::Err(_)), "flush_soon returned Err on observer close")
+  must(db.soon_commit_count() == commits0 && db.soon_rollback_count() == losses0 + 1L, "loss recorded on close during flush")
+
+  let db2 = ok(sql::Sql::open(r.sh, "acct"))
+  let rows = ok(db2.all("SELECT k, v FROM t"))
+  must(rows.length() == 0, "no sneaked or closed-flush rows persisted on disk")
+  db2.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+// P1 on real SQLite: tainted Bare/Plain/Soon COMMIT rolls back physically; quoted PRAGMA blocked;
+// trigger body with nested CASE + dotted NEW.end + RAISE(ROLLBACK, ...) allowed inside managed tx.
+test "tx_owner_native P1: ro_epoch taint, quoted PRAGMA, and trigger body on real SQLite" {
+  let r = rig("-txo-p1")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, \"end\" INTEGER)"))
+
+  // Bare tx via all("BEGIN IMMEDIATE") tainted by read-only toggle rolls back MultiStmt COMMIT.
+  let _ = ok(db.all("BEGIN IMMEDIATE"))
+  let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (1, 0)"))
+  db.set_read_only(true)
+  db.set_read_only(false)
+  must(db.all("COMMIT; SELECT 1") is sql::SqlResult::Err(_), "tainted bare MultiStmt COMMIT rejected")
+  must(!ok(db.in_transaction()), "tainted bare tx rolled back")
+
+  // Quoted/schema-qualified mutating PRAGMA cannot bypass read-only via all().
+  db.set_read_only(true)
+  must(db.all("PRAGMA \"incremental_vacuum\"") is sql::SqlResult::Err(_), "quoted incremental_vacuum blocked")
+  must(db.all("PRAGMA main.\"optimize\"") is sql::SqlResult::Err(_), "schema-qualified quoted optimize blocked")
+  must(db.all("PRAGMA \"user_version\" = 42") is sql::SqlResult::Err(_), "quoted user_version write blocked")
+  let uv = ok(db.all("PRAGMA \"user_version\""))
+  must(uv.length() == 1 && sql::col_int(uv[0], 0) == 0, "user_version stayed 0")
+  db.set_read_only(false)
+
+  // Trigger body with nested CASE, dotted NEW."end", and RAISE(ROLLBACK, ...) inside managed tx.
+  let _ = ok(db.in_fresh_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    ok(b.exec("CREATE TRIGGER tr_end AFTER INSERT ON t BEGIN SELECT CASE WHEN NEW.end = 1 THEN RAISE(ROLLBACK, 'boom') ELSE 0 END; END"))
+    ok(b.exec("INSERT INTO t (k, \"end\") VALUES (2, 0)"))
+    sql::SqlResult::Ok(())
+  }))
+  // Verify ROLLBACK; -- comment closes cleanly and a fresh transaction commits.
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (3, 0)"))
+  let _ = ok(db.exec("ROLLBACK; -- done"))
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.run("INSERT INTO t (k, \"end\") VALUES (4, 0)"))
+  let _ = ok(db.exec("COMMIT"))
+  db.close()
+
+  let db2 = ok(sql::Sql::open(r.sh, "acct"))
+  let ks = ok(db2.all("SELECT k FROM t ORDER BY k"))
+  must(ks.length() == 2 && sql::col_int(ks[0], 0) == 2 && sql::col_int(ks[1], 0) == 4, "only rows 2 and 4 persisted")
+  db2.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
+
+// P1/P2 on real SQLite: fatal SQLITE_FULL in savepoint poisons only current tx_gen, never subsequent healthy batch.
+test "tx_owner_native P1/P2: fatal gen isolation across savepoint rollback and healthy batch" {
+  let r = rig("-txo-p1-p2")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k INTEGER PRIMARY KEY, v BLOB)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES (0, X'01')"))
+  let pc = sql::col_int(ok(db.all("PRAGMA page_count"))[0], 0)
+  let _ = ok(db.exec("PRAGMA max_page_count = " + pc.to_string()))
+  let losses0 = db.soon_rollback_count()
+  let _ = ok(db.run_soon("INSERT INTO t (k, v) VALUES (1, X'02')", [], txon_sched()))
+  let sp = sql::Burst::new(db)
+  ok(sp.begin())
+  let full_res = sp.run("INSERT INTO t (k, v) VALUES (2, zeroblob(65536))")
+  must(full_res is sql::SqlResult::Err(_), "expected SQLITE_FULL inside savepoint")
+  sp.rollback()
+  must(db.full_error.is_some(), "UI full_error preserved after savepoint rollback")
+  if db.has_soon_open() {
+    must(db.flush_soon() is sql::SqlResult::Err(_), "fatal soon batch must not commit")
+  } else {
+    ok(db.flush_soon())
+  }
+  must(!db.has_soon_open(), "fatal soon batch must be closed")
+  must(db.soon_rollback_count() == losses0 + 1L, "fatal soon batch must record exactly one loss")
+  must(db.full_error.is_some(), "UI full_error preserved across outer rollback")
+  let _ = ok(db.exec("PRAGMA max_page_count = 10000"))
+  let _ = ok(db.run_soon("INSERT INTO t (k, v) VALUES (3, X'03')", [], txon_sched()))
+  ok(db.flush_soon())
+  must(db.full_error.is_none(), "healthy commit clears UI full_error")
+  db.close()
+
+  let db2 = ok(sql::Sql::open(r.sh, "acct"))
+  let rows = ok(db2.all("SELECT k FROM t ORDER BY k"))
+  must(rows.length() == 2 && sql::col_int(rows[0], 0) == 0 && sql::col_int(rows[1], 0) == 3, "only base and healthy rows persisted")
+  db2.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}

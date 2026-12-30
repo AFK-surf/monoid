@@ -124,6 +124,7 @@ test "inbox memo: every write, rollback, snooze's end, prefs, language and accou
   let outside = imt_marks(core, false)
   imt_must(imt_items(outside, CH_WS).length() == 3 && !imt_sessions(outside, CH_WS).contains("k4"), "a write past the calls is read: " + imt_sessions(outside, CH_WS))
   imt_must(core.inbox_state_shown(CH_WS).dismissed.contains(imt_key(4)) && !core.inbox_state_shown(CH_WS).dismissed.contains(imt_key(1)), "the state is what was written")
+  let _ = core.db.flush_soon()
   let _ = core.db.exec("BEGIN")
   irk_put(core.db, CH_WS, imt_state_text([], []))
   imt_must(imt_items(imt_marks(core, false), CH_WS).length() == 4, "inside the transaction its write is read")

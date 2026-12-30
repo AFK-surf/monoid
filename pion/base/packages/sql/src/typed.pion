@@ -254,8 +254,12 @@ pub fn SqlRow::col_bool(self : SqlRow, i : Int) -> Bool {
 /// Each row of `sql` handed to `on_row` as it is read (`false` from it: no more), with no row kept: the rows `all`
 /// answers, its trace and its indexes not yet made (`as_built`) the same.
 pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_row : (SqlRow) -> Bool) -> SqlResult[Unit] {
+  self.query_each_checked(sql, params, on_row, ExpectedOwner::Any)
+}
+
+fn Sql::query_each_checked(self : Sql, sql : String, params : Array[SqlParam], on_row : (SqlRow) -> Bool, expected : ExpectedOwner) -> SqlResult[Unit] {
   if !self.use_native {
-    return match self.all(sql, params=params_json(params)) {
+    return match self.all_checked(sql, params_json(params), expected) {
       SqlResult::Err(e) => SqlResult::Err(e)
       SqlResult::Ok(rows) => {
         for r in rows {
@@ -265,10 +269,51 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
       }
     }
   }
+  if self.closed { return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" }) }
+  if self.settling { return SqlResult::Err(shell::ShellError::{ message: "sql transaction settling" }) }
   match self.trace_reads { Some(trace) => trace(sql); None => () }
-  let f = the_driver().query_each
   let q = self.as_built(sql)
-  let b = self.read_budget()
+  let kind = match self.classify_and_gate(q, expected, true) {
+    GateAction::Reject(msg) => return SqlResult::Err(shell::ShellError::{ message: msg })
+    GateAction::SkipOk => return SqlResult::Ok(())
+    GateAction::RollbackAndErr(msg) => return self.rollback_tainted_bare(msg)
+    GateAction::Proceed(k) => k
+  }
+  let is_pure_read = kind is StmtKind::ReadOnly
+  let ro_before = self.ro_epoch
+  let mut settle_bare = false
+  if !is_pure_read {
+    settle_bare = (self.tx_owner is TxOwner::Bare(_)) && ((kind is StmtKind::TxCommit) || (kind is StmtKind::TxRollback))
+    if settle_bare { self.settling = true }
+    match self.on_write { Some(cb) => cb(q); None => () }
+    let kind2 = match self.classify_and_gate(q, expected, true, allow_settle=settle_bare) {
+      GateAction::Reject(msg) => {
+        if settle_bare { self.settling = false; self.maybe_finish_close() }
+        return SqlResult::Err(shell::ShellError::{ message: msg })
+      }
+      GateAction::SkipOk => {
+        if settle_bare { self.settling = false; self.maybe_finish_close() }
+        return SqlResult::Ok(())
+      }
+      GateAction::RollbackAndErr(msg) => {
+        if settle_bare { self.settling = false }
+        return self.rollback_tainted_bare(msg)
+      }
+      GateAction::Proceed(k) => k
+    }
+    if settle_bare && (kind2 is StmtKind::TxCommit) && (self.read_only || self.is_tx_tainted()) {
+      self.settling = false
+      return self.rollback_tainted_bare(if self.read_only { "sql handle read-only" } else { "sql transaction tainted read-only" })
+    }
+    if !is_tx_control_kind(kind2) {
+      self.generation += 1L
+      self.note_write(q, false)
+      self.occupied = None
+      if self.tx_owner is TxOwner::Soon(_, _) { self.soon_write_count += 1L }
+    }
+  }
+  let f = the_driver().query_each
+  let b = if is_pure_read { self.read_budget() } else { None }
   let read = fn(own : Option[Budget]) -> Result[Unit, shell::ShellError] {
     self.shell.tallied("sql.all", driver_mark, fn() -> Result[Unit, shell::ShellError] {
       f(self.id, q, params, on_row, own)
@@ -280,12 +325,21 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
     done => done
   }
   match r {
-    Err(e) if self.read_gave_way(b, e) => SqlResult::Err(e)
+    Err(e) if is_pure_read && self.read_gave_way(b, e) => SqlResult::Err(e)
     Ok(_) => {
-      self.note_tx_sql(q, allow_multi=false)
+      if !is_pure_read {
+        self.note_tx_sql(q, ro_before=ro_before, allow_multi=false)
+        if !is_tx_control_kind(kind) { self.note_wal_write(0, typed_payload_bytes(params)) }
+      }
+      if settle_bare { self.settling = false; self.maybe_finish_close() }
+      if self.closed { return SqlResult::Err(shell::ShellError::{ message: "sql handle closed" }) }
       SqlResult::Ok(())
     }
-    Err(e) => self.failed(e)
+    Err(e) => {
+      let res : SqlResult[Unit] = self.failed(e, check_tx=!settle_bare)
+      if settle_bare { self.settling = false; self.maybe_finish_close() }
+      res
+    }
   }
 }
 
@@ -293,8 +347,21 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
 /// `on_run`, when given, fires immediately after the statement itself returns `Ok(n)` — before any automatic
 /// `flush_soon()` commit — so statement-level accounting matches `sql_native` even if the outer commit fails.
 pub fn Sql::run_typed(self : Sql, sql : String, params : Array[SqlParam] = [], on_run : Option[(Int) -> Unit] = None) -> SqlResult[Int] {
-  if self.savepoint_depth > 0 || self.in_soon_depth > 0 {
-    return match self.run_typed_now(sql, params) {
+  self.run_typed_checked(sql, params, on_run, ExpectedOwner::Any)
+}
+
+fn Sql::run_typed_checked(self : Sql, sql : String, params : Array[SqlParam], on_run : Option[(Int) -> Unit], expected : ExpectedOwner) -> SqlResult[Int] {
+  match self.classify_and_gate(sql, expected, false) {
+    GateAction::Reject(msg) => return SqlResult::Err(shell::ShellError::{ message: msg })
+    GateAction::SkipOk => {
+      if let Some(cb) = on_run { cb(0) }
+      return SqlResult::Ok(0)
+    }
+    GateAction::RollbackAndErr(msg) => return self.rollback_tainted_bare(msg)
+    GateAction::Proceed(_) => ()
+  }
+  if self.sp_depth() > 0 || self.in_soon_depth > 0 || self.host_sp_stack.length() > 0 {
+    return match self.run_typed_now(sql, params, expected=expected) {
       SqlResult::Ok(n) => {
         if let Some(cb) = on_run { cb(n) }
         SqlResult::Ok(n)
@@ -302,9 +369,9 @@ pub fn Sql::run_typed(self : Sql, sql : String, params : Array[SqlParam] = [], o
       SqlResult::Err(e) => SqlResult::Err(e)
     }
   }
-  let had_soon = self.soon_open
+  let had_soon = owner_is_soon(self.tx_owner)
   let soon_batch = self.soon_batches
-  match self.run_typed_now(sql, params) {
+  match self.run_typed_now(sql, params, expected=expected) {
     SqlResult::Ok(n) => {
       if let Some(cb) = on_run { cb(n) }
       match self.flush_soon() {
@@ -313,33 +380,40 @@ pub fn Sql::run_typed(self : Sql, sql : String, params : Array[SqlParam] = [], o
       }
     }
     SqlResult::Err(e) => {
-      if had_soon && self.soon_open && self.soon_batches == soon_batch { self.rollback_soon() }
+      if had_soon && owner_is_soon(self.tx_owner) && self.soon_batches == soon_batch && !self.settling && self.undo_depth == 0 {
+        self.rollback_soon()
+      }
       SqlResult::Err(e)
     }
   }
 }
 
-fn Sql::run_typed_now(self : Sql, sql : String, params : Array[SqlParam]) -> SqlResult[Int] {
+fn Sql::run_typed_now(self : Sql, sql : String, params : Array[SqlParam], expected : ExpectedOwner = ExpectedOwner::Any) -> SqlResult[Int] {
   if self.use_native {
-    self.run_ask(sql, [], Some(params))
+    self.run_ask(sql, [], Some(params), expected=expected)
   } else {
-    self.run_ask(sql, params_json(params), None)
+    self.run_ask(sql, params_json(params), None, expected=expected)
   }
 }
 
 /// `Burst::run` with typed parameters.
 pub fn Burst::run_typed(self : Burst, sql : String, params : Array[SqlParam] = []) -> SqlResult[Int] {
+  if self.retired { return SqlResult::Err(self.retired_err()) }
   match self.begin() {
     SqlResult::Err(e) => SqlResult::Err(e)
-    SqlResult::Ok(_) if self.db.soon_open => self.db.run_typed_now(sql, params)
-    SqlResult::Ok(_) => self.db.run_typed(sql, params=params)
+    SqlResult::Ok(_) =>
+    if owner_is_managed(self.db.tx_owner) {
+      self.db.run_typed_now(sql, params, expected=self.expected_owner())
+    } else {
+      self.db.run_typed_checked(sql, params, None, self.expected_owner())
+    }
   }
 }
 
-/// `Burst::all` read a row at a time (`Sql::query_each`): a read takes no write lock, and inside a burst begun it reads
-/// what the burst wrote.
+/// `Burst::all` read a row at a time (`Sql::query_each`).
 pub fn Burst::query_each(self : Burst, sql : String, params : Array[SqlParam], on_row : (SqlRow) -> Bool) -> SqlResult[Unit] {
-  self.db.query_each(sql, params, on_row)
+  if self.retired { return SqlResult::Err(self.retired_err()) }
+  self.db.query_each_checked(sql, params, on_row, self.expected_owner())
 }
 
 /// `query_in_chunks` with typed parameters, each row handed to `decode` where it stands (`query_each`).
