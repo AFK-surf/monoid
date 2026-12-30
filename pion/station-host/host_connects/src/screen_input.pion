@@ -23,6 +23,27 @@ struct SimButtonGate {
   lock : Mutex[Unit]
   held : Mutex[Array[(Int64,Int,Int,String)]]
   active_ops : AtomicInt
+  forgotten : AtomicInt
+}
+
+let SIM_BUTTON_EPOCH : Mutex[String] = Mutex::new("")
+let SIM_BUTTON_SEQ : Mutex[Int64] = Mutex::new(0L)
+
+fn sim_button_epoch() -> String {
+  SIM_BUTTON_EPOCH.with_lock(fn(cur) {
+    if cur != "" { return cur }
+    let ep = unsafe { hc_wall_ms() }.to_string() + "-" + clock_monotonic_us().to_string()
+    SIM_BUTTON_EPOCH.set(ep)
+    ep
+  })
+}
+
+fn next_sim_button_seq() -> Int64 {
+  SIM_BUTTON_SEQ.with_lock(fn(cur) {
+    let next = cur + 1L
+    SIM_BUTTON_SEQ.set(next)
+    next
+  })
 }
 
 fn sim_button_key(page : Int, usage : Int) -> Int64 { (page.to_int64() << 16) | usage.to_int64() }
@@ -31,9 +52,25 @@ fn sim_button_up_doc(page : Int, usage : Int) -> base_codec::Json {
   base_codec::json_obj([input_word("t","button"),input_int("page",page),input_int("usage",usage),("down",base_codec::json_bool(false))])
 }
 
+fn sim_button_doc(page : Int, usage : Int, down : Bool, epoch : String, seq : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    input_word("t","button"),
+    input_int("page",page),
+    input_int("usage",usage),
+    ("down",base_codec::json_bool(down)),
+    input_word("epoch",epoch),
+    ("seq",base_codec::json_int64(seq)),
+  ])
+}
+
 fn sim_button_send(pipe : ScreenCapture, doc : base_codec::Json) -> Result[Unit,String] {
   if pipe.desktop is Some(d) && d.closed { return Err(HELPER_CLOSED) }
   pipe.send(base_codec::json_null(), base_codec::json_null(), doc)
+}
+
+fn sim_button_send_stamped(pipe : ScreenCapture, page : Int, usage : Int, down : Bool) -> Result[Unit,String] {
+  let seq = next_sim_button_seq()
+  sim_button_send(pipe, sim_button_doc(page, usage, down, sim_button_epoch(), seq))
 }
 
 fn is_view_driving_locked(views : Map[String,OpenScreenView], screen : String, view_id : String) -> Bool {
@@ -85,7 +122,7 @@ fn ScreenViews::sim_button_gate_acquire(self : ScreenViews, screen : String, cre
       found = match gates.get(screen) {
         Some(g) => Some(g)
         None if create => {
-          let g = SimButtonGate::{ lock: Mutex::new(()), held: Mutex::new([]), active_ops: AtomicInt::new(0) }
+          let g = SimButtonGate::{ lock: Mutex::new(()), held: Mutex::new([]), active_ops: AtomicInt::new(0), forgotten: AtomicInt::new(0) }
           gates.set(screen, g)
           Some(g)
         }
@@ -111,16 +148,51 @@ fn ScreenViews::sim_button_gate_release(self : ScreenViews, screen : String, gat
   }
 }
 
-/// Must be called while holding `self.views`. Evicts only when no non-ended view, no in-flight op, and no held/orphaned buttons remain.
-fn ScreenViews::drop_sim_buttons_locked(self : ScreenViews, screen : String, still_open : Bool) -> Unit {
-  if screen == "" || still_open { return }
+/// Must be called while holding `self.views`. Marks the gate forgotten and evicts immediately when no live view or active op remains.
+fn ScreenViews::forget_sim_buttons_locked(self : ScreenViews, screen : String, live : Bool) -> Unit {
+  if screen == "" { return }
   self.sim_buttons.with_lock(fn(gates) {
     if let Some(g) = gates.get(screen) {
-      if g.active_ops.load() == 0 && g.held.with_lock(fn(st) { st.length() == 0 }) {
+      g.forgotten.store(1)
+      if !live && g.active_ops.load() == 0 {
         let _ = gates.remove(screen)
       }
     }
   })
+}
+
+/// Must be called while holding `self.views`. Evicts only when no non-ended view, no in-flight op, and either forgotten or no held/orphaned buttons remain.
+fn ScreenViews::drop_sim_buttons_locked(self : ScreenViews, screen : String, still_open : Bool) -> Unit {
+  if screen == "" || still_open { return }
+  self.sim_buttons.with_lock(fn(gates) {
+    if let Some(g) = gates.get(screen) {
+      if g.active_ops.load() == 0 && (g.forgotten.load() == 1 || g.held.with_lock(fn(st) { st.length() == 0 })) {
+        let _ = gates.remove(screen)
+      }
+    }
+  })
+}
+
+fn sim_pipe_gone(pipe : ScreenCapture) -> Bool { (pipe.gone is Some(g) && host_runtime::cancelled(g)) || (pipe.desktop is Some(d) && d.closed) }
+fn is_sim_hid_device_button(name : String) -> Bool { ["home","lock","side_button","volume_up","volume_down"].contains(name) }
+fn ScreenViews::clear_sim_button_forgotten(self : ScreenViews, pipe : ScreenCapture, gate : SimButtonGate) -> Unit {
+  self.views.with_lock(fn(_) { if !sim_pipe_gone(pipe) { gate.forgotten.store(0) } })
+}
+
+fn ScreenViews::sim_device_button_input(self : ScreenViews, pipe : ScreenCapture, view : ScreenView, doc : base_codec::Json) -> Result[Unit,String] {
+  if view.control.load() == 0 || view.ended.load() == 1 || sim_pipe_gone(pipe) { return Ok(()) }
+  let gate = match self.sim_button_gate_acquire(pipe.screen, true) { Some(g) => g; None => return Ok(()) }
+  let _ = gate.lock.lock()
+  let ok = self.views.with_lock(fn(views) { is_view_driving_locked(views, pipe.screen, view.id) && !sim_pipe_gone(pipe) })
+  let res = if ok {
+    let fields = match doc { Obj(items) => items.copy(); _ => [] }
+    base_codec::json_obj_set(fields, "epoch", base_codec::json_str(sim_button_epoch()))
+    base_codec::json_obj_set(fields, "seq", base_codec::json_int64(next_sim_button_seq()))
+    sim_button_send(pipe, base_codec::json_obj(fields))
+  } else { Ok(()) }
+  gate.lock.unlock()
+  self.sim_button_gate_release(pipe.screen, gate)
+  res
 }
 
 fn ScreenViews::sim_button_input(self : ScreenViews, pipe : ScreenCapture, view : ScreenView, doc : base_codec::Json) -> Result[Unit,String] {
@@ -128,14 +200,15 @@ fn ScreenViews::sim_button_input(self : ScreenViews, pipe : ScreenCapture, view 
   if view.control.load() == 0 || view.ended.load() == 1 { return Ok(()) }
   let gate = match self.sim_button_gate_acquire(pipe.screen, true) { Some(g) => g; None => return Ok(()) }
   let _ = gate.lock.lock()
-  let skip_key = match parsed { Some((p, u, false)) => sim_button_key(p, u); _ => -1L }
+  let explicit_up_key = match parsed { Some((p, u, false)) => sim_button_key(p, u); _ => -1L }
+  let mut consumed_explicit_up = false
   while true {
     let step = self.views.with_lock(fn(views) {
       if !is_view_driving_locked(views, pipe.screen, view.id) { return (false, -1L, 0, 0) }
       let peeked = gate.held.with_lock(fn(st) {
         for entry in st {
           let (k, p, u, owner) = entry
-          if k != skip_key && owner != view.id && (owner == "" || !is_view_driving_locked(views, pipe.screen, owner)) {
+          if owner != view.id && (owner == "" || !is_view_driving_locked(views, pipe.screen, owner)) {
             return (true, k, p, u)
           }
         }
@@ -149,14 +222,22 @@ fn ScreenViews::sim_button_input(self : ScreenViews, pipe : ScreenCapture, view 
       return Ok(())
     }
     if step.1 < 0L { break }
-    match sim_button_send(pipe, sim_button_up_doc(step.2, step.3)) {
-      Ok(_) => remove_sim_button_key(gate, step.1)
+    match sim_button_send_stamped(pipe, step.2, step.3, false) {
+      Ok(_) => {
+        remove_sim_button_key(gate, step.1)
+        if step.1 == explicit_up_key { consumed_explicit_up = true }
+      }
       Err(e) => {
         gate.lock.unlock()
         self.sim_button_gate_release(pipe.screen, gate)
         return Err(e)
       }
     }
+  }
+  if consumed_explicit_up {
+    gate.lock.unlock()
+    self.sim_button_gate_release(pipe.screen, gate)
+    return Ok(())
   }
   // action: -1 = not driving, 0 = send doc, 1 = same-device up then transfer+doc,
   //         2 = cap-64 drop, 3 = suppress stale down=false, 4 = send down=false then remove key
@@ -165,6 +246,7 @@ fn ScreenViews::sim_button_input(self : ScreenViews, pipe : ScreenCapture, view 
     match parsed {
       None => 0
       Some((page, usage, true)) => {
+        if sim_pipe_gone(pipe) { return -1 }
         let key = sim_button_key(page, usage)
         gate.held.with_lock(fn(st) {
           let mut found = -1
@@ -194,15 +276,17 @@ fn ScreenViews::sim_button_input(self : ScreenViews, pipe : ScreenCapture, view 
   let res = match (action, parsed) {
     (-1, _) | (2, _) | (3, _) => Ok(())
     (1, Some((page, usage, true))) => {
-      match sim_button_send(pipe, sim_button_up_doc(page, usage)) {
+      match sim_button_send_stamped(pipe, page, usage, false) {
         Ok(_) => {
           let key = sim_button_key(page, usage)
           let still_driving = self.views.with_lock(fn(views) {
-            if is_view_driving_locked(views, pipe.screen, view.id) {
+            if is_view_driving_locked(views, pipe.screen, view.id) && !sim_pipe_gone(pipe) {
               gate.held.with_lock(fn(st) {
-                let mut found = -1
-                for i in 0..<st.length() { if st[i].0 == key { found = i; break } }
-                if found >= 0 { st[found] = (key, page, usage, view.id) } else { st.push((key, page, usage, view.id)) }
+                let kept : Array[(Int64,Int,Int,String)] = []
+                for entry in st { if entry.0 != key { kept.push(entry) } }
+                st.clear()
+                for entry in kept { st.push(entry) }
+                st.push((key, page, usage, view.id))
               })
               true
             } else {
@@ -210,14 +294,25 @@ fn ScreenViews::sim_button_input(self : ScreenViews, pipe : ScreenCapture, view 
               false
             }
           })
-          if still_driving { sim_button_send(pipe, doc) } else { Ok(()) }
+          if still_driving {
+            match sim_button_send_stamped(pipe, page, usage, true) {
+              Ok(_) => { self.clear_sim_button_forgotten(pipe, gate); Ok(()) }
+              Err(e) => Err(e)
+            }
+          } else { Ok(()) }
         }
         Err(e) => Err(e)
       }
     }
     (4, Some((page, usage, false))) => {
-      match sim_button_send(pipe, doc) {
+      match sim_button_send_stamped(pipe, page, usage, false) {
         Ok(_) => { remove_sim_button_key(gate, sim_button_key(page, usage)); Ok(()) }
+        Err(e) => Err(e)
+      }
+    }
+    (_, Some((page, usage, down))) => {
+      match sim_button_send_stamped(pipe, page, usage, down) {
+        Ok(_) => { if down { self.clear_sim_button_forgotten(pipe, gate) }; Ok(()) }
         Err(e) => Err(e)
       }
     }
@@ -278,7 +373,7 @@ fn ScreenViews::handoff_sim_buttons(self : ScreenViews, pipe : ScreenCapture, vi
     })
     if step.3 { orphaned = true }
     if step.0 < 0L { break }
-    match sim_button_send(pipe, sim_button_up_doc(step.1, step.2)) {
+    match sim_button_send_stamped(pipe, step.1, step.2, false) {
       Ok(_) => remove_sim_button_key(gate, step.0)
       Err(e) => {
         gate.lock.unlock()
@@ -343,7 +438,7 @@ fn ScreenViews::release_sim_buttons(self : ScreenViews, pipe : ScreenCapture, vi
     })
     if step.3 { orphaned = true }
     if step.0 < 0L { break }
-    match sim_button_send(pipe, sim_button_up_doc(step.1, step.2)) {
+    match sim_button_send_stamped(pipe, step.1, step.2, false) {
       Ok(_) => remove_sim_button_key(gate, step.0)
       Err(_) => {
         let wake = self.views.with_lock(fn(views) {
@@ -478,7 +573,11 @@ fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String, 
   let kind = of("kind")
   let msg_type = of("t")
   if pipe.screen.starts_with("simulator:") && msg_type != "button" && ["pointer","wheel","key","text","pose","device"].contains(msg_type) {
-    if let Some((views, view)) = self.sim_owner { views.handoff_sim_buttons(pipe, Some(view))? }
+    if let Some((views, view)) = self.sim_owner {
+      views.handoff_sim_buttons(pipe, Some(view))?
+      let still_driving = views.views.with_lock(fn(vs) { is_view_driving_locked(vs, pipe.screen, view.id) })
+      if !still_driving { return Ok(()) }
+    }
   }
   match msg_type {
     "passkey" => { if let Some(passkeys) = pipe.browser_passkeys { (passkeys.answer)(doc,driving) }; Ok(()) }
@@ -537,6 +636,11 @@ fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String, 
       let code = normalize_key_code(pipe,code)
       let mods = station_common::json_int_field(doc,"mods").unwrap_or(0)&15
       let down = kind == "down"
+      if pipe.screen.starts_with("simulator:") && down && ((code == "KeyH" && mods == 12) || (code == "KeyL" && mods == 4)) {
+        if let Some((views, view)) = self.sim_owner {
+          return views.sim_device_button_input(pipe, view, base_codec::json_obj([input_word("t","key"),input_word("kind","down"),input_word("key",text),input_word("code",code),input_int("mods",mods)]))
+        }
+      }
       let tracked = desktop_keycodes(code).is_some() ||
       (pipe.desktop is Some(desktop) && desktop.wire is WinNative(_) && win_keycode(code).is_some())
       if down && tracked {
@@ -579,7 +683,12 @@ fn ScreenInput::receive(self : ScreenInput, pipe : ScreenCapture, raw : String, 
       }
       pipe.send(base_codec::json_null(),base_codec::json_null(),doc)
     }
-    "pose" | "device" if pipe.screen.starts_with("simulator:") => pipe.send(base_codec::json_null(),base_codec::json_null(),doc)
+    "pose" | "device" if pipe.screen.starts_with("simulator:") => {
+      if msg_type == "device" && is_sim_hid_device_button(of("name")) {
+        if let Some((views, view)) = self.sim_owner { return views.sim_device_button_input(pipe, view, doc) }
+      }
+      pipe.send(base_codec::json_null(),base_codec::json_null(),doc)
+    }
     "pose" | "button" | "device" if pipe.screen.starts_with("android:") => pipe.send(base_codec::json_null(),base_codec::json_null(),doc)
     "gamepad" | "gamepadMode" => {
       if pipe.desktop is Some(desktop) && desktop.pads is Some(pads) { pads.input(doc,desktop.write)? }

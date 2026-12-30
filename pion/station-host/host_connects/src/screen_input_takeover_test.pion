@@ -292,14 +292,12 @@ test "sim-button gate: cleanup when empty and orphan retention until next driver
   views.forget_screen(screen)
   debug_assert(views.sim_buttons.with_lock(fn(g) { !g.contains(screen) }), "empty gate evicted on forget_screen")
 
-  // Previous driver disappears without releasing -> gate retained and drained when next driver joins.
+  // Previous driver disappears without releasing -> gate retained on leave, evicted on forget_screen when !live && active_ops == 0.
   let v3 = views.join(screen, sim_reader("alice", "dev-a"), true, false, 3L)
   let i3 = ScreenInput::new(views=Some(views), view=Some(v3))
   send_button(i3, pa, 12, 233, true)
   views.leave(v3.id)
-  views.forget_screen(screen)
-  debug_assert(views.sim_buttons.with_lock(fn(g) { g.contains(screen) }), "non-empty gate retained for next driver")
-
+  debug_assert(views.sim_buttons.with_lock(fn(g) { g.contains(screen) }), "non-empty gate retained on leave for reconnect")
   let v4 = views.join(screen, sim_reader("bob", "dev-b"), true, true, 4L)
   let i4 = ScreenInput::new(views=Some(views), view=Some(v4))
   // Direct non-button simulator input also triggers handoff_sim_buttons drain.
@@ -309,6 +307,12 @@ test "sim-button gate: cleanup when empty and orphan retention until next driver
   debug_assert(station_common::json_str_field(wb.portal[1], "t") == Some("pointer"), "second frame is pointer")
   views.leave(v4.id)
   debug_assert(views.sim_buttons.with_lock(fn(g) { !g.contains(screen) }), "gate evicted once drained and last view leaves")
+  let v5 = views.join(screen, sim_reader("alice", "dev-a"), true, false, 5L)
+  let i5 = ScreenInput::new(views=Some(views), view=Some(v5))
+  send_button(i5, pa, 12, 233, true)
+  views.leave(v5.id)
+  views.forget_screen(screen)
+  debug_assert(views.sim_buttons.with_lock(fn(g) { !g.contains(screen) }), "non-empty gate evicted on forget_screen when !live && active_ops == 0")
 }
 
 test "sim-button gate: read-only viewer never drains or releases orphaned button when no driver is present" {
@@ -608,4 +612,174 @@ test "sim-button r2: no-gate non-driving startup retires stale ever_drove" {
 
   debug_assert(views.handoff_sim_buttons(pb, Some(vb)).is_ok(), "B handoff ok")
   debug_assert(wb.portal.length() == 1 && sim_btn_is(wb.portal[0], 12, 233, false), "B drains exact [up(12,233)]")
+}
+
+test "sim-button r2: post-drain control loss blocks non-button simulator commands" {
+  let msgs = [
+    "{\"t\":\"device\",\"name\":\"lock\"}",
+    "{\"t\":\"pose\",\"name\":\"open\"}",
+    "{\"t\":\"pointer\",\"kind\":\"move\",\"x\":0.5,\"y\":0.5,\"buttons\":0}",
+    "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"a\",\"code\":\"KeyA\",\"mods\":0}",
+    "{\"t\":\"text\",\"text\":\"hi\"}",
+  ]
+  for i in 0..<msgs.length() {
+    let screen = "simulator:udid-r2-postdrain-" + i.to_string()
+    let views = ScreenViews::new()
+    let wa = CapturedWires::new()
+    let wb = CapturedWires::new()
+    let pa = sim_pipe(wa, screen)
+    let va = views.join(screen, sim_reader("a", "dev-a"), true, false, 1L)
+    let ia = ScreenInput::new(views=Some(views), view=Some(va))
+    send_button(ia, pa, 12, 233, true)
+    let vb = views.join(screen, sim_reader("b", "dev-b"), true, true, 2L)
+    let ib = ScreenInput::new(views=Some(views), view=Some(vb))
+    let mut c_joined = false
+    let pb = ScreenCapture::{
+      ..sim_pipe(wb, screen),
+      input: fn(m : base_codec::Json, l : base_codec::Json, p : base_codec::Json) -> Result[Unit, String] {
+        wb.mac.push(m); wb.linux.push(l); wb.portal.push(p)
+        if !c_joined && sim_btn_is(p, 12, 233, false) {
+          c_joined = true
+          let _ = views.join(screen, sim_reader("c", "dev-c"), true, true, 3L)
+        }
+        Ok(())
+      },
+    }
+    debug_assert(ib.receive(pb, msgs[i]).is_ok(), "post-drain receive ok")
+    debug_assert(c_joined && vb.control.load() == 0, "C took control during drain")
+    debug_assert(wb.portal.length() == 1 && sim_btn_is(wb.portal[0], 12, 233, false), "only drain up emitted for " + msgs[i])
+  }
+}
+
+test "sim-button r2: FIFO explicit up and same-device re-press tail order" {
+  // (a) A holds X(233) then Y(234) -> B sends explicit X↑ -> emits exact [X↑, Y↑]
+  let s1 = "simulator:udid-r2-fifo-up"
+  let v1 = ScreenViews::new()
+  let wa1 = CapturedWires::new(); let wb1 = CapturedWires::new()
+  let pa1 = sim_pipe(wa1, s1); let pb1 = sim_pipe(wb1, s1)
+  let va1 = v1.join(s1, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia1 = ScreenInput::new(views=Some(v1), view=Some(va1))
+  send_button(ia1, pa1, 12, 233, true)
+  send_button(ia1, pa1, 12, 234, true)
+  let vb1 = v1.join(s1, sim_reader("b", "dev-b"), true, true, 2L)
+  let ib1 = ScreenInput::new(views=Some(v1), view=Some(vb1))
+  send_button(ib1, pb1, 12, 233, false)
+  debug_assert(wb1.portal.length() == 2, "explicit X↑ emits [X↑, Y↑] with single X↑")
+  debug_assert(sim_btn_is(wb1.portal[0], 12, 233, false), "FIFO[0] = X↑")
+  debug_assert(sim_btn_is(wb1.portal[1], 12, 234, false), "FIFO[1] = Y↑")
+
+  // (b) Same-device A X↓, B Y↓, B X↓ -> emits X↑, X↓ and moves X to tail -> release drains [Y↑, X↑]
+  let s2 = "simulator:udid-r2-repress-tail"
+  let v2 = ScreenViews::new()
+  let wa2 = CapturedWires::new(); let wb2 = CapturedWires::new()
+  let pa2 = sim_pipe(wa2, s2); let pb2 = sim_pipe(wb2, s2)
+  let va2 = v2.join(s2, sim_reader("a", "same"), true, false, 1L)
+  let vb2 = v2.join(s2, sim_reader("a", "same"), true, false, 2L)
+  let ia2 = ScreenInput::new(views=Some(v2), view=Some(va2))
+  let ib2 = ScreenInput::new(views=Some(v2), view=Some(vb2))
+  send_button(ia2, pa2, 12, 233, true)
+  send_button(ib2, pb2, 12, 234, true)
+  wb2.clear()
+  send_button(ib2, pb2, 12, 233, true)
+  debug_assert(wb2.portal.length() == 2 && sim_btn_is(wb2.portal[0], 12, 233, false) && sim_btn_is(wb2.portal[1], 12, 233, true), "re-press emits X↑ then X↓")
+  wb2.clear()
+  v2.leave(va2.id)
+  ib2.release(pb2)
+  debug_assert(wb2.portal.length() == 2 && sim_btn_is(wb2.portal[0], 12, 234, false) && sim_btn_is(wb2.portal[1], 12, 233, false), "release drains [Y↑, X↑]")
+}
+
+test "sim-button r2: forget_screen defers eviction during active_ops and SimulatorScreens::forget retires gate" {
+  // (a) forget_screen while active_ops > 0 defers eviction until in-flight op finishes.
+  let s1 = "simulator:udid-r2-forget-defer"
+  let v1 = ScreenViews::new()
+  let wa1 = CapturedWires::new()
+  let va1 = v1.join(s1, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia1 = ScreenInput::new(views=Some(v1), view=Some(va1))
+  let mut forgot = false
+  let pa1 = ScreenCapture::{
+    ..sim_pipe(wa1, s1),
+    input: fn(m : base_codec::Json, l : base_codec::Json, p : base_codec::Json) -> Result[Unit, String] {
+      wa1.mac.push(m); wa1.linux.push(l); wa1.portal.push(p)
+      if !forgot && sim_btn_is(p, 12, 233, false) {
+        forgot = true
+        v1.leave(va1.id)
+        v1.forget_screen(s1)
+        debug_assert(v1.sim_buttons.with_lock(fn(g) { g.contains(s1) }), "deferred while active_ops > 0")
+      }
+      Ok(())
+    },
+  }
+  send_button(ia1, pa1, 12, 233, true)
+  send_button(ia1, pa1, 12, 234, true)
+  ia1.release(pa1)
+  debug_assert(forgot && v1.sim_buttons.with_lock(fn(g) { !g.contains(s1) }), "evicted once in-flight op finishes")
+
+  // (b) Live driving press resets forgotten so rebooted same-UDID simulator keeps its hold.
+  let s2 = "simulator:udid-r2-forget-reset"
+  let v2 = ScreenViews::new()
+  let wa2 = CapturedWires::new(); let pa2 = sim_pipe(wa2, s2)
+  let va2 = v2.join(s2, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia2 = ScreenInput::new(views=Some(v2), view=Some(va2))
+  send_button(ia2, pa2, 12, 233, true)
+  v2.forget_screen(s2)
+  debug_assert(v2.sim_buttons.with_lock(fn(g) { match g.get(s2) { Some(gt) => gt.forgotten.load() == 1; None => false } }), "forgotten set while live")
+  send_button(ia2, pa2, 12, 234, true)
+  debug_assert(v2.sim_buttons.with_lock(fn(g) { match g.get(s2) { Some(gt) => gt.forgotten.load() == 0; None => false } }), "new live press clears forgotten")
+  v2.leave(va2.id)
+  debug_assert(v2.sim_buttons.with_lock(fn(g) { g.contains(s2) }), "rebooted simulator non-empty gate retained")
+
+  // (c) SimulatorScreens::forget retires a non-empty failed-release gate.
+  let s3 = "simulator:11111111-2222-3333-4444-555555555555"
+  let v3 = ScreenViews::new()
+  let sims = SimulatorScreens::new(v3, None, Mutex::new(Map::new()), simctl="", devices_dir="", darwin=false)
+  let entry = SimulatorEntry::{
+    screen: SimulatorScreen::{ id: s3, udid: "11111111-2222-3333-4444-555555555555", title: "sim", model: "", type_id: "", details: None, since: 0L, install_folder: "" },
+    stop: host_runtime::CancelToken::new(),
+    strikes: Mutex::new(android_strikes_new()),
+  }
+  sims.entries.with_lock(fn(_) { sims.entries.set([entry]) })
+  let pf = ScreenCapture::{
+    ..sim_pipe(CapturedWires::new(), s3),
+    input: fn(_m : base_codec::Json, _l : base_codec::Json, _p : base_codec::Json) -> Result[Unit, String] { Err("down") },
+  }
+  let ok_w = CapturedWires::new(); let ok_p = sim_pipe(ok_w, s3)
+  let va3 = v3.join(s3, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia3 = ScreenInput::new(views=Some(v3), view=Some(va3))
+  send_button(ia3, ok_p, 12, 233, true)
+  ia3.release(pf)
+  v3.leave(va3.id)
+  debug_assert(v3.sim_buttons.with_lock(fn(g) { g.contains(s3) }), "failed-release gate retained before forget")
+  sims.forget(s3)
+  debug_assert(v3.sim_buttons.with_lock(fn(g) { !g.contains(s3) }), "SimulatorScreens::forget evicted gate")
+}
+
+test "sim-button r2: station stamps monotonic (epoch, seq) through SimulatorInput::convert" {
+  let screen = "simulator:udid-r2-seq"
+  let views = ScreenViews::new()
+  let wa = CapturedWires::new(); let wb = CapturedWires::new()
+  let pa = sim_pipe(wa, screen); let pb = sim_pipe(wb, screen)
+  let va = views.join(screen, sim_reader("a", "dev-a"), true, false, 1L)
+  let ia = ScreenInput::new(views=Some(views), view=Some(va))
+  send_button(ia, pa, 12, 233, true)
+  let vb = views.join(screen, sim_reader("b", "dev-b"), true, true, 2L)
+  let ib = ScreenInput::new(views=Some(views), view=Some(vb))
+  send_button(ib, pb, 12, 233, true)
+  ib.release(pb)
+
+  let sim = SimulatorInput::{ edge: -1, held: 0, temporary: Map::new() }
+  let frames = [wa.portal[0], wb.portal[0], wb.portal[1], wb.portal[2]]
+  let mut epoch = ""
+  let mut prev_seq = 0L
+  for frame in frames {
+    let ep = station_common::json_str_field(frame, "epoch").unwrap_or("")
+    let sq = station_common::json_int64_field(frame, "seq").unwrap_or(0L)
+    debug_assert(ep != "" && sq > prev_seq, "monotonic stamped portal frame")
+    if epoch == "" { epoch = ep } else { debug_assert(ep == epoch, "constant epoch") }
+    let ops = sim.convert(frame)
+    debug_assert(ops.length() == 1, "converted to one hid op")
+    debug_assert(station_common::json_str_field(ops[0], "op") == Some("hid"), "op=hid")
+    debug_assert(station_common::json_str_field(ops[0], "epoch") == Some(ep), "hid carries epoch")
+    debug_assert(station_common::json_int64_field(ops[0], "seq") == Some(sq), "hid carries seq")
+    prev_seq = sq
+  }
 }

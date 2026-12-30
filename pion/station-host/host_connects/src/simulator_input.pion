@@ -31,22 +31,35 @@ fn SimulatorInput::convert(self : SimulatorInput, event : base_codec::Json) -> A
         [base_codec::json_obj([input_word("op","scroll"),input_num("x",x),input_num("y",y),input_num("dx",dx),input_num("dy",dy)])]
       }
     }
-    "key" => self.key(tab_string(event,"code"),kind == "down",station_common::json_int_field(event,"mods").unwrap_or(0)&15)
+    "key" => self.key(tab_string(event,"code"),kind == "down",station_common::json_int_field(event,"mods").unwrap_or(0)&15,event)
     "text" => [base_codec::json_obj([input_word("op","paste"),input_word("text",tab_string(event,"text"))])]
     "pose" => [base_codec::json_obj([input_word("op","pose"),input_word("name",tab_string(event,"name"))])]
     "button" => {
       match simulator_button_fields(event) {
-        Some((page,usage,down)) => [base_codec::json_obj([input_word("op","hid"),input_int("page",page),input_int("usage",usage),("down",base_codec::json_bool(down))])]
+        Some((page,usage,down)) => {
+          let fields = [input_word("op","hid"),input_int("page",page),input_int("usage",usage),("down",base_codec::json_bool(down))]
+          simulator_button_stamp(event, fields)
+          [base_codec::json_obj(fields)]
+        }
         None => []
       }
     }
     "device" => {
       let name = tab_string(event,"name")
       if name == "rotate" || name == "memory_warning" { [base_codec::json_obj([input_word("op",name)])] }
-      else if ["home","app_switcher","lock","keyboard","volume_up","volume_down"].contains(name) { [simulator_button(name)] }
+      else if ["home","app_switcher","lock","side_button","keyboard","volume_up","volume_down"].contains(name) { [simulator_button(name,event)] }
       else { [] }
     }
     _ => []
+  }
+}
+
+fn simulator_button_stamp(event : base_codec::Json, fields : Array[(String,base_codec::Json)]) -> Unit {
+  if let Some(ep) = station_common::json_str_field(event,"epoch") {
+    if ep != "" { fields.push(input_word("epoch",ep)) }
+  }
+  if let Some(seq) = station_common::json_int64_field(event,"seq") {
+    if seq > 0L { fields.push(("seq",base_codec::json_int64(seq))) }
   }
 }
 
@@ -57,13 +70,17 @@ fn simulator_button_fields(event : base_codec::Json) -> Option[(Int,Int,Bool)] {
   Some((page,usage,base_codec::json_get(event,"down") is Some(Bool(true))))
 }
 
-fn simulator_button(name : String) -> base_codec::Json { base_codec::json_obj([input_word("op","button"),input_word("name",name)]) }
+fn simulator_button(name : String, event : base_codec::Json = base_codec::json_null()) -> base_codec::Json {
+  let fields = [input_word("op","button"),input_word("name",name)]
+  simulator_button_stamp(event, fields)
+  base_codec::json_obj(fields)
+}
 
 fn simulator_key(down : Bool, usage : Int) -> base_codec::Json {
   base_codec::json_obj([input_word("op","key"),input_word("type",if down { "down" } else { "up" }),input_int("usage",usage)])
 }
 
-fn SimulatorInput::key(self : SimulatorInput, code : String, down : Bool, mods : Int) -> Array[base_codec::Json] {
+fn SimulatorInput::key(self : SimulatorInput, code : String, down : Bool, mods : Int, event : base_codec::Json = base_codec::json_null()) -> Array[base_codec::Json] {
   let usage = simulator_usage(code)
   if usage == 0 { return [] }
   if usage >= 224 && usage <= 231 {
@@ -72,7 +89,7 @@ fn SimulatorInput::key(self : SimulatorInput, code : String, down : Bool, mods :
     return [simulator_key(down,usage)]
   }
   let shortcut = match (code,mods) { ("KeyH",14) => "app_switcher"; ("KeyH",12) => "home"; ("KeyL",4) => "lock"; ("KeyK",4) => "keyboard"; _ => "" }
-  if shortcut != "" { return if down { [simulator_button(shortcut)] } else { [] } }
+  if shortcut != "" { return if down { [simulator_button(shortcut,event)] } else { [] } }
   let out : Array[base_codec::Json] = []
   let round = [(1,226),(2,224),(4,227),(8,225)]
   if down {

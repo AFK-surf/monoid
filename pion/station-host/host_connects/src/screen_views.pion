@@ -242,7 +242,7 @@ pub fn ScreenViews::forget_screen(self : ScreenViews, screen : String) -> Unit {
         g.forgotten.store(1)
       }
     })
-    self.drop_sim_buttons_locked(screen, live)
+    self.forget_sim_buttons_locked(screen, live)
   })
 }
 
