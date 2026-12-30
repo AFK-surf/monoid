@@ -3,6 +3,7 @@
 // which Phase 3 `handoff_owed` delivers), handles target-side `session.handoff.rows` with `(thread, ts)`
 // deduplication, and collects/applies delta `entries`/`letters` across the export-to-switch window.
 import "base_codec"
+import "jscase"
 import "sql_db"
 import "station_store"
 
@@ -423,6 +424,9 @@ fn handoff_connect_insert_row_in_tx(
   link~ : String = "",
   ins_entries~ : Array[Int64] = [],
   ins_letters~ : Array[Int64] = [],
+  changed_reads~ : Array[(String, base_codec::Json, base_codec::Json)] = [],
+  changed_mentions~ : Array[(String, base_codec::Json, base_codec::Json)] = [],
+  track_viewers~ : Bool = false,
 ) -> Result[Unit, String] {
   let tid_j = sql_db::int64_to_json(tid)
   let tid_s = tid.to_string()
@@ -500,7 +504,8 @@ fn handoff_connect_insert_row_in_tx(
     let mut lrow = r
     let ts = field(lrow, "ts")
     let author = field(lrow, "author")
-    if ts == "" { lrow = with_key(lrow, "ts", base_codec::json_null()) }
+    // `letters.ts` is TEXT NOT NULL in station_store schema: keep empty string as "", never NULL.
+    if opt(lrow, "ts") is Null { lrow = with_key(lrow, "ts", base_codec::json_str("")) }
     if ts != "" {
       match t.first("SELECT n FROM letters WHERE thread=?1 AND ts=?2 AND author=?3 LIMIT 1", [tid_j, base_codec::json_str(ts), base_codec::json_str(author)]) {
         Ok(Some(ex)) => { note_dedup(letter_n_map, src_n, int_column(ex, "n")); return Ok(()) }
@@ -509,7 +514,7 @@ fn handoff_connect_insert_row_in_tx(
       }
     } else {
       match t.first(
-        "SELECT n FROM letters WHERE thread=?1 AND (ts IS NULL OR ts='') AND COALESCE(author_kind,'')=COALESCE(?2,'') AND COALESCE(author,'')=COALESCE(?3,'') AND COALESCE(text,'')=COALESCE(?4,'') AND COALESCE(attachments,'')=COALESCE(?5,'') AND COALESCE(letter,'')=COALESCE(?6,'') AND at=?7 LIMIT 1",
+        "SELECT n FROM letters WHERE thread=?1 AND ts='' AND COALESCE(author_kind,'')=COALESCE(?2,'') AND COALESCE(author,'')=COALESCE(?3,'') AND COALESCE(text,'')=COALESCE(?4,'') AND COALESCE(attachments,'')=COALESCE(?5,'') AND COALESCE(letter,'')=COALESCE(?6,'') AND at=?7 LIMIT 1",
         [tid_j, opt(lrow, "author_kind"), opt(lrow, "author"), opt(lrow, "text"), opt(lrow, "attachments"), opt(lrow, "letter"), opt(lrow, "at")],
       ) {
         Ok(Some(ex)) => { note_dedup(letter_n_map, src_n, int_column(ex, "n")); return Ok(()) }
@@ -563,7 +568,27 @@ fn handoff_connect_insert_row_in_tx(
   } else {
     r
   }
-  handoff_chat_insert_row_in_tx(t, table, tid, session_key, row, from~, here~, link~)
+  let viewer_track = track_viewers && (table == "reads" || table == "thread_mentions")
+  let viewer_name = if viewer_track {
+    let raw = field(row, "viewer")
+    if table == "thread_mentions" { jscase::lower(raw) } else { raw }
+  } else { "" }
+  let before_v = if viewer_track && viewer_name != "" { handoff_connect_snapshot_viewer_in_tx(t, table, tid_j, viewer_name)? } else { None }
+  handoff_chat_insert_row_in_tx(t, table, tid, session_key, row, from~, here~, link~)?;
+  if viewer_track && viewer_name != "" {
+    let after_v = handoff_connect_snapshot_viewer_in_tx(t, table, tid_j, viewer_name)?
+    let changed = match (before_v, after_v) {
+      (None, Some(_)) => true
+      (Some(b), Some(a)) => !handoff_connect_same_opt_val(b.0, a.0) || !handoff_connect_same_opt_val(b.1, a.1)
+      _ => false
+    }
+    if changed {
+      if let Some(a) = after_v {
+        if table == "reads" { changed_reads.push((viewer_name, a.0, a.1)) } else { changed_mentions.push((viewer_name, a.0, a.1)) }
+      }
+    }
+  }
+  Ok(())
 }
 
 /// Target-side paginated row staging RPC (`session.handoff.rows`) for Phase 1 connect sessions.
@@ -601,7 +626,7 @@ fn handoff_handle_connect_rows(
     if st != "active" { return Err("handoff metadata mismatch") }
     match handoff_chain_hop_index(meta, session_key, peer, req_handoff_id=handoff_id) {
       Some(i) => {
-        if prop(values(prop(meta, "chain"))[i], "activatedByOrigin") is Bool(true) {
+        if handoff_connect_history_confirmed(values(prop(meta, "chain"))[i]) {
           return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
         }
         chain_hop_idx = i
@@ -615,7 +640,7 @@ fn handoff_handle_connect_rows(
   if handoff_ws_of(db, session_key)? != Some(expected_ws) {
     return Err(missing_msg)
   }
-  if st == "active" && !is_chain_hop && prop(meta, "activatedByOrigin") is Bool(true) {
+  if st == "active" && !is_chain_hop && handoff_connect_history_confirmed(meta) {
     return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
   }
   let page = field(request, "page")
@@ -676,14 +701,17 @@ fn handoff_handle_connect_rows(
     let l_map = handoff_n_map_clone(base_letter_map)
     let ins_e : Array[Int64] = []
     let ins_l : Array[Int64] = []
+    let chg_r : Array[(String, base_codec::Json, base_codec::Json)] = []
+    let chg_m : Array[(String, base_codec::Json, base_codec::Json)] = []
+    let track_v = st == "prepared" && handoff_connect_rebound_contains(meta, target_tid)
     for tb in tables {
       let tname = field(tb, "table")
       for r in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, ins_entries=ins_e, ins_letters=ins_l)?
+        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, ins_entries=ins_e, ins_letters=ins_l, changed_reads=chg_r, changed_mentions=chg_m, track_viewers=track_v)?
       }
     }
-    if st == "prepared" && handoff_connect_rebound_contains(meta, target_tid) {
-      handoff_connect_undo_merge_in_tx(t, handoff_id, session_key, target_tid, ins_e, ins_l)?
+    if track_v {
+      handoff_connect_undo_merge_in_tx(t, handoff_id, session_key, target_tid, ins_e, ins_l, changed_reads=chg_r, changed_mentions=chg_m)?
     }
     final_entry_map = e_map
     final_letter_map = l_map

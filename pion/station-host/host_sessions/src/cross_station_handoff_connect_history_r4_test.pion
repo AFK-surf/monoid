@@ -54,8 +54,16 @@ test "cross_station_handoff_connect_history: (r4-p0-1) commit-before-in-json cra
   chh_must(chh_text(db_a, "SELECT ws AS v FROM sessions WHERE key=?1", [base_codec::json_str(key)]) == "ws-1", "session stays live")
   chh_must(chh_int(db_a, "SELECT COUNT(*) AS c FROM handed_over WHERE session=?1", [base_codec::json_str(key)]) == 0L, "no handed_over written")
 
+  // Without remoting or repaired_out, sweep defers flipping `prepared -> active` so events/wake are never lost.
   let _ = handoff_sweep_stale_files(db_a, owner_a, dir_a, now + 600L)
   chh_must(!owner_a.failover.handoff_prepared.contains(key), "sweep must not re-stage live session")
+  let still_prep = match handoff_record(handoff_in_path(dir_a, key)) { Ok(Some(m)) => m; _ => panic("missing still-prepared in-record") }
+  chh_must(field(still_prep, "state") == "prepared", "sweep without remoting/repaired_out keeps prepared")
+  chh_must(owner_a.failover.handoff_sweep_next_mono > 0L, "sweep without remoting/repaired_out schedules actor sweep")
+
+  let repaired_keys : Array[String] = []
+  let _ = handoff_sweep_stale_files(db_a, owner_a, dir_a, now + 600L, repaired_out=Some(repaired_keys))
+  chh_must(repaired_keys.contains(key), "sweep with repaired_out records repaired key")
   let repaired = match handoff_record(handoff_in_path(dir_a, key)) { Ok(Some(m)) => m; _ => panic("missing repaired in-record") }
   chh_must(field(repaired, "state") == "active" && prop(repaired, "activatedByOrigin") is Bool(false), "sweep repairs state=active keeping activatedByOrigin=false")
 

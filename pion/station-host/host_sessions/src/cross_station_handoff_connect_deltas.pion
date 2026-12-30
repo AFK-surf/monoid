@@ -313,6 +313,15 @@ fn handoff_connect_send_rows(
   let has_mentions = prop(target_desc, "threadMentions") is Bool(true)
   let has_opened = prop(target_desc, HANDOFF_CHAT_OPENED_FLAG) is Bool(true)
   let has_letters = prop(target_desc, HANDOFF_CHAT_LETTERS_FLAG) is Bool(true)
+  if !has_letters {
+    for item in exported.thread_pages {
+      for chunk in item.1 {
+        if field(chunk, "table") == "letters" && values(prop(chunk, "rows")).length() > 0 {
+          return Err("target station does not support letters handoff")
+        }
+      }
+    }
+  }
   let mut page_idx = 0
   let mut last_sent_at = initial_asked_at
   let send_one = fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(to_id, req) }

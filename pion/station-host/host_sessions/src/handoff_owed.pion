@@ -285,6 +285,11 @@ fn handoff_taker_of(db : sql_db::Db, data : String, peer : String, ws : String, 
   let home = failover_home_ws(None, data).unwrap_or("")
   if handoff_ws_of(db, named)? is Some(at) {
     let in_rec_opt = handoff_record(handoff_in_path(data, named))?
+    if at == "coming:" + ws && req_handoff_id != "" && in_rec_opt is Some(m) && handoff_is_preserved_connect(m) && field(m, "handoffId") != req_handoff_id {
+      if handoff_chain_hop_index(m, named, peer, req_handoff_id=req_handoff_id).is_some() {
+        return Err("the session that its threads went on to did not begin here yet")
+      }
+    }
     let staged_ok = at == "coming:" + ws && match in_rec_opt {
       Some(m) => field(m, "state") == "prepared" && handoff_is_preserved_connect(m) && field(prop(m, "origin"), "station") == peer
       None => false
@@ -370,7 +375,7 @@ fn handoff_threads_go(
 /// edited since its thread is here, as that edit came here alone. A letter comes where one to it here would (`letter_thread`), and what was
 /// said in a still.fail chat into its own one. `by`: who said what names nobody. Told once that is committed: that the threads `touched`
 /// changed, and the rows `told`.
-fn handoff_take_in_tx(t : sql_db::Db, key : String, m : base_codec::Json, by : String, now_ms : Int64, touched : Array[Int64], told : Array[base_codec::Json], reset_stale~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
+fn handoff_take_in_tx(t : sql_db::Db, key : String, m : base_codec::Json, by : String, now_ms : Int64, touched : Array[Int64], told : Array[base_codec::Json], reset_stale~ : Bool = false, skip_edit~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
   let (k, ts, now) = (base_codec::json_str(key), field(m, "ts"), sql_db::int64_to_json(now_ms))
   if ts == "" { return Ok(()) }
   let author = optional(field(m, "author")).unwrap_or(by)
@@ -408,8 +413,10 @@ fn handoff_take_in_tx(t : sql_db::Db, key : String, m : base_codec::Json, by : S
   let n = match t.first("SELECT n, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)])? {
     // (one that is here from before)
     Some(r) => {
-      let edited = t.first("SELECT 1 FROM entries WHERE thread=?1 AND target=?2 AND kind='edit' AND at>=?3 LIMIT 1", [tid_j, sql_db::row_val(r, "n"), since])?
-      if edited.is_none() { let _ = edit_message_in_tx(t, tid, r, text, now_ms, author~, files~)? }
+      if !skip_edit {
+        let edited = t.first("SELECT 1 FROM entries WHERE thread=?1 AND target=?2 AND kind='edit' AND at>=?3 LIMIT 1", [tid_j, sql_db::row_val(r, "n"), since])?
+        if edited.is_none() { let _ = edit_message_in_tx(t, tid, r, text, now_ms, author~, files~)? }
+      }
       sql_db::row_val(r, "n")
     }
     None => {

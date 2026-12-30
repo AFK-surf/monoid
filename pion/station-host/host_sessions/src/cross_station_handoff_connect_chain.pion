@@ -1,12 +1,19 @@
 // Zero-file Cross-Station Session Handoff (Phase 1 multi-hop chain composition, undo log in `handed_in`,
 // returned-owed recovery, and active-file repair helpers).
 import "base_codec"
+import "jscase"
 import "sql_db"
 import "station_store"
 
 let HANDOFF_CONNECT_UNDO_STATE : String = "connect_undo"
 
 fn handoff_connect_undo_key(handoff_id : String) -> String { "connect_undo:" + handoff_id }
+
+/// Whether a preserved connect record or hop has confirmed full history + origin delivery.
+/// Never infers completion from legacy `activatedByOrigin: true` alone.
+fn handoff_connect_history_confirmed(m : base_codec::Json) -> Bool {
+  prop(m, "historyConfirmed") is Bool(true)
+}
 
 /// Matches a preserved multi-hop chain entry. When `req_handoff_id` is non-empty and hops carry `handoffId`,
 /// prefers an unactivated exact `handoffId` match before falling back to `(session, peer)` reverse scan.
@@ -17,7 +24,7 @@ fn handoff_chain_hop_index(meta : base_codec::Json, session_key : String, peer :
     let mut i = hops.length() - 1
     while i >= 0 {
       if field(hops[i], "handoffId") == req_handoff_id {
-        if !(prop(hops[i], "activatedByOrigin") is Bool(true)) { return Some(i) }
+        if !handoff_connect_history_confirmed(hops[i]) { return Some(i) }
         if latest_id.is_none() { latest_id = Some(i) }
       }
       i = i - 1
@@ -28,7 +35,7 @@ fn handoff_chain_hop_index(meta : base_codec::Json, session_key : String, peer :
   let mut i = hops.length() - 1
   while i >= 1 {
     if field(hops[i], "session") == session_key && field(hops[i - 1], "station") == peer {
-      if !(prop(hops[i], "activatedByOrigin") is Bool(true)) { return Some(i) }
+      if !handoff_connect_history_confirmed(hops[i]) { return Some(i) }
       if latest.is_none() { latest = Some(i) }
     }
     i = i - 1
@@ -41,7 +48,7 @@ fn handoff_chain_hop_index(meta : base_codec::Json, session_key : String, peer :
 fn handoff_connect_compose_chain(chain : Array[base_codec::Json], b_to_c_tmap : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for hop in chain {
-    if prop(hop, "activatedByOrigin") is Bool(true) {
+    if handoff_connect_history_confirmed(hop) {
       out.push(hop)
       continue
     }
@@ -143,8 +150,8 @@ fn handoff_connect_forward_chain(prev_meta : base_codec::Json) -> Array[base_cod
   let prev_l = handoff_n_map_load(prop(prev_meta, "letterNMap"))
   let out : Array[base_codec::Json] = []
   for hop in values(prop(prev_meta, "chain")) {
-    if prop(hop, "activatedByOrigin") is Bool(true) {
-      out.push(hop)
+    if handoff_connect_history_confirmed(hop) {
+      out.push(without_key(without_key(without_key(without_key(without_key(hop, "threadMap"), "entryNMap"), "letterNMap"), "resolvedEntryNMap"), "resolvedLetterNMap"))
       continue
     }
     let tmap = values(prop(hop, "threadMap"))
@@ -270,7 +277,64 @@ fn handoff_connect_apply_deltas_in_tx(
   Ok((cur_e, cur_l))
 }
 
-/// Persists inserted `n` lists into `handed_in` (`state = 'connect_undo'`) inside the same SQLite tx as row inserts.
+fn handoff_connect_strip_hop_maps(h : base_codec::Json) -> base_codec::Json {
+  without_key(without_key(without_key(without_key(without_key(h, "threadMap"), "entryNMap"), "letterNMap"), "resolvedEntryNMap"), "resolvedLetterNMap")
+}
+
+/// Builds the outgoing `chain` for `session.handoff`: strips maps from history-confirmed hops,
+/// omits maps on the new hop when `prev_meta` is already confirmed, and trims only oldest settled hops.
+fn handoff_connect_build_chain(
+  prev_meta : Option[base_codec::Json],
+  here : String,
+  here_name : String,
+  key : String,
+  origin_link : String,
+  max_len : Int,
+) -> Array[base_codec::Json] {
+  let chain : Array[base_codec::Json] = []
+  match prev_meta {
+    Some(m) => {
+      let prev_chain = if handoff_is_preserved_connect(m) { handoff_connect_forward_chain(m) } else { values(prop(m, "chain")) }
+      for h in prev_chain { chain.push(if handoff_connect_history_confirmed(h) { handoff_connect_strip_hop_maps(h) } else { h }) }
+    }
+    None => ()
+  }
+  let hop_fields : Array[(String, base_codec::Json)] = [
+    ("station", base_codec::json_str(here)),
+    ("stationName", base_codec::json_str(here_name)),
+    ("session", base_codec::json_str(key)),
+    ("link", base_codec::json_str(origin_link)),
+    ("activatedByOrigin", match prev_meta { Some(m) => prop(m, "activatedByOrigin"); None => base_codec::json_null() }),
+  ]
+  if let Some(m) = prev_meta && handoff_is_preserved_connect(m) {
+    hop_fields.push(("handoffId", prop(m, "handoffId")))
+    if handoff_connect_history_confirmed(m) {
+      hop_fields.push(("historyConfirmed", base_codec::json_bool(true)))
+    } else {
+      hop_fields.push(("threadMap", prop(m, "threadMap")))
+      hop_fields.push(("entryNMap", prop(m, "entryNMap")))
+      hop_fields.push(("letterNMap", prop(m, "letterNMap")))
+    }
+  }
+  chain.push(base_codec::json_obj(hop_fields))
+  if chain.length() <= max_len { return chain }
+  let drop_need = chain.length() - max_len
+  let dropped : Map[Int, Bool] = Map::new()
+  let mut dropped_n = 0
+  let is_unsettled = fn(h : base_codec::Json) -> Bool { field(h, "handoffId") != "" && !handoff_connect_history_confirmed(h) }
+  for i in 0..<chain.length() {
+    if dropped_n >= drop_need { break }
+    let keep_pred = i + 1 < chain.length() && is_unsettled(chain[i + 1])
+    if !is_unsettled(chain[i]) && !keep_pred { dropped.set(i, true); dropped_n = dropped_n + 1 }
+  }
+  let trimmed : Array[base_codec::Json] = []
+  for i in 0..<chain.length() {
+    if !dropped.contains(i) { trimmed.push(chain[i]) }
+  }
+  trimmed
+}
+
+/// Persists inserted `n` lists and changed viewer rows into `handed_in` (`state = 'connect_undo'`) inside the same SQLite tx.
 fn handoff_connect_undo_merge_in_tx(
   t : sql_db::Db,
   handoff_id : String,
@@ -278,29 +342,190 @@ fn handoff_connect_undo_merge_in_tx(
   tid : Int64,
   ins_e : Array[Int64],
   ins_l : Array[Int64],
+  changed_reads~ : Array[(String, base_codec::Json, base_codec::Json)] = [],
+  changed_mentions~ : Array[(String, base_codec::Json, base_codec::Json)] = [],
 ) -> Result[Unit, String] {
-  if handoff_id == "" || (ins_e.length() == 0 && ins_l.length() == 0) { return Ok(()) }
+  if handoff_id == "" || (ins_e.length() == 0 && ins_l.length() == 0 && changed_reads.length() == 0 && changed_mentions.length() == 0) {
+    return Ok(())
+  }
   let ukey = handoff_connect_undo_key(handoff_id)
   let prev = match ix(station_store::handed_in(t, ukey))? {
     Some(h) => h.record
-    None => base_codec::json_obj([("entries", base_codec::json_obj([])), ("letters", base_codec::json_obj([]))])
+    None => base_codec::json_obj([
+      ("entries", base_codec::json_obj([])), ("letters", base_codec::json_obj([])),
+      ("reads", base_codec::json_obj([])), ("mentions", base_codec::json_obj([])),
+    ])
   }
   let tid_s = tid.to_string()
-  let prev_e = match prop(prev, "entries") { Obj(_) => prop(prev, "entries"); _ => base_codec::json_obj([]) }
-  let prev_l = match prop(prev, "letters") { Obj(_) => prop(prev, "letters"); _ => base_codec::json_obj([]) }
+  let merge_viewer_map = fn(prev_all : base_codec::Json, changes : Array[(String, base_codec::Json, base_codec::Json)]) -> base_codec::Json {
+    let base = match prev_all { Obj(_) => prev_all; _ => base_codec::json_obj([]) }
+    if changes.length() == 0 { return base }
+    let mut cur = match prop(base, tid_s) { Obj(_) => prop(base, tid_s); _ => base_codec::json_obj([]) }
+    for ch in changes {
+      cur = with_key(cur, ch.0, base_codec::json_obj([("n", ch.1), ("at", ch.2)]))
+    }
+    with_key(base, tid_s, cur)
+  }
   let merged = base_codec::json_obj([
-    ("entries", handoff_connect_append_inserted_ns(prev_e, tid_s, ins_e)),
-    ("letters", handoff_connect_append_inserted_ns(prev_l, tid_s, ins_l)),
+    ("entries", handoff_connect_append_inserted_ns(match prop(prev, "entries") { Obj(_) => prop(prev, "entries"); _ => base_codec::json_obj([]) }, tid_s, ins_e)),
+    ("letters", handoff_connect_append_inserted_ns(match prop(prev, "letters") { Obj(_) => prop(prev, "letters"); _ => base_codec::json_obj([]) }, tid_s, ins_l)),
+    ("reads", merge_viewer_map(prop(prev, "reads"), changed_reads)),
+    ("mentions", merge_viewer_map(prop(prev, "mentions"), changed_mentions)),
   ])
   ix(station_store::handed_in_keep(t, ukey, session_key, HANDOFF_CONNECT_UNDO_STATE, record=merged))
 }
 
-fn handoff_connect_undo_load_in_tx(t : sql_db::Db, handoff_id : String) -> Result[(base_codec::Json, base_codec::Json), String] {
-  if handoff_id == "" { return Ok((base_codec::json_obj([]), base_codec::json_obj([]))) }
+fn handoff_connect_undo_load_in_tx(t : sql_db::Db, handoff_id : String) -> Result[(base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json), String] {
+  if handoff_id == "" { return Ok((base_codec::json_obj([]), base_codec::json_obj([]), base_codec::json_obj([]), base_codec::json_obj([]))) }
   match ix(station_store::handed_in(t, handoff_connect_undo_key(handoff_id)))? {
-    Some(h) => Ok((prop(h.record, "entries"), prop(h.record, "letters")))
-    None => Ok((base_codec::json_obj([]), base_codec::json_obj([])))
+    Some(h) => Ok((prop(h.record, "entries"), prop(h.record, "letters"), prop(h.record, "reads"), prop(h.record, "mentions")))
+    None => Ok((base_codec::json_obj([]), base_codec::json_obj([]), base_codec::json_obj([]), base_codec::json_obj([])))
   }
+}
+
+fn handoff_connect_snapshot_viewer_in_tx(t : sql_db::Db, table : String, tid_j : base_codec::Json, viewer : String) -> Result[Option[(base_codec::Json, base_codec::Json)], String] {
+  if viewer == "" { return Ok(None) }
+  match t.first("SELECT n, at FROM " + table + " WHERE thread=?1 AND viewer=?2 LIMIT 1", [tid_j, base_codec::json_str(viewer)]) {
+    Ok(Some(r)) => Ok(Some((sql_db::row_val(r, "n"), sql_db::row_val(r, "at"))))
+    Ok(None) => Ok(None)
+    Err(e) if e.message.contains("no such table") => Ok(None)
+    Err(e) => Err(e.message)
+  }
+}
+
+/// Restores a reused thread on abort/drop. When `exact_only` is true (`handoff_id != ""`), deletes only
+/// rows recorded in `connect_undo ∪ insertedEntries/insertedLetters`, restores `reads`/`thread_mentions`
+/// per viewer only when the current row still matches our write (or points at a deleted entry `n`), and
+/// restores `prevMeta`/`prevViewerMarks` only when exclusive both at prepare and at abort.
+fn handoff_connect_restore_rebound_thread_in_tx(
+  t : sql_db::Db,
+  session_key : String,
+  rb : base_codec::Json,
+  inserted_entries~ : base_codec::Json = base_codec::json_obj([]),
+  inserted_letters~ : base_codec::Json = base_codec::json_obj([]),
+  undo_reads~ : base_codec::Json = base_codec::json_obj([]),
+  undo_mentions~ : base_codec::Json = base_codec::json_obj([]),
+  exact_only~ : Bool = false,
+) -> Result[Unit, String] {
+  let tid = handoff_json_i64(rb, "thread", 0L)
+  if tid <= 0L { return Ok(()) }
+  let tid_j = sql_db::int64_to_json(tid)
+  let tid_s = tid.to_string()
+  let k = base_codec::json_str(session_key)
+  let left_at = handoff_json_opt_val(rb, "leftAt")
+  if left_at is Null {
+    handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
+  } else {
+    handoff_cleared(t.run("UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3", [left_at, tid_j, k]))?
+  }
+  let has_other = match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [tid_j, k]) {
+    Ok(Some(_)) => true
+    Ok(None) => false
+    Err(e) => return Err(e.message)
+  }
+  let was_exclusive = !(prop(rb, "wasExclusive") is Bool(false))
+  let pm = prop(rb, "prevMeta")
+  if !has_other && was_exclusive && pm is Obj(_) {
+    ix(t.run(
+      "UPDATE threads SET title=?1, auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=?14, created_at=?15 WHERE id=?16",
+      [
+        handoff_json_opt_val(pm, "title"), handoff_json_opt_val(pm, "auto_title"), handoff_json_opt_val(pm, "auto_title_n"),
+        sql_db::int64_to_json(handoff_json_i64(pm, "auto_title_changes", 0L)), handoff_json_opt_val(pm, "project"),
+        sql_db::int64_to_json(handoff_json_i64(pm, "project_locked", 0L)), sql_db::int64_to_json(handoff_json_i64(pm, "auto_project", 1L)),
+        handoff_json_opt_val(pm, "tags"), handoff_json_opt_val(pm, "links"),
+        sql_db::int64_to_json(handoff_json_i64(pm, "default_hidden", 0L)), handoff_json_opt_val(pm, "shown_at"),
+        handoff_json_opt_val(pm, "hidden_at"), handoff_json_opt_val(pm, "hidden_by"),
+        handoff_json_opt_val(pm, "created_by"), sql_db::int64_to_json(handoff_json_i64(pm, "created_at", 0L)), tid_j,
+      ],
+    ))?
+  }
+  let deleted_ns : Array[Int64] = []
+  if let Some(ns) = handoff_connect_json_i64_list(inserted_entries, tid_s) {
+    for n in ns {
+      deleted_ns.push(n)
+      let nj = sql_db::int64_to_json(n)
+      for tbl in ["entries", "closed_cards", "entry_proposals", "proposal_outcomes", "dismissed"] {
+        handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1 AND n=?2", [tid_j, nj]))?
+      }
+    }
+  }
+  if let Some(ns) = handoff_connect_json_i64_list(inserted_letters, tid_s) {
+    for n in ns { handoff_cleared(t.run("DELETE FROM letters WHERE thread=?1 AND n=?2", [tid_j, sql_db::int64_to_json(n)]))? }
+  }
+  if !exact_only && !has_other {
+    if base_codec::json_get(rb, "prevMaxN") is Some(Num(mn, _)) {
+      let mn_j = sql_db::int64_to_json(mn.to_int64())
+      for tbl in ["entries", "closed_cards", "entry_proposals", "proposal_outcomes", "dismissed"] {
+        handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1 AND n>?2", [tid_j, mn_j]))?
+      }
+    }
+    if base_codec::json_get(rb, "prevMaxLetterN") is Some(Num(mln, _)) {
+      handoff_cleared(t.run("DELETE FROM letters WHERE thread=?1 AND n>?2", [tid_j, sql_db::int64_to_json(mln.to_int64())]))?
+    }
+  }
+  let restore_viewer_tbl = fn(table : String, prev_key : String, undo_all : base_codec::Json) -> Result[Unit, String] {
+    let norm = fn(v : String) -> String { if table == "thread_mentions" { jscase::lower(v) } else { v } }
+    let prev_map : Map[String, base_codec::Json] = Map::new()
+    if base_codec::json_get(rb, prev_key) is Some(Arr(rs)) {
+      for r in rs { let v = norm(field(r, "viewer")); if v != "" { prev_map.set(v, r) } }
+    }
+    let handled : Map[String, Bool] = Map::new()
+    let restore_one = fn(v : String, expect_n : base_codec::Json, expect_at : Option[base_codec::Json]) -> Result[Unit, String] {
+      let cur = match handoff_connect_snapshot_viewer_in_tx(t, table, tid_j, v)? { Some(c) => c; None => return Ok(()) }
+      if !handoff_connect_same_opt_val(cur.0, expect_n) { return Ok(()) }
+      if let Some(ea) = expect_at { if !handoff_connect_same_opt_val(cur.1, ea) { return Ok(()) } }
+      handled.set(v, true)
+      match prev_map.get(v) {
+        Some(pr) => handoff_cleared(t.run("UPDATE " + table + " SET n=?3, at=?4 WHERE thread=?1 AND viewer=?2 AND n=?5", [tid_j, base_codec::json_str(v), handoff_json_opt_val(pr, "n"), handoff_json_opt_val(pr, "at"), expect_n]))?
+        None => handoff_cleared(t.run("DELETE FROM " + table + " WHERE thread=?1 AND viewer=?2 AND n=?3", [tid_j, base_codec::json_str(v), expect_n]))?
+      }
+      Ok(())
+    }
+    if prop(undo_all, tid_s) is Obj(entries) {
+      for pair in entries {
+        restore_one(pair.0, handoff_json_opt_val(pair.1, "n"), Some(handoff_json_opt_val(pair.1, "at")))?
+      }
+    }
+    for dn in deleted_ns {
+      let nj = sql_db::int64_to_json(dn)
+      match t.all("SELECT viewer FROM " + table + " WHERE thread=?1 AND n=?2", [tid_j, nj]) {
+        Ok(rs) => {
+          for r in rs {
+            let v = text_column(r, "viewer")
+            if !handled.contains(v) { restore_one(v, nj, None)? }
+          }
+        }
+        Err(e) if e.message.contains("no such table") => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    if !exact_only && !has_other && was_exclusive {
+      if base_codec::json_get(rb, prev_key) is Some(Arr(rs)) {
+        handoff_cleared(t.run("DELETE FROM " + table + " WHERE thread=?1", [tid_j]))?
+        for r in rs {
+          handoff_cleared(t.run("INSERT OR REPLACE INTO " + table + "(viewer, thread, n, at) VALUES(?1,?2,?3,?4)", [handoff_json_opt_val(r, "viewer"), tid_j, handoff_json_opt_val(r, "n"), handoff_json_opt_val(r, "at")]))?
+        }
+      } else if base_codec::json_get(rb, "prevMaxN") is Some(Num(mn, _)) {
+        if table == "reads" { handoff_cleared(t.run("UPDATE reads SET n=?2 WHERE thread=?1 AND n>?2", [tid_j, sql_db::int64_to_json(mn.to_int64())]))? }
+        else { handoff_cleared(t.run("DELETE FROM thread_mentions WHERE thread=?1 AND n>?2", [tid_j, sql_db::int64_to_json(mn.to_int64())]))? }
+      }
+    }
+    Ok(())
+  }
+  restore_viewer_tbl("reads", "prevReads", undo_reads)?
+  restore_viewer_tbl("thread_mentions", "prevMentions", undo_mentions)?
+  if !has_other && was_exclusive {
+    if base_codec::json_get(rb, "prevViewerMarks") is Some(Obj(_)) {
+      let vm = prop(rb, "prevViewerMarks")
+      for tbl in ["hidden_chats", "shown_chats", "muted_chats", "kept_chats"] {
+        handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j]))?
+        for v in values(prop(vm, tbl)) {
+          handoff_cleared(t.run("INSERT OR IGNORE INTO " + tbl + "(viewer, thread) VALUES(?1,?2)", [v, tid_j]))?
+        }
+      }
+    }
+  }
+  Ok(())
 }
 
 fn handoff_connect_undo_clear_in_tx(t : sql_db::Db, handoff_id : String) -> Result[Unit, String] {
@@ -349,7 +574,7 @@ fn handoff_connect_restore_returned_owed(
       let replied = if handoff_is_letter(m) {
         let author = optional(field(m, "author")).unwrap_or(by)
         match ix(t.first("SELECT l.thread, l.at FROM thread_sessions m JOIN letters l ON l.thread=m.thread AND l.ts=?2 AND l.author=?3 WHERE m.session=?1 AND m.left_at IS NULL LIMIT 1", [k, base_codec::json_str(ts), base_codec::json_str(author)]))? {
-          Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND at>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "at")]))?.is_some()
+          Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND author=?3 AND at>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "at"), k]))?.is_some()
           None => false
         }
       } else {
@@ -361,11 +586,11 @@ fn handoff_connect_restore_returned_owed(
         }
         let args = if own { [k, base_codec::json_str(ts)] } else { [k, base_codec::json_str(ts), prop(m, "channel"), prop(m, "threadTs")] }
         match ix(t.first(q, args))? {
-          Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND n>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")]))?.is_some()
+          Some(r) => ix(t.first("SELECT 1 FROM entries WHERE thread=?1 AND kind='message' AND author_kind='agent' AND author=?3 AND n>?2 LIMIT 1", [sql_db::row_val(r, "thread"), sql_db::row_val(r, "n"), k]))?.is_some()
           None => false
         }
       }
-      if !replied { ix(handoff_take_in_tx(t, key, m, by, now_ms, touched, told, reset_stale=true))? }
+      if !replied { ix(handoff_take_in_tx(t, key, m, by, now_ms, touched, told, reset_stale=true, skip_edit=true))? }
     }
     Ok(())
   })?
@@ -383,6 +608,7 @@ fn handoff_connect_repair_active_file(owner : TurnOwner, fpath : String, sk : St
 }
 
 /// Repairs a stuck `prepared` file during sweep, notifies clients if `remoting` is given, and records `sk`.
+/// When called without `remoting` or `repaired_out`, defers the flip to the actor sweep so events/wake are never lost.
 fn handoff_connect_sweep_repair(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -394,6 +620,10 @@ fn handoff_connect_sweep_repair(
   home_ws : String,
   repaired_out : Option[Array[String]],
 ) -> Bool {
+  if remoting.is_none() && repaired_out.is_none() {
+    handoff_arm_prepared_sweep(owner, owner.mono_ms())
+    return false
+  }
   if !handoff_connect_repair_active_file(owner, fpath, sk, meta, now_ms) { return false }
   if let Some(out) = repaired_out { out.push(sk) }
   if let Some(r) = remoting {

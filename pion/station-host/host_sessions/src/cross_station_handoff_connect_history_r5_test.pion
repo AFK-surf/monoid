@@ -129,7 +129,7 @@ test "cross_station_handoff_connect_history: (r5-p0-1) real A->B->C composes thr
 
   // Missing dst_tid fails closed and does NOT mark hop activatedByOrigin=true.
   let in_c_after = match handoff_record(handoff_in_path(dir_c, key)) { Ok(Some(m)) => m; _ => panic("missing C in-record") }
-  let bad_hop = with_key(values(prop(in_c_after, "chain"))[1], "activatedByOrigin", base_codec::json_bool(false))
+  let bad_hop = with_key(with_key(values(prop(in_c_after, "chain"))[1], "activatedByOrigin", base_codec::json_bool(false)), "historyConfirmed", base_codec::json_bool(false))
   let bad_chain = [values(prop(in_c_after, "chain"))[0], bad_hop]
   chh_must(handoff_write_json(handoff_in_path(dir_c, key), with_key(in_c_after, "chain", base_codec::json_arr(bad_chain))), "reset hop unactivated")
   let bad_res = handoff_handle_activate(db_c, owner_c, dir_c, "station-a", "ws-1", base_codec::json_obj([
@@ -220,7 +220,7 @@ test "cross_station_handoff_connect_history: (r5-p1-2..6) crash sweep+abort, ret
   let t3 = chh_seed_rich_session(db, k3, "feishu-1", "feishu:feishu-1", "oc_p13", "om_p13", 1)
   chh_must(db.tx(fn(t) {
     let _ = t.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,10,'message','ans-1','person','lin@example.com','already answered',2000)", [sql_db::int64_to_json(t3)])?
-    let _ = t.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,11,'message','rep-1','agent','bot-a','reply',2001)", [sql_db::int64_to_json(t3)])?
+    let _ = t.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,11,'message','rep-1','agent',?2,'reply',2001)", [sql_db::int64_to_json(t3), base_codec::json_str(k3)])?
     let _ = t.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,12,'message','unans-1','person','lin@example.com','needs answer',2002)", [sql_db::int64_to_json(t3)])?
     let _ = t.run("UPDATE thread_sessions SET joined_at=?3 WHERE thread=?1 AND session=?2", [sql_db::int64_to_json(t3), base_codec::json_str(k3), sql_db::int64_to_json(now)])?
     let _ = t.run("INSERT INTO deliveries(session, thread, n, delivered_at) VALUES(?1,?2,10,3000),(?1,?2,12,3000)", [base_codec::json_str(k3), sql_db::int64_to_json(t3)])?

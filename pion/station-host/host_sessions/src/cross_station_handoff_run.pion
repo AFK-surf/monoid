@@ -498,32 +498,7 @@ fn execute_cross_station_handoff_with(
       ("path", base_codec::json_str(job.workspace_path)),
     ])
   }
-  let chain : Array[base_codec::Json] = []
-  match prev_meta {
-    Some(m) => {
-      let prev_chain = if handoff_is_preserved_connect(m) { handoff_connect_forward_chain(m) } else { values(prop(m, "chain")) }
-      for h in prev_chain { chain.push(h) }
-    }
-    None => ()
-  }
-  let hop_fields : Array[(String, base_codec::Json)] = [
-    ("station", base_codec::json_str(job.here)),
-    ("stationName", base_codec::json_str(job.here_name)),
-    ("session", base_codec::json_str(job.key)),
-    ("link", base_codec::json_str(job.origin_link)),
-    // (whether it was told all that was owed to it: `handoff_taker_of`)
-    ("activatedByOrigin", match prev_meta { Some(m) => prop(m, "activatedByOrigin"); None => base_codec::json_null() }),
-  ]
-  if let Some(m) = prev_meta && handoff_is_preserved_connect(m) {
-    hop_fields.push(("handoffId", prop(m, "handoffId")))
-    hop_fields.push(("threadMap", prop(m, "threadMap")))
-    hop_fields.push(("entryNMap", prop(m, "entryNMap")))
-    hop_fields.push(("letterNMap", prop(m, "letterNMap")))
-  }
-  chain.push(base_codec::json_obj(hop_fields))
-  let trimmed_chain : Array[base_codec::Json] = []
-  let start = if chain.length() > HANDOFF_CHAIN_MAX { chain.length() - HANDOFF_CHAIN_MAX } else { 0 }
-  for i in start..<chain.length() { trimmed_chain.push(chain[i]) }
+  let trimmed_chain = handoff_connect_build_chain(prev_meta, job.here, job.here_name, job.key, job.origin_link, HANDOFF_CHAIN_MAX)
 
   let handoff_id = handoff_new_id(job.here, job.key, job.token, job.now_ms)
   // It did not go, and `to` may have something of it: the sessions actor calls it off (`handoff_threads_call_off`).
@@ -642,6 +617,14 @@ fn execute_cross_station_handoff_with(
       Some(ex) => base_codec::json_arr(ex.thread_metas)
       None => base_codec::json_arr(threads_json)
     }
+    let req_chain = match export_opt {
+      Some(_) => base_codec::json_arr(trimmed_chain)
+      None => {
+        let stripped : Array[base_codec::Json] = []
+        for h in trimmed_chain { stripped.push(handoff_connect_strip_hop_maps(h)) }
+        base_codec::json_arr(stripped)
+      }
+    }
     let prep_req = base_codec::json_obj([
       ("method", base_codec::json_str(HANDOFF_PREPARE)), ("workspace", base_codec::json_str(job.ws)),
       ("handoffId", base_codec::json_str(handoff_id)),
@@ -650,7 +633,7 @@ fn execute_cross_station_handoff_with(
         ("session", base_codec::json_str(job.key)), ("link", base_codec::json_str(job.origin_link)),
         ("workspace", base_codec::json_str(job.ws)), ("workspacePath", base_codec::json_str(job.workspace_path)),
       ])),
-      ("workspaceAnchor", anchor), ("chain", base_codec::json_arr(trimmed_chain)),
+      ("workspaceAnchor", anchor), ("chain", req_chain),
       ("originMessageCount", sql_db::int64_to_json(job.origin_message_count)),
       ("session", base_codec::json_obj(sess_fields)), ("threads", req_threads_json),
       ("reason", base_codec::json_str(job.reason)), ("onlyForward", base_codec::json_bool(true)),
@@ -662,7 +645,14 @@ fn execute_cross_station_handoff_with(
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_req = refused_said(prep_req, job.refused)
     let mut asked_at = wall()
-    let prepared = match handoff_let_go_there(job.data, job.ws, [job.key], to_id, ask_fn) { Ok(_) => ask_fn(to_id, prep_req); Err(e) => Err("the station could not be reached: " + e) }
+    let send_prep = fn() -> Result[base_codec::Json, String] {
+      if export_opt.is_some() {
+        handoff_connect_send_framed(job.ws, to_id, prep_req, fn(r : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(to_id, r) })
+      } else {
+        ask_fn(to_id, prep_req)
+      }
+    }
+    let prepared = match handoff_let_go_there(job.data, job.ws, [job.key], to_id, ask_fn) { Ok(_) => send_prep(); Err(e) => Err("the station could not be reached: " + e) }
     let prep_ans = match prepared {
       Ok(v) => v
       Err(e) => {

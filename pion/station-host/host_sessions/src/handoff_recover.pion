@@ -211,6 +211,7 @@ fn handoff_recover_threads(
     // (the latter from a station from before)
     Err(e) => e.contains(nobody) || e.contains("handoff metadata mismatch")
   }
+  let preserve = prop(rec, "preserveSession") is Bool(true)
   let told : Array[String] = []
   for th in threads {
     let whose = fn() -> Result[String, String] { (routes.read)(field(th, "channel"), field(th, "threadTs")) }
@@ -218,8 +219,9 @@ fn handoff_recover_threads(
     if told.contains(at) { continue }
     match (if at == here { Ok(()) } else if at == "" || at == to && !not_there { Err(nobody) } else { tell(at) }) {
       Ok(_) => ()
-      // (said while the thread was that station's, so it did not just go on from there)
-      Err(e) if not_there && e.contains(nobody) && whose() == Ok(at) => ()
+      // (said while the thread was that station's, so it did not just go on from there;
+      // preserved-history moves must receive explicit confirmation from their live owner before completing)
+      Err(e) if !preserve && not_there && e.contains(nobody) && whose() == Ok(at) => ()
       Err(_) => return HandoffFound::Left
     }
     told.push(at)
@@ -350,8 +352,8 @@ fn handle_cross_station_handoff_recovered(
       }
       match handoff_handle_activate(db, owner, owner.data, from(rec), field(rec, "workspace"), handoff_threads_request(rec), now_ms) {
         Ok(_) => ()
-        // (nobody has it here either)
-        Err("unknown handoff session") if one.2 => ()
+        // (nobody has it here either; preserved-history moves retry until explicitly confirmed or bounced back)
+        Err("unknown handoff session") if one.2 && !(prop(rec, "preserveSession") is Bool(true)) => ()
         Err(e) => return Err(e)
       }
       revoke(sk)
