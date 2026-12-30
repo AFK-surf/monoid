@@ -62,15 +62,15 @@ export function parseConnectCommaQuery(search: string): ParsedQuery {
 
 export type OutgoingMessage =
   | { channel: typeof CONNECT_COMMA_CHANNEL; type: "hello" }
-  | { channel: typeof CONNECT_COMMA_CHANNEL; type: "offer"; token_hash: string; workspace: { id: string; name: string }; station: { id: string; name: string } }
+  | { channel: typeof CONNECT_COMMA_CHANNEL; type: "offer"; request_id: string; token_hash: string; workspace: { id: string; name: string }; station: { id: string; name: string } }
   | { channel: typeof CONNECT_COMMA_CHANNEL; type: "connected"; device_id: string }
   | { channel: typeof CONNECT_COMMA_CHANNEL; type: "failed"; device_id: string; reason: string }
   | { channel: typeof CONNECT_COMMA_CHANNEL; type: "cancelled" };
 
 export type IncomingMessage =
   | { channel: typeof CONNECT_COMMA_CHANNEL; type: "ready"; team?: string }
-  | { channel: typeof CONNECT_COMMA_CHANNEL; type: "registered"; server: string; device_id: string }
-  | { channel: typeof CONNECT_COMMA_CHANNEL; type: "refused"; code: string };
+  | { channel: typeof CONNECT_COMMA_CHANNEL; type: "registered"; request_id?: string; server: string; device_id: string }
+  | { channel: typeof CONNECT_COMMA_CHANNEL; type: "refused"; request_id?: string; code: string };
 
 /** Strictly validates an incoming `postMessage` event against `expectedOrigin`, `expectedSource`, and channel schema. */
 export function parseIncomingMessage(
@@ -83,19 +83,39 @@ export function parseIncomingMessage(
   if (!d || typeof d !== "object") return null;
   const rec = d as Record<string, unknown>;
   if (rec.channel !== CONNECT_COMMA_CHANNEL) return null;
+  const requestId = typeof rec.request_id === "string" && rec.request_id.trim() ? rec.request_id.trim() : undefined;
   if (rec.type === "ready") {
     const team = typeof rec.team === "string" ? rec.team.trim().slice(0, 64) : undefined;
     return team ? { channel: CONNECT_COMMA_CHANNEL, type: "ready", team } : { channel: CONNECT_COMMA_CHANNEL, type: "ready" };
   }
   if (rec.type === "registered") {
     if (typeof rec.server !== "string" || !rec.server.trim() || typeof rec.device_id !== "string" || !rec.device_id.trim()) return null;
-    return { channel: CONNECT_COMMA_CHANNEL, type: "registered", server: rec.server.trim(), device_id: rec.device_id.trim() };
+    return {
+      channel: CONNECT_COMMA_CHANNEL,
+      type: "registered",
+      ...(requestId ? { request_id: requestId } : {}),
+      server: rec.server.trim(),
+      device_id: rec.device_id.trim(),
+    };
   }
   if (rec.type === "refused") {
     const code = typeof rec.code === "string" && rec.code.trim() ? rec.code.trim() : "refused";
-    return { channel: CONNECT_COMMA_CHANNEL, type: "refused", code };
+    return {
+      channel: CONNECT_COMMA_CHANNEL,
+      type: "refused",
+      ...(requestId ? { request_id: requestId } : {}),
+      code,
+    };
   }
   return null;
+}
+
+/** Generates a unique `request_id` for correlating an `offer` with its `registered`/`refused` reply. */
+export function generateRequestId(cryptoApi: Crypto = globalThis.crypto): string {
+  if (typeof cryptoApi.randomUUID === "function") return cryptoApi.randomUUID();
+  const bytes = new Uint8Array(16);
+  cryptoApi.getRandomValues(bytes);
+  return toLowerHex(bytes.buffer);
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -353,10 +373,12 @@ function orderedRuntimes(p: OverviewProfile): string[] {
  * Eligibility requires all of: `enabled !== false`, `serves !== false`, `check.state === "ok"`,
  * `decisionOnly !== true`, `access.kind !== "service"`, `withheld` not containing `workspaceId`,
  * and at least one runtime not in `disabledRuntimes`.
+ * Selection keys are scoped by `(workspaceId, stationAddr)` so selections never carry over across machines.
  */
 export function classifyAccounts(
   overview: StationOverviewData,
   workspaceId: string,
+  stationAddr = "",
 ): { selectable: AccountOption[]; unavailable: UnavailableAccount[] } {
   const disabled = new Set(overview.disabledRuntimes);
   const selectable: AccountOption[] = [];
@@ -371,7 +393,7 @@ export function classifyAccounts(
     }
     for (const runtime of activeRuntimes) {
       selectable.push({
-        key: `${p.id}\0${runtime}`,
+        key: `${workspaceId}\0${stationAddr}\0${p.id}\0${runtime}`,
         profileId: p.id,
         name: p.name,
         runtime,
@@ -385,11 +407,38 @@ export function classifyAccounts(
   return { selectable, unavailable };
 }
 
-/** Auto-selection rule (§1.3): auto-select ONLY when exactly 1 option is eligible; 0 or >=2 never pre-selects. */
-export function resolveAutoSelection(eligibleKeys: string[], current: string): string {
-  if (eligibleKeys.length === 1) return eligibleKeys[0]!;
+/**
+ * Auto-selection rule (§1.3 + invalidation guard):
+ * - Keep `current` when it is still eligible.
+ * - Auto-select when `allowAutoPick` is true and exactly 1 option is eligible.
+ * - Never silently switch to another option when a user's explicit selection became unavailable (`allowAutoPick = false`).
+ * - Never pre-select when 0 or >=2 options are eligible.
+ */
+export function resolveAutoSelection(eligibleKeys: string[], current: string, allowAutoPick = true): string {
   if (current && eligibleKeys.includes(current)) return current;
+  if (allowAutoPick && !current && eligibleKeys.length === 1) return eligibleKeys[0]!;
   return "";
+}
+
+/** Computes station addresses whose `overview` topic should be subscribed: first 8 online + any active/selected station. */
+export function overviewSubscriptionTargets(
+  stations: StationItem[] | null,
+  extras: (string | null | undefined)[],
+): string[] {
+  if (!stations) return [];
+  const targets = stations.filter((s) => s.online && !s.blocked).slice(0, MAX_EAGER_OVERVIEWS).map((s) => s.station);
+  for (const addr of extras) {
+    if (addr && !targets.includes(addr)) targets.push(addr);
+  }
+  return targets;
+}
+
+/** Returns true when a `connect.delete` failure means the connect is already gone. */
+export function isConnectNotFoundError(err: unknown): boolean {
+  const rec = err as { code?: unknown; status?: unknown; message?: unknown } | null | undefined;
+  if (rec?.code === "not_found" || rec?.code === "http_404" || rec?.status === 404) return true;
+  const msg = typeof rec?.message === "string" ? rec.message : String(err ?? "");
+  return /\bnot[_ ]?found\b|\b404\b/i.test(msg);
 }
 
 /** Builds the `bind` payload for `comma.createConnect`. */

@@ -6,7 +6,10 @@ import {
   classifyStations,
   CONNECT_COMMA_CHANNEL,
   generateConnectToken,
+  generateRequestId,
+  isConnectNotFoundError,
   managedWorkspacesOf,
+  overviewSubscriptionTargets,
   parseConnectCommaQuery,
   parseIncomingMessage,
   parseOverview,
@@ -54,13 +57,16 @@ test("parseIncomingMessage strictly enforces origin, source, channel, and payloa
     { channel: CONNECT_COMMA_CHANNEL, type: "ready", team: "Acme" },
   );
   assert.deepEqual(
-    parseIncomingMessage({ origin, source: opener, data: { channel: CONNECT_COMMA_CHANNEL, type: "registered", server: "wss://cft.example/ws", device_id: "dev_1" } }, origin, opener),
-    { channel: CONNECT_COMMA_CHANNEL, type: "registered", server: "wss://cft.example/ws", device_id: "dev_1" },
+    parseIncomingMessage({ origin, source: opener, data: { channel: CONNECT_COMMA_CHANNEL, type: "registered", request_id: "req-1", server: "wss://cft.example/ws", device_id: "dev_1" } }, origin, opener),
+    { channel: CONNECT_COMMA_CHANNEL, type: "registered", request_id: "req-1", server: "wss://cft.example/ws", device_id: "dev_1" },
   );
   assert.deepEqual(
-    parseIncomingMessage({ origin, source: opener, data: { channel: CONNECT_COMMA_CHANNEL, type: "refused", code: "already_connected" } }, origin, opener),
-    { channel: CONNECT_COMMA_CHANNEL, type: "refused", code: "already_connected" },
+    parseIncomingMessage({ origin, source: opener, data: { channel: CONNECT_COMMA_CHANNEL, type: "refused", request_id: "req-2", code: "already_connected" } }, origin, opener),
+    { channel: CONNECT_COMMA_CHANNEL, type: "refused", request_id: "req-2", code: "already_connected" },
   );
+  const id1 = generateRequestId();
+  const id2 = generateRequestId();
+  assert.ok(id1.length > 0 && id2.length > 0 && id1 !== id2);
 });
 
 test("generateConnectToken produces salix_conn_ base64url token and matching 64-char lowercase SHA-256 hex", async () => {
@@ -129,16 +135,21 @@ test("classifyAccounts enforces all eligibility rules, splits multi-runtime prof
     ],
     connects: [],
   })!;
-  const res = classifyAccounts(ov, "w1");
+  const res = classifyAccounts(ov, "w1", "w1/st1");
+  const resOtherStation = classifyAccounts(ov, "w1", "w1/st2");
   assert.equal(res.selectable.length, 2);
+  assert.notEqual(res.selectable[0]!.key, resOtherStation.selectable[0]!.key);
   assert.equal(res.selectable[0]!.runtimeName, "Antigravity CLI");
   assert.equal(res.selectable[1]!.runtimeName, "Claude Code");
   assert.deepEqual(res.unavailable.map((u) => u.profileId), ["p3", "p4"]);
 
   // >=2 accounts must NEVER auto-select
   assert.equal(resolveAutoSelection(res.selectable.map((a) => a.key), ""), "");
-  // Exactly 1 account auto-selects
-  assert.equal(resolveAutoSelection([res.selectable[0]!.key], ""), res.selectable[0]!.key);
+  // Exactly 1 account auto-selects on initial load (allowAutoPick=true, current="")
+  assert.equal(resolveAutoSelection([res.selectable[0]!.key], "", true), res.selectable[0]!.key);
+  // Explicit selection that disappeared must NEVER silently switch to another single option
+  assert.equal(resolveAutoSelection([res.selectable[0]!.key], "gone\0claude", true), "");
+  assert.equal(resolveAutoSelection([res.selectable[0]!.key], "", false), "");
   // Existing valid selection is kept
   assert.equal(resolveAutoSelection(res.selectable.map((a) => a.key), res.selectable[1]!.key), res.selectable[1]!.key);
   // Invalidated selection is cleared
@@ -148,4 +159,17 @@ test("classifyAccounts enforces all eligibility rules, splits multi-runtime prof
   assert.deepEqual(buildCommaBind(res.selectable[1]!), { runtime: "claude", profile: "p2", profiles: ["p2"] });
   assert.equal(runtimeLabel("dsh"), "DeepSeek Harness");
   assert.equal(runtimeLabel("mar"), "Monoid Agent Runtime");
+
+  // 9th+ selected station is always included in overview subscription targets
+  const tenStations = parseStations(Array.from({ length: 10 }, (_, i) => ({
+    station: `w1/s${i + 1}`, id: `s${i + 1}`, name: `box-${i + 1}`, online: true, reconnecting: false, stateText: "Online", summary: "",
+  })));
+  const targets = overviewSubscriptionTargets(tenStations, ["w1/s9"]);
+  assert.equal(targets.length, 9);
+  assert.ok(targets.includes("w1/s9"));
+
+  // connect.delete not-found classification
+  assert.equal(isConnectNotFoundError({ code: "not_found" }), true);
+  assert.equal(isConnectNotFoundError(new Error("connect 404 not found")), true);
+  assert.equal(isConnectNotFoundError(new Error("station offline")), false);
 });

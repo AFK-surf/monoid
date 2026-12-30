@@ -154,26 +154,21 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
               window.dispatchEvent(new MessageEvent("message", {
                 origin: cftOrigin,
                 source: fakeOpener,
-                data: { channel: "monoid.connectComma.v1", ...offerReply },
+                data: { channel: "monoid.connectComma.v1", request_id: msg.request_id, ...offerReply },
               }));
             });
           }
         };
+        window.fakeOpener = fakeOpener;
         Object.defineProperty(window, "opener", { value: fakeOpener, configurable: true });
       } else {
         Object.defineProperty(window, "opener", { value: null, configurable: true });
       }
-      window.pushTopic = (key, value) => {
-        for (const fn of window.listeners[key] || []) fn(value);
-      };
-      window.setAccounts = (acc) => {
-        fixtures.accounts = acc;
-        window.pushTopic("accounts", acc);
-      };
       window.client = {
-        subscribe(topic, receive) {
+        subscribe(topic, receive, onError, onWaiting) {
           const key = topic.topic === "stations" ? `stations:${topic.scope}` : topic.topic === "overview" ? `overview:${topic.station}` : topic.topic;
-          (window.listeners[key] ||= []).push(receive);
+          const entry = { receive, onError, onWaiting };
+          (window.listeners[key] ||= []).push(entry);
           if (topic.topic === "accounts") receive(fixtures.accounts);
           else if (topic.topic === "workspaces") {
             receive(fixtures.accounts.map((account, i) => ({
@@ -185,10 +180,11 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
             receive(fixtures.stations[topic.scope] || []);
           } else if (topic.topic === "overview") {
             const ov = fixtures.overviews[topic.station];
-            if (ov) receive(ov);
+            if (ov === "__ERROR__") onError?.(new Error("overview read failed"));
+            else if (ov) receive(ov);
           }
           return () => {
-            window.listeners[key] = (window.listeners[key] || []).filter((f) => f !== receive);
+            window.listeners[key] = (window.listeners[key] || []).filter((e) => e !== entry);
           };
         },
         async call(name, params) {
@@ -197,8 +193,24 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
             if (createConnectError) throw new Error(createConnectError);
             return createConnectResult;
           }
+          if (name === "connect.delete" && window.onConnectDelete) {
+            return await window.onConnectDelete(params);
+          }
           return { ok: true };
         },
+      };
+      window.pushTopic = (key, value) => {
+        for (const e of window.listeners[key] || []) e.receive(value);
+      };
+      window.failTopic = (key, msg) => {
+        for (const e of window.listeners[key] || []) e.onError?.(new Error(msg));
+      };
+      window.invalidateTopic = (key) => {
+        for (const e of window.listeners[key] || []) e.onWaiting?.();
+      };
+      window.setAccounts = (acc) => {
+        fixtures.accounts = acc;
+        window.pushTopic("accounts", acc);
       };
     }, { hasOpener, autoReady, offerReply, createConnectResult, createConnectError, fixtures, cftOrigin });
     await page.addStyleTag({ content: commaBundle.css });
@@ -259,7 +271,7 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
         const { context, page } = await createPage({ colorScheme, width, height });
         try {
           await mountComma(page, { fixtures: singleFixtures });
-          await page.getByRole("button", { name: "连接" }).waitFor();
+          await page.getByText("Team Gemini").waitFor();
           assert.equal(await page.locator('input[type="radio"]').count(), 0);
           assert.equal(await page.getByRole("button", { name: "连接" }).isDisabled(), false);
           const overflow = await page.evaluate(() => document.querySelector("main").scrollWidth > window.innerWidth);
@@ -384,6 +396,168 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
       await page.getByRole("heading", { name: "没有连接任何东西" }).waitFor();
       const cancelMsg = await page.evaluate(() => window.postedToOpener.find((p) => p.msg.type === "cancelled"));
       assert.deepEqual(cancelMsg?.msg, { channel: "monoid.connectComma.v1", type: "cancelled" });
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("P1-1 invalidation does not silently switch station and cross-station account selection resets", async () => {
+    const { context, page } = await createPage();
+    try {
+      const twoStations = {
+        accounts: singleFixtures.accounts,
+        workspaces: singleFixtures.workspaces,
+        stations: {
+          ws1: [
+            { station: "ws1/st1", id: "st1", name: "tha-1", online: true, reconnecting: false, stateText: "Online", summary: "" },
+            { station: "ws1/st2", id: "st2", name: "tha-2", online: true, reconnecting: false, stateText: "Online", summary: "" },
+          ],
+        },
+        overviews: {
+          "ws1/st1": {
+            comma: true,
+            profiles: [
+              { id: "p1", name: "Shared A", runtimes: ["claude"], enabled: true, serves: true, withheld: [], check: { state: "ok" }, checkText: "OK", access: { kind: "subscription" } },
+              { id: "p2", name: "Shared B", runtimes: ["agy"], enabled: true, serves: true, withheld: [], check: { state: "ok" }, checkText: "OK", access: { kind: "subscription" } },
+            ],
+            connects: [],
+          },
+          "ws1/st2": {
+            comma: true,
+            profiles: [
+              { id: "p1", name: "Shared A", runtimes: ["claude"], enabled: true, serves: true, withheld: [], check: { state: "ok" }, checkText: "OK", access: { kind: "subscription" } },
+              { id: "p2", name: "Shared B", runtimes: ["agy"], enabled: true, serves: true, withheld: [], check: { state: "ok" }, checkText: "OK", access: { kind: "subscription" } },
+            ],
+            connects: [],
+          },
+        },
+      };
+      await mountComma(page, { fixtures: twoStations });
+      await page.locator('input[name="station"][value="ws1/st1"]').check();
+      await page.locator('input[name="account"]').first().check();
+      assert.equal(await page.getByRole("button", { name: "连接" }).isDisabled(), false);
+
+      // Switch to st2: account selection must reset even though p1+claude exists on both stations
+      await page.locator('input[name="station"][value="ws1/st2"]').check();
+      assert.equal(await page.locator('input[name="account"]:checked').count(), 0);
+      assert.equal(await page.getByRole("button", { name: "连接" }).isDisabled(), true);
+
+      // Now st2 goes offline leaving only st1: must NOT silently auto-select st1!
+      await page.evaluate(() => {
+        window.pushTopic("stations:ws1", [
+          { station: "ws1/st1", id: "st1", name: "tha-1", online: true, reconnecting: false, stateText: "Online", summary: "" },
+          { station: "ws1/st2", id: "st2", name: "tha-2", online: false, reconnecting: false, stateText: "Offline", summary: "Offline now" },
+        ]);
+      });
+      await page.locator('input[name="station"][value="ws1/st1"]').waitFor();
+      assert.equal(await page.locator('input[name="station"]:checked').count(), 0);
+      assert.equal(await page.getByRole("button", { name: "连接" }).isDisabled(), true);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("P1-2 late registered with stale request_id triggers failed(stale_offer) and never calls createConnect", async () => {
+    const { context, page } = await createPage();
+    try {
+      await mountComma(page, { offerReply: null });
+      await page.getByRole("button", { name: "连接" }).click();
+      await page.waitForFunction(() => window.postedToOpener.some((p) => p.msg.type === "offer"));
+      const offer = await page.evaluate(() => window.postedToOpener.find((p) => p.msg.type === "offer"));
+      assert.ok(typeof offer.msg.request_id === "string" && offer.msg.request_id.length > 0);
+
+      // Send a registered message with a mismatched request_id
+      await page.evaluate((origin) => {
+        window.dispatchEvent(new MessageEvent("message", {
+          origin,
+          source: window.fakeOpener,
+          data: { channel: "monoid.connectComma.v1", type: "registered", request_id: "stale-req-0", server: "wss://teams.example.com/ws", device_id: "dev_orphan" },
+        }));
+      }, cftOrigin);
+
+      await page.waitForFunction(() => window.postedToOpener.some((p) => p.msg.type === "failed" && p.msg.reason === "stale_offer"));
+      const staleCleanup = await page.evaluate(() => window.postedToOpener.find((p) => p.msg.type === "failed"));
+      assert.deepEqual(staleCleanup.msg, { channel: "monoid.connectComma.v1", type: "failed", device_id: "dev_orphan", reason: "stale_offer" });
+      assert.equal(await page.evaluate(() => window.coreCalls.length), 0);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("P1-4 9th+ selected station subscribes to overview and recovers from overview error via retry", async () => {
+    const { context, page } = await createPage();
+    try {
+      const tenStations = Array.from({ length: 10 }, (_, i) => ({
+        station: `ws1/st${i + 1}`, id: `st${i + 1}`, name: `box-${i + 1}`, online: true, reconnecting: false, stateText: "Online", summary: "",
+      }));
+      const tenOverviews = Object.fromEntries(tenStations.map((s) => [s.station, { comma: true, profiles: [], connects: [] }]));
+      tenOverviews["ws1/st9"] = "__ERROR__";
+      await mountComma(page, {
+        fixtures: {
+          accounts: singleFixtures.accounts,
+          workspaces: singleFixtures.workspaces,
+          stations: { ws1: tenStations },
+          overviews: tenOverviews,
+        },
+      });
+      await page.locator('input[name="station"][value="ws1/st9"]').check();
+      await page.getByRole("alert").waitFor();
+      assert.match(await page.getByRole("alert").innerText(), /overview read failed/);
+
+      // Fix 9th station overview and click retry
+      await page.evaluate((p) => {
+        window.pushTopic("overview:ws1/st9", { comma: true, profiles: p, connects: [] });
+      }, singleFixtures.overviews["ws1/st1"].profiles);
+      await page.getByText("Team Gemini").waitFor();
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("P1-3 M10 cleaning state ignores late connected race and keeps pendingConnect on delete failure", async () => {
+    const { context, page } = await createPage();
+    try {
+      await page.clock.install();
+      await mountComma(page, { fixtures: singleFixtures });
+      await page.getByText("Team Gemini").waitFor();
+      await page.getByRole("button", { name: "连接" }).click();
+      await page.waitForFunction(() => window.coreCalls.some(([n]) => n === "comma.createConnect"));
+      // Let setPendingConnect commit and install the 45s stuck timer, then fast-forward 46s
+      await page.clock.runFor(100);
+      await page.clock.fastForward(46_000);
+      await page.getByRole("button", { name: "再试一次" }).waitFor();
+
+      // First connect.delete fails (non-404): must stay in M10 with ErrorLine and keep pendingConnect.
+      // Second connect.delete hangs in "cleaning" while overview pushes connected (must be ignored!) then succeeds.
+      await page.evaluate(() => {
+        let attempt = 0;
+        window.onConnectDelete = () => {
+          attempt++;
+          if (attempt === 1) return Promise.reject(new Error("station busy deleting"));
+          return new Promise((resolve) => {
+            window.resolveSecondDelete = () => resolve({ ok: true });
+          });
+        };
+      });
+      await page.getByRole("button", { name: "再试一次" }).click();
+      await page.getByRole("alert").waitFor();
+      assert.match(await page.getByRole("alert").innerText(), /station busy deleting/);
+      assert.equal(await page.evaluate(() => window.postedToOpener.some((p) => p.msg.type === "failed")), false);
+
+      // Second retry enters "cleaning": late connected push must be ignored (no connected+failed race!)
+      await page.getByRole("button", { name: "再试一次" }).click();
+      await page.waitForFunction(() => typeof window.resolveSecondDelete === "function");
+      await page.evaluate((ov) => {
+        window.pushTopic("overview:ws1/st1", { ...ov, connects: [{ id: "comma", connection: { state: "connected" } }] });
+      }, singleFixtures.overviews["ws1/st1"]);
+      assert.equal(await page.evaluate(() => window.postedToOpener.some((p) => p.msg.type === "connected")), false);
+
+      // Complete second delete: sends failed(timeout) and returns to M6 form
+      await page.evaluate(() => window.resolveSecondDelete());
+      await page.getByRole("button", { name: "连接" }).waitFor();
+      const failedMsg = await page.evaluate(() => window.postedToOpener.find((p) => p.msg.type === "failed"));
+      assert.deepEqual(failedMsg?.msg, { channel: "monoid.connectComma.v1", type: "failed", device_id: "dev_1", reason: "timeout" });
+      assert.equal(await page.evaluate(() => window.postedToOpener.some((p) => p.msg.type === "connected")), false);
     } finally {
       await context.close();
     }

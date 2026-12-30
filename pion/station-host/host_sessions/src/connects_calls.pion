@@ -631,7 +631,7 @@ fn comma_line(line : String) -> Option[base_codec::Json] {
 
 // POST /comma/connects: a connect made of the line Comma shows, its agents' model as `bind` says.
 fn comma_create(w : World, job : MemberConnects, asker : Asker, input : base_codec::Json) -> Result[Answered,Refusal] {
-  let line = match comma_line(field(input,"line")) { Some(l) => l; None => return Err(refusal(400,asker.tr("station.comma.badLine",[]))) }
+  let line = match comma_line(field(input,"line")) { Some(l) => l; None => return Err(refusal(400,asker.tr("station.comma.badLineTeams",[]))) }
   let connects = connects_of(base_codec::json_obj(read_config_obj(w,job.data)))
   let taken : Array[String] = []
   for c in connects { taken.push(field(c,"id")) }

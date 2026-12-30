@@ -15,7 +15,7 @@ export const choice = style({
   display: "flex", alignItems: "flex-start", gap: "10px", padding: "10px 12px", borderRadius: vars.rCard,
   border: `1px solid ${vars.line}`, background: vars.canvas, cursor: "default", textAlign: "left",
   selectors: {
-    "&:hover:not(:has(input:disabled))": { background: vars.hover },
+    "&:not(:has(input:disabled)):not(:has(input:checked)):hover": { background: vars.hover },
     "&:has(input:checked)": { borderColor: vars.accent, background: vars.accentBg },
   },
 });

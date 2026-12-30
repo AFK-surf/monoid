@@ -1,8 +1,9 @@
 // Where Comma for Teams sends a team admin to connect a workspace station without copying a command
 // (`/connect/comma?return=<cft-origin>&name=<team>`). The page verifies `window.opener` via a `hello`/`ready`
 // postMessage handshake, lets the admin confirm workspace, machine, and account (never pre-selecting when >=2 accounts
-// are eligible), generates a 32-byte random token locally in the browser, sends only its SHA-256 hash to CFT, creates
-// the connect on the station via `comma.createConnect`, and closes itself once the station reports `connected`.
+// are eligible and never silently switching when an explicit selection becomes unavailable), generates a 32-byte random
+// token locally in the browser, sends only its SHA-256 hash + `request_id` to CFT, creates the connect on the station
+// via `comma.createConnect`, and closes itself once the station reports `connected`.
 import { render } from "preact";
 import { useCallback, useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { addWords, I18nRoot, t, type Words } from "@stillfail/ui/i18n.ts";
@@ -28,13 +29,15 @@ import {
   CONNECT_COMMA_CHANNEL,
   CONNECT_TIMEOUT_MS,
   generateConnectToken,
+  generateRequestId,
   HELLO_TIMEOUT_MS,
   type IncomingMessage,
+  isConnectNotFoundError,
   type ListedWorkspaces,
   managedWorkspacesOf,
-  MAX_EAGER_OVERVIEWS,
   OFFER_TIMEOUT_MS,
   type OutgoingMessage,
+  overviewSubscriptionTargets,
   parseConnectCommaQuery,
   parseIncomingMessage,
   parseOverview,
@@ -66,31 +69,42 @@ function ConnectComma() {
   const prevPageKeyRef = useRef<string>("");
   const formFocusedRef = useRef(false);
 
+  // M0 sign-in landing tab status
+  const [signedError, setSignedError] = useState<string | null>(null);
+  const [signedBusy, setSignedBusy] = useState(false);
+
   // Handshake state with CFT opener
   const [handshake, setHandshake] = useState<"checking" | "ready" | "lost">(() =>
     parsed.kind === "valid" ? (window.opener == null || window.opener.closed ? "lost" : "checking") : "ready",
   );
   const [readyTeam, setReadyTeam] = useState("");
-  const offerWaiterRef = useRef<{
+  const activeOfferRef = useRef<{
+    requestId: string;
     resolve: (msg: Extract<IncomingMessage, { type: "registered" | "refused" }>) => void;
     reject: (err: Error) => void;
   } | null>(null);
+  const staleOfferIdsRef = useRef<Set<string>>(new Set());
 
   // Auth, workspaces, stations, overviews
   const [signedIn, setSignedIn] = useState<boolean | null>(null);
   const [waitingSignIn, setWaitingSignIn] = useState(false);
   const [listed, setListed] = useState<ListedWorkspaces>(null);
   const [wsSelection, setWsSelection] = useState("");
+  const [wsAutoBlocked, setWsAutoBlocked] = useState(false);
   const [stations, setStations] = useState<StationItem[] | null>(null);
   const [stationSelection, setStationSelection] = useState("");
+  const [stationAutoBlocked, setStationAutoBlocked] = useState(false);
   const [overviews, setOverviews] = useState<Record<string, StationOverviewData | undefined>>({});
+  const [overviewErrors, setOverviewErrors] = useState<Record<string, string | undefined>>({});
+  const [overviewRetryGen, setOverviewRetryGen] = useState(0);
   const [accountSelection, setAccountSelection] = useState("");
+  const [accountAutoBlocked, setAccountAutoBlocked] = useState(false);
 
-  // Submission / connection lifecycle
-  const [phase, setPhase] = useState<"form" | "connecting" | "stuck" | "done" | "cancelled">("form");
+  // Submission / connection lifecycle (explicit "cleaning" state prevents connected/failed race on M10 retry)
+  const [phase, setPhase] = useState<"form" | "connecting" | "stuck" | "cleaning" | "done" | "cancelled">("form");
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [retrying, setRetrying] = useState(false);
+  const [cleanError, setCleanError] = useState<string | null>(null);
   const [pendingConnect, setPendingConnect] = useState<{
     station: string;
     stationName: string;
@@ -106,15 +120,28 @@ function ConnectComma() {
     return true;
   }, [parsed]);
 
-  // M0: sign-in landing tab (?signed=1)
+  // M0: sign-in landing tab (?signed=1) — only close when takeSignedIn() succeeds; show retry on failure
+  const runSignedTake = useCallback(() => {
+    setSignedBusy(true);
+    setSignedError(null);
+    void takeSignedIn().then(
+      () => {
+        setSignedBusy(false);
+        try { window.close(); } catch { /* ignore */ }
+      },
+      (err) => {
+        setSignedBusy(false);
+        setSignedError(err instanceof Error ? err.message : String(err));
+      },
+    );
+  }, []);
+
   useEffect(() => {
     if (parsed.kind !== "signed") return;
-    void takeSignedIn().finally(() => {
-      try { window.close(); } catch { /* ignore */ }
-    });
-  }, [parsed]);
+    runSignedTake();
+  }, [parsed, runSignedTake]);
 
-  // Handshake listener + initial hello
+  // Handshake listener + initial hello (strict request_id correlation for offer replies)
   useEffect(() => {
     if (parsed.kind !== "valid") return;
     const opener = window.opener as Window | null;
@@ -130,10 +157,27 @@ function ConnectComma() {
         setHandshake("ready");
         return;
       }
-      if ((msg.type === "registered" || msg.type === "refused") && offerWaiterRef.current) {
-        const waiter = offerWaiterRef.current;
-        offerWaiterRef.current = null;
-        waiter.resolve(msg);
+      if (msg.type === "registered") {
+        const active = activeOfferRef.current;
+        const matchesActive = active !== null && (
+          msg.request_id === active.requestId ||
+          (msg.request_id === undefined && staleOfferIdsRef.current.size === 0)
+        );
+        if (matchesActive) {
+          activeOfferRef.current = null;
+          active.resolve(msg);
+        } else {
+          // Late or mismatched registered reply for a timed-out/aborted offer: clean up orphan registration in CFT.
+          postToOpener({ channel: CONNECT_COMMA_CHANNEL, type: "failed", device_id: msg.device_id, reason: "stale_offer" });
+        }
+        return;
+      }
+      if (msg.type === "refused") {
+        const active = activeOfferRef.current;
+        if (active && (msg.request_id === active.requestId || (msg.request_id === undefined && staleOfferIdsRef.current.size === 0))) {
+          activeOfferRef.current = null;
+          active.resolve(msg);
+        }
       }
     };
     window.addEventListener("message", onMessage);
@@ -186,25 +230,26 @@ function ConnectComma() {
       { topic: "workspaces" },
       (value) => { setListed(managedWorkspacesOf(value)); },
       () => { setListed({ managed: [] }); },
-      () => { setListed(null); setWsSelection(""); },
+      () => { setListed(null); setWsSelection(""); setWsAutoBlocked(false); },
     );
   }, [signedIn, parsed, handshake]);
 
   const managed = listed?.managed ?? [];
   const eligibleWorkspaces = useMemo(() => managed.filter((w) => !w.orgManaged && !w.locked), [managed]);
   const selectedWsId = useMemo(
-    () => resolveAutoSelection(eligibleWorkspaces.map((w) => w.id), wsSelection),
-    [eligibleWorkspaces, wsSelection],
+    () => resolveAutoSelection(eligibleWorkspaces.map((w) => w.id), wsSelection, !wsAutoBlocked),
+    [eligibleWorkspaces, wsSelection, wsAutoBlocked],
   );
   const chosenWorkspace = useMemo(
     () => eligibleWorkspaces.find((w) => w.id === selectedWsId) ?? null,
     [eligibleWorkspaces, selectedWsId],
   );
 
-  // Sync cleared workspace selection
+  // Invalidation guard: if an explicitly selected workspace disappears, clear it and block silent auto-switch
   useEffect(() => {
     if (wsSelection && !eligibleWorkspaces.some((w) => w.id === wsSelection)) {
       setWsSelection("");
+      setWsAutoBlocked(true);
     }
   }, [wsSelection, eligibleWorkspaces]);
 
@@ -213,14 +258,20 @@ function ConnectComma() {
     if (!chosenWorkspace) {
       setStations(null);
       setStationSelection("");
+      setStationAutoBlocked(false);
       setOverviews({});
+      setOverviewErrors({});
       setAccountSelection("");
+      setAccountAutoBlocked(false);
       return;
     }
     setStations(null);
     setStationSelection("");
+    setStationAutoBlocked(false);
     setOverviews({});
+    setOverviewErrors({});
     setAccountSelection("");
+    setAccountAutoBlocked(false);
     return core().subscribe(
       { topic: "stations", scope: chosenWorkspace.id },
       (value) => { setStations(parseStations(value)); },
@@ -229,14 +280,26 @@ function ConnectComma() {
     );
   }, [chosenWorkspace?.id]);
 
-  // Overview subscriptions: up to 8 online stations eagerly, plus whichever station is selected
-  const overviewTargets = useMemo(() => {
-    if (!stations) return [];
-    const online = stations.filter((s) => s.online && !s.blocked).slice(0, MAX_EAGER_OVERVIEWS).map((s) => s.station);
-    if (stationSelection && !online.includes(stationSelection)) online.push(stationSelection);
-    return online;
-  }, [stations, stationSelection]);
-  const overviewTargetsKey = overviewTargets.join("\n");
+  const outdatedText = t("web-pages.cloud.connectComma.machineOutdated");
+  const stationGroups = useMemo(
+    () => classifyStations(stations ?? [], overviews, outdatedText),
+    [stations, overviews, outdatedText],
+  );
+  const selectedStationAddr = useMemo(
+    () => resolveAutoSelection(stationGroups.selectable.map((c) => c.station.station), stationSelection, !stationAutoBlocked),
+    [stationGroups.selectable, stationSelection, stationAutoBlocked],
+  );
+  const chosenStation = useMemo(
+    () => stationGroups.selectable.find((c) => c.station.station === selectedStationAddr)?.station ?? null,
+    [stationGroups.selectable, selectedStationAddr],
+  );
+
+  // Overview subscriptions: first 8 online non-blocked stations + active selected station (including 9th+ or auto-selected)
+  const overviewTargets = useMemo(
+    () => overviewSubscriptionTargets(stations, [stationSelection, selectedStationAddr, pendingConnect?.station]),
+    [stations, stationSelection, selectedStationAddr, pendingConnect?.station],
+  );
+  const overviewTargetsKey = `${overviewTargets.join("\n")}#${overviewRetryGen}`;
 
   useEffect(() => {
     if (!overviewTargets.length) return;
@@ -245,56 +308,71 @@ function ConnectComma() {
         { topic: "overview", station },
         (value) => {
           const parsedOv = parseOverview(value);
-          if (parsedOv) setOverviews((prev) => ({ ...prev, [station]: parsedOv }));
+          if (parsedOv) {
+            setOverviews((prev) => ({ ...prev, [station]: parsedOv }));
+            setOverviewErrors((prev) => (prev[station] ? { ...prev, [station]: undefined } : prev));
+          }
         },
-        () => {},
+        (err) => {
+          const msg = (err as { message?: unknown })?.message;
+          setOverviewErrors((prev) => ({ ...prev, [station]: typeof msg === "string" && msg ? msg : String(err) }));
+        },
+        () => {
+          setOverviews((prev) => {
+            if (!(station in prev)) return prev;
+            const next = { ...prev };
+            delete next[station];
+            return next;
+          });
+          setOverviewErrors((prev) => (prev[station] ? { ...prev, [station]: undefined } : prev));
+        },
       ),
     );
     return () => { for (const stop of stops) stop(); };
   }, [overviewTargetsKey]);
 
-  const outdatedText = t("web-pages.cloud.connectComma.machineOutdated");
-  const stationGroups = useMemo(
-    () => classifyStations(stations ?? [], overviews, outdatedText),
-    [stations, overviews, outdatedText],
-  );
-  const selectedStationAddr = useMemo(
-    () => resolveAutoSelection(stationGroups.selectable.map((c) => c.station.station), stationSelection),
-    [stationGroups.selectable, stationSelection],
-  );
-  const chosenStation = useMemo(
-    () => stationGroups.selectable.find((c) => c.station.station === selectedStationAddr)?.station ?? null,
-    [stationGroups.selectable, selectedStationAddr],
-  );
-
+  // Invalidation guard: if an explicitly selected station goes offline/outdated/blocked, clear without silently switching
   useEffect(() => {
     if (stationSelection && !stationGroups.selectable.some((c) => c.station.station === stationSelection)) {
       setStationSelection("");
+      setStationAutoBlocked(true);
       setAccountSelection("");
+      setAccountAutoBlocked(false);
     }
   }, [stationSelection, stationGroups.selectable]);
 
+  // Reset account selection whenever active station changes (prevents cross-station profile carry-over)
+  useEffect(() => {
+    setAccountSelection("");
+    setAccountAutoBlocked(false);
+  }, [chosenStation?.station]);
+
   const selectedOverview = chosenStation ? overviews[chosenStation.station] : undefined;
+  const selectedOverviewError = chosenStation ? overviewErrors[chosenStation.station] : undefined;
   const accountGroups = useMemo(
-    () => (selectedOverview && chosenWorkspace ? classifyAccounts(selectedOverview, chosenWorkspace.id) : null),
-    [selectedOverview, chosenWorkspace?.id],
+    () => (selectedOverview && chosenWorkspace && chosenStation
+      ? classifyAccounts(selectedOverview, chosenWorkspace.id, chosenStation.station)
+      : null),
+    [selectedOverview, chosenWorkspace?.id, chosenStation?.station],
   );
   const selectedAccountKey = useMemo(
-    () => resolveAutoSelection(accountGroups?.selectable.map((a) => a.key) ?? [], accountSelection),
-    [accountGroups, accountSelection],
+    () => resolveAutoSelection(accountGroups?.selectable.map((a) => a.key) ?? [], accountSelection, !accountAutoBlocked),
+    [accountGroups, accountSelection, accountAutoBlocked],
   );
   const chosenAccount = useMemo(
     () => accountGroups?.selectable.find((a) => a.key === selectedAccountKey) ?? null,
     [accountGroups, selectedAccountKey],
   );
 
+  // Invalidation guard: if an explicitly selected account becomes ineligible, clear without silently switching
   useEffect(() => {
     if (accountSelection && !accountGroups?.selectable.some((a) => a.key === accountSelection)) {
       setAccountSelection("");
+      setAccountAutoBlocked(true);
     }
   }, [accountSelection, accountGroups]);
 
-  // Monitor pending connect connection.state via overview subscription (zero polling)
+  // Monitor pending connect connection.state via overview subscription (ignored during "cleaning" to avoid connected+failed race)
   const pendingOverview = pendingConnect ? overviews[pendingConnect.station] : undefined;
   const pendingStatus = useMemo(
     () => pendingConnect && pendingOverview
@@ -354,7 +432,7 @@ function ConnectComma() {
     if (handshake === "lost") return "M2";
     if (phase === "cancelled") return "M12";
     if (phase === "done") return "M11";
-    if (phase === "stuck") return "M10";
+    if (phase === "stuck" || phase === "cleaning") return "M10";
     if (signedIn === false) return waitingSignIn ? "M3b" : "M3";
     if (signedIn === null || listed === null || handshake === "checking") return "M4";
     if (managed.length === 0) return "M5";
@@ -388,20 +466,29 @@ function ConnectComma() {
     prevPageKeyRef.current = pageState;
   }, [pageState, pageTitle]);
 
-  // §1.6: on entering form with an undecided radio group, focus the first undecided radio group;
-  // when all 3 are already decided, do not move focus.
+  // §1.6: wait until an undecided radio group is actually rendered (or all 3 fields are settled) before marking done.
   useEffect(() => {
     if (pageState !== "M6" || formFocusedRef.current) return;
     const form = formRef.current;
     if (!form) return;
-    const firstUndecided = form.querySelector<HTMLInputElement>('fieldset input[type="radio"]:not(:disabled)');
-    if (firstUndecided) {
-      const name = firstUndecided.name;
-      const checked = form.querySelector<HTMLInputElement>(`input[type="radio"][name="${name}"]:checked`);
-      if (!checked) firstUndecided.focus();
+    const radios = Array.from(form.querySelectorAll<HTMLInputElement>('fieldset input[type="radio"]:not(:disabled)'));
+    const seenNames = new Set<string>();
+    for (const radio of radios) {
+      if (seenNames.has(radio.name)) continue;
+      seenNames.add(radio.name);
+      const checked = form.querySelector<HTMLInputElement>(`input[type="radio"][name="${radio.name}"]:checked`);
+      if (!checked) {
+        radio.focus();
+        formFocusedRef.current = true;
+        return;
+      }
     }
-    formFocusedRef.current = true;
-  }, [pageState, stations, selectedOverview]);
+    const stationsSettled = !chosenWorkspace || stations !== null;
+    const accountsSettled = !chosenStation || Boolean(accountGroups) || Boolean(selectedOverviewError);
+    if (stationsSettled && accountsSettled) {
+      formFocusedRef.current = true;
+    }
+  }, [pageState, chosenWorkspace, stations, chosenStation, accountGroups, selectedOverviewError]);
 
   const openSignInTab = () => {
     userActedRef.current = true;
@@ -417,17 +504,23 @@ function ConnectComma() {
   };
 
   const handleRetryFromStuck = async () => {
-    if (!pendingConnect || retrying) return;
+    if (!pendingConnect || phase === "cleaning") return;
     userActedRef.current = true;
-    setRetrying(true);
+    setPhase("cleaning");
+    setCleanError(null);
     try {
       await core().call("connect.delete", { station: pendingConnect.station, id: pendingConnect.connectId });
-    } catch {
-      // Best-effort cleanup of half-created connect before returning to form.
+    } catch (err) {
+      if (!isConnectNotFoundError(err)) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setCleanError(t("web-pages.cloud.connectComma.errStation", { error: msg }));
+        setPhase("stuck");
+        return;
+      }
     }
     postToOpener({ channel: CONNECT_COMMA_CHANNEL, type: "failed", device_id: pendingConnect.deviceId, reason: "timeout" });
     setPendingConnect(null);
-    setRetrying(false);
+    setCleanError(null);
     setError(null);
     setPhase("form");
   };
@@ -448,26 +541,32 @@ function ConnectComma() {
     try {
       const generated = await generateConnectToken();
       rawToken = generated.raw;
+      const requestId = generateRequestId();
       const reply = await new Promise<Extract<IncomingMessage, { type: "registered" | "refused" }>>((resolve, reject) => {
         // timer: 15s deadline waiting for CFT registered/refused reply
         const timer = window.setTimeout(() => {
-          offerWaiterRef.current = null;
+          if (activeOfferRef.current?.requestId === requestId) {
+            activeOfferRef.current = null;
+            staleOfferIdsRef.current.add(requestId);
+          }
           reject(new Error("NO_ANSWER"));
         }, OFFER_TIMEOUT_MS);
-        offerWaiterRef.current = {
+        activeOfferRef.current = {
+          requestId,
           resolve: (msg) => { window.clearTimeout(timer); resolve(msg); },
           reject: (err) => { window.clearTimeout(timer); reject(err); },
         };
         const sent = postToOpener({
           channel: CONNECT_COMMA_CHANNEL,
           type: "offer",
+          request_id: requestId,
           token_hash: generated.tokenHash,
           workspace: { id: chosenWorkspace.id, name: chosenWorkspace.name },
           station: { id: chosenStation.id, name: chosenStation.name },
         });
         if (!sent) {
           window.clearTimeout(timer);
-          offerWaiterRef.current = null;
+          activeOfferRef.current = null;
           reject(new Error("OPENER_LOST"));
         }
       });
@@ -522,7 +621,20 @@ function ConnectComma() {
 
   // Whole-page states M0–M5, M6a (sole org-managed), M10–M12
   if (pageState === "M0") {
-    return <StandPage titleRef={titleRef} title={pageTitle} lead={t("web-pages.cloud.connectComma.signedBody")} />;
+    return (
+      <StandPage
+        titleRef={titleRef}
+        title={pageTitle}
+        lead={signedError ? undefined : t("web-pages.cloud.connectComma.signedBody")}
+        actions={signedError ? (
+          <Button variant="primary" busy={signedBusy} disabled={signedBusy} onClick={runSignedTake}>
+            {t("web-pages.cloud.connectComma.retry")}
+          </Button>
+        ) : undefined}
+      >
+        {signedError && <ErrorLine>{signedError}</ErrorLine>}
+      </StandPage>
+    );
   }
   if (pageState === "M1") {
     return (
@@ -561,6 +673,7 @@ function ConnectComma() {
   }
   if (pageState === "M10" && pendingConnect) {
     const detail = pendingStatus?.error ?? pendingStatus?.lastError ?? "";
+    const cleaning = phase === "cleaning";
     return (
       <StandPage
         titleRef={titleRef}
@@ -568,8 +681,8 @@ function ConnectComma() {
         lead={t("web-pages.cloud.connectComma.lead", { host, team })}
         actions={
           <>
-            <Button onClick={() => window.close()}>{t("web-pages.cloud.connectComma.close")}</Button>
-            <Button variant="primary" busy={retrying} disabled={retrying} onClick={() => void handleRetryFromStuck()}>
+            <Button disabled={cleaning} onClick={() => window.close()}>{t("web-pages.cloud.connectComma.close")}</Button>
+            <Button variant="primary" busy={cleaning} disabled={cleaning} onClick={() => void handleRetryFromStuck()}>
               {t("web-pages.cloud.connectComma.retry")}
             </Button>
           </>
@@ -578,6 +691,7 @@ function ConnectComma() {
         <div className={own.bodyBlock}>
           <p className={own.bodyText}>{t("web-pages.cloud.connectComma.stuck", { station: pendingConnect.stationName, host })}</p>
           {detail && <p className={own.note}>{detail}</p>}
+          {cleanError && <ErrorLine>{cleanError}</ErrorLine>}
         </div>
       </StandPage>
     );
@@ -648,7 +762,7 @@ function ConnectComma() {
 
   const renderWorkspaceField = () => {
     const wsLabel = t("web-pages.cloud.connectComma.workspace");
-    if (managed.length === 1 && eligibleWorkspaces.length === 1) {
+    if (managed.length === 1 && eligibleWorkspaces.length === 1 && !wsAutoBlocked) {
       const w = managed[0]!;
       return (
         <Field label={wsLabel}>
@@ -662,7 +776,7 @@ function ConnectComma() {
           name="workspace"
           label={wsLabel}
           value={selectedWsId}
-          onChange={setWsSelection}
+          onChange={(v) => { setWsAutoBlocked(false); setWsSelection(v); }}
           disabled={busy}
           options={managed.map((w) => {
             if (w.orgManaged) {
@@ -711,14 +825,14 @@ function ConnectComma() {
       <Field label={machineLabel}>
         {allOffline ? (
           <p className={own.fieldNote}>{t("web-pages.cloud.connectComma.noneOnline", { workspace: chosenWorkspace.name })}</p>
-        ) : main.length === 1 && selectable.length === 1 ? (
+        ) : main.length === 1 && selectable.length === 1 && !stationAutoBlocked ? (
           <Chosen label={main[0]!.station.name} meta={main[0]!.station.hostIdentity || undefined} disabled={busy} />
         ) : main.length > 0 ? (
           <RadioChoices
             name="station"
             label={machineLabel}
             value={selectedStationAddr}
-            onChange={setStationSelection}
+            onChange={(v) => { setStationAutoBlocked(false); setStationSelection(v); }}
             disabled={busy}
             options={main.map((c) => ({
               value: c.station.station,
@@ -748,6 +862,19 @@ function ConnectComma() {
     if (!chosenStation) return null;
     const accountLabel = t("web-pages.cloud.connectComma.account");
     if (!accountGroups) {
+      if (selectedOverviewError) {
+        return (
+          <Field label={accountLabel}>
+            <ErrorLine>{selectedOverviewError}</ErrorLine>
+            <div>
+              <Button disabled={busy} onClick={() => {
+                setOverviewErrors((prev) => ({ ...prev, [chosenStation.station]: undefined }));
+                setOverviewRetryGen((g) => g + 1);
+              }}>{t("web-pages.cloud.connectComma.retry")}</Button>
+            </div>
+          </Field>
+        );
+      }
       return (
         <Field label={accountLabel}>
           <WaitLine text={t("web-pages.cloud.connectComma.readingMachine", { station: chosenStation.name })} />
@@ -773,7 +900,7 @@ function ConnectComma() {
     }
     return (
       <Field label={accountLabel}>
-        {selectable.length === 1 ? (
+        {selectable.length === 1 && !accountAutoBlocked ? (
           <Chosen
             label={selectable[0]!.name}
             meta={metaPartsNode([selectable[0]!.runtimeName, selectable[0]!.planText, selectable[0]!.email])}
@@ -784,7 +911,7 @@ function ConnectComma() {
             name="account"
             label={accountLabel}
             value={selectedAccountKey}
-            onChange={setAccountSelection}
+            onChange={(v) => { setAccountAutoBlocked(false); setAccountSelection(v); }}
             disabled={busy}
             options={selectable.map((a) => ({
               value: a.key,
@@ -818,7 +945,7 @@ function ConnectComma() {
         {error && <ErrorLine>{error}</ErrorLine>}
         <StandActions>
           <Button disabled={busy} onClick={handleCancel}>{t("web-pages.cloud.connect.cancel")}</Button>
-          {hasLockedWs && eligibleWorkspaces.length === 0 && (
+          {hasLockedWs && (
             <Button disabled={busy} onClick={openSignInTab}>{t("web-pages.cloud.connectComma.otherAccount")}</Button>
           )}
           <Button type="submit" variant="primary" busy={busy} disabled={!canSubmit}>
