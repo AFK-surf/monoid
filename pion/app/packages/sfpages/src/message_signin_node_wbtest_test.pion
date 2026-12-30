@@ -538,6 +538,32 @@ test "cancelling a sign-in card stops 1Password, disables buttons while in fligh
 }
 
 ///|
+test "a sign-in's code on its way, or its cancel: no code typed meanwhile, its field where it was, typed in again once that is refused; being cancelled, none of 1Password's logins picked" {
+  let code = signin_post_with(more=collections::ordered_map_from_array([("status", codec::Json::String("code"))]))
+  for press in ["继续", "取消登录"] {
+    let answers : Array[(Result[codec::Json, codec::Json]) -> Unit] = []
+    let src : sfbase::Source = sfbase::Source::{ ..card_src("chat-signin"), call: fn(_, _, done) { answers.push(done) } }
+    let t = card_new(390.0, src, fn() { code }, begun=signin_host(.NoManager))
+    t.run_for(ui::move_most_ms)
+    let before = t.get(.TextField, label="验证码", disabled=false).rect
+    t.click(.TextField, label="验证码")
+    t.type_text("123456")
+    t.draw()
+    t.click(.Button, label=press)
+    t.draw()
+    if t.get(.TextField, label="验证码", disabled=true).rect != before { panic(press + ": its field moved") }
+    (answers[answers.length() - 1])(Err(codec::Json::String("no")))
+    t.draw()
+    t.get(.TextField, label="验证码", disabled=false) |> ignore
+  }
+  let t = card_new(390.0, card_src("chat-signin"), fn() { signin_post_with() }, begun=signin_host(.OnePassword(signin_two_logins, false, false)))
+  t.run_for(ui::move_most_ms)
+  signin_press(t, "用 1Password 登录")
+  signin_press_cancel(t)
+  t.get(.Button, label="GitHub · lin", disabled=true) |> ignore
+}
+
+///|
 /// chat-signin's source with the Bitwarden plugin on and connected on this device (its `passwords` view), each
 /// `password.signinFill` answered by `answer` (every call kept in `calls`, none other answered).
 fn signin_bitwarden_src(calls : Array[(String, codec::Json)], answer : (codec::Json) -> Result[codec::Json, codec::Json]) -> sfbase::Source {

@@ -1246,21 +1246,3 @@ fn signin_person_words(ask : core_bus::TypedSignInAsk) -> String {
 /// A code's field or a site's logins over the card's buttons, as wide as the card's foot (vault_ask's ask_typed).
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: signin_typed
-
-///|
-/// One of 1Password's logins for the site, in their order: a full-width capsule on the faint ground, its words on one
-/// line cut short where an OAuth client id is long, a chevron at its end.
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: signin_choice_base
-
-///|
-fn signin_choice_box() -> ui::Style {
-  let h = sf::button_height()
-  let padx = sf::card_pad_now() - sf::card_foot_in(h)
-  signin_choice_base().then(ui::style(h=.Fixed(h), pl=sf::room_of(padx), pr=sf::room_of(padx)))
-}
-
-///|
-fn signin_choice_words() -> ui::TextStyle {
-  ui::text_style(size=.Ui, leading=.L5, weight=if sf::theme().touch { .Semibold } else { .Medium }, color=.Fg, wrap=false, w=.Cut)
-}
