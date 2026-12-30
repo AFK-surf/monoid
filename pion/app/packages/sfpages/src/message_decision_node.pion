@@ -583,6 +583,8 @@ fn decision_card_header_node(
         .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
         .padding(.Is((0.0, 2.0, 0.0, 0.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
         |> ignore
+        // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
+        q_slot.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore
         q_slot.box(fn(q_row) {
           q_row
           .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
@@ -1415,10 +1417,10 @@ fn decision_reply_card_node(v : view::View, src : sfbase::Source, here : Message
         .padding(.By(fn() { (20.0, if has_ctx { 10.0 } else { 14.0 }, 20.0, 8.0) }), loc="src/sfpages/message_decision_node.pion@stillfail")
         .min_height(.Is(Some(2.0 * line_h + 18.0)), loc="src/sfpages/message_decision_node.pion@stillfail")
         .alpha(.By(fn() { if off() { 0.55 } else { 1.0 } }), loc="src/sfpages/message_decision_node.pion@stillfail")
-        .presses(.Is(true))
-        .cursor(.By(fn() { Some(if off() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) }))
         |> ignore
         ui::field_backdrop(b, field, enabled=live)
+        // (keep NotAllowed cursor when disabled instead of letting field_backdrop clear it)
+        b.presses(.Is(true)).cursor(.By(fn() { Some(if off() { view::Cursor::NotAllowed } else { view::Cursor::IBeam }) })) |> ignore
         let typed = ui::field(b, field, placeholder_by=placeholder_of, font_size=14.0, line=line_h, min_lines=2, max_lines=8, enter_sends=false, command_sends=false, submitted=fn(_) {
           if !shut() {
             send()

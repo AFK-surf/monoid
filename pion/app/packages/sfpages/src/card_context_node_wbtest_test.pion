@@ -247,9 +247,8 @@ test "settled contextual text card opens decision_history panel and clicking quo
   }
 }
 
-test "comma contextual text card aligns title/context/quote-bar/placeholder to 20pt rail with zero nested boxes and supports typing/send/disabled" {
+test "comma contextual text card aligns title/context/quote-bar/placeholder to 20pt rail with zero nested boxes and supports typing/send/disabled/sendKey" {
   let saved = sf::comma_look_now()
-  sf::set_comma_look(true)
   for item in [(390.0, 2, 20.0, "phone"), (1280.0, 0, 21.0, "desktop")] {
     let (vw, plat, seq, label) = item
     let ctx_text = ccn_msg(seq, "Please confirm release note", codec::Json::Object(collections::ordered_map_from_array([
@@ -267,10 +266,12 @@ test "comma contextual text card aligns title/context/quote-bar/placeholder to 2
     ])))
     sf::presenters_reset()
     rows_reset()
+    decision_reply_reset()
     let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
     let calls : Array[(String, codec::Json)] = []
-    let src = dec_src(doing, calls)
-    let t = dec_new_row(vw, src, fn() { ctx_text }, platform=plat)
+    let send_key = signals::signal("enter")
+    let src = dec_src_with_send_key(doing, calls, send_key)
+    let t = dec_new_row(vw, src, fn() { ctx_text }, platform=plat, comma=true)
     t.run_for(ui::move_most_ms)
     let (title_x, _, _, _) = collections::opt_unwrap(t.rect_of("Release note opening"))
     let (ctx_x, _, _, _) = collections::opt_unwrap(t.rect_of("Shown at top of update dialog."))
@@ -282,12 +283,14 @@ test "comma contextual text card aligns title/context/quote-bar/placeholder to 2
       (r.2 - 2.0).abs() < 0.1 && (r.0 - title_x).abs() < 0.5 && r.3 >= 14.0
     })
     ccn_must(accent_bars.length() == 1, label + ": expected 1 flush 2pt quote accent bar at title_x")
-    // Verify zero nested card-width bordered box inside the outer card (comma borderless ui::field).
-    let outer_cards = collections::arr_filter(t.drawn_rects(), fn(r) { r.2 >= 240.0 && r.3 >= 120.0 && r.0 < title_x })
-    if outer_cards.length() > 0 {
-      let card_x = outer_cards[0].0
-      ccn_must(((title_x - card_x) - 20.0).abs() < 1.0, label + ": title inset 20pt from outer card edge")
-    }
+    // Require the Comma outer card (radius == 16.0) and verify exact 20pt inset + concentric reply button + zero nested field box.
+    let (rx, ry, rw, rh) = t.get(.Button, label="回复").rect
+    let shells = collections::arr_filter(t.boxes_held(), fn(b) {
+      b.radius == 16.0 && (b.x + b.w - rx - rw - 8.0).abs() < 0.5 && (b.y + b.h - ry - rh - 8.0).abs() < 0.5
+    })
+    ccn_must(shells.length() == 1, label + ": expected 1 Comma 16pt outer card shell")
+    let card_x = shells[0].x
+    ccn_must(((title_x - card_x) - 20.0).abs() < 1.0, label + ": title inset 20pt from outer card edge")
     let inner_boxes = collections::arr_filter(t.drawn_rects(), fn(r) {
       (r.0 - (title_x - 12.0)).abs() < 1.5 && r.2 >= 200.0 && r.3 >= 40.0
     })
@@ -298,16 +301,64 @@ test "comma contextual text card aligns title/context/quote-bar/placeholder to 2
     t.click(.Button, label="回复")
     t.run_for(ui::move_most_ms)
     ccn_must(replies().length() == 0, label + ": empty tap does not send")
-    // Typing enables 回复 and sends trimmed text.
-    t.tap_text("For example: smoother scrolling.")
-    t.type_text("  Card context with quote jump  ")
-    t.draw()
-    ccn_must(!t.get(.Button, label="回复").disabled, label + ": typed reply enables button")
-    t.click(.Button, label="回复")
-    t.run_for(ui::move_most_ms)
-    ccn_must(replies().length() == 1 && settings::text(Some(replies()[0].1), "text") == "Card context with quote jump", label + ": sends trimmed reply")
+    // Send behavior: phone (soft keyboard) inserts newline on Enter and submits via 回复; desktop tests sendKey="mod" (Enter inserts newline, Cmd+Enter submits).
+    if plat == 2 {
+      t.tap_text("For example: smoother scrolling.")
+      t.type_text("  First line")
+      t.key(ui::key_code_enter)
+      t.type_text("Second line  ")
+      t.draw()
+      ccn_must(replies().length() == 0, label + ": soft keyboard Enter must not submit")
+      ccn_must(!t.get(.Button, label="回复").disabled, label + ": typed reply enables button")
+      t.click(.Button, label="回复")
+      t.run_for(ui::move_most_ms)
+      ccn_must(replies().length() == 1 && settings::text(Some(replies()[0].1), "text") == "First line\nSecond line", label + ": tap 回复 sends trimmed multiline reply")
+    } else {
+      send_key.set("mod")
+      t.draw()
+      t.tap_text("For example: smoother scrolling.")
+      t.type_text("  First line")
+      t.key(ui::key_code_enter)
+      t.type_text("Second line  ")
+      t.draw()
+      ccn_must(replies().length() == 0, label + ": command mode Enter must not submit")
+      ccn_must(!t.get(.Button, label="回复").disabled, label + ": typed reply enables button")
+      t.key(ui::key_code_enter, mods=ui::mod_cmd)
+      t.run_for(ui::move_most_ms)
+      ccn_must(replies().length() == 1 && settings::text(Some(replies()[0].1), "text") == "First line\nSecond line", label + ": command+Enter sends trimmed multiline reply")
+    }
     ccn_must(t.audit().is_empty(), label + ": audit faults: " + t.audit().join(" | "))
     t.dispose()
   }
+  // Disabled (offline/shut) guard in Comma mode: button disabled and click/Enter/Cmd+Enter do not send.
+  sf::presenters_reset()
+  rows_reset()
+  decision_reply_reset()
+  let shut_calls : Array[(String, codec::Json)] = []
+  let shut_send_key = signals::signal("enter")
+  let shut_view = signals::signal(dec_view())
+  let shut_msg = ccn_msg(22.0, "Please confirm release note", codec::Json::Object(collections::ordered_map_from_array([
+    ("type", codec::Json::String("text")),
+    ("title", codec::Json::String("Release note opening")),
+    ("placeholder", codec::Json::String("Draft text")),
+  ])))
+  let shut_src = dec_src_with_send_key(signals::signal(Option::None), shut_calls, shut_send_key)
+  sf::set_comma_look(true)
+  let t_shut = dec_new(1280.0, fn() { shut_view.get() }, fn(v, here) {
+    decision_reply_card_node(v, shut_src, here, fn() { shut_msg })
+  }, platform=0)
+  t_shut.run_for(ui::move_most_ms)
+  t_shut.tap_text("Draft text")
+  t_shut.type_text("Should not send when offline")
+  t_shut.draw()
+  shut_view.set(dec_offline_view())
+  t_shut.run_for(ui::move_most_ms)
+  ccn_must(t_shut.get(.Button, label="回复").disabled, "comma offline: reply button disabled")
+  t_shut.click(.Button, label="回复")
+  t_shut.key(ui::key_code_enter)
+  t_shut.key(ui::key_code_enter, mods=ui::mod_cmd)
+  t_shut.run_for(ui::move_most_ms)
+  ccn_must(collections::arr_filter(shut_calls, fn(c) { c.0 == "decision.reply" }).length() == 0, "comma offline: click/shortcuts do not send")
+  t_shut.dispose()
   sf::set_comma_look(saved)
 }
