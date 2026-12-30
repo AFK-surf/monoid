@@ -6,7 +6,7 @@
 //   in:  {id, op: "open", cwd, resume?, model?, effort?, mcpUrl, instructions, skills?, own?, sessions, silent}
 //                                          → {id, session} | {id, error}
 //        {id, op: "prompt", text, model?}  starts a turn: → {id} once the runtime took it, {id, error} when it did not
-//        {id, op: "steer", text}           into the running turn (the SDK's `immediate` mode): → {id, delivered}
+//        {id, op: "steer", text}           into the running turn (the SDK's `immediate` mode): → {id, delivered, messageId?}
 //        {id, op: "cancel"}                stops the running turn (it ends cancelled)
 //        {id, op: "retune", model, effort?} the model and effort from the next model call on (the SDK's setModel)
 //        {id, op: "compact"}               compacts the context now (the runtime's history.compact): a turn of its own
@@ -196,6 +196,8 @@ async function main() {
   const streamed = new Set()
   /// Calls under way, by id: their name and input, for their end.
   const calls = new Map()
+  /// Steered messageIds mapped to the station's clientTurnId, kept across station restarts.
+  const steerIds = new Map()
   /// The context as the runtime last said it, for the usage lines.
   let context = 0
   let window = 0
@@ -222,6 +224,7 @@ async function main() {
     if (turn === null) return
     flush()
     calls.clear()
+    steerIds.clear()
     keep({ type: 'end', status, ...(error ? { error } : {}) })
     write({ ev: 'end', run: turn.id, status, ...(error ? { error } : {}), ...(model ? { model } : {}) })
     turn = null
@@ -269,7 +272,16 @@ async function main() {
         if (turn !== null && turn.prompt !== data.messageId && data.delivery !== 'idle' && typeof data.content === 'string') {
           flush()
           keep({ type: 'user', text: data.content, steered: true })
-          tell({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: data.content }] } })
+          const mid = typeof data.messageId === 'string' && data.messageId !== '' ? data.messageId : undefined
+          const mapped = mid ? steerIds.get(mid) : undefined
+          if (mapped) steerIds.delete(mid)
+          const clientTurnId = typeof data.clientTurnId === 'string' && data.clientTurnId !== '' ? data.clientTurnId : mapped
+          tell({
+            type: 'user',
+            ...(mid ? { messageId: mid } : {}),
+            ...(clientTurnId ? { clientTurnId } : {}),
+            message: { role: 'user', content: [{ type: 'text', text: data.content }] },
+          })
         }
         return
       case 'assistant.turn_start':
@@ -407,10 +419,15 @@ async function main() {
       }
       return {}
     },
-    async steer({ text }) {
+    async steer({ id, text }) {
       if (turn === null) return { delivered: false }
-      await session.send({ prompt: text, mode: 'immediate' })
-      return { delivered: true }
+      const clientTurnId = typeof id === 'string' && id !== '' ? id : undefined
+      const messageId = await session.send({ prompt: text, mode: 'immediate', ...(clientTurnId ? { clientTurnId } : {}) })
+      if (clientTurnId && typeof messageId === 'string' && messageId !== '') {
+        steerIds.set(messageId, clientTurnId)
+        if (steerIds.size > 512) steerIds.delete(steerIds.keys().next().value)
+      }
+      return { delivered: true, ...(typeof messageId === 'string' && messageId !== '' ? { messageId } : {}) }
     },
     async cancel() {
       if (turn !== null) turn.aborted = true

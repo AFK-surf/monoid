@@ -16,6 +16,7 @@ struct SteerQueue {
   enabled : Bool
   numbered : Bool
   codex : Bool
+  copilot : Bool
   // Its agent says as it reads a message (Claude Code): what it was given and has not read is kept (written_steers.pion).
   exact : Bool
   // Its runner tells what it says of the station's own reminder (`steer_direct`) from what it says of a message, so
@@ -51,9 +52,9 @@ struct SteerQueue {
 
 // (`asked`: what the turn counts on from, turn_order.pion)
 fn steer_queue(runtime : String = "", asked~ : Int64 = 0L) -> SteerQueue {
-  let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
+  let enabled = runtime == "claude" || runtime == "codex" || runtime == "copilot" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, asked, heard: asked + 1L, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "", ask_due: false }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", copilot: runtime == "copilot", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "copilot" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, asked, heard: asked + 1L, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "", ask_due: false }
 }
 
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
@@ -174,7 +175,7 @@ fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : Str
   let q = self.queue
   if !q.numbered { q.heard = 0L; return self.steer(prompt, now) }
   let line = inbound_timed_line(prompt, now)
-  let text = if q.codex { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
+  let text = if q.codex || q.copilot { match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line } } else { "" }
   if q.codex {
     for b in q.written { if codex_same_text(b.text, text) { return false } }
   }

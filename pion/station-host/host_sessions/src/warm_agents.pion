@@ -172,6 +172,7 @@ fn warm_agent(w : World, spec : station_drivers::DriverLaunchSpec, runner : Stri
     Mar => mar_agent(w, io, taken, runner, snap, first.input, profile_id, spec.cwd, stop, mark=link.names().write)
     Cursor | Copilot | Pi => {
       let p = BridgeProcess::new(io,taken)
+      if spec.runtime is Copilot { p.names = link.names() }
       if taken {
         // (the session Node's snapshot names, else the store's: own-process.ts `handedOver`, `crashed`)
         let named = match base_codec::json_parse(snap) { Ok(j) => field(j,"id"); Err(_) => "" }
