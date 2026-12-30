@@ -504,8 +504,8 @@ test "a code sent from a sign-in's card, whichever of its message, the station's
     let late = [(before, true), (waits, true), (waits, true), (filling, true), (code, false)]
     let orders = [
       ("answered first", [(answer, true), (filling, true), (waits, true), (waits, true), (code, false)]),
-      ("never told it is filled in, soon after the first", [(answer, true), (waits, true), (waits, false)]),
       ("filled in first", [(filling, true), (answer, true), (code, false)]),
+      ("never told it is filled in, soon after the one before", [(answer, true), (waits, true), (waits, false)]),
       ("asked again before the answer", [(filling, true), (code, false), (answer, false)]),
       ("asked again, never answered", [(filling, true), (code, false)]),
       ("never told it is filled in, asked again once the person signed in", [(past, false), (answer, false)]),
@@ -615,75 +615,56 @@ test "a sign-in's card made anew once a code is asked for what was sent (1Passwo
 }
 
 ///|
-test "a sign-in's card away and back before anything is said of what it sent, a login or a code, and one of it as it asked before that there for a while: its ring turns on, for 3 s more" {
-  let asks = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status))])) }
-  for sent in [("", "用 1Password 登录", "code"), ("code", "继续", "")] {
-    let (status, answers, before) = sent
-    let (shown, older) = (signals::signal(true), signals::signal(false))
-    let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
-    let t = card_new(760.0, ow_signin_held(held), fn() { asks(status) }, begun=signin_host(.OnePassword(signin_one_login, false, false)), body=Some(fn(b, here, core) {
-      b.show(fn() { shown.get() }, fn(s) { message_card_node(s, here, core, fn() { asks(status) }) })
-      b.show(fn() { older.get() }, fn(s) { message_card_node(s, here, core, fn() { asks(before) }) })
-    }))
-    t.resize(760.0, 1000.0)
-    t.run_for(ui::move_most_ms)
-    if status == "code" { ow_code_sent(t, "123456") } else { signin_press(t, answers) }
-    (held[0].1)(Ok(settings::obj([])))
-    let turns = fn() { aw_key_shows(t, answers).1 is Some(_) }
-    for step in [(older, true), (older, false), (shown, false), (shown, true)] {
-      step.0.set(step.1)
-      t.run_for(ui::move_most_ms)
+test "a sign-in's card away and back before anything is said of what it sent, a login or a code: its ring turns on, for 3 s more; back once a code is asked after it was filled in, nothing turns" {
+  let stage = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status))])) }
+  for sent in [("", "用 1Password 登录"), ("code", "继续")] {
+    for told in [false, true] {
+      let (status, answers) = sent
+      let (post, shown) = (signals::signal(stage(status)), signals::signal(true))
+      let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+      let t = card_new(760.0, ow_signin_held(held), fn() { post.get() }, begun=signin_host(.OnePassword(signin_one_login, false, false)), body=Some(fn(b, here, core) {
+        b.show(fn() { shown.get() }, fn(s) { message_card_node(s, here, core, fn() { post.get() }) })
+      }))
+      let settles = fn() { t.run_for(ui::move_most_ms) }
+      settles()
+      if status == "code" { ow_code_sent(t, "123456") } else { signin_press(t, answers) }
+      (held[0].1)(Ok(settings::obj([])))
+      if told { post.set(stage("filling")) }
+      settles()
+      shown.set(false)
+      settles()
+      if told { post.set(stage("code")) }
+      shown.set(true)
+      settles()
+      let turns = fn() { aw_key_shows(t, if told { "继续" } else { answers }).1 is Some(_) }
+      if turns() == told { panic("\{answers}, told \{told}, back: a ring in it \{!told}") }
+      t.run_for(3000.0)
+      if turns() { panic("\{answers}, told \{told}, 3 s later: a ring in it still") }
     }
-    if !turns() { panic("\{answers}, back: nothing turns in it") }
-    t.run_for(3000.0)
-    if turns() { panic("\{answers}, 3 s later: a ring in it still") }
   }
 }
 
 ///|
-test "a sign-in's card in two places, each of its own message, the second's behind: a code sent from the first turns in both till one is told how it went, whichever of them goes or is made again meanwhile; the only one told that it is being filled in gone, in the other for 3 s more" {
+test "a copy of a sign-in's card as it was, with no core (a share's page), made over it while what it sent is being filled in, then gone: its ring turns on, until its message goes on" {
   let stage = fn(status : String) { signin_post_with(more=collections::ordered_map_from_array([("status", settings::str(status))])) }
-  for way in ["the second at its login filled in still", "the second at its login filled in still, then gone", "the second goes", "the second told too, then gone", "the first goes", "the first goes and is made again", "both told, both gone, the first made again"] {
-    let (post, other) = (signals::signal(stage("code")), signals::signal(stage("code")))
-    let (one, two) = (signals::signal(true), signals::signal(false))
-    let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
-    let t = card_new(760.0, ow_signin_held(held), fn() { post.get() }, begun=signin_host(.NoManager), body=Some(fn(b, here, core) {
-      b.show(fn() { one.get() }, fn(s) { message_card_node(s, here, core, fn() { post.get() }) })
-      b.show(fn() { two.get() }, fn(s) { message_card_node(s, here, core, fn() { other.get() }) })
-    }))
-    t.resize(760.0, 1000.0)
+  let (post, copied) = (signals::signal(stage("")), signals::signal(false))
+  let held : Array[(codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let t = card_new(760.0, ow_signin_held(held), fn() { post.get() }, begun=signin_host(.OnePassword(signin_one_login, false, false)), body=Some(fn(b, here, core) {
+    message_card_node(b, here, core, fn() { post.get() })
+    b.show(fn() { copied.get() }, fn(s) { message_card_node(s, here, Option::None, fn() { stage("") }) })
+  }))
+  t.run_for(ui::move_most_ms)
+  signin_press(t, "用 1Password 登录")
+  (held[0].1)(Ok(settings::obj([])))
+  post.set(stage("filling"))
+  for there in [true, false] {
+    copied.set(there)
     t.run_for(ui::move_most_ms)
-    let sent = fn() { ow_code_sent(t, "123456") }
-    let waits = fn() { t.run_for(3000.0) }
-    let answer = fn() { (held[0].1)(Ok(settings::obj([]))) }
-    let (filling, code) = (fn() { post.set(stage("filling")) }, fn() { post.set(stage("code")) })
-    let (comes, goes, gone) = (fn() { two.set(true) }, fn() { two.set(false) }, fn() { one.set(false) })
-    let (told, asked) = (fn() { other.set(stage("filling")) }, fn() { other.set(stage("code")) })
-    let behind = fn() {
-      told()
-      comes()
-    }
-    // (each: what comes in turn, and whether a ring turns in 继续, in each place. One made while it is being filled in
-    // says so alone: nothing was pressed in it)
-    let all = match way {
-      "the second at its login filled in still" => [(behind, [false]), (sent, [true]), (asked, [true, true]), (filling, [true, true]), (answer, [true, true]), (waits, [true, true]), (code, [false, false])]
-      "the second at its login filled in still, then gone" => [(behind, [false]), (sent, [true]), (goes, [true]), (filling, [true]), (answer, [true]), (waits, [true]), (code, [false])]
-      _ => collections::arr_concat([(sent, [true]), (filling, [true]), (comes, [true, true])], match way {
-        "the second goes" => [(answer, [true, true]), (waits, [true, true]), (goes, [true]), (waits, [true]), (code, [false])]
-        "the second told too, then gone" => [(answer, [true, true]), (told, [true, true]), (goes, [true]), (waits, [true]), (code, [false])]
-        "the first goes" => [(gone, [true]), (answer, [true]), (waits, [false])]
-        "the first goes and is made again" => [(answer, [true, true]), (gone, [true]), (fn() { one.set(true) }, [true]), (waits, [true]), (code, [false, false])]
-        _ => [(told, [true, true]), (gone, [true]), (goes, []), (code, []), (fn() { one.set(true) }, [false])]
-      })
-    }
-    for i in 0..<all.length() {
-      let (step, turns) = all[i]
-      step()
-      t.run_for(ui::move_most_ms)
-      let now = collections::arr_map(t.all(.Button, label="继续"), fn(b) { aw_shows(t, b.rect).1 is Some(_) })
-      if now != turns { panic("\{way}, step \{i}: \{now.length()} of 继续, a ring in \{collections::arr_filter(now, fn(x) { x }).length()}") }
-    }
+    if aw_key_shows(t, "用 1Password 登录").1 is Option::None { panic("a copy there \{there}: nothing turns in what was pressed") }
   }
+  post.set(stage(""))
+  t.run_for(ui::move_most_ms)
+  if aw_key_shows(t, "用 1Password 登录").1 is Some(_) { panic("its message gone on: a ring still") }
 }
 
 ///|

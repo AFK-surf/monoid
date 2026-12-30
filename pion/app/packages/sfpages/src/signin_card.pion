@@ -27,8 +27,8 @@ import "view"
 /// What the password manager is asked of for a sign-in's card, between frames: the run of `op` under way, the logins to
 /// pick from (signals: what is made once of the card follows them), whose they are (`source`: "" 1Password's,
 /// "bitwarden" the plugin's, picked by its item's id), and what was had of the one picked. `from`: the status the card's
-/// message had as something was sent to the station, or Bitwarden asked; None while nothing is on its way. `filling`: the
-/// card's nodes told since that it is being filled in.
+/// message had as something was sent to the station, or Bitwarden asked, then "filling" once it says that; None while
+/// nothing is on its way.
 struct SignInRun {
   run : signals::Signal[Option[hostapi::OpRun]]
   choices : signals::Signal[Array[hostapi::PasswordLogin]]
@@ -48,7 +48,6 @@ struct SignInRun {
   mut username : String
   mut password : String
   mut from : Option[String]
-  filling : signals::Signal[Array[view::NodeId]]
 }
 
 ///|
@@ -190,22 +189,10 @@ fn signin_run(id : String) -> SignInRun {
         username: "",
         password: "",
         from: Option::None,
-        filling: signals::signal([]),
       }
       signin_runs.put(id, r)
       r
     }
-  }
-}
-
-///|
-/// Where the asking of sign-in `ask`'s card is (signin_steps), as its message stands here: what is on its way is over
-/// for it once that says how it went, whatever another node of the card, not so far yet, shows still.
-fn signin_step(ask : core_bus::TypedSignInAsk) -> String {
-  let status = ask.status.unwrap_or("")
-  match signin_runs.get(ask.id) {
-    Some(run) if run.from is Some(from) && from != status && status != "filling" => ""
-    _ => signin_steps.get(ask.id).unwrap_or("")
   }
 }
 
@@ -258,26 +245,15 @@ fn signin_run_stands(id : String, run : SignInRun) -> Bool {
 }
 
 ///|
-/// Card `id`'s message says `now` in its node `node`, `was` before (the same as the node is made): what was on its way is
-/// over as it goes on from what it said as that was sent, or from its being filled in since. A node behind ends nothing.
-fn signin_moved(id : String, node : view::NodeId, was : String, now : String) -> Unit {
+/// Card `id`'s message says `status`, as its node is made or as that changes (one node of it at a time can be answered: a
+/// chat has one live view in the run, an ask the last of its cards alone): what is on its way is over once that goes on
+/// from what it said as it was sent, or from its being filled in since.
+fn signin_heard(id : String, status : String) -> Unit {
   guard signin_runs.get(id) is Some(run) && run.from is Some(from) else { return }
-  let told = run.filling.untracked()
-  if now == "filling" {
-    run.filling.set(collections::arr_concat(told, [node]))
-  } else if was != now && (was == from || told.contains(node)) {
+  if status == "filling" {
+    run.from = Some(status)
+  } else if status != from {
     signin_stop(id)
-  }
-}
-
-///|
-/// Card `id`'s node `node` gone: where it was told that it is being filled in, one fewer is, and the next one made after
-/// the last has a message as new as that.
-fn signin_gone(id : String, node : view::NodeId) -> Unit {
-  guard signin_runs.get(id) is Some(run) && run.from is Some(_) && run.filling.untracked().contains(node) else { return }
-  run.filling.set(collections::arr_filter(run.filling.untracked(), fn(n) { n != node }))
-  if !signin_card_here(id) {
-    run.from = Some("filling")
   }
 }
 
