@@ -24,8 +24,32 @@ enum MoveAsked {
 // again once where the other's process stopped as it was asked, and once a turn a station where its connection was gone;
 // gone again, or no answer in time, the station is gone for the turn. One no connection came for (`NoLink`) is not asked
 // again, and says the station gone only where it left a request unanswered before. `bytes`: its bytes were read as they
-// went, so it is `Again` for its asker instead.
-fn ask_in_turn(plane : host_mesh::PlaneInbox, ws : String, peer : String, method : String, ask : () -> MoveAsked, bytes~ : Bool = false) -> MoveAsked {
+// went, so it is `Again` for its asker instead. In a turn or not, the log says what it failed with in the end where the
+// person is told only that the station did not answer or cannot be reached (one found gone before was asked nothing).
+fn ask_in_turn(plane : host_mesh::PlaneInbox, ws : String, peer : String, method : String, ask : () -> MoveAsked, bytes~ : Bool = false, log~ : (String) -> Unit = host_runtime::log_out) -> MoveAsked {
+  let mut why = ""
+  let end = asked_in_turn(plane, ws, peer, method, fn() -> MoveAsked {
+    let end = ask()
+    why = failed_untold(method, end)
+    end
+  }, bytes)
+  if why != "" && !(end is Leaving) {
+    log("move: " + method + " asked of " + (if peer.length() > 12 { peer.slice(0, 12) } else { peer }) + " failed: " + why + "\n")
+  }
+  end
+}
+
+// What an ask that ended so failed with, "" where it did not or the person is told it as it is. A refusal of `move.open`
+// is said as out of reach too.
+fn failed_untold(method : String, end : MoveAsked) -> String {
+  match end {
+    Said(r, _) => match r.result { Err(e) if r.unreached || method == "move.open" => e; _ => "" }
+    Late => "no answer in time"
+    _ => ""
+  }
+}
+
+fn asked_in_turn(plane : host_mesh::PlaneInbox, ws : String, peer : String, method : String, ask : () -> MoveAsked, bytes : Bool) -> MoveAsked {
   let turn = match plane.turn {
     Some(t) => t
     None => return match ask() { Said(r, _) if r.stopped_here() => MoveAsked::Leaving; end => end }
@@ -42,12 +66,11 @@ fn ask_in_turn(plane : host_mesh::PlaneInbox, ws : String, peer : String, method
   while true {
     let r = match ask() {
       Said(r, ran) => { may_run = may_run || ran; r }
-      Late => { host_runtime::log_out(failed_ask_said(peer, method, "no answer in time")); return gone(true) }
+      Late => return gone(true)
       end => return end
     }
     if r.result is Ok(_) { turn.answered(peer); return MoveAsked::Said(r, may_run) }
     if r.stopped_here() { return MoveAsked::Leaving }
-    if let Some(line) = failed_ask_line(peer, method, r) { host_runtime::log_out(line) }
     if r.stopping && !stopping_again {
       stopping_again = true
     } else if r.timed_out() {
@@ -62,19 +85,6 @@ fn ask_in_turn(plane : host_mesh::PlaneInbox, ws : String, peer : String, method
     if bytes { return MoveAsked::Again(name()) }
   }
   MoveAsked::Leaving
-}
-
-// The log's line of an ask of `peer` that failed, where the person is told only that the station did not answer or cannot
-// be reached: one it never answered, and any of `move.open`, a refusal of which is said as out of reach too.
-fn failed_ask_line(peer : String, method : String, r : host_mesh::PeerReply) -> Option[String] {
-  match r.result {
-    Err(e) if r.unreached || method == "move.open" => Some(failed_ask_said(peer, method, e))
-    _ => None
-  }
-}
-
-fn failed_ask_said(peer : String, method : String, why : String) -> String {
-  "move: " + method + " asked of " + (if peer.length() > 12 { peer.slice(0, 12) } else { peer }) + " failed: " + why + "\n"
 }
 
 // Whether the request `r` answers may have run there though it was not answered (peer.ts `mayHaveRun`): all but one the
