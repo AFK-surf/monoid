@@ -7,6 +7,7 @@
 import "base_codec"
 import "core_bus"
 import "effect"
+import "mesh"
 import "sqlite_shell"
 import "views"
 import "store"
@@ -467,19 +468,19 @@ test "4H-16a station.poster: retries 503/429/408 with backoff, fails after 3 att
   let _ = rt.run_ready()
   ch_must(bc_s(ch_later(core, 25)).contains("\"type\":\"image/jpeg\""), "408 recovered")
 
-  // 6. 429 honors Retry-After clamped to 250..=3000 ms (both large and small values).
+  // 6. 429 honors Retry-After up to 5s per retry; >5s returns immediately without hammering early.
   let q6 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"ra.mp4\"}"
   let path6 = "/sessions/s1/poster?name=ra.mp4"
   ch_must(ch_call(core, 26, "station.poster", q6).is_none(), "429 Retry-After starts async")
   let _ = rt.run_ready()
-  st1.answer("GET", path6, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "9")])
+  st1.answer("GET", path6, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "2")])
   let _ = rt.run_ready()
-  let _ = rt.advance(2999)
+  let _ = rt.advance(1999)
   let _ = rt.run_ready()
-  ch_must(st1.count("GET", path6) == 1, "Retry-After=9 clamped to 3000ms waits past 2999ms")
+  ch_must(st1.count("GET", path6) == 1, "Retry-After=2 waits past 1999ms")
   let _ = rt.advance(1)
   let _ = rt.run_ready()
-  ch_must(st1.count("GET", path6) == 2, "Retry-After=9 fires at 3000ms")
+  ch_must(st1.count("GET", path6) == 2, "Retry-After=2 fires at 2000ms")
   st1.answer("GET", path6, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "0")])
   let _ = rt.run_ready()
   let _ = rt.advance(249)
@@ -491,6 +492,17 @@ test "4H-16a station.poster: retries 503/429/408 with backoff, fails after 3 att
   st1.answer("GET", path6, 200, "JPEG-RA")
   let _ = rt.run_ready()
   ch_must(bc_s(ch_later(core, 26)).contains("\"type\":\"image/jpeg\""), "Retry-After recovered")
+
+  let q6b = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"ra9.mp4\"}"
+  let path6b = "/sessions/s1/poster?name=ra9.mp4"
+  ch_must(ch_call(core, 29, "station.poster", q6b).is_none(), "429 Retry-After=9 starts async")
+  let _ = rt.run_ready()
+  st1.answer("GET", path6b, 429, "{\"error\":\"slow\"}", headers=[("Retry-After", "9")])
+  let _ = rt.run_ready()
+  let _ = rt.advance(5000)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path6b) == 1, "Retry-After=9 exceeds 5s budget and does not retry early")
+  ch_must(bc_s(ch_later(core, 29)).contains("\"error\""), "Retry-After=9 answered error")
 
   // 7. Transient host network failure retries and recovers; interrupted does not retry.
   let q7 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"net.mp4\"}"
@@ -517,6 +529,44 @@ test "4H-16a station.poster: retries 503/429/408 with backoff, fails after 3 att
   let _ = rt.run_ready()
   ch_must(st1.count("GET", path8) == 1, "interrupted must not retry")
   ch_must(bc_s(ch_later(core, 28)).contains("\"error\""), "interrupted answered error")
+
+  // 8. Localized zh MeshError retries on structured error metadata; refused MeshError and Interrupt do not retry.
+  core.lang = "zh"
+  let q9 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"zhmesh.mp4\"}"
+  let path9 = "/sessions/s1/poster?name=zhmesh.mp4"
+  ch_must(ch_call(core, 30, "station.poster", q9).is_none(), "zh MeshError starts async")
+  let _ = rt.run_ready()
+  st1.fail_err("GET", path9, mesh::MeshError::new("mesh", "与服务器的连接中断", "connection reset by peer", false).to_effect_error())
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path9) == 1, "zh MeshError waits before retry")
+  let _ = rt.advance(250)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path9) == 2, "zh MeshError retried after 250ms")
+  st1.answer("GET", path9, 200, "JPEG-ZH")
+  let _ = rt.run_ready()
+  ch_must(bc_s(ch_later(core, 30)).contains("\"type\":\"image/jpeg\""), "zh MeshError recovered")
+
+  let q10 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"refused.mp4\"}"
+  let path10 = "/sessions/s1/poster?name=refused.mp4"
+  ch_must(ch_call(core, 31, "station.poster", q10).is_none(), "refused MeshError starts async")
+  let _ = rt.run_ready()
+  st1.fail_err("GET", path10, mesh::MeshError::new("mesh", "拒绝", "refused", true).to_effect_error())
+  let _ = rt.run_ready()
+  let _ = rt.advance(3000)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path10) == 1, "refused MeshError must not retry")
+  ch_must(bc_s(ch_later(core, 31)).contains("\"error\""), "refused MeshError answered error")
+
+  let q11 = "{\"station\":\"" + ch_st("st1") + "\",\"key\":\"s1\",\"name\":\"effintr.mp4\"}"
+  let path11 = "/sessions/s1/poster?name=effintr.mp4"
+  ch_must(ch_call(core, 32, "station.poster", q11).is_none(), "EffectError::Interrupt starts async")
+  let _ = rt.run_ready()
+  st1.fail_err("GET", path11, effect::EffectError::Interrupt)
+  let _ = rt.run_ready()
+  let _ = rt.advance(3000)
+  let _ = rt.run_ready()
+  ch_must(st1.count("GET", path11) == 1, "EffectError::Interrupt must not retry")
+  ch_must(bc_s(ch_later(core, 32)).contains("\"error\""), "EffectError::Interrupt answered error")
 }
 
 test "4H-16a composer.picture: none of a file not in the draft, pasted, or not kept here" {

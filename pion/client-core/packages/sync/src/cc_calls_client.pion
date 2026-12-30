@@ -292,43 +292,48 @@ struct PosterRetry {
   path : String
 }
 
-fn poster_retry_wait_ms(r : Result[HttpReply, FileFail], attempt : Int) -> Int {
+fn poster_retry_wait_ms(r : Result[HttpReply, FileFail], attempt : Int) -> Option[Int] {
   match r {
     Ok(reply) => match header_int(reply, "retry-after") {
       Some(sec) => {
-        if sec >= 3L {
-          3000
+        // Respect Retry-After up to 5s per retry; longer waits return immediately instead of hammering early.
+        if sec > 5L {
+          None
         } else {
           let ms = (sec * 1000L).to_int()
-          if ms < 250 { 250 } else { ms }
+          Some(if ms < 250 { 250 } else { ms })
         }
       }
-      None => if attempt == 0 { 250 } else { 750 }
+      None => Some(if attempt == 0 { 250 } else { 750 })
     }
-    Err(_) => if attempt == 0 { 250 } else { 750 }
+    Err(_) => Some(if attempt == 0 { 250 } else { 750 })
   }
 }
 
-fn should_retry_poster(lang : String, r : Result[HttpReply, FileFail]) -> Bool {
+fn should_retry_poster(r : Result[HttpReply, FileFail]) -> Bool {
   match r {
     Ok(reply) => reply.status == 503 || reply.status == 429 || reply.status == 408
-    Err(f) => f.error.code == "host" && f.error.message == i18n::tr(lang, "core-misc.host.network")
+    Err(f) => f.retryable
   }
 }
 
 fn ClientCore::send_station_poster(self : ClientCore, req : PosterRetry, attempt : Int) -> Unit {
   let _ = self.station_file_request(req.st, "GET", req.path, Bytes::new(0), "station.poster", fn(r : Result[HttpReply, FileFail]) -> Unit {
-    if should_retry_poster(self.lang, r) && attempt < 2 && self.file_fence_holds(req.epoch, req.gen, req.st) {
-      let wait_ms = poster_retry_wait_ms(r, attempt)
-      // timer: two bounded retries with backoff for transient station poster errors.
-      self.rt.after(wait_ms, fn() -> Unit {
-        if self.file_fence_holds(req.epoch, req.gen, req.st) {
-          self.send_station_poster(req, attempt + 1)
-        } else {
-          self.file_answer_later(req.epoch, req.gen, req.st, protocol::CoreEvent::Err(req.id, ClientCore::pending_confirm_err()))
+    if should_retry_poster(r) && attempt < 2 && self.file_fence_holds(req.epoch, req.gen, req.st) {
+      match poster_retry_wait_ms(r, attempt) {
+        Some(wait_ms) => {
+          // timer: two bounded retries with backoff for transient station poster errors.
+          self.rt.after(wait_ms, fn() -> Unit {
+            if self.file_fence_holds(req.epoch, req.gen, req.st) {
+              self.send_station_poster(req, attempt + 1)
+            } else {
+              self.file_answer_later(req.epoch, req.gen, req.st, protocol::CoreEvent::Err(req.id, ClientCore::pending_confirm_err()))
+            }
+          })
+          return
         }
-      })
-      return
+        None => ()
+      }
     }
     let ev = match r {
       Err(f) => protocol::CoreEvent::Err(req.id, f.error)

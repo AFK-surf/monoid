@@ -20,7 +20,7 @@ fn poster_ensure_with(
     thumbs_dir,
     fn(p : String) -> PosterOutcome {
       make(p)
-      if poster_ready(p) { PosterOutcome::Ready(p) } else { PosterOutcome::Retryable }
+      if poster_ready(p) { PosterOutcome::Ready(p) } else { PosterOutcome::Takeover }
     },
     wait=wait,
     can_continue=can_continue,

@@ -32,7 +32,8 @@ enum PosterOutcome {
   Pending
   Ready(String)
   NoPoster
-  Retryable
+  Failed
+  Takeover
 }
 
 struct PosterSlot {
@@ -85,7 +86,7 @@ fn PosterFlight::acquire(self : PosterFlight, poster_path : String) -> PosterLea
   }
 }
 
-fn PosterFlight::release(self : PosterFlight, poster_path : String, slot : PosterSlot, outcome : PosterOutcome = PosterOutcome::Retryable) -> Unit {
+fn PosterFlight::release(self : PosterFlight, poster_path : String, slot : PosterSlot, outcome : PosterOutcome = PosterOutcome::Takeover) -> Unit {
   slot.finish_outcome(outcome)
   self.active.with_lock(fn(m : Map[String, PosterSlot]) -> Unit {
     let _ = m.remove(poster_path)
@@ -121,7 +122,7 @@ fn poster_ensure_outcome_with(
   on_wait : () -> Unit = fn() { () },
 ) -> PosterOutcome {
   if path_stat_kind(video) != "file" {
-    return PosterOutcome::NoPoster
+    return PosterOutcome::Failed
   }
   let poster_path = poster_path_for(video, thumbs_dir)
   if poster_ready(poster_path) {
@@ -131,53 +132,54 @@ fn poster_ensure_outcome_with(
   let mut made = false
   while true {
     if host_runtime::cancelled(stop_tok) || !can_continue() {
-      return PosterOutcome::Retryable
+      return PosterOutcome::Failed
     }
     if poster_ready(poster_path) {
       return PosterOutcome::Ready(poster_path)
     }
     if path_stat_kind(video) != "file" {
-      return PosterOutcome::NoPoster
+      return PosterOutcome::Failed
     }
     match flight.acquire(poster_path) {
       PosterLease::Waiter(slot) => {
-        if !wait { return PosterOutcome::Retryable }
+        if !wait { return PosterOutcome::Failed }
         on_wait()
         let signalled = match wait_done {
           Some(f) => f(slot.done, stop_tok)
           None => panic("poster_ensure_outcome_with requires wait_done for concurrent waiting")
         }
         if !signalled || host_runtime::cancelled(stop_tok) || !can_continue() {
-          return PosterOutcome::Retryable
+          return PosterOutcome::Failed
         }
         match slot.read_outcome() {
           PosterOutcome::Ready(p) => {
             if poster_ready(p) { return PosterOutcome::Ready(p) }
             if poster_ready(poster_path) { return PosterOutcome::Ready(poster_path) }
-            if made { return PosterOutcome::Retryable }
+            if made { return PosterOutcome::Failed }
           }
           PosterOutcome::NoPoster => return PosterOutcome::NoPoster
-          PosterOutcome::Retryable | PosterOutcome::Pending => {
+          PosterOutcome::Failed => return PosterOutcome::Failed
+          PosterOutcome::Takeover | PosterOutcome::Pending => {
             if poster_ready(poster_path) { return PosterOutcome::Ready(poster_path) }
-            if made { return PosterOutcome::Retryable }
+            if made { return PosterOutcome::Failed }
           }
         }
       }
       PosterLease::Leader(slot) => {
-        let mut outcome = PosterOutcome::Retryable
+        let mut outcome = PosterOutcome::Failed
         if poster_ready(poster_path) {
           outcome = PosterOutcome::Ready(poster_path)
         } else if !made {
           made = true
           if !station_sys::mkdir_p(thumbs_dir) {
-            outcome = PosterOutcome::Retryable
+            outcome = PosterOutcome::Failed
           } else {
             let made_out = make(poster_path)
             outcome = if poster_ready(poster_path) {
               PosterOutcome::Ready(poster_path)
             } else {
               match made_out {
-                PosterOutcome::Ready(_) => PosterOutcome::Retryable
+                PosterOutcome::Ready(_) => PosterOutcome::Failed
                 other => other
               }
             }
@@ -188,7 +190,7 @@ fn poster_ensure_outcome_with(
       }
     }
   }
-  PosterOutcome::Retryable
+  PosterOutcome::Failed
 }
 
 enum SessionPreviewKind {
@@ -724,10 +726,22 @@ fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String,
     }
     if made_ok && poster_ready(poster_path) {
       PosterOutcome::Ready(poster_path)
-    } else if tried[0] && !unknown[0] && !host_runtime::cancelled(seen.stop) && seen.left(1) > 0 {
-      PosterOutcome::NoPoster
+    } else if seen.deadline > 0L || host_runtime::cancelled(seen.stop) {
+      // Short-deadline preheat or cancelled leader allows one wait=true GET waiter to take over.
+      PosterOutcome::Takeover
+    } else if tried[0] && !unknown[0] && seen.left(1) > 0 {
+      // Probe cache directory writability before caching a permanent 404 (no poster).
+      let probe = poster_path + ".probe." + host_upkeep::random_hex(4)
+      let writable = station_sys::write_file_mode(probe, "1".to_bytes(), 384, false)
+      let _ = station_sys::unlink(probe)
+      if writable {
+        PosterOutcome::NoPoster
+      } else {
+        PosterOutcome::Failed
+      }
     } else {
-      PosterOutcome::Retryable
+      // Full-budget GET failure/timeout: share 503 across all waiters instead of re-running serially.
+      PosterOutcome::Failed
     }
   }, wait=seen.deadline == 0L, can_continue=fn() { seen.left(1) > 0 }, stop=Some(seen.stop), wait_done=Some(seen.wait_done))
   match outcome {

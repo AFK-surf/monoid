@@ -368,11 +368,34 @@ fn handshake_refusal_core_error(e : effect::EffectError, lang : String, origin :
 }
 
 /// Format a station transport failure for user-facing RPCs: decode member-door handshake refusals first,
-/// otherwise fall back to `host_failure`.
+/// otherwise classify unrefused mesh transport failures by their structured `cause` before calling `host_failure`.
 fn station_transport_failure(e : effect::EffectError, lang : String, origin : String) -> protocol::CoreError {
   match handshake_refusal_core_error(e, lang, origin) {
     Some(ce) => ce
-    None => host_failure(lang, effect_error_text(e))
+    None =>
+    match mesh::mesh_error_of(e) {
+      Some(me) if !me.refused && me.code == "mesh" && (me.cause != "" || me.message == mesh::say("cut")) =>
+      host_failure(lang, if me.cause != "" { me.cause } else { "connection cut" })
+      _ => host_failure(lang, effect_error_text(e))
+    }
+  }
+}
+
+/// Language-independent classifier for retryable station transport failures on idempotent reads (e.g. `station.poster`).
+fn is_retryable_station_transport_error(e : effect::EffectError, lang : String, origin : String) -> Bool {
+  if handshake_refusal_core_error(e, lang, origin).is_some() {
+    return false
+  }
+  match mesh::mesh_error_of(e) {
+    Some(me) => return !me.refused && me.code == "mesh" && me.cause != "interrupted"
+    None => ()
+  }
+  match e {
+    effect::EffectError::IoError(_) => true
+    effect::EffectError::Interrupt | effect::EffectError::QueueShutdown => false
+    effect::EffectError::BothFailed(a, b) =>
+    is_retryable_station_transport_error(a, lang, origin) || is_retryable_station_transport_error(b, lang, origin)
+    effect::EffectError::Custom(s) => s != "interrupted" && is_transient_station_transport_error(e)
   }
 }
 

@@ -1416,7 +1416,8 @@ pub fn Viewer::let_go(self : Viewer) -> Unit {
     _ => ()
   }
   self.set_close_phase(ClosePhase::Leaving)
-  pv_pending_start.remove(self.serial)
+  pv_resumed_from.remove(self.serial)
+  pv_user_sought.remove(self.serial)
   match self.media {
     Some(m) => {
       m.close()
@@ -2321,10 +2322,11 @@ pub fn Viewer::fetch(self : Viewer, src : Source) -> Unit {
         let start = if v.start_at > 0.0 { v.start_at } else { 0.0 }
         v.start_at = -1.0
         if start > 0.0 {
-          pv_pending_start.set(v.serial, start)
+          pv_resumed_from.set(v.serial, start)
         } else {
-          pv_pending_start.remove(v.serial)
+          pv_resumed_from.remove(v.serial)
         }
+        pv_user_sought.remove(v.serial)
         m.open(player::MediaTrack::{
           name: v.file.name,
           mime: v.mime,
@@ -2548,7 +2550,7 @@ pub fn Viewer::shut(self : Viewer, c : ui::Ctx) -> Unit {
         // and existing pv_frames left untouched)
         Some(_) if self.tree_way.untracked() && now < self.tree_way_end.untracked() => self.tree_film_back(now)
         Some(n) if n.here() && n.shown() && !n.grabbing() => {
-          if (self.start_pending(n) || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended() {
+          if (self.unconfirmed_zero() || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended() {
             // (closed before the player loaded duration / seeked to its saved position: leave pv_frames untouched)
             self.tree_film_back(now)
           } else {
@@ -3984,25 +3986,22 @@ fn keep_left_at_ms(id : String, at : Double) -> Unit {
   }
 }
 
-fn pv_start_reached(serial : Int) -> Unit {
-  pv_pending_start.remove(serial)
+fn pv_mark_user_seek(serial : Int) -> Unit {
+  pv_user_sought.set(serial, true)
 }
 
-fn Viewer::start_pending(self : Viewer, n : ui::NativeView) -> Bool {
-  let started = match self.media { Some(m) => m.started(), Option::None => false }
-  if started && (n.ended() || n.position() > 0.0) {
-    pv_pending_start.remove(self.serial)
-    return false
-  }
-  self.start_at > 0.0 || match collections::ordered_map_get_mapkey(pv_pending_start, self.serial) {
-    Some(s) => s > 0.0
-    Option::None => false
-  }
+fn pv_clear_user_seek(serial : Int) -> Unit {
+  pv_user_sought.remove(serial)
+}
+
+fn Viewer::unconfirmed_zero(self : Viewer) -> Bool {
+  (self.start_at > 0.0 || collections::ordered_map_contains_mapkey(pv_resumed_from, self.serial)) &&
+  !collections::ordered_map_contains_mapkey(pv_user_sought, self.serial)
 }
 
 fn Viewer::keep_left_at(self : Viewer) -> Unit {
   guard self.chat_file() && self.shown_kind() == Some(KVideo) && self.view() is Some(n) else { return }
-  if !n.shown() || ((self.start_pending(n) || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended()) {
+  if !n.shown() || ((self.unconfirmed_zero() || n.duration() <= 0.0) && n.position() <= 0.0 && !n.ended()) {
     return
   }
   keep_left_at_ms(self.id(), left_from(n))
@@ -4217,7 +4216,8 @@ pub fn file_viewer_reset() -> Unit {
   pv_frames_used.clear()
   pv_frames_tick.v = 0
   pv_frames_gone.clear()
-  pv_pending_start.clear()
+  pv_resumed_from.clear()
+  pv_user_sought.clear()
   pv_first_clear()
   pv_first_used.clear()
   pv_first_shown.clear()

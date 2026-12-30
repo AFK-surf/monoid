@@ -3159,8 +3159,11 @@ let pv_frames_tick : signals::Ref[Int] = signals::ref_new(0)
 // origin: viewer.mbt:3307:1:38:38
 let pv_frames_gone : Array[String] = []
 
-// monoid-process-global: keyed by Viewer.serial (unique across windows); tracks saved start positions until the player moves past 0.0 or ends, cleared on let_go and file_viewer_reset
-let pv_pending_start : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+// monoid-process-global: keyed by Viewer.serial (unique across windows); records resumed start positions until let_go, hand_to, or file_viewer_reset
+let pv_resumed_from : collections::OrderedMap[Int, Double] = collections::ordered_map_new()
+
+// monoid-process-global: keyed by Viewer.serial (unique across windows); records explicit user seek/scrub on the player, cleared on retry, let_go, or file_viewer_reset
+let pv_user_sought : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
 // origin: viewer.mbt:3436:5:36:36
 pub let dark_glass_blur : Double = 24.0 * 0.57735 + 0.5
