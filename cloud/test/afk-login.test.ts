@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { afkPrimary } from "../src/afk.ts";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
+import type { Env } from "../src/env.ts";
 import { harness } from "./harness.ts";
 
 type Cloud = Awaited<ReturnType<typeof harness>>;
@@ -451,4 +453,271 @@ test("AFK coalesces concurrent callbacks for the same rotated kid into one JWKS 
   assert.equal(t1?.subject, "usr_rot_1");
   assert.equal(t2?.subject, "usr_rot_2");
   assert.equal(h.afk.keysFetched(), 2);
+});
+
+test("afkPrimary requires configured AFK OIDC and an explicit truthy flag", () => {
+  const configured = {
+    AFK_OIDC_ISSUER: "https://afk.example.test",
+    AFK_OIDC_CLIENT_ID: "afk-client",
+    AFK_OIDC_CLIENT_SECRET: "afk-secret",
+  } as Env;
+  assert.equal(afkPrimary({} as Env), false);
+  assert.equal(afkPrimary({ AFK_OIDC_PRIMARY: "1" } as Env), false);
+  assert.equal(afkPrimary(configured), false);
+  assert.equal(afkPrimary({ ...configured, AFK_OIDC_PRIMARY: "0" }), false);
+  assert.equal(afkPrimary({ ...configured, AFK_OIDC_PRIMARY: "false" }), false);
+  assert.equal(afkPrimary({ ...configured, AFK_OIDC_PRIMARY: " " }), false);
+  assert.equal(afkPrimary({ ...configured, AFK_OIDC_PRIMARY: "1" }), true);
+  assert.equal(afkPrimary({ ...configured, AFK_OIDC_PRIMARY: " 1 " }), true);
+  assert.equal(afkPrimary({ ...configured, AFK_OIDC_PRIMARY: "true" }), true);
+  assert.equal(afkPrimary({ ...configured, AFK_OIDC_PRIMARY: " TRUE " }), true);
+});
+
+test("AFK_OIDC_PRIMARY redirects browser sign-in directly to AFK and keeps /v1/auth/methods compatible", async t => {
+  const off = await harness({ afk: true, mail: true, apple: true });
+  t.after(() => off.close());
+  const offStart = await start(off, "google");
+  assert.equal(offStart.response.status, 200);
+  assert.match(await offStart.response.text(), /value="afk"/);
+
+  const h = await harness({ afk: true, afkPrimary: true, mail: true, apple: true, loginLimitTimes: 8 });
+  t.after(() => h.close());
+  const methods = await h.fetch("/v1/auth/methods");
+  assert.equal(methods.status, 200);
+  assert.deepEqual(await methods.json(), { afk: true, afk_name: "AFK", google: true, apple: true, email: true, password: false });
+
+  // Direct 302 from /v1/auth/google/start with prompt=select_account preserved end-to-end.
+  const { response, verifier, state } = await start(h, "google", {}, "select_account");
+  assert.equal(response.status, 302);
+  const auth = new URL(response.headers.get("location")!);
+  assert.equal(auth.origin, "https://afk.example.test");
+  assert.equal(auth.searchParams.get("prompt"), "select_account");
+  assert.equal(auth.searchParams.get("code_challenge_method"), "S256");
+  const code = randomSecret(), id = auth.searchParams.get("state")!;
+  h.codes.set(code, { sub: "usr_direct", nonce: auth.searchParams.get("nonce")!, challenge: auth.searchParams.get("code_challenge")! });
+  const back = await h.fetch(`/v1/auth/afk/callback?state=${id}&code=${code}`, {
+    headers: { cookie: response.headers.get("set-cookie")!.split(";")[0]! },
+    redirect: "manual",
+  });
+  assert.equal(back.status, 302);
+  const finish = new URL(back.headers.get("location")!);
+  assert.equal(finish.searchParams.get("state"), state);
+  assert.equal((await exchange(h, finish, verifier))?.subject, "usr_direct");
+
+  // Unrecognized prompt values are still dropped.
+  const evilPrompt = await start(h, "google", {}, "none");
+  assert.equal(evilPrompt.response.status, 302);
+  assert.equal(new URL(evilPrompt.response.headers.get("location")!).searchParams.get("prompt"), null);
+
+  // Explicit ?choose=1 keeps emergency access to the chooser page.
+  const fallbackState = randomSecret(), fallbackVerifier = randomSecret();
+  const fallbackQuery = new URLSearchParams({
+    state: fallbackState,
+    redirect_uri: callback,
+    code_challenge: await digest(fallbackVerifier),
+    code_challenge_method: "S256",
+    choose: "1",
+  });
+  const fallback = await h.fetch(`/v1/auth/google/start?${fallbackQuery}`, { redirect: "manual" });
+  assert.equal(fallback.status, 200);
+  const fallbackHtml = await fallback.text();
+  assert.match(fallbackHtml, /value="afk"[\s\S]*value="google"[\s\S]*value="apple"[\s\S]*value="email"/);
+
+  // Identity client flow also redirects straight to AFK and exchanges for an identity_token.
+  const idState = randomSecret(), idVerifier = randomSecret(), idNonce = randomSecret();
+  const idCallback = "monoidlink://auth/callback";
+  const idQuery = new URLSearchParams({
+    client_id: "monoid-link",
+    nonce: idNonce,
+    state: idState,
+    redirect_uri: idCallback,
+    code_challenge: await digest(idVerifier),
+    code_challenge_method: "S256",
+  });
+  const idStart = await h.fetch(`/v1/auth/google/start?${idQuery}`, { redirect: "manual" });
+  assert.equal(idStart.status, 302);
+  const idAuth = new URL(idStart.headers.get("location")!);
+  assert.equal(idAuth.origin, "https://afk.example.test");
+  const idCode = randomSecret(), idAttempt = idAuth.searchParams.get("state")!;
+  h.codes.set(idCode, { sub: "usr_id_direct", nonce: idAuth.searchParams.get("nonce")!, challenge: idAuth.searchParams.get("code_challenge")! });
+  const idBack = await h.fetch(`/v1/auth/afk/callback?state=${idAttempt}&code=${idCode}`, {
+    headers: { cookie: idStart.headers.get("set-cookie")!.split(";")[0]! },
+    redirect: "manual",
+  });
+  assert.equal(idBack.status, 302);
+  const idFinish = new URL(idBack.headers.get("location")!);
+  assert.equal(idFinish.searchParams.get("state"), idState);
+  const idTokenRes = await h.fetch("/v1/auth/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: idFinish.searchParams.get("code"), code_verifier: idVerifier, redirect_uri: idCallback }),
+  });
+  assert.equal(idTokenRes.status, 200);
+  const idTokenBody = await idTokenRes.json() as { identity_token: string; subject: string };
+  assert.equal(idTokenBody.subject, "usr_id_direct");
+  assert.ok(idTokenBody.identity_token);
+});
+
+test("AFK_OIDC_PRIMARY falls back to chooser when AFK discovery fails", async t => {
+  const h = await harness({ afk: true, afkPrimary: true, afkDiscovery: () => 503 });
+  t.after(() => h.close());
+  const { response } = await start(h, "google", { "accept-language": "en" });
+  assert.equal(response.status, 200);
+  const html = await response.clone().text();
+  assert.match(html, /AFK is unavailable/);
+  assert.match(html, /value="google"/);
+  const post = await chooser(h, response);
+  const google = await post("google");
+  assert.equal(google.status, 302);
+  assert.equal(new URL(google.headers.get("location")!).origin, "https://accounts.google.com");
+});
+
+test("AFK_OIDC_PRIMARY renders single-button device auth and completes polling via AFK", async t => {
+  // Even when custom OIDC discovery is down, AFK primary device page stays usable.
+  const h = await harness({ afk: true, afkPrimary: true, afkName: "AFK ID", mail: true, apple: true, oidc: true, oidcDiscovery: () => 503 });
+  t.after(() => h.close());
+  const id = randomSecret(), verifier = randomSecret();
+  const started = await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, code_challenge: await digest(verifier), name: "Example CLI" }),
+  });
+  assert.equal(started.status, 200);
+  const page = await h.fetch("/v1/auth/device/" + id, { headers: { "accept-language": "en" } });
+  assert.equal(page.status, 200);
+  assert.match(page.headers.get("content-security-policy")!, /form-action [^;]*https:\/\/afk\.example\.test/);
+  const html = await page.text();
+  assert.match(html, /Example CLI/);
+  assert.match(html, /Continue with AFK ID/);
+  assert.doesNotMatch(html, /value="google"|value="apple"|value="email"/);
+  assert.doesNotMatch(html, /is unavailable/);
+
+  const cookie = page.headers.get("set-cookie")!.split(";")[0]!;
+  const post = await h.fetch("/v1/auth/device/" + id, {
+    method: "POST",
+    redirect: "manual",
+    headers: { cookie, origin: h.origin, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ csrf: cookie.split("=")[1]! }).toString(),
+  });
+  assert.equal(post.status, 302);
+  const auth = new URL(post.headers.get("location")!);
+  assert.equal(auth.origin, "https://afk.example.test");
+  const code = randomSecret();
+  h.codes.set(code, { sub: "usr_cli_primary", nonce: auth.searchParams.get("nonce")!, challenge: auth.searchParams.get("code_challenge")! });
+  const done = await h.fetch(`/v1/auth/afk/callback?state=${id}&code=${code}`, { redirect: "manual", headers: { cookie } });
+  assert.equal(done.status, 302);
+  assert.equal(new URL(done.headers.get("location")!).pathname, "/v1/auth/device/complete");
+  const poll = await h.fetch("/v1/auth/device/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, code_verifier: verifier }),
+  });
+  assert.equal(poll.status, 200);
+  assert.equal((await poll.json() as Tokens).subject, "usr_cli_primary");
+
+  // Identity client device flow also renders a single AFK button and issues an identity_token.
+  const idDev = randomSecret(), idDevVerifier = randomSecret(), idDevNonce = randomSecret();
+  const idDevStart = await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: idDev, code_challenge: await digest(idDevVerifier), name: "Link CLI", client_id: "monoid-link", nonce: idDevNonce }),
+  });
+  assert.equal(idDevStart.status, 200);
+  const idDevPage = await h.fetch("/v1/auth/device/" + idDev, { headers: { "accept-language": "en" } });
+  assert.equal(idDevPage.status, 200);
+  assert.match(idDevPage.headers.get("content-security-policy")!, /form-action [^;]*https:\/\/afk\.example\.test/);
+  const idDevHtml = await idDevPage.text();
+  assert.match(idDevHtml, /Continue with AFK ID/);
+  assert.doesNotMatch(idDevHtml, /value="apple"|value="email"/);
+  const idDevCookie = idDevPage.headers.get("set-cookie")!.split(";")[0]!;
+  const idDevPost = await h.fetch("/v1/auth/device/" + idDev, {
+    method: "POST",
+    redirect: "manual",
+    headers: { cookie: idDevCookie, origin: h.origin, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ csrf: idDevCookie.split("=")[1]! }).toString(),
+  });
+  assert.equal(idDevPost.status, 302);
+  const idDevAuth = new URL(idDevPost.headers.get("location")!);
+  const idDevCode = randomSecret();
+  h.codes.set(idDevCode, { sub: "usr_link_cli", nonce: idDevAuth.searchParams.get("nonce")!, challenge: idDevAuth.searchParams.get("code_challenge")! });
+  const idDevDone = await h.fetch(`/v1/auth/afk/callback?state=${idDev}&code=${idDevCode}`, { redirect: "manual", headers: { cookie: idDevCookie } });
+  assert.equal(idDevDone.status, 302);
+  const idDevPoll = await h.fetch("/v1/auth/device/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: idDev, code_verifier: idDevVerifier }),
+  });
+  assert.equal(idDevPoll.status, 200);
+  const idDevBody = await idDevPoll.json() as { identity_token: string; subject: string };
+  assert.equal(idDevBody.subject, "usr_link_cli");
+  assert.ok(idDevBody.identity_token);
+});
+
+test("AFK_OIDC_PRIMARY device auth degrades gracefully when AFK discovery fails", async t => {
+  // With fallback methods configured, GET and POST degrade to chooser with error banner.
+  let discoveryStatus = 503;
+  const h = await harness({ afk: true, afkPrimary: true, afkDiscovery: () => discoveryStatus });
+  t.after(() => h.close());
+  const id = randomSecret(), verifier = randomSecret();
+  await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, code_challenge: await digest(verifier), name: "Example CLI" }),
+  });
+  const degraded = await h.fetch("/v1/auth/device/" + id, { headers: { "accept-language": "en" } });
+  assert.equal(degraded.status, 200);
+  assert.match(await degraded.clone().text(), /AFK is unavailable/);
+  const post = await chooser(h, degraded);
+  const google = await post("google");
+  assert.equal(google.status, 302);
+  assert.equal(new URL(google.headers.get("location")!).origin, "https://accounts.google.com");
+
+  // Discovery succeeds at GET (hitting cache about to expire), then fails before POST while the device attempt is still valid.
+  await h.afk.advance(31);
+  discoveryStatus = 200;
+  const warmId = randomSecret(), warmVerifier = randomSecret();
+  await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: warmId, code_challenge: await digest(warmVerifier), name: "Warm CLI" }),
+  });
+  assert.equal((await h.fetch("/v1/auth/device/" + warmId, { headers: { "accept-language": "en" } })).status, 200);
+  await h.afk.advance(590);
+  const id2 = randomSecret(), verifier2 = randomSecret();
+  await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: id2, code_challenge: await digest(verifier2), name: "Example CLI 2" }),
+  });
+  const okPage = await h.fetch("/v1/auth/device/" + id2, { headers: { "accept-language": "en" } });
+  assert.equal(okPage.status, 200);
+  const okCookie = okPage.headers.get("set-cookie")!.split(";")[0]!;
+  await h.afk.advance(11);
+  discoveryStatus = 503;
+  const failedPost = await h.fetch("/v1/auth/device/" + id2, {
+    method: "POST",
+    redirect: "manual",
+    headers: { cookie: okCookie, origin: h.origin, "content-type": "application/x-www-form-urlencoded", "accept-language": "en" },
+    body: new URLSearchParams({ csrf: okCookie.split("=")[1]! }).toString(),
+  });
+  assert.equal(failedPost.status, 503);
+  const failedHtml = await failedPost.text();
+  assert.match(failedHtml, /AFK is unavailable/);
+  assert.match(failedHtml, /value="google"/);
+
+  // On an AFK-only deployment, GET renders a same-origin GET reload link with the error banner.
+  const only = await harness({ afk: true, afkPrimary: true, noGoogle: true, afkDiscovery: () => 503 });
+  t.after(() => only.close());
+  const id3 = randomSecret(), verifier3 = randomSecret();
+  await only.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: id3, code_challenge: await digest(verifier3), name: "AFK Only CLI" }),
+  });
+  const onlyPage = await only.fetch("/v1/auth/device/" + id3, { headers: { "accept-language": "en" } });
+  assert.equal(onlyPage.status, 200);
+  const onlyHtml = await onlyPage.text();
+  assert.match(onlyHtml, /AFK is unavailable/);
+  assert.match(onlyHtml, new RegExp(`href="/v1/auth/device/${id3}"`));
+  assert.doesNotMatch(onlyHtml, /<form /);
 });

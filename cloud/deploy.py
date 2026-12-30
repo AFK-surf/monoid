@@ -359,7 +359,7 @@ def wrangler(*args, env=None, capture=False, input=None):
 
 # The API's secrets that are there only while something is (src/move.ts MOVING, src/guests.ts the rest): `secret bulk`
 # only adds and changes, so one this deploy does not give is taken away, else a cloud once MOVING stays so.
-SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN")
+SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "AFK_OIDC_PRIMARY", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN")
 
 
 def drop_unset(given: dict, local: Path, env) -> None:
@@ -583,7 +583,15 @@ def afk() -> dict:
         fields.append("name")
     if not isinstance(data, dict) or any(not isinstance(data.get(k), str) or not data[k].strip() for k in fields):
         sys.exit(f"{AFK_OIDC}: expected non-empty issuer, client_id, client_secret and optional name")
-    return {"AFK_OIDC_" + k.upper(): data[k].strip() for k in fields}
+    primary = False
+    if "primary" in data:
+        if not isinstance(data["primary"], bool):
+            sys.exit(f"{AFK_OIDC}: primary must be a boolean")
+        primary = data["primary"]
+    out = {"AFK_OIDC_" + k.upper(): data[k].strip() for k in fields}
+    if primary:
+        out["AFK_OIDC_PRIMARY"] = "1"
+    return out
 
 
 def l4es() -> dict:

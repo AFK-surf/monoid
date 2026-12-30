@@ -24,7 +24,12 @@ class AfkOidc(unittest.TestCase):
                 self.assertEqual(deploy.afk(), expected)
                 path.write_text(json.dumps({**data, "name": " Example "}))
                 self.assertEqual(deploy.afk(), {**expected, "AFK_OIDC_NAME": "Example"})
-                for invalid in ["{", "[]", "{}", json.dumps({**data, "client_secret": 3}), json.dumps({**data, "name": " "})]:
+                path.write_text(json.dumps({**data, "primary": True}))
+                self.assertEqual(deploy.afk(), {**expected, "AFK_OIDC_PRIMARY": "1"})
+                path.write_text(json.dumps({**data, "primary": False}))
+                self.assertEqual(deploy.afk(), expected)
+                self.assertIn("AFK_OIDC_PRIMARY", deploy.SWITCHED)
+                for invalid in ["{", "[]", "{}", json.dumps({**data, "client_secret": 3}), json.dumps({**data, "name": " "}), json.dumps({**data, "primary": "true"}), json.dumps({**data, "primary": 1}), json.dumps({**data, "primary": None})]:
                     with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                         path.write_text(invalid)
                         deploy.afk()

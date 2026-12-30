@@ -88,7 +88,7 @@ const DEFAULT_OLD_PREVIEW_ORIGIN = "https://preview.old.relay.example";
 
 // Every dynamic API binding key that harness(options) may set; reset clears keys absent from the next harness.
 const RESETTABLE_API_BINDINGS = [
-  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME",
+  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "AFK_OIDC_PRIMARY",
   "APPLE_CLIENT_ID", "APPLE_TEAM_ID", "APPLE_KEY_ID", "APPLE_PRIVATE_KEY",
   "OIDC_ISSUER", "OIDC_NAME", "OIDC_ROLE_CLAIM",
   "AUTH_SIGNING_KEY", "ALLOW_MOVED_FOR_TESTS", "TEST_SSO_ENABLED", "ADMIN_TOKEN", "FEEDBACK_TOKEN", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN", "ADMIN_EMAIL",
@@ -213,6 +213,8 @@ export async function harness(
     afk?: boolean;
     /** AFK_OIDC_NAME: what the AFK sign-in is called (afk.ts). */
     afkName?: string;
+    /** AFK_OIDC_PRIMARY: redirect directly to AFK sign-in without showing the chooser (afk.ts). */
+    afkPrimary?: boolean;
     afkDiscovery?: () => number | "wrong-issuer" | "wrong-alg";
     /** Optional override returning the JWKS keys array for the mock AFK issuer. */
     afkJwks?: (defaultKeys: Record<string, unknown>[]) => Record<string, unknown>[];
@@ -386,6 +388,7 @@ export async function harness(
         GOOGLE_CLIENT_ID: options.noGoogle ? "" : "test-google-client",
         GOOGLE_CLIENT_SECRET: options.oidc ? "" : randomSecret(),
         ...(options.afk ? { AFK_OIDC_ISSUER: " https://afk.example.test/\n", AFK_OIDC_CLIENT_ID: " afk-client\n", AFK_OIDC_CLIENT_SECRET: "afk-secret\n", ...(options.afkName !== undefined ? { AFK_OIDC_NAME: options.afkName } : {}) } : {}),
+        ...(options.afkPrimary ? { AFK_OIDC_PRIMARY: "1" } : {}),
         ...(options.apple ? { APPLE_CLIENT_ID: "test-apple-services", APPLE_TEAM_ID: "TEAMID1234", APPLE_KEY_ID: "KEYID12345", APPLE_PRIVATE_KEY: appleTeamPem! } : {}),
         ...(options.oidc ? { OIDC_ISSUER: OIDC_ISSUER, OIDC_NAME: "Example SSO", ...(options.oidcRoleClaim ? { OIDC_ROLE_CLAIM: options.oidcRoleClaim } : {}) } : {}),
         AUTH_SIGNING_KEY: signingKey,

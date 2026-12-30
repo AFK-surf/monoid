@@ -1,4 +1,4 @@
-import { afkAuthorizeUrl, afkConfigured, afkIdentity, afkProvider } from "./afk";
+import { afkAuthorizeUrl, afkConfigured, afkIdentity, afkPrimary, afkProvider } from "./afk";
 import { CLIENT_LINK_ICON, DEVICE_ICON, INFO_ICON, devicePage, escape, identityPage } from "./page";
 import { cloudProduct, legalPrefix, requestLang, setCloud, tr, type Lang } from "./i18n.ts";
 import { asOrigin } from "./guests.ts";
@@ -93,6 +93,8 @@ type Attempt = {
   lang?: Lang;
   /** Custom OIDC authorization_endpoint origin present in the last rendered page's CSP `form-action`. */
   oidcOrigin?: string;
+  /** AFK authorization_endpoint origin present in the last rendered page's CSP `form-action`. */
+  afkOrigin?: string;
   /** Enterprise org SSO step-up attempt (reuses LoginAttempt without altering Account Session/Claims). */
   orgSso?: {
     org: string;
@@ -114,6 +116,9 @@ const GOOGLE_MARK =
 /** Apple's logo mark, in current text colour, before 使用 Apple 账号继续. */
 const APPLE_MARK =
   '<svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.05 20.28c-.98.95-2.05.88-3.08.4-1.09-.5-2.08-.48-3.24 0-1.44.62-2.2.44-3.06-.4C2.79 15.25 3.51 7.59 9.05 7.31c1.35.07 2.29.74 3.08.8 1.18-.24 2.31-.93 3.57-.84 1.51.12 2.65.72 3.4 1.8-3.12 1.87-2.38 5.98.48 7.13-.57 1.5-1.31 2.99-2.54 4.09zM12.03 7.25c-.15-2.23 1.66-4.07 3.74-4.25.29 2.58-2.34 4.5-3.74 4.25z"/></svg>';
+
+const AFK_MARK =
+  '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><path fill="currentColor" d="M9 1 1 16h4l4-8 4 8h4z"/></svg>';
 
 /** Wrong codes a code takes before the sign-in ends. */
 const CODE_TRIES = 5;
@@ -252,6 +257,9 @@ export class LoginAttempt extends DurableObject<Env> {
       ? "Google"
       : this.#env.OIDC_NAME?.trim() || parsed?.host || "OIDC";
     return tr(lang, "cloud.login.afk.unavailable", { name });
+  }
+  private hasOtherLoginMethods(): boolean {
+    return providerConfigured(this.#env) || appleConfigured(this.#env) || mailConfigured(this.env) || passwordAccounts(this.#env).length > 0;
   }
   private apple(id: string, attempt: Attempt, browser: string): Response {
     return redirect(appleAuthorizeUrl(this.#env, id, attempt.nonce, this.#env.PUBLIC_ORIGIN), cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC));
@@ -413,6 +421,11 @@ export class LoginAttempt extends DurableObject<Env> {
         attempt.browserHash = await digest(browser);
         attempt.lang = lang;
         this.ctx.storage.kv.put("attempt", attempt);
+        if (afkPrimary(this.#env)) {
+          const page = await this.renderDevicePage(lang, id, attempt, browser);
+          if (attempt.afkOrigin || !this.hasOtherLoginMethods()) return page;
+          return this.choosePage(lang, id, attempt, browser, "", this.afkUnavailable(lang), { afkFailed: true });
+        }
         if (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env)) return this.choosePage(lang, id, attempt, browser);
         return this.renderDevicePage(lang, id, attempt, browser);
       }
@@ -424,11 +437,30 @@ export class LoginAttempt extends DurableObject<Env> {
       } catch {
         return reply({ error: "invalid_login_state" }, 400);
       }
+      if (afkPrimary(this.#env)) {
+        let response: Response;
+        try {
+          response = await this.afk(id, attempt, browser);
+        } catch {
+          if (this.hasOtherLoginMethods()) {
+            return this.choosePage(lang, id, attempt, browser, "", this.afkUnavailable(lang), { afkFailed: true, status: 503 });
+          }
+          return this.renderDevicePage(lang, id, attempt, browser, { afkFailed: true }, 503);
+        }
+        const authOrigin = new URL(response.headers.get("location")!).origin;
+        if (attempt.afkOrigin !== authOrigin) {
+          return this.renderDevicePage(lang, id, attempt, browser);
+        }
+        attempt.provider = "afk";
+        attempt.phase = "started";
+        this.ctx.storage.kv.put("attempt", attempt);
+        return response;
+      }
       let response: Response;
       try {
         response = await this.google(id, attempt, browser);
       } catch {
-        return this.renderDevicePage(lang, id, attempt, browser, true, 503);
+        return this.renderDevicePage(lang, id, attempt, browser, { oidcFailed: true }, 503);
       }
       const authOrigin = new URL(response.headers.get("location")!).origin;
       if (this.#env.OIDC_ISSUER && authOrigin !== "https://accounts.google.com" && attempt.oidcOrigin !== authOrigin) {
@@ -501,7 +533,11 @@ export class LoginAttempt extends DurableObject<Env> {
         : validRedirect(this.#env, params.redirect);
       if (!validSecret(id) || !validTarget || !validSecret(params.state) || !validSecret(params.challenge) || params.name.length > 80) return reply({ error: "invalid_login" }, 400);
       const browser = randomSecret();
-      const choosing = !provider && (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env));
+      const reqUrl = new URL(request.url);
+      const forceChoose = reqUrl.searchParams.get("choose") === "1";
+      const directAfk = provider === "afk" || (!provider && !forceChoose && afkPrimary(this.#env));
+      const effectiveProvider = directAfk ? "afk" : provider;
+      const choosing = !effectiveProvider && (afkConfigured(this.#env) || mailConfigured(this.env) || appleConfigured(this.#env));
       const attempt: Attempt = {
         ...params,
         browserHash: await digest(browser),
@@ -511,15 +547,15 @@ export class LoginAttempt extends DurableObject<Env> {
         phase: choosing ? "choosing" : "started",
         origin: this.#env.PUBLIC_ORIGIN,
         lang: requestLang(request),
-        ...(provider ? { provider } : {}),
+        ...(effectiveProvider ? { provider: effectiveProvider } : {}),
         ...(client && identity ? { identityClient: client.id, identityNonce: identity.nonce } : {}),
       };
-      if (provider !== "apple" && new URL(request.url).searchParams.get("prompt") === "select_account") {
+      if (effectiveProvider !== "apple" && reqUrl.searchParams.get("prompt") === "select_account") {
         attempt.afkPrompt = "select_account";
       }
       // Save a direct AFK attempt only once the browser has a redirect or a form it can use.
       let response: Response | undefined;
-      if (provider === "afk") {
+      if (effectiveProvider === "afk") {
         try {
           response = await this.afk(id, attempt, browser);
         } catch {
@@ -527,20 +563,20 @@ export class LoginAttempt extends DurableObject<Env> {
           attempt.phase = "choosing";
           delete attempt.provider;
           try {
-            response = await this.choosePage(attempt.lang!, id, attempt, browser, "", message);
+            response = await this.choosePage(attempt.lang!, id, attempt, browser, "", message, { afkFailed: true });
           } catch {
             return reply({ error: "afk_login_unavailable", message }, 503);
           }
         }
       }
-      if (!provider && !choosing) {
+      if (!effectiveProvider && !choosing) {
         try {
           response = await this.google(id, attempt, browser);
         } catch {
           return reply({ error: "oidc_login_unavailable", message: this.providerUnavailable(attempt.lang!) }, 503);
         }
       }
-      if (!response && provider !== "apple") {
+      if (!response && effectiveProvider !== "apple") {
         response = await this.choosePage(attempt.lang!, id, attempt, browser);
       }
       this.ctx.storage.kv.put("attempt", attempt);
@@ -772,28 +808,39 @@ export class LoginAttempt extends DurableObject<Env> {
     return finish;
   }
 
-  /** What the button that signs in through the provider says: Google's, with its mark, or OIDC_NAME's (its host's). */
+  /** What the button that signs in through the provider says: AFK when primary, else Google's with its mark, or OIDC_NAME's (its host's). */
   private continueWith(lang: Lang): string {
+    if (afkPrimary(this.#env)) {
+      return `${AFK_MARK}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}`;
+    }
     const issuer = this.#env.OIDC_ISSUER;
     if (!issuer || new URL(issuer).origin === "https://accounts.google.com") return `${GOOGLE_MARK}${tr(lang, "cloud.login.device.continue")}`;
     return tr(lang, "cloud.login.oidc.continue", { name: escape(this.#env.OIDC_NAME || new URL(issuer).host) });
   }
 
-  /** Where a page's form may send the browser on to besides Google (page.ts): another OIDC provider and/or Apple.
-   * When `oidcFailed` is true, skips a redundant discovery fetch and marks custom OIDC unavailable for this render. */
-  private async resolveSources(oidcFailed = false): Promise<{ returnTo: string | undefined; oidcOrigin?: string; oidcUnavailable: boolean }> {
+  /** Where a page's form may send the browser on to besides Google (page.ts): AFK, another OIDC provider and/or Apple.
+   * When `oidcFailed` or `afkFailed` is true, skips a redundant discovery fetch and marks that provider unavailable. */
+  private async resolveSources(options: { oidcFailed?: boolean; afkFailed?: boolean } = {}): Promise<{ returnTo: string | undefined; oidcOrigin?: string; oidcUnavailable: boolean; afkOrigin?: string; afkUnavailable: boolean }> {
     const sources: string[] = [];
+    let afkOrigin: string | undefined;
+    let afkUnavailable = false;
     if (afkConfigured(this.#env)) {
-      try {
-        sources.push((await afkProvider(this.#env)).authorization.origin);
-      } catch {
-        // Keep the other sign-in methods available during an AFK discovery outage.
+      if (options.afkFailed) {
+        afkUnavailable = true;
+      } else {
+        try {
+          afkOrigin = (await afkProvider(this.#env)).authorization.origin;
+          sources.push(afkOrigin);
+        } catch {
+          afkUnavailable = true;
+          // Keep the other sign-in methods available during an AFK discovery outage.
+        }
       }
     }
     let oidcOrigin: string | undefined;
     let oidcUnavailable = false;
     if (this.#env.OIDC_ISSUER && providerConfigured(this.#env)) {
-      if (oidcFailed) {
+      if (options.oidcFailed) {
         oidcUnavailable = true;
       } else {
         try {
@@ -805,7 +852,7 @@ export class LoginAttempt extends DurableObject<Env> {
       }
     }
     if (appleConfigured(this.#env)) sources.push("https://appleid.apple.com");
-    return { returnTo: sources.length ? sources.join(" ") : undefined, oidcOrigin, oidcUnavailable };
+    return { returnTo: sources.length ? sources.join(" ") : undefined, oidcOrigin, oidcUnavailable, afkOrigin, afkUnavailable };
   }
 
   private trackOidcOrigin(attempt: Attempt, oidcOrigin: string | undefined): void {
@@ -815,18 +862,30 @@ export class LoginAttempt extends DurableObject<Env> {
     if (changed && this.ctx.storage.kv.get("attempt")) this.ctx.storage.kv.put("attempt", attempt);
   }
 
-  /** Renders the OIDC-only device authorization page; during an OIDC discovery outage renders a same-origin GET reload
-   * link instead of a POST form so recovery refreshes the page's `form-action` CSP before advancing state. */
-  private async renderDevicePage(lang: Lang, id: string, attempt: Attempt, browser: string, oidcFailed = false, status = 200): Promise<Response> {
-    const sources = await this.resolveSources(oidcFailed);
+  private trackAfkOrigin(attempt: Attempt, afkOrigin: string | undefined): void {
+    const changed = attempt.afkOrigin !== afkOrigin;
+    if (afkOrigin) attempt.afkOrigin = afkOrigin;
+    else delete attempt.afkOrigin;
+    if (changed && this.ctx.storage.kv.get("attempt")) this.ctx.storage.kv.put("attempt", attempt);
+  }
+
+  /** Renders the single-provider device authorization page (AFK when `afkPrimary`, else Google/OIDC); during a
+   * discovery outage renders a same-origin GET reload link instead of a POST form so recovery refreshes the page's
+   * `form-action` CSP before advancing state. */
+  private async renderDevicePage(lang: Lang, id: string, attempt: Attempt, browser: string, options: { oidcFailed?: boolean; afkFailed?: boolean } = {}, status = 200): Promise<Response> {
+    const sources = await this.resolveSources(options);
     this.trackOidcOrigin(attempt, sources.oidcOrigin);
+    this.trackAfkOrigin(attempt, sources.afkOrigin);
+    const afkMode = afkPrimary(this.#env);
+    const unavailable = afkMode ? sources.afkUnavailable : sources.oidcUnavailable;
+    const unavailableMessage = afkMode ? this.afkUnavailable(lang) : this.providerUnavailable(lang);
     const reloadHref = `/v1/auth/device/${id}`;
     const client = this.identityClientOf(attempt);
     if (client) {
       const title = tr(lang, "cloud.login.identity.deviceTitle", { client: client.displayName });
       const deviceLabel = tr(lang, "cloud.login.identity.deviceLabel", { name: `<strong>${escape(attempt.name)}</strong>` });
-      const actionBlock = sources.oidcUnavailable
-        ? `<div class="stack"><a class="button oauth" href="${reloadHref}">${this.continueWith(lang)}</a></div><p class="error standalone" role="alert">${escape(this.providerUnavailable(lang))}</p>`
+      const actionBlock = unavailable
+        ? `<div class="stack"><a class="button oauth" href="${reloadHref}">${this.continueWith(lang)}</a></div><p class="error standalone" role="alert">${escape(unavailableMessage)}</p>`
         : `<form class="stack" method="post"><input type="hidden" name="csrf" value="${browser}"><button class="oauth">${this.continueWith(lang)}</button></form>`;
       return identityPage(lang, title, `${this.identityAppHead(title, deviceLabel)}${actionBlock}`, {
         idpLabel: tr(lang, "cloud.login.identity.idp"),
@@ -837,9 +896,11 @@ export class LoginAttempt extends DurableObject<Env> {
         status,
       });
     }
-    const actionBlock = sources.oidcUnavailable
-      ? `<div class="actions"><a class="button secondary" href="${reloadHref}">${this.continueWith(lang)}</a></div><p class="error" role="alert">${escape(this.providerUnavailable(lang))}</p>`
-      : `<form method="post"><input type="hidden" name="csrf" value="${browser}"><button class="secondary">${this.continueWith(lang)}</button></form>`;
+    const btnClass = afkMode ? "" : ' class="secondary"';
+    const linkClass = afkMode ? "button" : "button secondary";
+    const actionBlock = unavailable
+      ? `<div class="actions"><a class="${linkClass}" href="${reloadHref}">${this.continueWith(lang)}</a></div><p class="error" role="alert">${escape(unavailableMessage)}</p>`
+      : `<form method="post"><input type="hidden" name="csrf" value="${browser}"><button${btnClass}>${this.continueWith(lang)}</button></form>`;
     return devicePage(
       lang,
       tr(lang, "cloud.login.device.title"),
@@ -851,11 +912,12 @@ export class LoginAttempt extends DurableObject<Env> {
   }
 
   /** The page that asks how to sign in: through Google/OIDC, Apple, or a code sent to an email (`email` typed, `error` with it). */
-  private async choosePage(lang: Lang, id: string, attempt: Attempt, browser: string, email = "", error?: string, oidcFailed = false): Promise<Response> {
+  private async choosePage(lang: Lang, id: string, attempt: Attempt, browser: string, email = "", error?: string, options: { oidcFailed?: boolean; afkFailed?: boolean; status?: number } = {}): Promise<Response> {
     const csrf = `<input type="hidden" name="csrf" value="${browser}">`;
     const action = `/v1/auth/login/${id}`;
-    const sources = await this.resolveSources(oidcFailed);
+    const sources = await this.resolveSources(options);
     this.trackOidcOrigin(attempt, sources.oidcOrigin);
+    this.trackAfkOrigin(attempt, sources.afkOrigin);
     const oidcNotice = sources.oidcUnavailable ? this.providerUnavailable(lang) : undefined;
     const client = this.identityClientOf(attempt);
     const hasProvider = providerConfigured(this.#env);
@@ -864,12 +926,11 @@ export class LoginAttempt extends DurableObject<Env> {
     // Only where the operator set up an account for one (REVIEW_ACCOUNTS): anyone else's password is refused.
     const hasPassword = passwordAccounts(this.#env).length > 0;
     const hasPostOauth = afkConfigured(this.#env) || (hasProvider && !sources.oidcUnavailable) || hasApple;
-    const afkMark = '<svg aria-hidden="true" width="18" height="18" viewBox="0 0 18 18"><path fill="currentColor" d="M9 1 1 16h4l4-8 4 8h4z"/></svg>';
     if (client) {
       const title = tr(lang, attempt.device ? "cloud.login.identity.deviceTitle" : "cloud.login.identity.title", { client: client.displayName });
       const deviceLabel = attempt.device ? tr(lang, "cloud.login.identity.deviceLabel", { name: `<strong>${escape(attempt.name)}</strong>` }) : undefined;
       const oauthButtons = [
-        ...(afkConfigured(this.#env) ? [`<button class="oauth" name="via" value="afk">${afkMark}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
+        ...(afkConfigured(this.#env) ? [`<button class="oauth" name="via" value="afk">${AFK_MARK}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
         ...(hasProvider
           ? [sources.oidcUnavailable ? `<a class="button oauth" href="${action}">${this.continueWith(lang)}</a>` : `<button class="oauth" name="via" value="google">${this.continueWith(lang)}</button>`]
           : []),
@@ -896,6 +957,7 @@ export class LoginAttempt extends DurableObject<Env> {
           legalOut: this.identityLegalOut(lang),
           cookies: cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
           returnTo: sources.returnTo,
+          status: options.status,
         },
       );
     }
@@ -903,7 +965,7 @@ export class LoginAttempt extends DurableObject<Env> {
       ? `<p>${tr(lang, "cloud.login.device.signingIn", { name: `<strong>${escape(attempt.name)}</strong>` })}</p><p>${tr(lang, "cloud.login.device.reach")}</p>`
       : "";
     const buttons = [
-      ...(afkConfigured(this.#env) ? [`<button name="via" value="afk">${afkMark}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
+      ...(afkConfigured(this.#env) ? [`<button name="via" value="afk">${AFK_MARK}${tr(lang, "cloud.login.afk.continue", { name: escape(this.#env.AFK_OIDC_NAME || "AFK") })}</button>`] : []),
       ...(hasProvider
         ? [sources.oidcUnavailable ? `<a class="button secondary" href="${action}">${this.continueWith(lang)}</a>` : `<button class="secondary" name="via" value="google">${this.continueWith(lang)}</button>`]
         : []),
@@ -929,6 +991,7 @@ export class LoginAttempt extends DurableObject<Env> {
         `<p class="legal">${tr(lang, "cloud.login.choose.agree", { terms: legalLink(lang, "terms"), privacy: legalLink(lang, "privacy") })}</p>`,
       cookie(this.#env.PUBLIC_ORIGIN, id, browser, LOGIN_TTL_SEC),
       sources.returnTo,
+      options.status,
     );
   }
 
@@ -1086,7 +1149,7 @@ export class LoginAttempt extends DurableObject<Env> {
         try {
           response = await this.google(id, attempt, browser);
         } catch {
-          return this.choosePage(lang, id, attempt, browser, "", undefined, true);
+          return this.choosePage(lang, id, attempt, browser, "", undefined, { oidcFailed: true });
         }
         const authOrigin = new URL(response.headers.get("location")!).origin;
         if (this.#env.OIDC_ISSUER && authOrigin !== "https://accounts.google.com" && attempt.oidcOrigin !== authOrigin) {
@@ -1104,7 +1167,11 @@ export class LoginAttempt extends DurableObject<Env> {
         try {
           response = await this.afk(id, attempt, browser);
         } catch {
-          return this.choosePage(lang, id, attempt, browser, "", this.afkUnavailable(lang));
+          return this.choosePage(lang, id, attempt, browser, "", this.afkUnavailable(lang), { afkFailed: true });
+        }
+        const authOrigin = new URL(response.headers.get("location")!).origin;
+        if (attempt.afkOrigin !== authOrigin) {
+          return this.choosePage(lang, id, attempt, browser);
         }
         delete attempt.posted;
         delete attempt.pendingApple;
