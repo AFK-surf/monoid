@@ -89,10 +89,15 @@ pub fn ensure_asks_schema(db : sql_db::Db) -> Result[Unit, String] {
   sql_err(db.exec(ASKS_SCHEMA))
 }
 
-/// The station's database (the caller closes it). The asks' table is made as the sessions actor starts
+/// The station's database for a write (the caller closes it). The asks' table is made as the sessions actor starts
 /// (`ensure_asks_schema`), never here: a read makes no schema.
-pub fn asks_db(data : String, wait_ms : Int = 2000) -> Result[sql_db::Db, String] {
-  sql_err(sql_db::Db::attach(data + "/stillfail.db", wait_ms=wait_ms))
+pub fn asks_db(data : String) -> Result[sql_db::Db, String] {
+  sql_err(station_store::attach_writer(data + "/stillfail.db"))
+}
+
+/// The same for a read, which waits little on the store: it holds one of the workspace's few read places.
+fn asks_read_db(data : String) -> Result[sql_db::Db, String] {
+  sql_err(sql_db::Db::attach(data + "/stillfail.db", wait_ms=200))
 }
 
 fn text_of(row : Map[String, base_codec::Json], k : String) -> String {
