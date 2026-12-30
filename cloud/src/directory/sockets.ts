@@ -818,10 +818,16 @@ export class DirectorySockets {
       }
       if (!managed && candidate) managed = candidate;
     }
-    // Platform cloud stations receive Hub routing ONLY when bound to a single workspace with explicit
-    // `platform_hub_opt_in = 1`, `hub_enabled = 1`, and unexpired `cloud_stations_expires_at` (never mixed-member stations).
+    // Platform cloud stations receive Hub routing ONLY when bound to a single workspace with an explicit
+    // workspace-level cloud_stations grant, `platform_hub_opt_in = 1`, Hub enabled, and unexpired grant.
     const hub = managed?.pool === "platform"
-      ? (found.length === 1 && canPlatformStationUseHub(this.#db, found[0]!.workspace as string, station)
+      ? (found.length === 1 && canPlatformStationUseHub(
+            this.#db,
+            found[0]!.workspace as string,
+            station,
+            nowSeconds(),
+            (ws, hubEn) => Boolean(this.#host.hubUrlForWorkspace(ws, hubEn)),
+          )
           ? this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>)
           : null)
       : this.#host.stationHubFor(found as Array<{ workspace: unknown; rig: unknown; access?: unknown; hub_enabled: unknown }>);

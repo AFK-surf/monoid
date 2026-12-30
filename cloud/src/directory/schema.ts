@@ -175,6 +175,7 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   if (!marked.has("cloud_stations")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations INTEGER");
   if (!marked.has("cloud_station_size")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_station_size TEXT");
   if (!marked.has("cloud_stations_expires_at")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations_expires_at INTEGER");
+  if (!marked.has("cloud_stations_expired_notified_at")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations_expired_notified_at INTEGER");
   if (!marked.has("platform_hub_opt_in")) db.run("ALTER TABLE workspaces ADD COLUMN platform_hub_opt_in INTEGER");
   db.ctx.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS hub_config (
@@ -212,8 +213,10 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   // NULL or 'auto': sleep when idle; 'always_on': stay running 24x7.
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "sleep_mode")) db.run("ALTER TABLE managed_stations ADD COLUMN sleep_mode TEXT");
   db.run("CREATE INDEX IF NOT EXISTS managed_stations_starting ON managed_stations (read_at, created_at) WHERE station IS NULL AND failed IS NULL");
-  // Platform-managed cloud station creates cancelled in flight wait here until L4ES confirms sandbox and volume deleted.
+  // Platform-managed cloud station creates cancelled in flight or expired timed grants wait here until L4ES confirms sandbox and volume deleted.
   db.run("CREATE TABLE IF NOT EXISTS platform_l4es_cleanup (id TEXT PRIMARY KEY, at INTEGER NOT NULL)");
+  if (!db.rows("PRAGMA table_info(platform_l4es_cleanup)").some((r) => r.name === "reason")) db.run("ALTER TABLE platform_l4es_cleanup ADD COLUMN reason TEXT");
+  if (!db.rows("PRAGMA table_info(platform_l4es_cleanup)").some((r) => r.name === "claimed_at")) db.run("ALTER TABLE platform_l4es_cleanup ADD COLUMN claimed_at INTEGER");
   db.run("CREATE INDEX IF NOT EXISTS platform_l4es_cleanup_by_at ON platform_l4es_cleanup (at)");
   // A granted L4ES token no binding holds any more (disconnected, replaced by connecting again, its workspace deleted
   // by anyone: every way a binding goes, as these triggers see it) waits here until L4ES took it back (RFC 7009,

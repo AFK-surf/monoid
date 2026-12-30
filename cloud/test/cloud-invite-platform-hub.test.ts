@@ -125,6 +125,8 @@ function fakePlatformL4es() {
     wakeBody: { status: "running", code: "ok" } as Record<string, unknown>,
     deleteSandboxStatus: null as null | number,
     deleteVolumeStatus: null as null | number,
+    sandboxCreateReply: null as null | { status: number; body: Record<string, unknown> },
+    beforeCreate: null as null | ((name: string, payload: any) => Promise<void>),
   };
   const respond = async (request: OutboundRequest) => {
     const url = new URL(request.url);
@@ -140,6 +142,8 @@ function fakePlatformL4es() {
     }
     if (request.method === "POST" && url.pathname === `/api/workspaces/${PLATFORM_ORG}/sandboxes`) {
       const payload = JSON.parse(body) as any;
+      if (state.beforeCreate) await state.beforeCreate(payload.name, payload);
+      if (state.sandboxCreateReply) return json(state.sandboxCreateReply.status, state.sandboxCreateReply.body);
       const id = nextId++;
       sandboxes.set(payload.name, { id, name: payload.name, workspace: payload.metadata?.monoid_workspace ?? "", payload });
       volumes.add(payload.volume ?? payload.name);
@@ -363,6 +367,18 @@ test("Invite code timed cloud_stations + platform_hub_opt_in: validation, new & 
   assert.equal(stTokRes.status, 200);
   const stTok = (await stTokRes.json()) as any;
   assert.deepEqual(stTok.workspaces, [wsNew]);
+  assert.ok(stTok.expires_at <= wsNewRow.cloud_stations_expires_at, "station Hub JWT expires_at must be capped at cloud_stations_expires_at");
+
+  // Direct Directory RPC hubWakeTarget never returns platform credentials/token.
+  const rpcBody = JSON.stringify({ workspace: wsNew, station: stNew.id, target: "1:1", attempt: 1, maxAttempts: 3 });
+  const rpcJwt = signHubServiceJwt(hubKey, { aud: h.origin, htm: "POST", htu: "/v1/hub/wake", body: rpcBody, now: currentNow() });
+  const rpcBodyHash = createHash("sha256").update(rpcBody).digest("base64url");
+  const rpcTarget = (await dir.hubWakeTarget(rpcJwt, rpcBodyHash, wsNew, stNew.id)) as any;
+  assert.equal(rpcTarget.pool, "platform");
+  assert.equal(rpcTarget.managed, managedNew.id);
+  assert.equal("token" in rpcTarget, false, "hubWakeTarget RPC must never include platform token");
+  assert.ok(!JSON.stringify(rpcTarget).includes(PLATFORM_TOKEN));
+  await stepClock(4);
 
   plat.state.wakeBody = { status: "running", code: "ok", error: `leaked ${PLATFORM_TOKEN}` };
   const hw1 = await callHubWake(wsNew, stNew.id);
@@ -379,25 +395,33 @@ test("Invite code timed cloud_stations + platform_hub_opt_in: validation, new & 
   assert.ok(hwCoolBody.retry_after_ms > 0 && hwCoolBody.retry_after_ms <= 3000);
   await stepClock(4);
 
-  // 4. Mixed-member platform station (>1 workspace): even when wsNew has platform_hub_opt_in=1, Hub routing & Hub wake MUST be refused!
+  // 4. Real multi-workspace join via POST /v1/stations/join: even when wsNew has platform_hub_opt_in=1, Hub routing & Hub wake MUST be refused immediately!
   const wsExtra = ((await (await lin("POST", "/v1/workspaces", { name: "Extra" })).json()) as { id: string }).id;
-  await dir.sqlRun(
-    "INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES (?, ?, 'JoinedExtra', ?, ?)",
-    wsExtra,
-    stNew.id,
-    h.now() + 1,
-    linTokens.subject,
-  );
+  const joinEnrollRes = await lin("POST", `/v1/workspaces/${wsExtra}/enrollments`, { name: "JoinedExtra" });
+  assert.equal(joinEnrollRes.status, 200);
+  const joinToken = ((await joinEnrollRes.json()) as { token: string }).token;
+  const joinSig = await stNew.sign(`stillfail-station-enroll-v1:${h.origin}:${joinToken}:${stNew.id}`);
+  const joinRes = await h.fetch("/v1/stations/join", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token: joinToken, station: stNew.id, signature: joinSig, version: "0.5.0" }),
+  });
+  assert.equal(joinRes.status, 200);
+  const framesAfterJoin = await presence.take();
+  const stateAfterJoin = framesAfterJoin.filter((f) => f.type === "state").at(-1);
+  assert.ok(stateAfterJoin, "joining 2nd workspace must push live state frame");
+  assert.equal("hub" in stateAfterJoin, false, "mixed-member platform station must drop hub immediately");
   const mixedFrame = JSON.parse((await dir.stationState(stNew.id)) as string) as any;
   assert.equal("hub" in mixedFrame, false, "mixed-member platform station must return hub: null");
-  const mixedTok = await signStationPost(h, stNew, "/v1/stations/hub/token", "stillfail-station-hub-token-v1", { pk_sha256: "c".repeat(64) });
+  const mixedTok = await signStationPost(h, stNew, "/v1/stations/hub/token", "stillfail-station-hub-token-v1", { pk_sha256: "c".repeat(64) }, currentNow());
   assert.equal(mixedTok.status, 403);
   const mixedWake = await callHubWake(wsNew, stNew.id);
   assert.equal(mixedWake.status, 404);
   assert.equal(((await mixedWake.json()) as any).code, "station_not_managed");
 
   // Remove extra membership -> single-workspace Hub works again.
-  await dir.sqlRun("DELETE FROM station_members WHERE workspace = ? AND station = ?", wsExtra, stNew.id);
+  assert.equal((await lin("DELETE", `/v1/workspaces/${wsExtra}/stations/${stNew.id}`)).status, 200);
+  await presence.take();
   const restoredFrame = JSON.parse((await dir.stationState(stNew.id)) as string) as any;
   assert.deepEqual(restoredFrame.hub, { url: "wss://hub.example.test/v1/hub/ws", workspaces: [wsNew] });
 
@@ -431,12 +455,11 @@ test("Invite code timed cloud_stations + platform_hub_opt_in: validation, new & 
   assert.equal("hub" in framesAfterAdminRevoke.filter((f) => f.type === "state").at(-1), false);
   assert.equal((await callHubWake(wsNew, stNew.id)).status, 404);
 
-  // Re-enable before expiry test so we verify expiry alone disables Hub.
+  // Re-enable before expiry test and keep presence WS OPEN across expiry to verify live Hub disconnect push!
   assert.equal((await admin("POST", `/v1/admin/workspaces/${wsNew}/hub`, { platform_hub_opt_in: true })).status, 200);
   await presence.take();
-  presence.ws.close();
 
-  // 6. Advance clock past cloud_stations_expires_at: caps zero out, create/wake/Hub refused, durable cleanup queued & never deletes local rows before L4ES confirms!
+  // 6. Advance clock past cloud_stations_expires_at: caps zero out, create/wake/Hub refused, live WS receives Hub-free frame, durable cleanup queued & never deletes local rows before L4ES confirms!
   await stepClock(130);
 
   const expiredView = (await (await lin("GET", `/v1/workspaces/${wsNew}`)).json()) as any;
@@ -460,18 +483,32 @@ test("Invite code timed cloud_stations + platform_hub_opt_in: validation, new & 
   assert.equal(expiredHubWake.status, 404);
   assert.equal(((await expiredHubWake.json()) as any).code, "station_not_managed");
 
-  // Durable cleanup: when L4ES DELETE returns 503, station is queued in platform_l4es_cleanup and local rows stay intact!
-  plat.state.deleteSandboxStatus = 503;
+  // Durable cleanup: when L4ES DELETE (sandbox or volume) returns 503, station is queued in platform_l4es_cleanup, live WS gets Hub-free frame, and local rows stay intact!
+  plat.state.deleteVolumeStatus = 503;
   await cronMinute(h);
-  const cleanupRows = await dir.sqlRows("SELECT id FROM platform_l4es_cleanup WHERE id = ?", managedNew.id);
-  assert.equal(cleanupRows.length, 1, "expired platform station must enqueue into platform_l4es_cleanup");
-  const managedStillThere = await dir.sqlRows("SELECT id FROM managed_stations WHERE id = ?", managedNew.id);
-  assert.equal(managedStillThere.length, 1, "local managed_stations row must not be deleted before L4ES confirms delete");
-  const memberStillThere = await dir.sqlRows("SELECT station FROM station_members WHERE workspace = ? AND station = ?", wsNew, stNew.id);
-  assert.equal(memberStillThere.length, 1, "station_members row must not be deleted before L4ES confirms delete");
+  const framesAfterExpiry = await presence.take();
+  const stateAfterExpiry = framesAfterExpiry.filter((f) => f.type === "state").at(-1);
+  assert.ok(stateAfterExpiry, "expiry sweep must push live state frame to connected station");
+  assert.equal("hub" in stateAfterExpiry, false, "live presence WS must receive Hub-free state frame on expiry");
+  presence.ws.close();
 
-  // Once L4ES DELETE succeeds and the retry backoff window elapses, cron cleans up remote sandbox/volume AND local managed_stations, station_members, and cleanup queue!
-  plat.state.deleteSandboxStatus = null;
+  const cleanupRows = await dir.sqlRows("SELECT id, reason, claimed_at FROM platform_l4es_cleanup WHERE id = ?", managedNew.id);
+  assert.equal(cleanupRows.length, 1, "expired platform station must enqueue into platform_l4es_cleanup");
+  assert.equal((cleanupRows[0] as any).reason, "expired");
+  assert.ok((cleanupRows[0] as any).claimed_at !== null, "cron must stamp claimed_at when attempting remote deletion");
+  const managedStillThere = await dir.sqlRows("SELECT id FROM managed_stations WHERE id = ?", managedNew.id);
+  assert.equal(managedStillThere.length, 1, "local managed_stations row must not be deleted while volume DELETE returns 503");
+  const memberStillThere = await dir.sqlRows("SELECT station FROM station_members WHERE workspace = ? AND station = ?", wsNew, stNew.id);
+  assert.equal(memberStillThere.length, 1, "station_members row must not be deleted while volume DELETE returns 503");
+
+  // Within backoff window, immediate cron must NOT retry volume DELETE.
+  plat.state.deleteVolumeStatus = null;
+  const volDeleteCallsBeforeBackoff = plat.calls.filter((c) => c.method === "DELETE" && c.path.includes(`/volumes/monoid-${managedNew.id}`)).length;
+  await cronMinute(h);
+  const volDeleteCallsDuringBackoff = plat.calls.filter((c) => c.method === "DELETE" && c.path.includes(`/volumes/monoid-${managedNew.id}`)).length;
+  assert.equal(volDeleteCallsDuringBackoff, volDeleteCallsBeforeBackoff, "backed-off cleanup entry must not retry during backoff window");
+
+  // Once backoff elapses, cron cleans up remote volume AND local managed_stations, station_members, and cleanup queue!
   await stepClock(61);
   await cronMinute(h);
   assert.equal(plat.sandboxes.has(`monoid-${managedNew.id}`), false);
@@ -479,4 +516,292 @@ test("Invite code timed cloud_stations + platform_hub_opt_in: validation, new & 
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", managedNew.id))[0] as any).n, 0);
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", managedNew.id))[0] as any).n, 0);
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND station = ?", wsNew, stNew.id))[0] as any).n, 0);
+});
+
+
+async function listenEvents(h: Harness, accessToken: string) {
+  const res = await h.fetch("/v1/events", {
+    headers: {
+      upgrade: "websocket",
+      "sec-websocket-protocol": `stillfail-events, stillfail-token.${accessToken}`,
+    },
+  });
+  assert.equal(res.status, 101);
+  const ws = res.webSocket!;
+  ws.accept();
+  const got: any[] = [];
+  ws.addEventListener("message", (event) => {
+    if (event.data === "pong") return;
+    got.push(JSON.parse(event.data as string));
+  });
+  return {
+    ws,
+    async take(): Promise<any[]> {
+      await h.settled();
+      await h.heard(ws);
+      return got.splice(0);
+    },
+  };
+}
+
+test("R1 P0 regressions: admin reset leaves zero zombie rows, admin renew cancels unclaimed expiry cleanup, and in-flight create colliding with expiry keeps 90s grace and blocks late enroll", async (t) => {
+  const plat = fakePlatformL4es();
+  const h = await harness({ l4es: { origin: PLATFORM_URL, respond: plat.respond }, l4esPlatform: PLATFORM_JSON });
+  t.after(() => h.close());
+  await putImageManifest(h);
+
+  const admin = h.as(await h.login("alice"), "admin");
+  const dir = await h.object("DIRECTORY", "primary");
+  assert.equal((await admin("POST", "/v1/admin/hub", { url: "https://hub.example.test", mode: "allowlist" })).status, 200);
+
+  const issueTimed = async (ttl: number) => {
+    const r = await admin("POST", "/v1/admin/invite-codes", {
+      cloud_stations: 1,
+      cloud_station_size: "standard",
+      cloud_station_ttl_seconds: ttl,
+      platform_hub_opt_in: true,
+    });
+    assert.equal(r.status, 200);
+    return ((await r.json()) as { code: string }).code;
+  };
+
+  // (a) Expired station queued -> admin calls reset:true -> platform_hub_opt_in cleared AND cron removes local managed_stations & station_members (0 zombies).
+  const bobTokens = await h.login("bob");
+  const bob = h.as(bobTokens);
+  const wsReset = ((await (await bob("POST", "/v1/workspaces", { name: "ResetRace", invite_code: await issueTimed(30) })).json()) as { id: string }).id;
+  const madeReset = await bob("POST", `/v1/workspaces/${wsReset}/serverless-stations`, { pool: "platform" });
+  assert.equal(madeReset.status, 200);
+  const mReset = ((await madeReset.json()) as any).managed;
+  const tokReset = plat.sandboxes.get(`monoid-${mReset.id}`)!.payload.secrets.STILLFAIL_ENROLL_TOKEN as string;
+  const stReset = await enrollWithToken(h, tokReset);
+  assert.equal(stReset.status, 200);
+
+  await advanceClock(h, 35);
+  // Queue cleanup while L4ES delete returns 503.
+  plat.state.deleteSandboxStatus = 503;
+  await cronMinute(h);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", mReset.id))[0] as any).n, 1);
+
+  // Admin resets limits (clears cloud_stations_expires_at & platform_hub_opt_in).
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsReset}/limits`, { reset: true })).status, 200);
+  const wsResetRow = (await dir.sqlRows("SELECT cloud_stations, cloud_stations_expires_at, platform_hub_opt_in FROM workspaces WHERE id = ?", wsReset))[0] as any;
+  assert.equal(wsResetRow.cloud_stations, null);
+  assert.equal(wsResetRow.cloud_stations_expires_at, null);
+  assert.equal(wsResetRow.platform_hub_opt_in, null);
+
+  // L4ES delete now succeeds after backoff -> local managed_stations and station_members MUST be cleanly deleted (0 zombies).
+  plat.state.deleteSandboxStatus = null;
+  await advanceClock(h, 61);
+  await cronMinute(h);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", mReset.id))[0] as any).n, 0);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", mReset.id))[0] as any).n, 0, "admin reset must not leave zombie managed_stations row");
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND station = ?", wsReset, stReset.id))[0] as any).n, 0, "admin reset must not leave zombie station_members row");
+
+  // (b) Expired station queued (unclaimed) -> admin renews with cloud_stations: 1 -> expires_at cleared, unclaimed cleanup cancelled, cron does NOT delete station!
+  const carolTokens = await h.login("carol");
+  const carol = h.as(carolTokens);
+  const wsRenew = ((await (await carol("POST", "/v1/workspaces", { name: "RenewRace", invite_code: await issueTimed(30) })).json()) as { id: string }).id;
+  const madeRenew = await carol("POST", `/v1/workspaces/${wsRenew}/serverless-stations`, { pool: "platform" });
+  assert.equal(madeRenew.status, 200);
+  const mRenew = ((await madeRenew.json()) as any).managed;
+  const tokRenew = plat.sandboxes.get(`monoid-${mRenew.id}`)!.payload.secrets.STILLFAIL_ENROLL_TOKEN as string;
+  const stRenew = await enrollWithToken(h, tokRenew);
+  assert.equal(stRenew.status, 200);
+
+  await advanceClock(h, 35);
+  // Seed an unclaimed expiry cleanup entry (as produced by alarm sweep before cron claims it).
+  await dir.sqlRun("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at, reason, claimed_at) VALUES (?, ?, 'expired', NULL)", mRenew.id, h.now());
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsRenew}/limits`, { cloud_stations: 1 })).status, 200);
+  const wsRenewRow = (await dir.sqlRows("SELECT cloud_stations, cloud_stations_expires_at FROM workspaces WHERE id = ?", wsRenew))[0] as any;
+  assert.equal(wsRenewRow.cloud_stations, 1);
+  assert.equal(wsRenewRow.cloud_stations_expires_at, null, "positive adminSetLimits must clear cloud_stations_expires_at");
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", mRenew.id))[0] as any).n, 0, "unclaimed expiry cleanup must be cancelled on admin renew");
+  await cronMinute(h);
+  assert.equal(plat.sandboxes.has(`monoid-${mRenew.id}`), true, "renewed station must not be deleted by cron");
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", mRenew.id))[0] as any).n, 1);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND station = ?", wsRenew, stRenew.id))[0] as any).n, 1);
+
+  // (c) In-flight platform create colliding with expiry: keeps 90s grace window, blocks late enroll with 404, and cleans up after 90s grace!
+  const daveTokens = await h.login("dave");
+  const dave = h.as(daveTokens);
+  const wsFlight = ((await (await dave("POST", "/v1/workspaces", { name: "InFlightExp", invite_code: await issueTimed(20) })).json()) as { id: string }).id;
+  let capturedEnrollTok = "";
+  let inFlightId = "";
+  plat.state.sandboxCreateReply = { status: 502, body: { error: "upstream_timeout" } };
+  plat.state.beforeCreate = async (sbxName: string, payload: any) => {
+    inFlightId = sbxName.replace(/^monoid-/, "");
+    capturedEnrollTok = payload.secrets.STILLFAIL_ENROLL_TOKEN as string;
+    // Advance clock past workspace expiry WHILE upstream create is still in flight!
+    await advanceClock(h, 25);
+    // Run cron while create is in flight -> sweepExpiredCloudStations must queue with 90s grace (not immediate delete).
+    await cronMinute(h);
+  };
+  const flightRes = await dave("POST", `/v1/workspaces/${wsFlight}/serverless-stations`, { pool: "platform" });
+  plat.state.beforeCreate = null;
+  plat.state.sandboxCreateReply = null;
+  assert.equal(flightRes.status, 502);
+  assert.ok(inFlightId !== "" && capturedEnrollTok !== "");
+
+  // Cleanup entry MUST remain queued under 90s grace even after an early cron!
+  await cronMinute(h);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", inFlightId))[0] as any).n, 1, "in-flight create hitting expiry must keep 90s grace window");
+
+  // Old enrollment token cannot enroll after expiry!
+  const lateEnroll = await enrollWithToken(h, capturedEnrollTok);
+  assert.equal(lateEnroll.status, 404);
+  assert.equal((lateEnroll.body as any)?.error, "enrollment_not_found");
+
+  // Upstream lands late during grace window; once 90s grace elapses, cron cleans up remote sandbox & volume and dequeues!
+  plat.sandboxes.set(`monoid-${inFlightId}`, { id: 888, name: `monoid-${inFlightId}`, workspace: wsFlight, payload: {} });
+  plat.volumes.add(`monoid-${inFlightId}`);
+  await advanceClock(h, 95);
+  await cronMinute(h);
+  assert.equal(plat.sandboxes.has(`monoid-${inFlightId}`), false);
+  assert.equal(plat.volumes.has(`monoid-${inFlightId}`), false);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", inFlightId))[0] as any).n, 0);
+});
+
+test("R1 P1/P2 matrix: paid account redeem, standard backward-compat with ordinary codes, beta mix 400, concurrency race, too_many_workspaces preserves code, hub.mode=all, rig refusal, zero-station expiry event, member WS filter, and index EQP", async (t) => {
+  const plat = fakePlatformL4es();
+  const hubKey = makeHubIdentityKey();
+  const h = await harness({
+    l4es: { origin: PLATFORM_URL, respond: plat.respond },
+    l4esPlatform: PLATFORM_JSON,
+    hubIdentity: () => ({ status: 200, body: hubIdentityPayload([hubKey]) }),
+  });
+  t.after(() => h.close());
+  await putImageManifest(h);
+
+  const admin = h.as(await h.login("alice"), "admin");
+  const dir = await h.object("DIRECTORY", "primary");
+
+  // 1. beta: true mixed with cloud_stations or platform_hub_opt_in -> 400 invalid_request.
+  assert.equal((await admin("POST", "/v1/admin/invite-codes", { beta: true, cloud_stations: 1 })).status, 400);
+  assert.equal((await admin("POST", "/v1/admin/invite-codes", { beta: true, platform_hub_opt_in: true })).status, 400);
+
+  // 2. Paid account redeems timed invite code (sets workspace-scoped grant + hub_enabled=1 even while Hub is off, never sets beta=1).
+  const paidTokens = await h.login("paiduser");
+  const paidClient = h.as(paidTokens);
+  await seedPaidSub(h, paidTokens.subject, "pro");
+  const paidCode = ((await (await admin("POST", "/v1/admin/invite-codes", {
+    cloud_stations: 1,
+    cloud_station_size: "standard",
+    cloud_station_ttl_seconds: 300,
+    platform_hub_opt_in: true,
+  })).json()) as { code: string }).code;
+  const wsPaid = ((await (await paidClient("POST", "/v1/workspaces", { name: "PaidTrial", invite_code: paidCode })).json()) as { id: string }).id;
+  const paidWsRow = (await dir.sqlRows("SELECT cloud_stations, cloud_stations_expires_at, platform_hub_opt_in, hub_enabled FROM workspaces WHERE id = ?", wsPaid))[0] as any;
+  assert.equal(paidWsRow.cloud_stations, 1);
+  assert.ok(paidWsRow.cloud_stations_expires_at > h.now());
+  assert.equal(paidWsRow.platform_hub_opt_in, 1);
+  assert.equal(paidWsRow.hub_enabled, 1, "platform_hub_opt_in invite must set hub_enabled=1 even when Hub is initially off");
+  assert.equal(((await dir.sqlRows("SELECT beta FROM users WHERE sub = ?", paidTokens.subject))[0] as any).beta, null);
+
+  // 3. Standard account passing already-used and expired ORDINARY invite codes still returns 200 (100% backward compat).
+  const ordCode1 = ((await (await admin("POST", "/v1/admin/invite-codes", { note: "ord-used" })).json()) as { code: string }).code;
+  const ordCode2 = ((await (await admin("POST", "/v1/admin/invite-codes", { note: "ord-expired" })).json()) as { code: string }).code;
+  const firstUser = h.as(await h.login("firstuser"));
+  assert.equal((await firstUser("POST", "/v1/workspaces", { name: "UseOrd", invite_code: ordCode1 })).status, 200);
+  await dir.sqlRun("UPDATE invite_codes SET expires_at = ? WHERE code = ?", h.now() - 10, ordCode2);
+  const stdTokens = await h.login("stduser");
+  const stdClient = h.as(stdTokens);
+  assert.equal((await admin("POST", `/v1/admin/users/${encodeURIComponent(stdTokens.subject)}/may-create`, { on: true })).status, 200);
+  assert.equal((await stdClient("POST", "/v1/workspaces", { name: "StdOrdUsed", invite_code: ordCode1 })).status, 200);
+  assert.equal((await stdClient("POST", "/v1/workspaces", { name: "StdOrdExp", invite_code: ordCode2 })).status, 200);
+
+  // 4. Concurrent 2-user race for the same timed invite code -> strictly 1 succeeds (200), 1 fails (409).
+  const raceCode = ((await (await admin("POST", "/v1/admin/invite-codes", { cloud_stations: 1, cloud_station_ttl_seconds: 300 })).json()) as { code: string }).code;
+  const r1User = h.as(await h.login("racer1"));
+  const r2User = h.as(await h.login("racer2"));
+  const [raceA, raceB] = await Promise.all([
+    r1User("POST", "/v1/workspaces", { name: "RaceA", invite_code: raceCode }),
+    r2User("POST", "/v1/workspaces", { name: "RaceB", invite_code: raceCode }),
+  ]);
+  assert.deepEqual([raceA.status, raceB.status].sort((a, b) => a - b), [200, 409]);
+
+  // 5. Account at too_many_workspaces cap passing a timed invite code -> 429 AND code is NOT consumed!
+  const cappedCode = ((await (await admin("POST", "/v1/admin/invite-codes", { cloud_stations: 1, cloud_station_ttl_seconds: 300 })).json()) as { code: string }).code;
+  // Standard workspace cap is 5; stdClient already created 2, create 3 more to hit 5.
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await stdClient("POST", "/v1/workspaces", { name: `Fill${i}` })).status, 200);
+  }
+  const overCap = await stdClient("POST", "/v1/workspaces", { name: "OverCap", invite_code: cappedCode });
+  assert.equal(overCap.status, 429);
+  assert.equal(((await overCap.json()) as any).error, "too_many_workspaces");
+  const otherUser = h.as(await h.login("otheruser"));
+  assert.equal((await otherUser("POST", "/v1/workspaces", { name: "StillValid", invite_code: cappedCode })).status, 200, "failed too_many_workspaces must not consume invite code");
+
+  // 6. hub.mode = "all" with ONLY platform_hub_opt_in=true (hub_enabled=NULL) allows workspace-scoped platform station, while rig is refused!
+  assert.equal((await admin("POST", "/v1/admin/hub", { url: "https://hub.example.test", mode: "all" })).status, 200);
+  const wsModeAll = ((await (await otherUser("POST", "/v1/workspaces", { name: "ModeAllWs" })).json()) as { id: string }).id;
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsModeAll}/limits`, { cloud_stations: 1, cloud_station_size: "standard" })).status, 200);
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsModeAll}/hub`, { platform_hub_opt_in: true })).status, 200);
+  const modeAllMade = await otherUser("POST", `/v1/workspaces/${wsModeAll}/serverless-stations`, { pool: "platform" });
+  assert.equal(modeAllMade.status, 200);
+  const modeAllManaged = ((await modeAllMade.json()) as any).managed;
+  const modeAllTok = plat.sandboxes.get(`monoid-${modeAllManaged.id}`)!.payload.secrets.STILLFAIL_ENROLL_TOKEN as string;
+  const modeAllSt = await enrollWithToken(h, modeAllTok);
+  assert.equal(modeAllSt.status, 200);
+  const modeAllFrame = JSON.parse((await dir.stationState(modeAllSt.id)) as string) as any;
+  assert.deepEqual(modeAllFrame.hub, { url: "wss://hub.example.test/v1/hub/ws", workspaces: [wsModeAll] });
+
+  // A rig membership (`rig = 1`) on a platform station immediately refuses Hub!
+  await dir.sqlRun("UPDATE station_members SET rig = 1 WHERE workspace = ? AND station = ?", wsModeAll, modeAllSt.id);
+  const rigFrame = JSON.parse((await dir.stationState(modeAllSt.id)) as string) as any;
+  assert.equal("hub" in rigFrame, false, "rig platform station must never receive hub");
+  const rigTok = await signStationPost(h, modeAllSt, "/v1/stations/hub/token", "stillfail-station-hub-token-v1", { pk_sha256: "f".repeat(64) });
+  assert.equal(rigTok.status, 403);
+
+  // 7. Ordinary member never sees platform_hub_opt_in in GET view OR incremental /v1/events WS!
+  const memTokens = await h.login("plainmember");
+  const memClient = h.as(memTokens);
+  assert.equal((await otherUser("POST", `/v1/workspaces/${wsModeAll}/members`, { emails: ["plainmember@example.test"], role: "member" })).status, 200);
+  const memView = (await (await memClient("GET", `/v1/workspaces/${wsModeAll}`)).json()) as any;
+  assert.equal("platform_hub_opt_in" in memView, false, "member GET view must omit platform_hub_opt_in");
+  const memEvents = await listenEvents(h, memTokens.access_token);
+  await memEvents.take();
+  // Toggle platform_hub_opt_in false -> true; member's incremental WS event must NEVER include platform_hub_opt_in!
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsModeAll}/hub`, { platform_hub_opt_in: false })).status, 200);
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsModeAll}/hub`, { platform_hub_opt_in: true })).status, 200);
+  const memDiffEvents = await memEvents.take();
+  for (const ev of memDiffEvents) {
+    assert.equal(JSON.stringify(ev).includes("platform_hub_opt_in"), false, "member incremental WS event must not leak platform_hub_opt_in");
+  }
+  memEvents.ws.close();
+
+  // 8. Zero-station timed workspace expiring pushes `changed` event over /v1/events WS once (no alarm loop).
+  const zeroTokens = await h.login("zerostation");
+  const zeroClient = h.as(zeroTokens);
+  const zeroCode = ((await (await admin("POST", "/v1/admin/invite-codes", {
+    cloud_stations: 1,
+    cloud_station_ttl_seconds: 25,
+    platform_hub_opt_in: true,
+  })).json()) as { code: string }).code;
+  const wsZero = ((await (await zeroClient("POST", "/v1/workspaces", { name: "ZeroStationExp", invite_code: zeroCode })).json()) as { id: string }).id;
+  // Seed told view via a workspace mutation so incremental diff is tracked.
+  const zeroBefore = (await (await zeroClient("PATCH", `/v1/workspaces/${wsZero}`, { name: "ZeroStationExp-Seeded" })).json()) as any;
+  assert.equal(zeroBefore.cloud_station.limit, 1);
+  assert.equal(zeroBefore.platform_hub_opt_in, true);
+  const zeroEvents = await listenEvents(h, zeroTokens.access_token);
+  await zeroEvents.take();
+  await advanceClock(h, 30);
+  await cronMinute(h);
+  const zeroAfterEvents = await zeroEvents.take();
+  assert.ok(
+    zeroAfterEvents.some((ev) => ev.type === "workspace" && ev.id === wsZero && Array.isArray(ev.unset) && ev.unset.includes("cloud_station")),
+    "zero-station expired workspace must push incremental workspace changed event unsetting cloud_station",
+  );
+  // Second cron does NOT push duplicate expiry event.
+  await cronMinute(h);
+  const zeroDupEvents = await zeroEvents.take();
+  assert.equal(zeroDupEvents.filter((ev) => ev.type === "workspace" && ev.id === wsZero).length, 0, "zero-station expiry must notify once without looping");
+  zeroEvents.ws.close();
+
+  // 9. P2: EXPLAIN QUERY PLAN uses partial index `managed_stations_platform_by_station`.
+  const planRows = await dir.sqlRows(
+    "EXPLAIN QUERY PLAN SELECT 1 AS x FROM managed_stations WHERE station = ? AND pool = 'platform' LIMIT 1",
+    modeAllSt.id,
+  );
+  const planText = planRows.map((r: any) => String(r.detail ?? "")).join(" | ");
+  assert.ok(planText.includes("managed_stations_platform_by_station"), `expected managed_stations_platform_by_station in EQP, got: ${planText}`);
 });

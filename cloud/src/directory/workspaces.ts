@@ -675,11 +675,23 @@ export class DirectoryWorkspaces {
     // The most an account makes: its plan's, the free plan's counted as the standard one's (a code raises it there).
     if (made >= Math.max(caps.workspaces, PLANS.standard.workspaces)) fail(429, "too_many_workspaces");
     // A code given on the free plan is redeemed even while a free workspace is left; an already-standard/paid account
-    // that explicitly passes a valid-format invite code also redeems it so workspace-scoped grants (timed cloud stations,
-    // platform Hub opt-in) apply atomically (non-code strings remain ignored for already-admitted accounts).
-    const redeem = standard || paid
-      ? (given && normalizeCode(code) !== null ? this.#redeemable(code) : null)
-      : (!given && made < caps.workspaces ? null : this.#redeemable(code));
+    // that explicitly passes a valid-format invite code carrying workspace grants (timed cloud stations / platform Hub
+    // opt-in) redeems it atomically, while ordinary invite codes or non-code strings remain ignored for backward compat.
+    let redeem: string | null = null;
+    if (standard || paid) {
+      const normalized = given ? normalizeCode(code) : null;
+      if (normalized !== null) {
+        const grant = this.#db.one(
+          "SELECT cloud_stations, platform_hub_opt_in FROM invite_codes WHERE code = ?",
+          normalized,
+        );
+        if (grant && (grant.cloud_stations !== null || grant.platform_hub_opt_in !== null)) {
+          redeem = this.#redeemable(code);
+        }
+      }
+    } else {
+      redeem = !given && made < caps.workspaces ? null : this.#redeemable(code);
+    }
     const id = ulid();
     const now = nowSeconds();
     let wsCloudExpiresAt: number | null = null;
@@ -704,7 +716,7 @@ export class DirectoryWorkspaces {
         }
         if (codeRow?.platform_hub_opt_in === 1) {
           wsPlatformHubOptIn = 1;
-          if (this.#host.hubUrlFor(1)) wsHubEnabled = 1;
+          wsHubEnabled = 1;
         }
       }
       this.#db.run(

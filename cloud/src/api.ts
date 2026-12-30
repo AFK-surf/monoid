@@ -939,7 +939,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
         iat: ctx.iat,
         workspaces: ctx.workspaces,
         pk_sha256: pkSha256,
-      }, ctx.keyId);
+      }, ctx.keyId, ctx.expiresAt);
       return { hub_url: ctx.hubUrl, station, token: signed.token, expires_at: signed.expires_at, workspaces: ctx.workspaces };
     });
   }

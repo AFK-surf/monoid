@@ -8,6 +8,7 @@ import { showsOf, type Shows } from "../noticeText";
 import { appProduct, type MovedApp } from "../pushProduct.ts";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import { sendIfOpen } from "../ws-send";
+import { isCloudStationsExpired } from "./caps";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushOrder, type PushAppTarget, type PushDevice, type PushRegistration, type Row } from "./types";
 
@@ -380,7 +381,17 @@ export class DirectoryStations {
       return fail(404, "enrollment_not_found");
     }
     const byOrg = redeemed?.org ?? null;
-    const isPlatformManaged = !rig && !redeemed && Boolean(this.#db.one("SELECT 1 AS x FROM managed_stations WHERE enrollment = ? AND pool = 'platform'", hash));
+    const platformRow = !rig && !redeemed ? this.#db.one("SELECT id FROM managed_stations WHERE enrollment = ? AND pool = 'platform'", hash) : undefined;
+    const isPlatformManaged = Boolean(platformRow);
+    if (isPlatformManaged) {
+      const wsExp = this.#db.one("SELECT cloud_stations_expires_at FROM workspaces WHERE id = ?", workspace);
+      const queued = this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ? LIMIT 1", platformRow!.id as string);
+      if ((wsExp && isCloudStationsExpired(wsExp)) || queued) {
+        this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", hash);
+        this.#db.run("UPDATE managed_stations SET enrollment = NULL WHERE id = ?", platformRow!.id);
+        return fail(404, "enrollment_not_found");
+      }
+    }
     this.#db.enterprise.checkStationEnrollBoundary(station, workspace, byOrg);
     if (!redeemed && !isPlatformManaged) this.#db.enterprise.checkByod(workspace);
     // A token kept by a Directory from before #rigsGone took unused tokens must not bring a departed person's rig back.
