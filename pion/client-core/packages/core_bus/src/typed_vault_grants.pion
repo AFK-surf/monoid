@@ -1,0 +1,96 @@
+// The grants a workspace's stations hold now (`vaultGrants`), as the core makes them and the app reads them, whole
+// (`view_pipe.pion`). The names are `shared/shapes/vault.ts`' own, and so is what each field says.
+
+import "json"
+
+#derive(Eq, Json)
+pub struct TypedVaultTimeout {
+  pub kind : String
+  pub seconds : Int64
+}
+
+#derive(Eq, Json)
+pub struct TypedVaultStationName {
+  pub id : String
+  pub name : String
+}
+
+#derive(Eq, Json)
+pub struct TypedVaultGrantEnd {
+  pub id : String
+  #json(rename = "scope")
+  pub grant_scope : String
+  pub timeout : TypedVaultTimeout
+  #json(default = "")
+  pub label : String
+  pub current : Option[Bool]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultGrantRow {
+  pub key : String
+  pub id : String
+  pub station : String
+  pub station_name : String
+  pub is_pool : Bool
+  pub session : String
+  #json(default = "")
+  pub title : String
+  pub mode : String
+  pub hosts : Rows[String]
+  #json(default = "")
+  pub how_text : String
+  #json(rename = "scope")
+  pub grant_scope : String
+  pub timeout : Option[TypedVaultTimeout]
+  #json(default = "")
+  pub rule_text : String
+  pub expires_at : TypedStamp
+  pub uses : Int64
+  #json(default = "")
+  pub uses_text : String
+  pub reused_from : Option[String]
+  pub run_on : Option[String]
+  pub cross_workspace : Option[String]
+  pub plain : Bool
+  pub can_revoke : Bool
+  pub can_amend : Bool
+  pub amend_options : Rows[TypedVaultGrantEnd]
+  pub session_count : Int64
+  #json(default = "")
+  pub line_text : String
+  pub ends_soon : Bool
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultGrantGroup {
+  pub key : String
+  pub vault : String
+  pub item : String
+  pub item_name : String
+  pub vault_name : String
+  pub vault_scope : String
+  pub show_vault : Bool
+  pub revocable : Int64
+  #json(default = "")
+  pub count_text : String
+  pub grants : Rows[TypedVaultGrantRow]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedVaultGrantsView {
+  pub workspace : String
+  pub vault : Option[String]
+  pub item : Option[String]
+  pub loading : Bool
+  pub can_sign : Bool
+  pub count : Int64
+  #json(default = "")
+  pub count_text : String
+  pub offline_stations : Rows[TypedVaultStationName]
+  pub offline_text : Option[String]
+  pub items : Rows[TypedVaultGrantGroup]
+}

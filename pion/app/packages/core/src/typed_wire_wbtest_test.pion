@@ -85,6 +85,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Search(_)) => "search;" + head.stringify()
     Some(core_bus::TypedView::ChatSearch(_)) => "chatSearch;" + head.stringify()
     Some(core_bus::TypedView::VaultItems(_)) => "vaultItems;" + head.stringify()
+    Some(core_bus::TypedView::VaultGrants(_)) => "vaultGrants;" + head.stringify()
     Some(core_bus::TypedView::Changelog(_)) => "changelog;" + head.stringify()
     Some(core_bus::TypedView::ConnectCandidates(_)) => "connectCandidates;" + head.stringify()
     Some(core_bus::TypedView::StationNet(_)) => "stationNet;" + head.stringify()
@@ -987,6 +988,44 @@ test "chatSubchats typed view: native view_mark head round-trips through typed_o
     }
     _ => panic("chatSubchats not found by head")
   }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "vaultGrants is sensitive on the bus: native view_mark round-trips through typed_of and drops on replace/unsubscribe" {
+  serve(fn(_) { }) |> ignore
+  client.sensitive(fn(name, _) { name == "vaultGrants" })
+  tw_on()
+  tw_auth()
+  let params = collections::ordered_map_from_array([("workspace", codec::Json::String("ws1"))])
+  let s = client.subscribe("vaultGrants", params=params)
+  let raw = "{\"workspace\":\"ws1\",\"loading\":false,\"canSign\":true,\"count\":1,\"countText\":\"1 active\",\"offlineStations\":[],\"items\":[{\"key\":\"v1/i1\",\"vault\":\"v1\",\"item\":\"i1\",\"itemName\":\"Token\",\"vaultName\":\"Personal\",\"vaultScope\":\"personal\",\"showVault\":false,\"revocable\":1,\"countText\":\"1\",\"grants\":[{\"key\":\"st1/r1\",\"id\":\"r1\",\"station\":\"st1\",\"stationName\":\"Alpha\",\"isPool\":false,\"session\":\"s1\",\"title\":\"Chat\",\"mode\":\"proxy\",\"hosts\":[\"api.example.com\"],\"howText\":\"proxy\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"ruleText\":\"idle 1h\",\"expiresAt\":{\"at\":1000,\"ago\":\"now\",\"full\":\"2026-12-30\",\"until\":\"5m\",\"past\":false},\"uses\":2,\"usesText\":\"2\",\"plain\":false,\"canRevoke\":true,\"canAmend\":true,\"amendOptions\":[],\"sessionCount\":1,\"lineText\":\"Alpha · proxy · 2\",\"endsSoon\":true}]}]}"
+  guard core_bus::view_read("vaultGrants", raw) is Some(core_bus::TypedView::VaultGrants(snap)) else { panic("bad vaultGrants view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::VaultGrants(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("vaultGrants not taken") }
+  guard s.value is Some(head) else { panic("no vaultGrants value") }
+  if tw_rows(s.value) != "vaultGrants;" + head.stringify() { panic("tw_rows vaultGrants") }
+  if !(typed_of(head) is Some(core_bus::TypedView::VaultGrants(v)) && physical_equal(v, snap)) { panic("vaultGrants not found by head") }
+  if !core_bus::same_view(core_bus::view_read("vaultGrants", core_bus::view_text(core_bus::TypedView::VaultGrants(snap)).1), Some(core_bus::TypedView::VaultGrants(snap))) {
+    panic("vaultGrants wire round-trip")
+  }
+  let empty = core_bus::TypedVaultGrantsView::{ ..snap, count: 0L, count_text: "none", items: core_bus::Rows::of([]) }
+  let mark2 = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::VaultGrants(empty)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark2, Option::None) { panic("vaultGrants replacement not taken") }
+  guard s.value is Some(head2) else { panic("no vaultGrants replacement") }
+  if typed_of(head) is Some(_) || !(typed_of(head2) is Some(core_bus::TypedView::VaultGrants(v2)) && v2.count == 0L) || tw_sensitive_kept() != 1 {
+    panic("vaultGrants replacement did not drop previous sensitive entry")
+  }
+  // Stale vault_gen must be rejected without disturbing the live entry.
+  let stale = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::VaultGrants(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(0) })
+  if !receive_said(stale, Option::None) { receive(stale, Option::None) }
+  if !(s.value is Some(v) && physical_equal(v, head2)) || tw_sensitive_kept() != 1 { panic("stale vault_gen accepted") }
+  client.unsubscribe(s)
+  if typed_of(head2) is Some(_) || tw_sensitive_kept() != 0 { panic("vaultGrants not dropped on unsubscribe") }
+  let again = client.subscribe("vaultGrants", params=params)
+  if again.value is Some(_) { panic("sensitive vaultGrants shown kept") }
+  client.sensitive(fn(_, _) { false })
   tw_off()
   serve_end()
   client.reset()

@@ -51,6 +51,18 @@ pub fn present_stamp(ms : Double, c : PresentClock) -> base_codec::Json {
   ])
 }
 
+/// `stamp` as a typed `core_bus::TypedStamp`.
+pub fn present_stamp_typed(ms : Double, c : PresentClock) -> core_bus::TypedStamp {
+  let at = ms.floor().to_int64()
+  core_bus::TypedStamp::{
+    at: ms,
+    ago: views::format_relative_time(at, c.now, c.offset_min, c.lang),
+    full: views::format_absolute_time(at, c.offset_min),
+    until: time_until(ms, c.now, c.lang),
+    past: ms <= c.now.to_double(),
+  }
+}
+
 /// `format.ts` `preciseTimeUntil`: a deadline's remaining time, to the minute, without a unit that is zero.
 fn precise_time_until(ms : Double, now : Int64, lang : String) -> String {
   let left = ms - now.to_double()
