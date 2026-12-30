@@ -1456,5 +1456,147 @@ class AppReachBundleTests(unittest.TestCase):
                 self.assertFalse((dst / rel).exists(), rel)
 
 
+    def test_stage1b_bundle_specs_and_shard_isolation(self) -> None:
+        cases = (
+            (ci_core_reach.APP_SFPAGES_SPEC, "app-sfpages-reach-linux-x64-", "sfpages"),
+            (ci_core_reach.APP_PAGES_TEST_SPEC, "app-pages-test-reach-linux-x64-", "pages_test"),
+            (ci_core_reach.APP_PAGES_MOTION_SPEC, "app-pages-motion-reach-linux-x64-", "pages_motion"),
+            (ci_core_reach.APP_UI_MOTION_1_2_SPEC, "app-ui-motion-1-2-reach-linux-x64-", "ui_motion_1_2"),
+            (ci_core_reach.APP_UI_MOTION_2_2_SPEC, "app-ui-motion-2-2-reach-linux-x64-", "ui_motion_2_2"),
+            (ci_core_reach.APP_REPLAY_FLOWS_SPEC, "app-replay-flows-reach-linux-x64-", "replay_flows"),
+        )
+        # Ensure all 6 specs resolve uniquely by artifact name and allow push:main.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            self._populate_external(root)
+            kr = root / ci_core_reach.UI_MOTION_KNOWN_RED
+            kr.parent.mkdir(parents=True, exist_ok=True)
+            kr.write_text('{"tests": {}}\n')
+
+            for spec, prefix, sub in cases:
+                with self.subTest(spec=spec.kind):
+                    self.assertTrue(spec.allow_main_push)
+                    self.assertIs(ci_core_reach._spec_for_name(prefix + PIN), spec)
+                    src = Path(tmp) / f"src-{spec.kind}"
+                    dst = Path(tmp) / f"dst-{spec.kind}"
+                    self._make_bundle(spec, src, root)
+                    self.assertEqual(ci_core_reach.bundle_prepare_baseline(spec, src, dst, root), [])
+                    for rel in spec.files:
+                        self.assertTrue((dst / rel).is_file(), rel)
+                        if rel != "meta.json":
+                            self.assertTrue(rel.startswith(sub + "/"), rel)
+
+                    # Corrupt meta.json fails open (bundle_check raises ValueError).
+                    bad_src = Path(tmp) / f"bad-{spec.kind}"
+                    shutil.copytree(src, bad_src)
+                    (bad_src / "meta.json").write_text("not json")
+                    with self.assertRaises(ValueError):
+                        ci_core_reach.bundle_check(spec, bad_src)
+
+                    # Mismatched shard archive fails _unpack_bundle (ui-motion 1/2 vs 2/2).
+                    if spec is ci_core_reach.APP_UI_MOTION_1_2_SPEC:
+                        zpath = Path(tmp) / "um12.zip"
+                        digest = self._zip_bundle(spec, src, zpath)
+                        with self.assertRaises(ValueError):
+                            ci_core_reach._unpack_bundle(
+                                zpath, digest, Path(tmp) / "wrong-shard",
+                                spec=ci_core_reach.APP_UI_MOTION_2_2_SPEC,
+                            )
+
+                    # push:main accepted; schedule rejected.
+                    zpath = Path(tmp) / f"{spec.kind}.zip"
+                    digest = self._zip_bundle(spec, src, zpath)
+                    raw_zip = zpath.read_bytes()
+                    name = prefix + PIN
+                    run_state = {"event": "push", "head_branch": "main"}
+
+                    def get(api, path, token, deadline, _name=name, _digest=digest, _rs=run_state):
+                        if "/actions/artifacts?" in path:
+                            return {"artifacts": [{"name": _name, "expired": False, "digest": _digest,
+                                                   "workflow_run": {"id": 21, "head_sha": SHA},
+                                                   "archive_download_url": "https://example.com/b.zip"}]}
+                        if "/commits?" in path:
+                            return [{"sha": SHA, "parents": []}]
+                        return {
+                            "id": 21, "run_attempt": 1, "event": _rs["event"], "head_branch": _rs["head_branch"],
+                            "status": "completed", "conclusion": "success", "head_sha": SHA,
+                            "path": ".github/workflows/pion-ui.yml", "head_repository": {"full_name": REPO},
+                        }
+
+                    took = ci_core_reach.take_bundle(
+                        Path(tmp) / f"take-main-{spec.kind}", REPO, SHA, name, "tok", "https://api.example.com",
+                        get=get, download=lambda url, tok, out, dl, _rz=raw_zip: out.write_bytes(_rz),
+                    )
+                    self.assertEqual(took, (21, SHA))
+                    run_state["event"] = "schedule"
+                    self.assertIsNone(ci_core_reach.take_bundle(
+                        Path(tmp) / f"take-sched-{spec.kind}", REPO, SHA, name, "tok", "https://api.example.com",
+                        get=get, download=lambda url, tok, out, dl, _rz=raw_zip: out.write_bytes(_rz),
+                    ))
+
+    def test_stage1b_external_invalidation_drops_baselines(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            self._populate_external(root)
+            kr = root / ci_core_reach.UI_MOTION_KNOWN_RED
+            kr.parent.mkdir(parents=True, exist_ok=True)
+            kr.write_text('{"tests": {}}\n')
+
+            # Mutating ui-motion-known-red.json drops ui_motion_1_2 and ui_motion_2_2 snapshots.
+            for spec in (ci_core_reach.APP_UI_MOTION_1_2_SPEC, ci_core_reach.APP_UI_MOTION_2_2_SPEC):
+                src = Path(tmp) / f"src-kr-{spec.kind}"
+                dst = Path(tmp) / f"dst-kr-{spec.kind}"
+                self._make_bundle(spec, src, root)
+                kr.write_text('{"tests": {"x": {"expected_lines": ["boom"]}}}\n')
+                notes = ci_core_reach.bundle_prepare_baseline(spec, src, dst, root)
+                self.assertTrue(any("ui-motion-known-red.json" in n for n in notes))
+                for rel in spec.files:
+                    if rel != "meta.json":
+                        self.assertFalse((dst / rel).exists(), rel)
+                kr.write_text('{"tests": {}}\n')
+
+            # Mutating / adding / deleting e2e trace/tape drops all replay_flows snapshots.
+            rf_spec = ci_core_reach.APP_REPLAY_FLOWS_SPEC
+            rf_src = Path(tmp) / "src-rf"
+            rf_dst = Path(tmp) / "dst-rf"
+            self._make_bundle(rf_spec, rf_src, root)
+            trace = root / "pion/app/e2e/traces/a.trace"
+            trace.write_text("changed trace\n")
+            notes = ci_core_reach.bundle_prepare_baseline(rf_spec, rf_src, rf_dst, root)
+            self.assertTrue(any("trace/tape" in n for n in notes))
+            for rel in ci_core_reach.APP_REPLAY_FLOWS_SNAPSHOTS:
+                self.assertFalse((rf_dst / rel).exists(), rel)
+
+            trace.write_text("trace:a.trace\n")
+            extra_tape = root / "pion/app/e2e/tapes/extra.trace"
+            extra_tape.write_text("new tape\n")
+            notes2 = ci_core_reach.bundle_prepare_baseline(rf_spec, rf_src, rf_dst, root)
+            self.assertTrue(any("trace/tape" in n for n in notes2))
+            for rel in ci_core_reach.APP_REPLAY_FLOWS_SNAPSHOTS:
+                self.assertFalse((rf_dst / rel).exists(), rel)
+            extra_tape.unlink()
+
+            # Mutating sfapp_assets_native drops baselines across all 6 Stage 1b specs.
+            asset = root / ci_core_reach.APP_ASSETS_NATIVE[2]
+            for spec in (
+                ci_core_reach.APP_SFPAGES_SPEC,
+                ci_core_reach.APP_PAGES_TEST_SPEC,
+                ci_core_reach.APP_PAGES_MOTION_SPEC,
+                ci_core_reach.APP_UI_MOTION_1_2_SPEC,
+                ci_core_reach.APP_UI_MOTION_2_2_SPEC,
+                ci_core_reach.APP_REPLAY_FLOWS_SPEC,
+            ):
+                asset.write_text("orig\n")
+                src = Path(tmp) / f"src-as-{spec.kind}"
+                dst = Path(tmp) / f"dst-as-{spec.kind}"
+                self._make_bundle(spec, src, root)
+                asset.write_text("mutated\n")
+                notes_as = ci_core_reach.bundle_prepare_baseline(spec, src, dst, root)
+                self.assertTrue(any("sfapp_assets_native" in n for n in notes_as), spec.kind)
+                for rel in spec.files:
+                    if rel != "meta.json":
+                        self.assertFalse((dst / rel).exists(), f"{spec.kind}: {rel}")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -928,7 +928,7 @@ def _main_impl() -> int:
     if (args.affected_from_dir or args.write_reach_dir) and (args.save_testbin or args.reuse_testbin):
         sys.stderr.write("FAIL: --affected-from-dir/--write-reach-dir cannot be used with --save-testbin/--reuse-testbin\n")
         return 2
-    if args.write_reach_dir and (args.known_fail_file or args.motion_known_fail_file):
+    if args.write_reach_dir and (load_known_fails(args.known_fail_file) or load_known_fails(args.motion_known_fail_file)):
         sys.stderr.write("FAIL: --write-reach-dir cannot be used with known-fail files\n")
         return 2
 

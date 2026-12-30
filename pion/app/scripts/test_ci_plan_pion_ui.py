@@ -3263,6 +3263,85 @@ class WorkflowConditionsTest(unittest.TestCase):
         self.assertLess(idx_save, idx_replay)
         self.assertLess(idx_replay, idx_upload)
 
+    def test_pion_app_stage1b_reach_invariants(self) -> None:
+        from ci_plan_pion_ui import _APP_SCRIPT_GROUPS
+        self.assertEqual(
+            _APP_SCRIPT_GROUPS["pion/app/scripts/ci_core_reach.py"],
+            ("ui_check", "ui_smoke", "ui_suites", "client_core_test"),
+        )
+        self.assertEqual(
+            _APP_SCRIPT_GROUPS["pion/app/scripts/ci_run_sharded_tests.py"],
+            ("ui_check", "ui_smoke", "ui_suites", "fullstack"),
+        )
+        specs = (
+            ("pion-app-sfpages", "app-sfpages-reach-linux-x64-", "run-sfpages", "timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}", True),
+            ("pion-app-pages-test", "app-pages-test-reach-linux-x64-", "run-pages-test", "timeout-minutes: 3", True),
+            ("pion-app-pages-motion", "app-pages-motion-reach-linux-x64-", "run-pages-motion", "timeout-minutes: 3", False),
+            ("pion-app-ui-motion", "app-ui-motion-", "run-ui-motion", "timeout-minutes: 3", False),
+            ("pion-app-replay-flows", "app-replay-flows-reach-linux-x64-", "run-replay-flows", "timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}", True),
+        )
+        for job_name, artifact_prefix, step_id, timeout_line, job_allows_schedule in specs:
+            block = self.blocks[job_name]
+            job_head = block.split("    steps:\n", 1)[0]
+            self.assertIn(timeout_line, job_head, job_name)
+            self.assertIn("permissions:\n      actions: read\n      contents: read", job_head, job_name)
+
+            steps = _steps_text(block)
+            for st in steps:
+                if "uses: actions/cache/" in st:
+                    self.assertNotIn("reach", st, job_name)
+
+            take_steps = [st for st in steps if "ci_core_reach.py take-bundle" in st]
+            self.assertEqual(len(take_steps), 1, job_name)
+            ts = take_steps[0]
+            self.assertIn("needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || ''", ts, job_name)
+            self.assertIn("timeout -k 1 15", ts, job_name)
+            self.assertIn(artifact_prefix, ts, job_name)
+            ts_if = re.search(r"^        if: (.+)$", ts, re.M)
+            self.assertIsNotNone(ts_if, job_name)
+            self.assertNotIn("needs.plan.outputs", ts_if.group(1), job_name)
+            self.assertNotIn("schedule", ts_if.group(1), job_name)
+
+            upload_steps = [st for st in steps if "uses: actions/upload-artifact@" in st]
+            self.assertEqual(len(upload_steps), 1, job_name)
+            up = upload_steps[0]
+            self.assertIn("retention-days: 1", up, job_name)
+            self.assertIn("overwrite: true", up, job_name)
+            self.assertIn(f"name: {artifact_prefix}", up, job_name)
+            up_if = re.search(r"^        if: (.+)$", up, re.M).group(1)
+            self.assertIn("merge_group", up_if, job_name)
+            self.assertIn("refs/heads/main", up_if, job_name)
+            self.assertIn("github.run_attempt == 1", up_if, job_name)
+            self.assertIn(f"steps.{step_id}.outputs.keep_reach == 'true'", up_if, job_name)
+            self.assertNotIn("needs.plan.outputs", up_if, job_name)
+
+            run_step = next(st for st in steps if f"id: {step_id}\n" in st)
+            self.assertIn("ci_core_reach.py heal-manifests", run_step, job_name)
+            self.assertIn("keep_reach=true", run_step, job_name)
+            self.assertIn("BUILD_ONLY", run_step, job_name)
+            if job_allows_schedule:
+                self.assertIn("schedule", run_step, job_name)
+
+        # ui-motion isolates 1/2 and 2/2 and preserves --known-fail-file with empty-allowlist guard.
+        um_block = self.blocks["pion-app-ui-motion"]
+        um_steps = _steps_text(um_block)
+        um_take = next(st for st in um_steps if "ci_core_reach.py take-bundle" in st)
+        um_run = next(st for st in um_steps if "id: run-ui-motion\n" in st)
+        um_up = next(st for st in um_steps if "uses: actions/upload-artifact@" in st)
+        self.assertIn("SHARD_TAG: ${{ matrix.shard == '1/2' && '1-2' || (matrix.shard == '2/2' && '2-2' || '') }}", um_take)
+        self.assertIn("SHARD_TAG: ${{ matrix.shard == '1/2' && '1-2' || (matrix.shard == '2/2' && '2-2' || '') }}", um_run)
+        self.assertIn("--known-fail-file pion/app/scripts/ui-motion-known-red.json", um_run)
+        self.assertIn("KNOWN_RED_EMPTY", um_run)
+        self.assertIn("app-ui-motion-${{ matrix.shard == '1/2' && '1-2' || '2-2' }}-reach-linux-x64-", um_up)
+        self.assertIn("app-ui-motion-${{ matrix.shard == '1/2' && '1-2' || '2-2' }}-reach-out", um_up)
+
+        # replay-flows keeps schedule 1/2 branch untouched and passes reach args only in else branch.
+        rf_run = next(st for st in _steps_text(self.blocks["pion-app-replay-flows"]) if "id: run-replay-flows\n" in st)
+        sched_part, else_part = rf_run.split("          else\n", 1)
+        self.assertIn("ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2 $BUILD_ONLY", sched_part)
+        self.assertNotIn("replay_reach_args", sched_part)
+        self.assertIn('ci_run_replay_motion.sh --fused 1,2,3,4/4 1/4 $BUILD_ONLY ${replay_reach_args[@]+"${replay_reach_args[@]}"}', else_part)
+
     def test_pion_ui_check_reuses_cold_cas_and_keeps_save_budget_reachable(self) -> None:
         block = self.blocks["pion-ui-check"]
         self.assertIn("needs: [plan, pion-ui-cold-cas]", block)

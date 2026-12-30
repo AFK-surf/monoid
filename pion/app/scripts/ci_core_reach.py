@@ -98,6 +98,42 @@ APP_REALSIZE_REPLAY_FILES = (
 )
 APP_REALSIZE_SNAPSHOTS = (*APP_REALSIZE_MAIN_FILES, *APP_REALSIZE_REPLAY_FILES)
 APP_REALSIZE_FILES = ("meta.json", *APP_REALSIZE_SNAPSHOTS)
+UI_MOTION_KNOWN_RED = "pion/app/scripts/ui-motion-known-red.json"
+APP_SFPAGES_NAME = re.compile(r"app-sfpages-reach-linux-x64-[0-9a-f]{40}")
+APP_SFPAGES_SNAPSHOTS = (
+    "sfpages/default.json",
+    "sfpages/INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json",
+    "sfpages/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
+)
+APP_SFPAGES_FILES = ("meta.json", *APP_SFPAGES_SNAPSHOTS)
+APP_PAGES_TEST_NAME = re.compile(r"app-pages-test-reach-linux-x64-[0-9a-f]{40}")
+APP_PAGES_TEST_SNAPSHOTS = ("pages_test/default.json",)
+APP_PAGES_TEST_FILES = ("meta.json", *APP_PAGES_TEST_SNAPSHOTS)
+APP_PAGES_MOTION_NAME = re.compile(r"app-pages-motion-reach-linux-x64-[0-9a-f]{40}")
+APP_PAGES_MOTION_SNAPSHOTS = (
+    "pages_motion/INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json",
+    "pages_motion/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
+)
+APP_PAGES_MOTION_FILES = ("meta.json", *APP_PAGES_MOTION_SNAPSHOTS)
+APP_UI_MOTION_1_2_NAME = re.compile(r"app-ui-motion-1-2-reach-linux-x64-[0-9a-f]{40}")
+APP_UI_MOTION_1_2_SNAPSHOTS = (
+    "ui_motion_1_2/INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json",
+    "ui_motion_1_2/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
+)
+APP_UI_MOTION_1_2_FILES = ("meta.json", *APP_UI_MOTION_1_2_SNAPSHOTS)
+APP_UI_MOTION_2_2_NAME = re.compile(r"app-ui-motion-2-2-reach-linux-x64-[0-9a-f]{40}")
+APP_UI_MOTION_2_2_SNAPSHOTS = (
+    "ui_motion_2_2/INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json",
+    "ui_motion_2_2/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
+)
+APP_UI_MOTION_2_2_FILES = ("meta.json", *APP_UI_MOTION_2_2_SNAPSHOTS)
+APP_REPLAY_FLOWS_NAME = re.compile(r"app-replay-flows-reach-linux-x64-[0-9a-f]{40}")
+APP_REPLAY_FLOWS_SNAPSHOTS = (
+    "replay_flows/default.json",
+    "replay_flows/INVAR_TEST_FPS-60__INVAR_TEST_MOTION-judge.json",
+    "replay_flows/INVAR_TEST_FPS-120__INVAR_TEST_MOTION-judge.json",
+)
+APP_REPLAY_FLOWS_FILES = ("meta.json", *APP_REPLAY_FLOWS_SNAPSHOTS)
 
 
 @dataclass(frozen=True)
@@ -194,8 +230,117 @@ APP_REALSIZE_SPEC = BundleSpec(
     ),
     allow_main_push=True,
 )
+APP_SFPAGES_SPEC = BundleSpec(
+    kind="app-sfpages",
+    label="app-sfpages",
+    name_re=APP_SFPAGES_NAME,
+    files=APP_SFPAGES_FILES,
+    rules=(
+        ExternalRule(
+            paths=APP_ASSETS_NATIVE,
+            note="external sfapp_assets_native digest changed or missing: dropped sfpages baselines",
+            drop_files=APP_SFPAGES_SNAPSHOTS,
+        ),
+    ),
+    allow_main_push=True,
+)
+APP_PAGES_TEST_SPEC = BundleSpec(
+    kind="app-pages-test",
+    label="app-pages-test",
+    name_re=APP_PAGES_TEST_NAME,
+    files=APP_PAGES_TEST_FILES,
+    rules=(
+        ExternalRule(
+            paths=APP_ASSETS_NATIVE,
+            note="external sfapp_assets_native digest changed or missing: dropped pages_test baseline",
+            drop_files=APP_PAGES_TEST_SNAPSHOTS,
+        ),
+    ),
+    allow_main_push=True,
+)
+APP_PAGES_MOTION_SPEC = BundleSpec(
+    kind="app-pages-motion",
+    label="app-pages-motion",
+    name_re=APP_PAGES_MOTION_NAME,
+    files=APP_PAGES_MOTION_FILES,
+    rules=(
+        ExternalRule(
+            paths=APP_ASSETS_NATIVE,
+            note="external sfapp_assets_native digest changed or missing: dropped pages_motion baselines",
+            drop_files=APP_PAGES_MOTION_SNAPSHOTS,
+        ),
+    ),
+    allow_main_push=True,
+)
+APP_UI_MOTION_1_2_SPEC = BundleSpec(
+    kind="app-ui-motion-1-2",
+    label="app-ui-motion-1-2",
+    name_re=APP_UI_MOTION_1_2_NAME,
+    files=APP_UI_MOTION_1_2_FILES,
+    rules=(
+        ExternalRule(
+            paths=APP_ASSETS_NATIVE,
+            note="external sfapp_assets_native digest changed or missing: dropped ui_motion_1_2 baselines",
+            drop_files=APP_UI_MOTION_1_2_SNAPSHOTS,
+        ),
+        ExternalRule(
+            paths=(UI_MOTION_KNOWN_RED,),
+            note="external ui-motion-known-red.json digest changed or missing: dropped ui_motion_1_2 baselines",
+            drop_files=APP_UI_MOTION_1_2_SNAPSHOTS,
+        ),
+    ),
+    allow_main_push=True,
+)
+APP_UI_MOTION_2_2_SPEC = BundleSpec(
+    kind="app-ui-motion-2-2",
+    label="app-ui-motion-2-2",
+    name_re=APP_UI_MOTION_2_2_NAME,
+    files=APP_UI_MOTION_2_2_FILES,
+    rules=(
+        ExternalRule(
+            paths=APP_ASSETS_NATIVE,
+            note="external sfapp_assets_native digest changed or missing: dropped ui_motion_2_2 baselines",
+            drop_files=APP_UI_MOTION_2_2_SNAPSHOTS,
+        ),
+        ExternalRule(
+            paths=(UI_MOTION_KNOWN_RED,),
+            note="external ui-motion-known-red.json digest changed or missing: dropped ui_motion_2_2 baselines",
+            drop_files=APP_UI_MOTION_2_2_SNAPSHOTS,
+        ),
+    ),
+    allow_main_push=True,
+)
+APP_REPLAY_FLOWS_SPEC = BundleSpec(
+    kind="app-replay-flows",
+    label="app-replay-flows",
+    name_re=APP_REPLAY_FLOWS_NAME,
+    files=APP_REPLAY_FLOWS_FILES,
+    rules=(
+        ExternalRule(
+            paths=APP_ASSETS_NATIVE,
+            note="external sfapp_assets_native digest changed or missing: dropped replay_flows baselines",
+            drop_files=APP_REPLAY_FLOWS_SNAPSHOTS,
+        ),
+        ExternalRule(
+            paths=APP_REPLAY_TRACES,
+            note="external e2e trace/tape digest changed, added, or missing: dropped replay_flows baselines",
+            drop_files=APP_REPLAY_FLOWS_SNAPSHOTS,
+        ),
+    ),
+    allow_main_push=True,
+)
 BUNDLE_SPECS: dict[str, BundleSpec] = {
-    spec.kind: spec for spec in (UI_CHECK_SPEC, APP_SMOKE_SPEC, APP_REALSIZE_SPEC)
+    spec.kind: spec for spec in (
+        UI_CHECK_SPEC,
+        APP_SMOKE_SPEC,
+        APP_REALSIZE_SPEC,
+        APP_SFPAGES_SPEC,
+        APP_PAGES_TEST_SPEC,
+        APP_PAGES_MOTION_SPEC,
+        APP_UI_MOTION_1_2_SPEC,
+        APP_UI_MOTION_2_2_SPEC,
+        APP_REPLAY_FLOWS_SPEC,
+    )
 }
 
 
