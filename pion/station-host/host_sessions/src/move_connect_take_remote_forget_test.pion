@@ -1,11 +1,13 @@
-// Deterministic unit tests for `connect_answer(..., "connect.take")` forgetting
-// stale `<data>/remote-connects.json` entries before emitting `Request::ConnectsChanged`.
+// Deterministic unit tests for `connect_answer(..., "connect.take")` guarding
+// and forgetting stale `<data>/remote-connects.json` entries before emitting
+// `Request::ConnectsChanged`, plus direct lock-checked helper boundary tests.
 
 import "base_codec"
 import "host_mesh"
 import "host_runtime"
 import "host_shim"
 import "station_jobs"
+import "station_mesh"
 import "station_sys"
 
 fn mctrf_check(ok : Bool, why : String) -> Unit {
@@ -17,6 +19,12 @@ fn mctrf_tmp_dir(tag : String) -> String {
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   mctrf_check(station_sys::mkdir_p(dir), "mkdir " + dir)
   dir
+}
+
+fn mctrf_cleanup(dir : String) -> Unit {
+  remote_meta_unbind_runtime(dir)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  mctrf_check(station_sys::stat_raw_err(dir).is_err(), "temp dir must be removed: " + dir)
 }
 
 fn mctrf_seed_config(dir : String) -> Unit {
@@ -89,7 +97,7 @@ fn mctrf_take_req(plane : host_mesh::PlaneInbox, peer : String, kid : String, ko
   host_mesh::PeerRequest::local("ws1", peer, base_codec::json_stringify(body), plane)
 }
 
-test "connect.take A->B forgets dk@origin remote route and keeps unrelated routes" (w : World) {
+test "connect.take A->B forgets dk@origin remote route before ConnectsChanged and keeps unrelated routes" (w : World) {
   station_sys::set_world(w)
   let dir = mctrf_tmp_dir("a-to-b")
   mctrf_seed_config(dir)
@@ -103,8 +111,21 @@ test "connect.take A->B forgets dk@origin remote route and keeps unrelated route
   let plane = host_mesh::PlaneInbox::new()
   let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
   let box = match box_r { Ok(b) => b; Err(e) => panic("box: " + e) }
+  let saw_changed = AtomicInt::new(0)
+  let forgotten_at_notify = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     mctrf_spawn_plane(s, plane, "st-b", "st-a")
+    spawn(s, fn() -> Unit {
+      match box.recv_timeout(5000L) {
+        Ok(Some(Request::ConnectsChanged)) => {
+          saw_changed.store(1)
+          if remote_connect_of(dir, "dk@st-a").is_none() {
+            forgotten_at_notify.store(1)
+          }
+        }
+        _ => ()
+      }
+    })
     let req = mctrf_take_req(plane, "st-a", "dk", "st-a", 2L, "tx-ab")
     match connect_answer(w, dir, plane, box, req, "connect.take") {
       Ok(_) => ()
@@ -113,7 +134,9 @@ test "connect.take A->B forgets dk@origin remote route and keeps unrelated route
     plane.input.close()
   })
 
-  mctrf_check(remote_connect_of(dir, "dk@st-a").is_none(), "dk@st-a remote route must be forgotten immediately")
+  mctrf_check(saw_changed.load() == 1, "must emit Request::ConnectsChanged")
+  mctrf_check(forgotten_at_notify.load() == 1, "dk@st-a must already be forgotten when ConnectsChanged arrives")
+  mctrf_check(remote_connect_of(dir, "dk@st-a").is_none(), "dk@st-a remote route must remain absent")
   match remote_connect_of(dir, "other@st-c") {
     Some((st, _)) => mctrf_check(st == "st-c", "unrelated route station preserved: " + st)
     None => panic("unrelated other@st-c remote route must be preserved")
@@ -123,11 +146,10 @@ test "connect.take A->B forgets dk@origin remote route and keeps unrelated route
     _ => panic("remote-connects.json must be an object")
   }
   mctrf_check(mctrf_config_has_connect(dir, "dk@st-a"), "config.json must contain dk@st-a")
-  mctrf_check(box.receive() is Some(Request::ConnectsChanged), "must emit Request::ConnectsChanged")
 
   box.stop()
   box.release(w)
-  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  mctrf_cleanup(dir)
 }
 
 test "connect.take B->A forgets bare origin remote route and stays ok when absent" (w : World) {
@@ -153,7 +175,7 @@ test "connect.take B->A forgets bare origin remote route and stays ok when absen
     mctrf_check(remote_connect_of(dir, "dk").is_none(), "bare dk remote route must be forgotten immediately")
     mctrf_check(mctrf_config_has_connect(dir, "dk"), "config.json must contain bare dk")
     mctrf_check(box.receive() is Some(Request::ConnectsChanged), "must emit Request::ConnectsChanged for dk")
-    mctrf_check(remote_connect_forget(dir, "dk").is_ok(), "idempotent remote_connect_forget when absent must return Ok")
+    mctrf_check(remote_connect_forget_for_take(dir, "dk", "ws1").is_ok(), "idempotent remote_connect_forget_for_take when absent must return Ok")
 
     let req2 = mctrf_take_req(plane, "st-b", "dk2", "st-a", 4L, "tx-ba-2")
     match connect_answer(w, dir, plane, box, req2, "connect.take") {
@@ -168,5 +190,114 @@ test "connect.take B->A forgets bare origin remote route and stays ok when absen
 
   box.stop()
   box.release(w)
-  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  mctrf_cleanup(dir)
+}
+
+test "connect.take rejects cross-workspace remote-connects collision without mutating config or route" (w : World) {
+  station_sys::set_world(w)
+  let dir = mctrf_tmp_dir("cross-ws")
+  mctrf_seed_config(dir)
+  let other_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws-other")),
+  ])
+  mctrf_check(remote_connect_learn(dir, "dk@st-a", "st-c", other_desc).is_ok(), "seed cross-ws route")
+
+  let plane = host_mesh::PlaneInbox::new()
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(b) => b; Err(e) => panic("box: " + e) }
+  scope(w, fn(s : Scope) -> Unit {
+    mctrf_spawn_plane(s, plane, "st-b", "st-a")
+    let req = mctrf_take_req(plane, "st-a", "dk", "st-a", 2L, "tx-xws")
+    match connect_answer(w, dir, plane, box, req, "connect.take") {
+      Err(e) => mctrf_check(e.contains("another workspace"), "expected another workspace refusal, got: " + e)
+      Ok(_) => panic("cross-workspace connect.take must be refused")
+    }
+    plane.input.close()
+  })
+
+  mctrf_check(!mctrf_config_has_connect(dir, "dk@st-a"), "config.json must not contain dk@st-a after refusal")
+  match remote_connect_of(dir, "dk@st-a") {
+    Some((st, desc)) => {
+      mctrf_check(st == "st-c", "cross-ws station must remain st-c: " + st)
+      mctrf_check(field(desc, "workspace") == "ws-other", "cross-ws workspace must remain ws-other")
+    }
+    None => panic("cross-ws remote route must remain intact")
+  }
+  mctrf_check(box.receive() is None, "must not emit Request::ConnectsChanged on refusal")
+
+  box.stop()
+  box.release(w)
+  mctrf_cleanup(dir)
+}
+
+test "connect.take rejects Hub-held remote-connects route without mutating config or Hub record" (w : World) {
+  station_sys::set_world(w)
+  let dir = mctrf_tmp_dir("hub-held")
+  mctrf_seed_config(dir)
+  let hub_desc = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws1")),
+  ])
+  mctrf_check(remote_connect_learn(dir, "dk@st-a", station_mesh::HUB_PEER, hub_desc, wire_id="conn_live_1").is_ok(), "seed Hub route")
+
+  let plane = host_mesh::PlaneInbox::new()
+  let box_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(8)
+  let box = match box_r { Ok(b) => b; Err(e) => panic("box: " + e) }
+  scope(w, fn(s : Scope) -> Unit {
+    mctrf_spawn_plane(s, plane, "st-b", "st-a")
+    let req = mctrf_take_req(plane, "st-a", "dk", "st-a", 2L, "tx-hub")
+    match connect_answer(w, dir, plane, box, req, "connect.take") {
+      Err(e) => mctrf_check(e.contains("Monoid Hub"), "expected Monoid Hub refusal, got: " + e)
+      Ok(_) => panic("Hub-held connect.take must be refused")
+    }
+    plane.input.close()
+  })
+
+  mctrf_check(!mctrf_config_has_connect(dir, "dk@st-a"), "config.json must not contain dk@st-a after Hub refusal")
+  let kept_row = prop(remote_connects_kept(dir), "dk@st-a")
+  mctrf_check(field(kept_row, "station") == station_mesh::HUB_PEER, "Hub station must remain intact")
+  mctrf_check(field(kept_row, "connectId") == "conn_live_1", "Hub connectId must remain intact")
+  mctrf_check(field(prop(kept_row, "described"), "workspace") == "ws1", "Hub workspace must remain intact")
+  mctrf_check(box.receive() is None, "must not emit Request::ConnectsChanged on Hub refusal")
+
+  box.stop()
+  box.release(w)
+  mctrf_cleanup(dir)
+}
+
+test "remote_connect_forget_for_take rechecks workspace and Hub ownership under lock" (w : World) {
+  station_sys::set_world(w)
+  let dir = mctrf_tmp_dir("forget-for-take")
+  let ws_other = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws-other")),
+  ])
+  let ws1 = base_codec::json_obj([
+    ("kind", base_codec::json_str("slack")),
+    ("workspace", base_codec::json_str("ws1")),
+  ])
+  mctrf_check(remote_connect_learn(dir, "xws@st-a", "st-c", ws_other).is_ok(), "seed xws route")
+  mctrf_check(remote_connect_learn(dir, "hub@st-a", station_mesh::HUB_PEER, ws1, wire_id="conn_live_2").is_ok(), "seed hub route")
+  mctrf_check(remote_connect_learn(dir, "same@st-a", "st-a", ws1).is_ok(), "seed same-ws route")
+
+  match remote_connect_forget_for_take(dir, "xws@st-a", "ws1") {
+    Err(e) => mctrf_check(e.contains("another workspace"), "xws err: " + e)
+    Ok(_) => panic("cross-workspace forget_for_take must refuse")
+  }
+  match remote_connect_forget_for_take(dir, "hub@st-a", "ws1") {
+    Err(e) => mctrf_check(e.contains("Monoid Hub"), "hub err: " + e)
+    Ok(_) => panic("Hub forget_for_take must refuse")
+  }
+  mctrf_check(remote_connect_forget_for_take(dir, "same@st-a", "ws1").is_ok(), "same-ws peer forget_for_take must succeed")
+
+  mctrf_check(remote_connect_of(dir, "same@st-a").is_none(), "same-ws peer entry must be removed")
+  match remote_connect_of(dir, "xws@st-a") {
+    Some((st, desc)) => mctrf_check(st == "st-c" && field(desc, "workspace") == "ws-other", "xws entry preserved")
+    None => panic("xws entry must remain intact")
+  }
+  let kept_hub = prop(remote_connects_kept(dir), "hub@st-a")
+  mctrf_check(field(kept_hub, "station") == station_mesh::HUB_PEER && field(kept_hub, "connectId") == "conn_live_2", "hub entry preserved")
+
+  mctrf_cleanup(dir)
 }
