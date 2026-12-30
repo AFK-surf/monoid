@@ -7,6 +7,7 @@
 
 import "base_codec"
 import "i18n"
+import "views"
 
 /// A station of the workspace as `workspaceProfiles` reads it (`views.ts` `#profilesView`'s input).
 pub struct ProfilesStation {
@@ -49,6 +50,7 @@ fn wp_account(p : base_codec::Json) -> Option[String] {
     None => wp_js(cj_at(a, "kind"))
   }
   if cj_true(a, "login") {
+    if views::kimi_login_provider(by) { return views::kimi_login_key(by, p) }
     match email {
       Some(e) => return Some("login:" + by + ":" + e)
       None => ()

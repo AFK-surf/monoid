@@ -393,6 +393,12 @@ fn profile_view_with(
       Str(mark) if mark != "" => out.push(("account",base_codec::json_str(mark)))
       _ => ()
     }
+  } else if kimi_signed_in_profile(p) {
+    let workspace = viewer_ws.unwrap_or(joined.unwrap_or(home.unwrap_or("")))
+    match read_kimi_account(emails, dir + "/" + KIMI_FILE, field(access, "provider"), workspace, read_json_fn) {
+      Str(mark) => out.push(("account", base_codec::json_str(mark)))
+      _ => ()
+    }
   }
   for kv in [
     ("access",base_codec::json_obj([

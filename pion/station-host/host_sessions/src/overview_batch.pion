@@ -1,4 +1,5 @@
 import "base_codec"
+import "crypto"
 import "host_mesh"
 import "host_upkeep"
 import "readops_core"
@@ -74,6 +75,31 @@ fn read_profile_account(emails : Option[ProfileEmails], path : String, read : (S
       Some(id) => station_drivers::codex_account_mark(id)
       None => ""
     }
+  })
+}
+
+// A Kimi device login has no email. Only the station's own OAuth file supplies this display hint.
+// The claims never authorize a request. Keep the device out of the mark and the user id out of the view.
+fn read_kimi_account(emails : Option[ProfileEmails], path : String, provider : String, workspace : String, read : (String) -> Result[base_codec::Json, String]) -> base_codec::Json {
+  if workspace == "" { return base_codec::json_null() }
+  let key = base_codec::json_stringify(strs_json([provider, workspace, path]))
+  read_profile_said(emails, key, path, read, fn(doc) {
+    let origin = if provider == "kimi-code-global" { KIMI_AUTH_GLOBAL } else { KIMI_AUTH_DEFAULT }
+    let saved = kimi_strip_slash(field(doc, "authBase"))
+    if saved != "" && saved != origin { return "" }
+    let token = field(doc, "access")
+    let parts = token.split(".")
+    if parts.length() != 3 || parts[0] == "" || parts[2] == "" { return "" }
+    let claims = host_upkeep::jwt_claims_json(token)
+    let user = field(claims, "user_id")
+    let region = field(claims, "region")
+    let device = field(doc, "deviceId")
+    if field(claims, "iss") != "kimi-auth" || field(claims, "type") != "access" || field(claims, "client_id") != KIMI_CLIENT_ID ||
+    user.trim() == "" || field(claims, "sub") != user || region.trim() == "" || device == "" || field(claims, "device_id") != device {
+      return ""
+    }
+    let identity = strs_json([provider, workspace, region, user])
+    crypto::sha256_hex(base_codec::json_stringify(identity).to_bytes()).slice(0, 32)
   })
 }
 

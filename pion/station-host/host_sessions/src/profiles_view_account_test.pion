@@ -77,3 +77,72 @@ test "profiles view: a login file's account and address are kept apart, each rea
   }
   ds_rm_rf(root)
 }
+
+fn pva_kimi_login(user : String, device : String, subject : String) -> base_codec::Json {
+  let claims = base_codec::json_obj([
+    ("iss", base_codec::json_str("kimi-auth")), ("type", base_codec::json_str("access")),
+    ("region", base_codec::json_str("cn")), ("client_id", base_codec::json_str(KIMI_CLIENT_ID)),
+    ("user_id", base_codec::json_str(user)), ("sub", base_codec::json_str(subject)),
+    ("device_id", base_codec::json_str(device)),
+  ])
+  let payload = base_codec::base64url_encode(base_codec::json_stringify(claims).to_bytes())
+  base_codec::json_obj([
+    ("access", base_codec::json_str("header." + payload + ".signature")),
+    ("refresh", base_codec::json_str("private-refresh")), ("deviceId", base_codec::json_str(device)),
+  ])
+}
+
+test "profiles view: Kimi sign-ins on different devices identify one account only within its workspace and provider" {
+  let view = fn(login : base_codec::Json, workspace : String, provider : String, signed_in : Bool) -> base_codec::Json {
+    let p = ac_json("{\"id\":\"ki\",\"name\":\"Kimi Code\",\"runtime\":\"claude\",\"home\":\"homes/ki\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"" + provider + "\",\"login\":" + (if signed_in { "true" } else { "false" }) + "}}")
+    let read = fn(path : String) -> Result[base_codec::Json, String] {
+      if path == "/data/homes/ki/kimi-code.json" { Ok(login) } else { Err("missing") }
+    }
+    let nil = base_codec::json_null()
+    profile_view_with("/data", p, nil, nil, nil, [], None, Some("home"), read, fn(_) { true }, viewer_ws=Some(workspace))
+  }
+  let first = pva_kimi_login("user-lin", "private-desktop", "user-lin")
+  let other = pva_kimi_login("user-lin", "private-laptop", "user-lin")
+  let shown = view(first, "home", "kimi-code", true)
+  let mark = field(shown, "account")
+  let text = base_codec::json_stringify(shown)
+  if mark.length() != 32 || text.contains("user-lin") || text.contains("private-") || text.contains(field(first, "access")) {
+    panic("expected only a Kimi account digest")
+  }
+  pva_must(view(other, "home", "kimi-code", true), "", mark, "independent sign-ins")
+  for v in [view(other, "work", "kimi-code", true), view(other, "home", "kimi-code-global", true),
+    view(pva_kimi_login("user-bo", "private-desktop", "user-bo"), "home", "kimi-code", true)] {
+    if field(v, "account") == mark || field(v, "account") == "" { panic("unrelated Kimi accounts need distinct marks") }
+  }
+  for v in [view(first, "home", "kimi-code", false), view(first, "", "kimi-code", true),
+    view(pva_kimi_login("user-lin", "private-desktop", "other"), "home", "kimi-code", true),
+    view(ac_json("{\"access\":\"opaque\"}"), "home", "kimi-code", true), view(base_codec::json_null(), "home", "kimi-code", true)] {
+    if prop(v, "account") is Str(_) { panic("unexpected Kimi mark without an account") }
+  }
+}
+
+test "profiles view: the Kimi cache isolates workspaces and follows a new login" (w : World) {
+  station_sys::set_world(w)
+  let root = ds_tmp("kimi-mark")
+  let path = root + "/" + KIMI_FILE
+  let reads : Array[String] = []
+  let read = fn(p : String) -> Result[base_codec::Json, String] {
+    reads.push(p)
+    match base_codec::json_parse(ds_read(p).unwrap_or("")) { Ok(j) => Ok(j); Err(_) => Err("bad login") }
+  }
+  let mark = fn(c : ProfileEmails, ws : String) -> String {
+    match read_kimi_account(Some(c), path, "kimi-code", ws, read) {
+      Str(m) => m
+      _ => panic("missing account")
+    }
+  }
+  ds_write(path, base_codec::json_stringify(pva_kimi_login("user-lin", "desktop", "user-lin")))
+  let first = ProfileEmails::new(Map::new())
+  let home = mark(first, "home")
+  let next = ProfileEmails::new(first.current)
+  if mark(next, "home") != home || reads.length() != 1 { panic("the login file did not change") }
+  if mark(next, "work") == home { panic("workspaces shared a mark") }
+  ds_write(path, base_codec::json_stringify(pva_kimi_login("another-user", "desktop", "another-user")))
+  if mark(ProfileEmails::new(next.current), "home") == home { panic("stale Kimi account") }
+  ds_rm_rf(root)
+}
