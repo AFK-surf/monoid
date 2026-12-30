@@ -22,10 +22,11 @@ pub struct Entry {
 pub struct ReadState {
   inner : Map[String, Int]
   keys : Array[String]
+  mut rev : Int64
 }
 
 pub fn ReadState::new() -> ReadState {
-  ReadState::{ inner: Map::new(), keys: [] }
+  ReadState::{ inner: Map::new(), keys: [], rev: 0L }
 }
 
 fn ReadState::of(pairs : Array[(String, Int)]) -> ReadState {
@@ -43,9 +44,13 @@ fn ReadState::set_count(self : ReadState, k : String, v : Int) -> Unit {
     None => self.keys.push(k)
   }
   self.inner.set(k, v)
+  self.rev = self.rev + 1L
 }
 
 fn ReadState::remove_key(self : ReadState, k : String) -> Unit {
+  if !self.inner.contains(k) {
+    return
+  }
   self.inner.remove(k)
   let next : Array[String] = []
   for i in 0..<self.keys.length() {
@@ -60,6 +65,7 @@ fn ReadState::remove_key(self : ReadState, k : String) -> Unit {
   for i in 0..<next.length() {
     self.keys.push(next[i])
   }
+  self.rev = self.rev + 1L
 }
 
 fn ReadState::pairs(self : ReadState) -> Array[(String, Int)] {

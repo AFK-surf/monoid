@@ -478,6 +478,386 @@ test "history_sidecar: packer marks >4 MiB line and >16384 gram overflow as unin
   hsc_expect(p_huge.staged_blocks[0].unindexed && p_huge.staged_blocks[0].grams.length() == 0, ">4 MiB searchable text sets unindexed=1")
 }
 
+fn hsc_distinct_tokens(start_idx : Int, count : Int) -> String {
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let sb = StringBuilder::new()
+  for step in 0..<count {
+    let idx = start_idx + step
+    let i = (idx / 676) % 26
+    let j = (idx / 26) % 26
+    let k = idx % 26
+    sb.write_byte(alpha.code_unit_at(i) as Byte)
+    sb.write_byte(alpha.code_unit_at(j) as Byte)
+    sb.write_byte(alpha.code_unit_at(k) as Byte)
+    sb.write_byte(0x20 as Byte)
+  }
+  sb.to_string()
+}
+
+fn hsc_block_has_gram(blk : StagedHistoryBlock, token : String) -> Bool {
+  let mut tmp_seen : Map[Int, Bool] = Map::new()
+  let mut tmp_keys : Array[Int] = []
+  let _ = add_grams_bounded(token, tmp_seen, tmp_keys, 0, 16)
+  for g in tmp_keys {
+    let mut found = false
+    for bg in blk.grams {
+      if bg == g { found = true; break }
+    }
+    if !found { return false }
+  }
+  tmp_keys.length() > 0
+}
+
+test "history_sidecar: packer pre-flushes before 16384 gram overflow and isolates single unindexed lines" {
+  // 1. Multi-line accumulation crossing 16,384 unique 3-grams splits cleanly into indexed blocks.
+  let p = HistoryBlockPacker::new("codex", hsc_mock_parse, 0L, ReadState::new(), false)
+  let mut off = 0L
+  let feed_codex = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match p.feed_line(off, lb, lb.length() - 1, lb.length()) {
+      Ok(()) => ()
+      Err(e) => panic("pre-flush feed: " + e)
+    }
+    off = off + lb.length().to_int64()
+  }
+  for li in 0..<26 {
+    let toks = hsc_distinct_tokens(li * 650, 700)
+    if li == 0 {
+      feed_codex("{\"type\":\"call\",\"call_id\":\"pre_split_rs\",\"text\":\"line_0_mark " + toks + "\"}")
+    } else {
+      feed_codex("{\"type\":\"assistant\",\"text\":\"line_" + li.to_string() + "_mark " + toks + "\"}")
+    }
+  }
+  p.flush_open()
+  hsc_expect(p.staged_blocks.length() >= 2, "26x700 distinct tokens split into >=2 blocks")
+  let mut total_entries = 0L
+  for bi in 0..<p.staged_blocks.length() {
+    let blk = p.staged_blocks[bi]
+    hsc_expect(!blk.unindexed, "multi-line block " + bi.to_string() + " must stay unindexed=false")
+    hsc_expect(blk.grams.length() > 0 && blk.grams.length() <= HISTORY_MAX_GRAMS_PER_BLOCK, "block grams bounded by 16384")
+    hsc_expect(blk.start_entry == total_entries, "contiguous start_entry for block " + bi.to_string())
+    total_entries = total_entries + blk.entry_count
+  }
+  hsc_expect(total_entries == 26L, "all 26 entries preserved")
+  hsc_expect(p.staged_blocks[1].read_state.contains("pre_split_rs"), "split block preserves exact pre-line ReadState")
+  // Verify 0-FN recall for every line's marker token in its owning block.
+  let mut cur_e = 0L
+  for li in 0..<26 {
+    let marker = "line_" + li.to_string() + "_mark"
+    let mut hit = false
+    for blk in p.staged_blocks {
+      if cur_e >= blk.start_entry && cur_e < blk.start_entry + blk.entry_count {
+        if hsc_block_has_gram(blk, marker) { hit = true }
+      }
+    }
+    hsc_expect(hit, "0-FN gram recall for " + marker)
+    cur_e = cur_e + 1L
+  }
+
+  // 2. Single >16,384-gram line sandwiched between normal lines never pollutes neighbors.
+  let p2 = HistoryBlockPacker::new("codex", hsc_mock_parse, 0L, ReadState::new(), false)
+  let mut off2 = 0L
+  let feed2 = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match p2.feed_line(off2, lb, lb.length() - 1, lb.length()) {
+      Ok(()) => ()
+      Err(e) => panic("sandwich feed: " + e)
+    }
+    off2 = off2 + lb.length().to_int64()
+  }
+  feed2("{\"type\":\"call\",\"call_id\":\"rs_before\",\"text\":\"before_normal_token\"}")
+  feed2("{\"type\":\"call\",\"call_id\":\"rs_big\",\"text\":\"" + hsc_distinct_tokens(0, 17000) + "\"}")
+  feed2("{\"type\":\"assistant\",\"text\":\"after_normal_token\"}")
+  p2.flush_open()
+  hsc_expect(p2.staged_blocks.length() == 3, "single overflow line yields exactly 3 blocks")
+  hsc_expect(!p2.staged_blocks[0].unindexed && hsc_block_has_gram(p2.staged_blocks[0], "before_normal_token"), "block 0 stays indexed")
+  hsc_expect(p2.staged_blocks[1].unindexed && p2.staged_blocks[1].entry_count == 1L && p2.staged_blocks[1].grams.length() == 0, "block 1 isolates overflow line")
+  hsc_expect(!p2.staged_blocks[2].unindexed && hsc_block_has_gram(p2.staged_blocks[2], "after_normal_token"), "block 2 resumes indexed")
+  hsc_expect(p2.staged_blocks[2].read_state.contains("rs_big"), "block 2 preserves ReadState after overflow block")
+
+  // 3. Single >4 MiB searchable line sandwiched between normal lines never pollutes neighbors.
+  let p3 = HistoryBlockPacker::new("claude", hsc_mock_parse, 0L, ReadState::new(), false)
+  let mut off3 = 0L
+  let feed3 = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match p3.feed_line(off3, lb, lb.length() - 1, lb.length()) {
+      Ok(()) => ()
+      Err(e) => panic("huge sandwich feed: " + e)
+    }
+    off3 = off3 + lb.length().to_int64()
+  }
+  feed3("{\"type\":\"assistant\",\"text\":\"huge_before_tok\"}")
+  feed3("{\"type\":\"assistant\",\"text\":\"" + hsc_repeat_ascii("x", 4300000) + "\"}")
+  feed3("{\"type\":\"assistant\",\"text\":\"huge_after_tok\"}")
+  p3.flush_open()
+  hsc_expect(p3.staged_blocks.length() == 3, "single >4 MiB line yields exactly 3 blocks")
+  hsc_expect(!p3.staged_blocks[0].unindexed && hsc_block_has_gram(p3.staged_blocks[0], "huge_before_tok"), "huge block 0 stays indexed")
+  hsc_expect(p3.staged_blocks[1].unindexed && p3.staged_blocks[1].entry_count == 1L && p3.staged_blocks[1].grams.length() == 0, "huge block 1 isolated")
+  hsc_expect(!p3.staged_blocks[2].unindexed && hsc_block_has_gram(p3.staged_blocks[2], "huge_after_tok"), "huge block 2 resumes indexed")
+
+  // 4. Exact Unicode case-expansion boundary (16,383 / 16,384 / 16,385) with `İȺȾ` (no binary search or tolerance).
+  let uni_tag = "\u{0130}\u{023A}\u{023E}"
+  let uni_counts = fn(toks_n : Int) -> (Int, Array[StagedHistoryBlock]) {
+    let pu = HistoryBlockPacker::new("claude", hsc_mock_parse, 0L, ReadState::new(), false)
+    let mut offu = 0L
+    let line1 = uni_tag + " " + hsc_distinct_tokens(0, toks_n / 2)
+    let line2 = hsc_distinct_tokens(toks_n / 2, toks_n - toks_n / 2)
+    let lb1 = ("{\"type\":\"assistant\",\"text\":\"" + line1 + "\"}\n").to_bytes()
+    match pu.feed_line(offu, lb1, lb1.length() - 1, lb1.length()) { Ok(()) => (); Err(e) => panic("uni l1: " + e) }
+    offu = offu + lb1.length().to_int64()
+    let lb2 = ("{\"type\":\"assistant\",\"text\":\"" + line2 + "\"}\n").to_bytes()
+    match pu.feed_line(offu, lb2, lb2.length() - 1, lb2.length()) { Ok(()) => (); Err(e) => panic("uni l2: " + e) }
+    pu.flush_open()
+    let seen_u : Map[Int, Bool] = Map::new()
+    let grams_u : Array[Int] = []
+    let _ = add_grams_bounded(line1, seen_u, grams_u, 0, HISTORY_MAX_GRAMS_PER_BLOCK + 500)
+    let _ = add_grams_bounded(line2, seen_u, grams_u, 0, HISTORY_MAX_GRAMS_PER_BLOCK + 500)
+    (grams_u.length(), pu.staged_blocks)
+  }
+  let (g_14565, blks_14565) = uni_counts(14565)
+  let (g_14566, blks_14566) = uni_counts(14566)
+  let (g_14567, blks_14567) = uni_counts(14567)
+  hsc_expect(g_14565 == 16383 && blks_14565.length() == 1 && !blks_14565[0].unindexed, "n=14565 exact 16383 grams -> 1 indexed block (got g=" + g_14565.to_string() + " b=" + blks_14565.length().to_string() + ")")
+  hsc_expect(g_14566 == 16384 && blks_14566.length() == 1 && !blks_14566[0].unindexed, "n=14566 exact 16384 grams -> 1 indexed block (got g=" + g_14566.to_string() + " b=" + blks_14566.length().to_string() + ")")
+  hsc_expect(g_14567 == 16385 && blks_14567.length() == 2 && !blks_14567[0].unindexed && !blks_14567[1].unindexed, "n=14567 exact 16385 grams -> 2 indexed blocks (got g=" + g_14567.to_string() + " b=" + blks_14567.length().to_string() + ")")
+  for b in blks_14567 {
+    hsc_expect(b.grams.length() <= HISTORY_MAX_GRAMS_PER_BLOCK, "split unicode block respects 16384 cap")
+  }
+
+  // 5. P1-5 / Round 2 P1-1: transient >16 KiB `call_id` across multiple lines stays in open degraded block until post-line state encodes.
+  let p5_parse = fn(runtime : String, record : js_json::JValue, state : ReadState, out : Array[Entry]) -> Result[Unit, String] {
+    let ty = match jv_get(Some(record), "type") {
+      Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s)
+      _ => ""
+    }
+    if ty == "p5_exec" {
+      let cid = match jv_get(Some(record), "call_id") { Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s); _ => "" }
+      if cid != "" { state.set_count(cid, 1) }
+      out.push(Entry::{ at: None, kind: "tool_call", text: "p5_exec_tok", text_units: None, tool: Some("exec"), ok: None, call_id: Some(cid), subagent: false, said: None, in_script: false })
+      return Ok(())
+    }
+    if ty == "p5_output" {
+      let cid = match jv_get(Some(record), "call_id") { Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s); _ => "" }
+      if cid != "" { state.remove_key(cid) }
+      let txt = match jv_get(Some(record), "text") { Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s); _ => "" }
+      out.push(Entry::{ at: None, kind: "tool_result", text: txt, text_units: None, tool: None, ok: Some(true), call_id: Some(cid), subagent: false, said: None, in_script: false })
+      return Ok(())
+    }
+    hsc_mock_parse(runtime, record, state, out)
+  }
+  let p5 = HistoryBlockPacker::new("codex", p5_parse, 0L, ReadState::new(), false)
+  let mut off5 = 0L
+  let feed5 = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match p5.feed_line(off5, lb, lb.length() - 1, lb.length()) {
+      Ok(()) => ()
+      Err(e) => panic("P1-1a transient oversized ReadState failed: " + e)
+    }
+    off5 = off5 + lb.length().to_int64()
+  }
+  for li in 0..<16 {
+    feed5("{\"type\":\"assistant\",\"text\":\"p5_pre_" + li.to_string() + " " + hsc_distinct_tokens(li * 900, 900) + "\"}")
+  }
+  let huge_cid = hsc_repeat_ascii("c", 16385)
+  feed5("{\"type\":\"p5_exec\",\"call_id\":\"" + huge_cid + "\"}")
+  feed5("{\"type\":\"assistant\",\"text\":\"p5_mid_push " + hsc_distinct_tokens(14400, 600) + "\"}")
+  hsc_expect(p5.staged_blocks.length() == 1 && !p5.staged_blocks[0].unindexed && p5.staged_blocks[0].entry_count == 16L, "P1-1a pre-flushed 16 clean entries before huge call_id")
+  hsc_expect(p5.open && !p5.blk_unindexed && !p5.state_encodable(), "P1-1a offending call_id starts clean open block with !state_encodable")
+  let saved_p5_postings = p5.staged_postings
+  p5.staged_postings = HISTORY_DELTA_MAX_POSTINGS + 1
+  hsc_expect(!p5.needs_stage_flush(false) && !p5.needs_stage_flush(true), "P1-1a needs_stage_flush false while !state_encodable")
+  p5.staged_postings = saved_p5_postings
+  feed5("{\"type\":\"noise\",\"payload\":\"skip\"}")
+  feed5("{\"type\":\"p5_output\",\"call_id\":\"" + huge_cid + "\",\"text\":\"p5_out_needle " + hsc_distinct_tokens(15000, 2000) + "\"}")
+  hsc_expect(p5.state_encodable(), "P1-1a state_encodable restored once call_id cleared")
+  feed5("{\"type\":\"assistant\",\"text\":\"p5_after_recovered\"}")
+  p5.flush_open()
+  hsc_expect(p5.staged_blocks.length() == 2, "P1-1a yields 2 clean indexed blocks")
+  hsc_expect(!p5.staged_blocks[0].unindexed, "P1-1a block 0 remains indexed")
+  hsc_expect(!p5.staged_blocks[1].unindexed && hsc_block_has_gram(p5.staged_blocks[1], "p5_after_recovered"), "P1-1a block 1 remains indexed")
+  // Verify every `unindexed=true` block is closed (not open) and total entries match.
+  let mut p5_entries = 0L
+  for b in p5.staged_blocks {
+    p5_entries = p5_entries + b.entry_count
+    hsc_expect(b.grams.length() <= HISTORY_MAX_GRAMS_PER_BLOCK, "P1-5 gram cap respected")
+  }
+  hsc_expect(p5_entries == p5.cur_idx, "P1-5 all entries accounted for")
+  // Confirm `p5_out_needle` (zero-based entry 18 after `p5_mid_push`) is recalled with 0 FN.
+  let mut p5_out_found = false
+  let mut cur5 = 0L
+  for b in p5.staged_blocks {
+    if cur5 <= 18L && 18L < cur5 + b.entry_count {
+      if b.unindexed || hsc_block_has_gram(b, "p5_out_needle") {
+        p5_out_found = true
+      }
+    }
+    cur5 = cur5 + b.entry_count
+  }
+  hsc_expect(p5_out_found, "P1-5 0-FN recall for p5_out_needle (entry 18)")
+
+  // Round 3 P1-1: `needs_stage_flush` returns false whenever `!state_encodable()` even when staged_postings >= 100,000 / 250,000.
+  let r3_p1 = HistoryBlockPacker::new("codex", p5_parse, 0L, ReadState::new(), false)
+  let mut off_r31 = 0L
+  let feed_r31 = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match r3_p1.feed_line(off_r31, lb, lb.length() - 1, lb.length()) {
+      Ok(()) => ()
+      Err(e) => panic("R3 P1-1 failed: " + e)
+    }
+    off_r31 = off_r31 + lb.length().to_int64()
+  }
+  for g in 0..<6 {
+    feed_r31("{\"type\":\"assistant\",\"text\":\"r31_a_" + g.to_string() + " " + hsc_distinct_tokens(g * 200, 900) + "\"}")
+    for k in 0..<16 {
+      feed_r31("{\"type\":\"assistant\",\"text\":\"r31_ok_" + g.to_string() + "_" + k.to_string() + "\"}")
+    }
+  }
+  feed_r31("{\"type\":\"assistant\",\"text\":\"r31_tail_a\"}")
+  feed_r31("{\"type\":\"p5_exec\",\"call_id\":\"" + huge_cid + "\"}")
+  hsc_expect(r3_p1.staged_blocks.length() > 0 && !r3_p1.state_encodable(), "R3 P1-1 staged blocks present and state_encodable false while 16385B call_id active")
+  r3_p1.staged_postings = HISTORY_DELTA_MAX_POSTINGS + 1
+  hsc_expect(!r3_p1.needs_stage_flush(false) && !r3_p1.needs_stage_flush(true), "R3 P1-1 needs_stage_flush false despite staged_postings over threshold")
+  feed_r31("{\"type\":\"p5_output\",\"call_id\":\"" + huge_cid + "\",\"text\":\"r31_out_ok\"}")
+  hsc_expect(r3_p1.state_encodable() && r3_p1.needs_stage_flush(false) && r3_p1.needs_stage_flush(true), "R3 P1-1 needs_stage_flush recovers true after output")
+  r3_p1.flush_open()
+
+  // Round 3 P1-2a (32-entry boundary): `A + t(16) + 28 ok + exec(16385B) + output`.
+  let r3_p2a = HistoryBlockPacker::new("codex", p5_parse, 0L, ReadState::new(), false)
+  let mut off_r32a = 0L
+  let feed_r32a = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match r3_p2a.feed_line(off_r32a, lb, lb.length() - 1, lb.length()) {
+      Ok(()) => ()
+      Err(e) => panic("R3 P1-2a 32-entry failed: " + e)
+    }
+    off_r32a = off_r32a + lb.length().to_int64()
+  }
+  feed_r32a("{\"type\":\"assistant\",\"text\":\"r32a_a " + hsc_distinct_tokens(0, 16) + "\"}")
+  for k in 0..<28 {
+    feed_r32a("{\"type\":\"assistant\",\"text\":\"r32a_ok_" + k.to_string() + "\"}")
+  }
+  feed_r32a("{\"type\":\"p5_exec\",\"call_id\":\"" + huge_cid + "\"}")
+  feed_r32a("{\"type\":\"p5_output\",\"call_id\":\"" + huge_cid + "\",\"text\":\"r32a_out_needle\"}")
+  feed_r32a("{\"type\":\"assistant\",\"text\":\"r32a_after\"}")
+  r3_p2a.flush_open()
+  hsc_expect(r3_p2a.staged_blocks.length() == 2 && r3_p2a.staged_blocks[0].entry_count == 29L && !r3_p2a.staged_blocks[0].unindexed && !r3_p2a.staged_blocks[1].unindexed, "R3 P1-2a splits cleanly at 29 entries before exec (old logic fails)")
+  let mut r32a_hit = false
+  if hsc_block_has_gram(r3_p2a.staged_blocks[1], "r32a_out_needle") { r32a_hit = true }
+  hsc_expect(r32a_hit, "R3 P1-2a 0-FN for r32a_out_needle in block 1")
+
+  // Round 3 P1-2b (256 KiB boundary): `A + t(16) + 15 ok + 226KB pad + exec(16385B) + output`.
+  let r3_p2b = HistoryBlockPacker::new("codex", p5_parse, 0L, ReadState::new(), false)
+  let mut off_r32b = 0L
+  let feed_r32b = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match r3_p2b.feed_line(off_r32b, lb, lb.length() - 1, lb.length()) {
+      Ok(()) => ()
+      Err(e) => panic("R3 P1-2b 256KiB failed: " + e)
+    }
+    off_r32b = off_r32b + lb.length().to_int64()
+  }
+  feed_r32b("{\"type\":\"assistant\",\"text\":\"r32b_a " + hsc_distinct_tokens(0, 16) + "\"}")
+  for k in 0..<15 {
+    feed_r32b("{\"type\":\"assistant\",\"text\":\"r32b_ok_" + k.to_string() + "\"}")
+  }
+  feed_r32b("{\"type\":\"assistant\",\"text\":\"r32b_pad\",\"pad\":\"" + hsc_repeat_ascii("p", 231424) + "\"}")
+  feed_r32b("{\"type\":\"p5_exec\",\"call_id\":\"" + huge_cid + "\"}")
+  feed_r32b("{\"type\":\"p5_output\",\"call_id\":\"" + huge_cid + "\",\"text\":\"r32b_out_needle\"}")
+  feed_r32b("{\"type\":\"assistant\",\"text\":\"r32b_after\"}")
+  r3_p2b.flush_open()
+  let mut r32b_hit = false
+  for b in r3_p2b.staged_blocks {
+    if b.unindexed || hsc_block_has_gram(b, "r32b_out_needle") { r32b_hit = true }
+  }
+  hsc_expect(r32b_hit, "R3 P1-2b 0-FN for r32b_out_needle")
+
+  // Round 3 P2 (empty output clears huge call_id with hts.length() == 0 and flushes degraded block).
+  let p5e_parse = fn(runtime : String, record : js_json::JValue, state : ReadState, out : Array[Entry]) -> Result[Unit, String] {
+    let ty = match jv_get(Some(record), "type") { Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s); _ => "" }
+    if ty == "p5_empty_out" {
+      let cid = match jv_get(Some(record), "call_id") { Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s); _ => "" }
+      if cid != "" { state.remove_key(cid) }
+      return Ok(())
+    }
+    p5_parse(runtime, record, state, out)
+  }
+  let p5e = HistoryBlockPacker::new("codex", p5e_parse, 0L, ReadState::new(), false)
+  let mut off_e = 0L
+  let feed_e = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match p5e.feed_line(off_e, lb, lb.length() - 1, lb.length()) { Ok(()) => (); Err(e) => panic("R3 P2 empty out: " + e) }
+    off_e = off_e + lb.length().to_int64()
+  }
+  feed_e("{\"type\":\"p5_exec\",\"call_id\":\"" + huge_cid + "\"}")
+  feed_e("{\"type\":\"assistant\",\"text\":\"r3e_mid " + hsc_distinct_tokens(0, 17000) + "\"}")
+  hsc_expect(p5e.open && p5e.blk_unindexed, "R3 P2 degraded block open before empty output")
+  feed_e("{\"type\":\"p5_empty_out\",\"call_id\":\"" + huge_cid + "\"}")
+  hsc_expect(!p5e.open, "R3 P2 empty output flushes degraded block")
+  feed_e("{\"type\":\"assistant\",\"text\":\"r3e_after_clean\"}")
+  p5e.flush_open()
+  hsc_expect(p5e.staged_blocks.length() == 2 && p5e.staged_blocks[0].unindexed && !p5e.staged_blocks[1].unindexed, "R3 P2 next normal assistant starts clean indexed block")
+  hsc_expect(hsc_block_has_gram(p5e.staged_blocks[1], "r3e_after_clean"), "R3 P2 recovered token indexed")
+
+  // Round 4 P1-1a: 64,000-byte call_id + 42,000 `{}\n` noise lines + output stays O(1) via `ReadState.rev` cache (`rs_eval_count <= 2`).
+  let r4_p1a = HistoryBlockPacker::new("codex", p5_parse, 0L, ReadState::new(), false)
+  let huge_cid_64k = hsc_repeat_ascii("c", 64000)
+  let mut off_r4a = 0L
+  let feed_r4a = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match r4_p1a.feed_line(off_r4a, lb, lb.length() - 1, lb.length()) { Ok(()) => (); Err(e) => panic("R4 P1-1a: " + e) }
+    off_r4a = off_r4a + lb.length().to_int64()
+  }
+  feed_r4a("{\"type\":\"p5_exec\",\"call_id\":\"" + huge_cid_64k + "\"}")
+  let noise_lb = "{}\n".to_bytes()
+  for _ in 0..<42000 {
+    match r4_p1a.feed_line(off_r4a, noise_lb, 2, 3) { Ok(()) => (); Err(e) => panic("R4 P1-1a noise: " + e) }
+    off_r4a = off_r4a + 3L
+  }
+  feed_r4a("{\"type\":\"p5_output\",\"call_id\":\"" + huge_cid_64k + "\",\"text\":\"r4a_done\"}")
+  hsc_expect(r4_p1a.rs_eval_count <= 2, "R4 P1-1a rs_eval_count <= 2 across 42k noise lines (got " + r4_p1a.rs_eval_count.to_string() + ")")
+
+  // Round 4 P1-1b: 8,192-byte call_id over threshold keeps `rs_eval_count` constant on noise lines and repeated `needs_stage_flush`.
+  let r4_p1b = HistoryBlockPacker::new("codex", p5_parse, 0L, ReadState::new(), false)
+  let cid_8k = hsc_repeat_ascii("k", 8192)
+  let mut off_r4b = 0L
+  let feed_r4b = fn(line : String) -> Unit {
+    let lb = (line + "\n").to_bytes()
+    match r4_p1b.feed_line(off_r4b, lb, lb.length() - 1, lb.length()) { Ok(()) => (); Err(e) => panic("R4 P1-1b: " + e) }
+    off_r4b = off_r4b + lb.length().to_int64()
+  }
+  feed_r4b("{\"type\":\"assistant\",\"text\":\"r4b_seed\"}")
+  r4_p1b.flush_open()
+  feed_r4b("{\"type\":\"p5_exec\",\"call_id\":\"" + cid_8k + "\"}")
+  let eval_after_exec = r4_p1b.rs_eval_count
+  r4_p1b.staged_postings = HISTORY_DELTA_MAX_POSTINGS + 1
+  for _ in 0..<200 {
+    match r4_p1b.feed_line(off_r4b, noise_lb, 2, 3) { Ok(()) => (); Err(e) => panic("R4 P1-1b noise: " + e) }
+    off_r4b = off_r4b + 3L
+    hsc_expect(r4_p1b.needs_stage_flush(true), "R4 P1-1b 8K call_id remains encodable")
+  }
+  hsc_expect(r4_p1b.rs_eval_count == eval_after_exec, "R4 P1-1b rs_eval_count unchanged across noise & repeated needs_stage_flush")
+
+  // 6. Delta append continuing from a prior block still pre-flushes before 16,384 grams.
+  let pd1 = HistoryBlockPacker::new("codex", hsc_mock_parse, 0L, ReadState::new(), false)
+  let mut offd = 0L
+  for li in 0..<15 {
+    let lb = ("{\"type\":\"assistant\",\"text\":\"d_pre_" + li.to_string() + " " + hsc_distinct_tokens(li * 900, 900) + "\"}\n").to_bytes()
+    match pd1.feed_line(offd, lb, lb.length() - 1, lb.length()) { Ok(()) => (); Err(e) => panic(e) }
+    offd = offd + lb.length().to_int64()
+  }
+  pd1.flush_open()
+  let pd2 = HistoryBlockPacker::new("codex", hsc_mock_parse, pd1.cur_idx, pd1.state, false)
+  for li in 0..<6 {
+    let lb = ("{\"type\":\"assistant\",\"text\":\"d_post_" + li.to_string() + " " + hsc_distinct_tokens(13500 + li * 600, 600) + "\"}\n").to_bytes()
+    match pd2.feed_line(offd, lb, lb.length() - 1, lb.length()) { Ok(()) => (); Err(e) => panic(e) }
+    offd = offd + lb.length().to_int64()
+  }
+  pd2.flush_open()
+  for b in pd2.staged_blocks {
+    hsc_expect(!b.unindexed && b.grams.length() <= HISTORY_MAX_GRAMS_PER_BLOCK, "delta packer respects 16384 cap")
+  }
+}
+
 test "history_sidecar: urgent queue deduplicates and upgrades force_rebuild" {
   clear_history_sidecar_urgent_queue()
   enqueue_history_sidecar_path("/tmp/hsc_u1.jsonl", runtime="", force_rebuild=false)

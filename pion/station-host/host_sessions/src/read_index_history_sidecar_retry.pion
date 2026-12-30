@@ -82,8 +82,30 @@ fn HistorySidecarWorkerState::remove_racy_retry(self : HistorySidecarWorkerState
   }
 }
 
+fn HistorySidecarWorkerState::has_pending_multi_unidx_heal(self : HistorySidecarWorkerState) -> Bool {
+  self.scan_done && self.scan_initialized && !self.multi_unidx_heal_done && !self.active_is_new
+}
+
+fn HistorySidecarWorkerState::ensure_multi_unidx_heal_frozen(
+  self : HistorySidecarWorkerState,
+  wr : builders_search::HistorySidecarWriter,
+) -> Result[Unit, String] {
+  if self.active_is_new && !self.opened_resumed { return Ok(()) }
+  if self.active_gen == self.multi_unidx_heal_gen && self.active_gen_fid == self.multi_unidx_heal_fid {
+    return Ok(())
+  }
+  let snap = wr.meta_snapshot()?
+  self.multi_unidx_heal_gen = self.active_gen
+  self.multi_unidx_heal_fid = self.active_gen_fid
+  self.multi_unidx_heal_after_fid = 0L
+  self.multi_unidx_heal_max_fid = snap.next_fid - 1L
+  self.multi_unidx_heal_done = self.multi_unidx_heal_max_fid <= 0L
+  Ok(())
+}
+
 fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorkerState, now : Int64) -> Option[Int64] {
   let has_pending_work = builders_search::history_sidecar_urgent_pending() > 0 ||
+  self.has_pending_multi_unidx_heal() ||
   (self.backoff_retry_scan && (!self.scan_done || (self.active_gen > 0L && self.active_is_new))) ||
   (self.active_gen > 0L && self.active_is_new)
   let clamp_rem = fn(rem : Int64) -> Int64 {
@@ -95,7 +117,7 @@ fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorke
     }
     return None
   }
-  if self.backoff_until_ms > 0L && has_pending_work {
+  if (self.backoff_until_ms > 0L && has_pending_work) || self.has_pending_multi_unidx_heal() {
     return Some(0L)
   }
   if self.racy_retry.length() == 0 {
@@ -112,6 +134,9 @@ fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorke
 
 fn HistorySidecarWorkerState::racy_idle_result(self : HistorySidecarWorkerState, now : Int64) -> Bool {
   if (self.active_is_new && self.active_gen > 0L) || !self.scan_done || self.writer.is_some() {
+    return false
+  }
+  if self.has_pending_multi_unidx_heal() && self.backoff_until_ms <= now {
     return false
   }
   builders_search::history_sidecar_urgent_pending() == 0 &&
@@ -565,15 +590,39 @@ fn ReadIndexBuilder::prepare_history_writer(
         if is_history_interrupt_msg(e) {
           return Ok(None)
         }
+        if is_busy_msg(e) {
+          return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e }))
+        }
         if history_sidecar_needs_rotate(e) {
           state.need_prune_on_open = false
           emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
           let _ = state.schedule_rotation(data, now, state.active_is_new)
           return Ok(None)
         }
-        if !is_busy_msg(e) {
-          emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
+        emit_history_sidecar_build_log(w_opt, log_fn, "error", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
+        let _ = state.enter_backoff(now, w_opt, log_fn, e)
+        return Ok(None)
+      }
+    }
+  }
+  // Freeze Step 2.5 upper bound immediately after abandoned staged rows are pruned (before any new write or promotion).
+  if !state.need_prune_on_open && (!state.active_is_new || state.opened_resumed) {
+    match state.ensure_multi_unidx_heal_frozen(wr) {
+      Ok(()) => ()
+      Err(e) => {
+        if is_history_interrupt_msg(e) { return Ok(None) }
+        if is_busy_msg(e) { return Err(builders_core::StepError::Sql(sql_db::SqlError::{ code: 5, message: e })) }
+        if e == "seal_file_changed" || e == "sidecar_file_replaced" {
+          let _ = state.enter_backoff(now, w_opt, log_fn, "seal_file_changed", abandon=true)
+          return Ok(None)
         }
+        if history_sidecar_needs_rotate(e) {
+          emit_history_sidecar_build_log(w_opt, log_fn, "rotated", e, state.active_gen, state.cnt_indexed, state.cnt_delta, state.cnt_rebuilt, state.cnt_skipped_racy, state.cnt_pruned, state.cnt_blocks, 0L)
+          let _ = state.schedule_rotation(data, now, state.active_is_new)
+          return Ok(None)
+        }
+        let _ = state.enter_backoff(now, w_opt, log_fn, e)
+        return Ok(None)
       }
     }
   }
