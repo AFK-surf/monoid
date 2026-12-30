@@ -13,7 +13,7 @@ import "json"
 /// `stationNet`, a `hub` or an unreadable `host` that is none, are told as JSON).
 pub fn is_view_topic(name : String) -> Bool {
   name == "usageWorkload" || name == "usage" || name == "usageRecap" || name == "stationMove" ||
-  name == "connectCandidates" || name == "wsRecords" || name == "connects" || name == "connect" ||
+  name == "connectCandidates" || name == "wsRecords" || name == "chatViews" || name == "connects" || name == "connect" ||
   name == "profilesOverview" || name == "profileModels" || name == "profilePlaces" || name == "modelCache" ||
   name == "fleet" || name == "stationUpdates" ||
   name == "presets" || name == "preset" || name == "otherPresets" ||
@@ -46,6 +46,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::ConnectCandidates(v) => ("connectCandidates", json::to_string(v))
     TypedView::WsRecords(v) => ("wsRecords", json::to_string(v))
     TypedView::StationRecords(v) => ("stationRecords", json::to_string(v))
+    TypedView::ChatViews(v) => ("chatViews", json::to_string(v))
     TypedView::Connects(v) => ("connects", json::to_string(v))
     TypedView::Connect(v) => ("connect", json::to_string(v))
     TypedView::ProfilesOverview(v) => ("profilesOverview", json::to_string(v))
@@ -119,6 +120,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "connectCandidates" => read_as(text, fn(v : TypedConnectCandidatesView) -> TypedView { TypedView::ConnectCandidates(v) }, unread)
     "wsRecords" => read_as(text, fn(v : TypedWsRecordsView) -> TypedView { TypedView::WsRecords(v) }, unread)
     "stationRecords" => read_as(text, fn(v : TypedStationRecordsView) -> TypedView { TypedView::StationRecords(v) }, unread)
+    "chatViews" => read_as(text, fn(v : TypedChatViewsView) -> TypedView { TypedView::ChatViews(v) }, unread)
     "connects" => read_as(text, fn(v : TypedConnectsView) -> TypedView { TypedView::Connects(v) }, unread)
     "connect" => read_as(text, fn(v : TypedConnectView) -> TypedView { TypedView::Connect(v) }, unread)
     "profilesOverview" => read_as(text, fn(v : TypedProfilesOverviewView) -> TypedView { TypedView::ProfilesOverview(v) }, unread)

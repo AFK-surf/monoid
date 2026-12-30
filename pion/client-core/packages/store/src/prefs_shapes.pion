@@ -340,9 +340,22 @@ fn strings_within(v : base_codec::Json, most : Int) -> Bool {
   }
 }
 
+pub let HOT_CHECKED_MAP_FIELDS : Array[String] = ["saveTo", "webPartitions", "qcc", "boardViews", "chatViewOptions", "remoteTabs", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone"]
+
+pub fn is_valid_board_views_map(v : base_codec::Json) -> Bool {
+  let fs = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return false
+  }
+  for f in fs {
+    if !is_valid_board_view(f.1) { return false }
+  }
+  true
+}
+
 fn is_kept_map_field(field : String) -> Bool {
-  field == "saveTo" || field == "webPartitions" || field == "qcc" || field == "remoteTabs" ||
-  field == "previewSizes" || field == "sidebars" || field == "trouble" || field == "jobsSeen" || field == "failsGone"
+  field == "saveTo" || field == "webPartitions" || field == "qcc" || field == "boardViews" || field == "chatViewOptions" ||
+  field == "remoteTabs" || field == "previewSizes" || field == "sidebars" || field == "trouble" || field == "jobsSeen" || field == "failsGone"
 }
 
 fn check_kept_map_entry(field : String, k : String, v : base_codec::Json) -> Bool {
@@ -374,6 +387,14 @@ pub fn check_kept_map_field(field : String, value : Option[base_codec::Json]) ->
       Some(base_codec::Json::Null) | None => true
       _ => false
     }
+    "boardViews" => match value {
+      Some(v) => is_valid_board_views_map(v)
+      None => true
+    }
+    "chatViewOptions" => match value {
+      Some(v) => is_valid_chat_view_options_map(v)
+      None => true
+    }
     "remoteTabs" | "previewSizes" | "sidebars" | "trouble" | "jobsSeen" | "failsGone" => match value {
       Some(base_codec::Json::Obj(fs)) => {
         for f in fs { if !check_kept_map_entry(field, f.0, f.1) { return false } }
@@ -386,9 +407,9 @@ pub fn check_kept_map_field(field : String, value : Option[base_codec::Json]) ->
 }
 
 /// The check `set` makes of a map it keeps whole once changed (`remoteTabs`, `previewSizes`, `sidebars`, `trouble`,
-/// `jobsSeen`, `failsGone`, `saveTo`, `qcc`): `Err(field)` for one holding what it may not.
+/// `jobsSeen`, `failsGone`, `saveTo`, `qcc`, `boardViews`, `chatViewOptions`): `Err(field)` for one holding what it may not.
 pub fn check_kept_maps(prefs : Map[String, base_codec::Json]) -> Result[Unit, String] {
-  for field in ["saveTo", "webPartitions", "qcc", "remoteTabs", "previewSizes", "sidebars", "trouble", "jobsSeen", "failsGone"] {
+  for field in HOT_CHECKED_MAP_FIELDS {
     if !check_kept_map_field(field, prefs.get(field)) {
       return Err(field)
     }

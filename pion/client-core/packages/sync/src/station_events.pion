@@ -658,6 +658,7 @@ pub struct StationEvents {
   mut on_workload_changed : () -> Unit
   // what the station tells of what it holds in memory alone (`drive-transfers`, `screens`, `terminals`), by name
   mut on_memory_event : (String, base_codec::Json) -> Unit
+  mut on_ws_records : WsRecordsHooks
   mut last_entry_write_stmts : Int
   mut entry_write_ctx : Option[(sql::Sql, Int64, Int)]
   mut on_entry_numbers : (Int64, Int64, Array[(Int, Int)], Array[Int]) -> Unit
@@ -879,6 +880,7 @@ pub fn StationEvents::new(
     on_admission_needed: fn(_st : String) -> Unit {},
     on_workload_changed: fn() -> Unit {},
     on_memory_event: fn(_n : String, _d : base_codec::Json) -> Unit {},
+    on_ws_records: ws_records_hooks_none(),
     on_overview_written: fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit {},
     on_rows_changed: fn(_st : String, _rows : Array[RowTold], _first : Bool) -> Unit {},
     on_rows_untracked: fn(_st : String, _span : Option[(Int64, Int64)], _unread : Option[UnreadTold], _observed : Option[(Int64, Int64)]) -> Unit {},
@@ -1280,6 +1282,7 @@ pub fn StationEvents::dispose(self : StationEvents) -> Unit {
   self.on_admission_needed = fn(_st : String) -> Unit { }
   self.on_workload_changed = fn() -> Unit { }
   self.on_memory_event = fn(_n : String, _d : base_codec::Json) -> Unit { }
+  self.on_ws_records = ws_records_hooks_none()
   self.clear_woke_callbacks()
   self.on_overview_written = fn(_st : String, _cols : Array[String], _updates : Array[base_codec::Json]) -> Unit { }
   self.on_entry_numbers = fn(_, _, _, _) -> Unit {}

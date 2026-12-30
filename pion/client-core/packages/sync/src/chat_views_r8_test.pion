@@ -1,0 +1,619 @@
+// Adversarial regression suite for PR #18577 R8 fixes (P1-1 missing role on SSE + P1-2 deferred/heard_store single-tx).
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+import "wire"
+import "ws_records"
+
+fn cvr8_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("chat_views_r8_test: " + msg) }
+}
+
+test "R8 P1-1: missing role on non-resumed open and wsRecords event persists obligation and catches up when role arrives" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let p0 = "/ws-records?sinceRev=0&kinds=" + ws_records_all_kinds_query()
+  let p1 = "/ws-records?sinceRev=1&kinds=" + ws_records_all_kinds_query()
+
+  // Case A: Non-resumed open while role_of(ws) == None -> persists incomplete=1 with bb.1, catches up once role arrives.
+  let dbA = wsq_open(s, "acct-r8-norole-a")
+  wsq_in(dbA, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_records_put_winners(b, "ws", [cvr2_json(cvr2_team_row("prev", "Old", 10, "st1", false))], ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_record_rev_put(b, "ws", "st1", 1L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match ws_records_kinds_mark_covered(b, "ws", "st1", 1L, incomplete=false, target_rev=1L) { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  })
+  let _ = store::heard_put(dbA, "ws", "ws/st1", "aa.1")
+  let hA = WsqHeld::{ asked: [] }
+  let cA = ClientCore::new("ws", "ws/st1", rt, dbA, core_offline_transport(), fn() -> Unit {})
+  let _ = cA.set_db_account_sub("u-alice")
+  let _ = cA.membership.set_account_sub("u-alice")
+  cA.membership.clear_role("ws")
+  cA.attach_station_transport("ws/st1", hA.transport(), workspace="ws")
+  cvr8_must(cA.membership.role_of("ws").is_none(), "role initially absent")
+  cvr8_must(cA.can_read_workspace("ws"), "workspace readable without cached role")
+  cA.events.cursor.reading = 0
+  cA.station_stream_opened("ws/st1", resumed=false, restored=false)
+  let _ = rt.run_ready()
+  cvr8_must(hA.asked.is_empty(), "0 GET while role missing")
+  cvr8_must(cA.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets staged while role missing")
+  let rA = cA.events.apply_sse_batch([wire::Event::{ id: Some("bb.1"), name: "ping", data: "{}" }])
+  cvr8_must(rA is sql::SqlResult::Ok(_), "bb.1 committed with obligation")
+  cvr8_must(store::heard_read(dbA, "ws", "ws/st1") == Some("bb.1"), "cursor advanced to bb.1")
+  match ws_records_kinds_read_full_state(dbA, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, _))) => cvr8_must(cov == 1L && inc, "incomplete=1 committed atomically with bb.1")
+    _ => panic("missing ws_record_kinds row in Case A")
+  }
+  let _ = cA.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  let _ = rt.run_ready()
+  cvr8_must(collections_paths(hA.asked) == p1, "role arrival triggered catch-up GET sinceRev=1: " + collections_paths(hA.asked))
+  hA.answer(p1, "{\"rev\":2,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "", 20, "st1", true) + "]}")
+  let _ = rt.run_ready()
+  cvr8_must(cvr2_team_names(cA) == "", "Old deleted after catch-up in Case A")
+  cA.stop()
+
+  // Case B: event: wsRecords (rev=2) while role_of(ws) == None -> persists target_rev=2, incomplete=1; survives restart.
+  let dbB = wsq_open(s, "acct-r8-norole-b")
+  wsq_in(dbB, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_records_put_winners(b, "ws", [cvr2_json(cvr2_team_row("prev", "Old", 10, "st1", false))], ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_record_rev_put(b, "ws", "st1", 1L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match ws_records_kinds_mark_covered(b, "ws", "st1", 1L, incomplete=false, target_rev=1L) { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  })
+  let _ = store::heard_put(dbB, "ws", "ws/st1", "aa.1")
+  let hB = WsqHeld::{ asked: [] }
+  let cB = ClientCore::new("ws", "ws/st1", rt, dbB, core_offline_transport(), fn() -> Unit {})
+  let _ = cB.set_db_account_sub("u-alice")
+  let _ = cB.membership.set_account_sub("u-alice")
+  cB.membership.clear_role("ws")
+  cB.attach_station_transport("ws/st1", hB.transport(), workspace="ws")
+  cB.events.cursor.reading = 0
+  let rB = cB.events.apply_sse_batch([wire::Event::{ id: Some("bb.2"), name: "wsRecords", data: "{\"workspace\":\"ws\",\"rev\":2}" }])
+  cvr8_must(rB is sql::SqlResult::Ok(_), "wsRecords event committed while role missing")
+  cvr8_must(store::heard_read(dbB, "ws", "ws/st1") == Some("bb.2"), "cursor advanced to bb.2")
+  match ws_records_kinds_read_full_state(dbB, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, tgt))) => cvr8_must(cov == 1L && inc && tgt == 2L, "target_rev=2 incomplete=1 persisted")
+    _ => panic("missing ws_record_kinds row in Case B")
+  }
+  cB.stop()
+  // Restart fresh ClientCore on dbB and grant role=owner.
+  let hB2 = WsqHeld::{ asked: [] }
+  let cB2 = ClientCore::new("ws", "ws/st1", rt, dbB, core_offline_transport(), fn() -> Unit {})
+  let _ = cB2.set_db_account_sub("u-alice")
+  cB2.attach_station_transport("ws/st1", hB2.transport(), workspace="ws")
+  let _ = cB2.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  let _ = rt.run_ready()
+  cvr8_must(collections_paths(hB2.asked) == p1, "restart + role arrival triggered GET sinceRev=1: " + collections_paths(hB2.asked))
+  hB2.answer(p1, "{\"rev\":2,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "", 20, "st1", true) + "]}")
+  let _ = rt.run_ready()
+  cvr8_must(cvr2_team_names(cB2) == "", "Old deleted after restart catch-up in Case B")
+  cB2.stop()
+
+  // Case C: Cold DB with NO tables and NO subscribers while role_of(ws) == None -> 0 tables created, 0 GETs.
+  let dbC = wsq_open(s, "acct-r8-norole-c")
+  let hC = WsqHeld::{ asked: [] }
+  let cC = ClientCore::new("ws", "ws/st1", rt, dbC, core_offline_transport(), fn() -> Unit {})
+  let _ = cC.set_db_account_sub("u-alice")
+  let _ = cC.membership.set_account_sub("u-alice")
+  cC.membership.clear_role("ws")
+  cC.attach_station_transport("ws/st1", hC.transport(), workspace="ws")
+  cC.station_stream_opened("ws/st1", resumed=false, restored=false)
+  let _ = cC.events.apply_sse_batch([wire::Event::{ id: Some("bb.1"), name: "wsRecords", data: "{\"workspace\":\"ws\",\"rev\":2}" }])
+  let _ = rt.run_ready()
+  cvr8_must(hC.asked.is_empty(), "cold DB with missing role sent 0 GETs")
+  cvr8_must(store::ws_records_made(dbC) is sql::SqlResult::Ok(false), "cold DB with missing role created no ws_record table")
+  cvr8_must(store::ws_record_kinds_made(dbC) is sql::SqlResult::Ok(false), "cold DB with missing role created no ws_record_kinds table")
+  let _ = p0
+  cC.stop()
+  s.dispose()
+}
+
+test "R8 P1-2: stage_heard_deferred with has_soon_open flushes pending_targets and rejects on trigger failure" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "acct-r8-p1-2-def", h)
+  let p0 = "/ws-records?sinceRev=0&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  h.answer(p0, "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "Old", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  let _ = store::heard_put(c.db, "ws", "ws/st1", "aa.1")
+  let ddl = "CREATE TEMP TRIGGER deny_inc BEFORE UPDATE OF incomplete ON ws_record_kinds WHEN NEW.incomplete > OLD.incomplete BEGIN SELECT RAISE(ABORT,'fault'); END"
+  cvr8_must(c.db.exec(ddl) is sql::SqlResult::Ok(_), "install deny_inc")
+  c.ws_records_tx.pending_targets.set("ws/st1", (0L, true))
+  c.events.cursor.reading = 0
+  c.events.cursor.owed.clear()
+  c.events.mirror.heard_unflushed = Some((c.events.cursor, "bb.1"))
+  let sched = fn(f : () -> Unit) -> () -> Unit { let _ = f; fn() -> Unit {} }
+  let res = c.db.in_soon_tx(sched, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    cvr8_must(c.db.has_soon_open(), "soon tx is open")
+    c.events.stage_heard_deferred(false)
+  })
+  cvr8_must(res is sql::SqlResult::Err(_), "stage_heard_deferred refused when ws_record_kinds write failed")
+  cvr8_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "cursor did not advance to bb.1")
+  cvr8_must(c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets retained")
+  c.stop()
+  s.dispose()
+}
+
+test "R8 P1-2: heard_store reverse fault rolls back both ws_record_kinds and station_heard in one transaction" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "acct-r8-p1-2-rev", h)
+  let p0 = "/ws-records?sinceRev=0&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  h.answer(p0, "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "Old", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  let _ = store::heard_put(c.db, "ws", "ws/st1", "aa.1")
+  // Block BOTH station_heard updates and workspace_pref heard updates to trigger a reverse fault after ws_record_kinds write.
+  let _ = c.db.exec("CREATE TEMP TRIGGER deny_heard_upd BEFORE UPDATE ON station_heard BEGIN SELECT RAISE(ABORT,'cursor fault'); END")
+  let _ = c.db.exec("CREATE TEMP TRIGGER deny_heard_ins BEFORE INSERT ON station_heard BEGIN SELECT RAISE(ABORT,'cursor fault'); END")
+  let _ = c.db.exec("CREATE TEMP TRIGGER deny_pref_heard_upd BEFORE UPDATE ON workspace_pref WHEN NEW.key LIKE 'heard:%' BEGIN SELECT RAISE(ABORT,'cursor fault'); END")
+  // 2a: Direct in_tx path (heard_commit_timer = None) rolls back both ws_record_kinds and station_heard atomically.
+  let saved_timer = c.events.heard_commit_timer
+  c.events.heard_commit_timer = None
+  c.ws_records_tx.pending_targets.set("ws/st1", (0L, true))
+  let res = c.events.heard_store("bb.1")
+  cvr8_must(res is sql::SqlResult::Err(_), "heard_store direct in_tx failed on reverse cursor fault")
+  cvr8_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "station_heard rolled back to aa.1 (direct)")
+  match ws_records_kinds_read_full_state(c.db, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, tgt))) => cvr8_must(cov == 1L && !inc && tgt == 0L, "ws_record_kinds rolled back atomically (direct): inc=" + inc.to_string() + " tgt=" + tgt.to_string())
+    _ => panic("missing ws_record_kinds state (direct)")
+  }
+  // 2b: Deferred in_soon_tx path (heard_commit_timer = Some) also rolls back both atomically on flush_soon.
+  c.events.heard_commit_timer = saved_timer
+  let res2 = match c.events.heard_store("bb.1") {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => c.db.flush_soon()
+  }
+  cvr8_must(res2 is sql::SqlResult::Err(_), "heard_store in_soon_tx failed on reverse cursor fault")
+  cvr8_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "station_heard rolled back to aa.1 (soon)")
+  match ws_records_kinds_read_full_state(c.db, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, tgt))) => cvr8_must(cov == 1L && !inc && tgt == 0L, "ws_record_kinds rolled back atomically (soon): inc=" + inc.to_string() + " tgt=" + tgt.to_string())
+    _ => panic("missing ws_record_kinds state (soon)")
+  }
+  cvr8_must(c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets kept after rollback")
+  c.stop()
+  s.dispose()
+}
+
+test "R8b P1-1: norole schema_probe failure preserves obligation and empty ping runs 0 schema probes" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-r8b-norole-probe"
+  seed_empty_account(s, name)
+  let fail_probes : Array[Int] = [0]
+  let seen_probes : Array[Int] = [0]
+  let wrap_sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if q.contains("pragma_table_info('ws_record')") => {
+            seen_probes[0] += 1
+            if fail_probes[0] > 0 {
+              fail_probes[0] -= 1
+              return shell::AskResult::Err(shell::ShellError::{ message: "injected schema probe fault" })
+            }
+          }
+          _ => ()
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { s.sh.random(n) },
+  )
+  let db = match store::open_account_db(wrap_sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open wrapped db: " + e.message)
+  }
+  wsq_in(db, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_records_put_winners(b, "ws", [cvr2_json(cvr2_team_row("prev", "Old", 10, "st1", false))], ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_record_rev_put(b, "ws", "st1", 1L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match ws_records_kinds_mark_covered(b, "ws", "st1", 1L, incomplete=false, target_rev=1L) { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  })
+  let _ = store::heard_put(db, "ws", "ws/st1", "aa.1")
+  let h = WsqHeld::{ asked: [] }
+  let c = ClientCore::new("ws", "ws/st1", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  let _ = c.membership.set_account_sub("u-alice")
+  c.membership.clear_role("ws")
+  c.attach_station_transport("ws/st1", h.transport(), workspace="ws")
+  cvr8_must(c.membership.role_of("ws").is_none(), "role absent")
+  c.events.cursor.reading = 0
+
+  // 1) Empty ping with no pending target performs 0 schema probes.
+  seen_probes[0] = 0
+  let ran0 = s.ran.length()
+  let r_ping = c.events.apply_sse_batch([wire::Event::{ id: Some("bb.1"), name: "ping", data: "{}" }])
+  cvr8_must(r_ping is sql::SqlResult::Ok(_), "empty ping committed")
+  cvr8_must(seen_probes[0] == 0, "empty ping ran 0 schema probes, got " + seen_probes[0].to_string())
+  let mut ran_probes = 0
+  for i in ran0..<s.ran.length() {
+    if s.ran[i].contains("pragma_table_info('ws_record')") { ran_probes += 1 }
+  }
+  cvr8_must(ran_probes == 0, "s.ran has 0 schema probes on empty ping, got " + ran_probes.to_string())
+
+  // 2) schema_probe fault during read_ws_records(mark_unknown=true) MUST preserve pending_targets.
+  fail_probes[0] = 1
+  c.read_ws_records("ws/st1", mark_unknown=true)
+  cvr8_must(fail_probes[0] == 0, "probe fault consumed in read_ws_records")
+  cvr8_must(c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets kept despite schema_probe error")
+
+  // 3) schema_probe fault during ws_records_persist_event_in_burst MUST fail tx and keep cursor at bb.1.
+  fail_probes[0] = 1
+  let r_fail = c.events.apply_sse_batch([wire::Event::{ id: Some("bb.2"), name: "ping", data: "{}" }])
+  cvr8_must(r_fail is sql::SqlResult::Err(_), "persist propagated schema_probe error")
+  cvr8_must(store::heard_read(db, "ws", "ws/st1") == Some("bb.1"), "cursor did not advance past failed probe")
+  cvr8_must(c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets retained after failed probe")
+
+  // 4) Recovery commits incomplete=1 with bb.2 (burst throttle may defer cursor flush until stop/flush); role arrival catches up and deletes Old.
+  let r_ok = c.events.apply_sse_batch([wire::Event::{ id: Some("bb.2"), name: "ping", data: "{}" }])
+  cvr8_must(r_ok is sql::SqlResult::Ok(_), "retry ping committed after probe recovery")
+  c.flush_heard_deferred_all()
+  cvr8_must(c.db.flush_soon() is sql::SqlResult::Ok(_), "flush deferred bb.2 cursor")
+  cvr8_must(store::heard_read(db, "ws", "ws/st1") == Some("bb.2"), "cursor advanced to bb.2 after recovery")
+  match ws_records_kinds_read_full_state(db, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, _))) => cvr8_must(cov == 1L && inc, "incomplete=1 committed on recovery")
+    _ => panic("missing ws_record_kinds after recovery")
+  }
+  let p1 = "/ws-records?sinceRev=1&kinds=" + ws_records_all_kinds_query()
+  let _ = c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  let _ = rt.run_ready()
+  cvr8_must(collections_paths(h.asked) == p1, "role arrival triggered catch-up GET sinceRev=1: " + collections_paths(h.asked))
+  h.answer(p1, "{\"rev\":2,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "", 20, "st1", true) + "]}")
+  let _ = rt.run_ready()
+  cvr8_must(cvr2_team_names(c) == "", "Old deleted after catch-up")
+  c.stop()
+  s.dispose()
+}
+
+test "R8b P1-2: heard_write and stage_heard_deferred inside outer SAVEPOINT roll back ws_record_kinds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "acct-r8b-savepoint", h)
+  let p0 = "/ws-records?sinceRev=0&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  h.answer(p0, "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "Old", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  let _ = store::heard_put(c.db, "ws", "ws/st1", "aa.1")
+  let _ = c.db.exec("CREATE TEMP TRIGGER deny_heard_upd BEFORE UPDATE ON station_heard BEGIN SELECT RAISE(ABORT,'cursor fault'); END")
+  let _ = c.db.exec("CREATE TEMP TRIGGER deny_heard_ins BEFORE INSERT ON station_heard BEGIN SELECT RAISE(ABORT,'cursor fault'); END")
+  let _ = c.db.exec("CREATE TEMP TRIGGER deny_pref_heard_upd BEFORE UPDATE ON workspace_pref WHEN NEW.key LIKE 'heard:%' BEGIN SELECT RAISE(ABORT,'cursor fault'); END")
+  let sched = fn(f : () -> Unit) -> () -> Unit { let _ = f; fn() -> Unit {} }
+
+  // 1) heard_write inside outer SAVEPOINT (in_savepoint() == true), then outer RELEASE + COMMIT.
+  c.ws_records_tx.pending_targets.set("ws/st1", (0L, true))
+  let outer_res = c.db.in_soon_tx(sched, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    sql::Burst::new(c.db).in_tx(fn(sp : sql::Burst) -> sql::SqlResult[Unit] {
+      match sp.exec("CREATE TEMP TABLE IF NOT EXISTS _r8b_sp_mark (x INT)") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      cvr8_must(c.db.in_savepoint(), "outer savepoint must be active")
+      c.events.heard_write(Some("bb.1"))
+      sql::SqlResult::Ok(())
+    })
+  })
+  cvr8_must(outer_res is sql::SqlResult::Ok(_), "outer savepoint released cleanly")
+  cvr8_must(c.db.flush_soon() is sql::SqlResult::Ok(_), "outer soon tx committed")
+  cvr8_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "station_heard stayed aa.1")
+  match ws_records_kinds_read_full_state(c.db, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, tgt))) => cvr8_must(cov == 1L && !inc && tgt == 0L, "ws_record_kinds not leaked across outer savepoint: inc=" + inc.to_string() + " tgt=" + tgt.to_string())
+    _ => panic("missing ws_record_kinds state (savepoint heard_write)")
+  }
+  cvr8_must(c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets kept (savepoint heard_write)")
+
+  // 2) stage_heard_deferred inside outer SAVEPOINT (!heard_can_hold(db)), then outer RELEASE + COMMIT.
+  let stage_res : Array[Bool] = [false]
+  let outer_res2 = c.db.in_soon_tx(sched, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    sql::Burst::new(c.db).in_tx(fn(sp : sql::Burst) -> sql::SqlResult[Unit] {
+      match sp.exec("INSERT INTO _r8b_sp_mark VALUES (1)") {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(_) => ()
+      }
+      cvr8_must(c.db.in_savepoint() && !store::heard_can_hold(c.db), "heard_can_hold must be false inside savepoint")
+      c.events.cursor.reading = 0
+      c.events.cursor.owed.clear()
+      c.events.mirror.heard_unflushed = Some((c.events.cursor, "bb.2"))
+      stage_res[0] = c.events.stage_heard_deferred(false) is sql::SqlResult::Err(_)
+      sql::SqlResult::Ok(())
+    })
+  })
+  cvr8_must(stage_res[0], "stage_heard_deferred returned Err inside savepoint")
+  cvr8_must(outer_res2 is sql::SqlResult::Ok(_), "outer savepoint 2 released cleanly")
+  cvr8_must(c.db.flush_soon() is sql::SqlResult::Ok(_), "outer soon tx 2 committed")
+  cvr8_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "station_heard stayed aa.1 (deferred)")
+  match ws_records_kinds_read_full_state(c.db, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, tgt))) => cvr8_must(cov == 1L && !inc && tgt == 0L, "ws_record_kinds not leaked in stage_heard_deferred savepoint: inc=" + inc.to_string() + " tgt=" + tgt.to_string())
+    _ => panic("missing ws_record_kinds state (savepoint deferred)")
+  }
+  cvr8_must(c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets kept (savepoint deferred)")
+  c.stop()
+  s.dispose()
+}
+
+test "R8b P1-2: heard_write with heard_commit_timer=Some inside outer host BEGIN IMMEDIATE rolls back ws_record_kinds" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let h = WsqHeld::{ asked: [] }
+  let c = wsq_core(rt, s, "acct-r8b-soon-host", h)
+  let p0 = "/ws-records?sinceRev=0&kinds=" + ws_records_all_kinds_query()
+  c.start()
+  let _ = rt.run_ready()
+  h.answer(p0, "{\"rev\":1,\"more\":false,\"rows\":[" + cvr2_team_row("prev", "Old", 10, "st1", false) + "]}")
+  let _ = rt.run_ready()
+  let _ = store::heard_put(c.db, "ws", "ws/st1", "aa.1")
+  let _ = c.db.exec("CREATE TEMP TRIGGER deny_heard_upd BEFORE UPDATE ON station_heard BEGIN SELECT RAISE(ABORT,'cursor fault'); END")
+  let _ = c.db.exec("CREATE TEMP TRIGGER deny_heard_ins BEFORE INSERT ON station_heard BEGIN SELECT RAISE(ABORT,'cursor fault'); END")
+  let _ = c.db.exec("CREATE TEMP TRIGGER deny_pref_heard_upd BEFORE UPDATE ON workspace_pref WHEN NEW.key LIKE 'heard:%' BEGIN SELECT RAISE(ABORT,'cursor fault'); END")
+  cvr8_must(c.events.heard_commit_timer.is_some(), "heard_commit_timer must be Some")
+  cvr8_must(c.db.exec("BEGIN IMMEDIATE") is sql::SqlResult::Ok(_), "outer host tx begun")
+  cvr8_must(!c.db.has_soon_open() && c.db.in_transaction() is sql::SqlResult::Ok(true), "host tx open without soon_open")
+  c.ws_records_tx.pending_targets.set("ws/st1", (0L, true))
+  c.events.heard_write(Some("bb.1"))
+  cvr8_must(c.db.exec("COMMIT") is sql::SqlResult::Ok(_), "outer host tx committed")
+  cvr8_must(store::heard_read(c.db, "ws", "ws/st1") == Some("aa.1"), "station_heard stayed aa.1 under host tx")
+  match ws_records_kinds_read_full_state(c.db, "ws", "st1") {
+    sql::SqlResult::Ok(Some((cov, inc, tgt))) => cvr8_must(cov == 1L && !inc && tgt == 0L, "ws_record_kinds rolled back under soon+host tx: inc=" + inc.to_string() + " tgt=" + tgt.to_string())
+    _ => panic("missing ws_record_kinds state (soon+host)")
+  }
+  cvr8_must(c.ws_records_tx.pending_targets.contains("ws/st1"), "pending_targets kept (soon+host)")
+  c.stop()
+  s.dispose()
+}
+
+fn cvr9_measure_catchup(n_stations : Int) -> (Int, Int, Int, Int) {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-r9-o1-" + n_stations.to_string()
+  let db = wsq_open(s, name)
+  wsq_in(db, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    for i in 0..<n_stations {
+      let sid = "st" + i.to_string()
+      let cov = (i + 1).to_int64()
+      match store::ws_record_rev_put(b, "ws", sid, cov + 1L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+      match ws_records_kinds_mark_covered(b, "ws", sid, cov, incomplete=true, target_rev=cov + 1L) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    sql::SqlResult::Ok(())
+  })
+  let h = WsqHeld::{ asked: [] }
+  let c = ClientCore::new("ws", "ws/st0", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  let _ = c.membership.set_account_sub("u-alice")
+  let _ = c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  for i in 0..<n_stations {
+    let st = "ws/st" + i.to_string()
+    c.attach_station_transport(st, h.transport(), workspace="ws")
+  }
+  let _ = rt.run_ready()
+  c.ws_records_tx.tried_on_connect.clear()
+  let before = s.ran.length()
+  let topic = protocol::Topic::{ name: "wsRecords", params: [("workspace", base_codec::json_str("ws"))] }
+  c.ws_records_topic_shown(topic)
+  let _ = rt.run_ready()
+  let mut probes = 0
+  let mut kinds_q = 0
+  let mut rev_q = 0
+  for i in before..<s.ran.length() {
+    let q = s.ran[i]
+    if q.contains("pragma_table_info('ws_record')") { probes += 1 }
+    if q.contains("FROM ws_record_kinds WHERE ws =") { kinds_q += 1 }
+    if q.contains("FROM ws_record_rev WHERE ws =") { rev_q += 1 }
+  }
+  let gets = h.asked.length()
+  cvr8_must(gets == n_stations, "expected " + n_stations.to_string() + " GETs, got " + gets.to_string())
+  for i in 0..<n_stations {
+    let want_path = "/ws-records?sinceRev=" + (i + 1).to_string() + "&kinds=" + ws_records_all_kinds_query()
+    let mut found = false
+    for req in h.asked {
+      if req.0 == want_path { found = true }
+    }
+    cvr8_must(found, "missing expected catch-up GET: " + want_path)
+  }
+  c.stop()
+  s.dispose()
+  (probes, kinds_q, rev_q, gets)
+}
+
+test "R9 O(1): ws_records_topic_shown runs constant SQL across 4 vs 12 reachable stations" {
+  let r4 = cvr9_measure_catchup(4)
+  let r12 = cvr9_measure_catchup(12)
+  cvr8_must(r4.0 == 1 && r12.0 == 1, "WS_RECORDS_SCHEMA_PROBE must be 1==1, got 4=" + r4.0.to_string() + " 12=" + r12.0.to_string())
+  cvr8_must(r4.1 == 1 && r12.1 == 1, "ws_record_kinds query must be 1==1, got 4=" + r4.1.to_string() + " 12=" + r12.1.to_string())
+  cvr8_must(r4.2 == 1 && r12.2 == 1, "ws_record_rev query must be 1==1, got 4=" + r4.2.to_string() + " 12=" + r12.2.to_string())
+  cvr8_must(r4.3 == 4 && r12.3 == 12, "all stations issued GETs")
+}
+
+test "R9b: kinds_list Err only catches up pending stations with real covered_rev and leaves non-pending stations at 0 GETs" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-r9b-kinds-err"
+  seed_empty_account(s, name)
+  let fail_list : Array[Int] = [0]
+  let wrap_sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" && fail_list[0] > 0 {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if q.contains("SELECT station, kinds") && q.contains("FROM ws_record_kinds WHERE ws =") => {
+            fail_list[0] -= 1
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected kinds_list fault" })
+          }
+          _ => ()
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { s.sh.random(n) },
+  )
+  let db = match store::open_account_db(wrap_sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open wrapped db: " + e.message)
+  }
+  wsq_in(db, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_record_rev_put(b, "ws", "st0", 5L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match ws_records_kinds_mark_covered(b, "ws", "st0", 5L, incomplete=false, target_rev=5L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_record_rev_put(b, "ws", "st1", 3L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match ws_records_kinds_mark_covered(b, "ws", "st1", 3L, incomplete=false, target_rev=3L) { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  })
+  let h0 = WsqHeld::{ asked: [] }
+  let h1 = WsqHeld::{ asked: [] }
+  let c = ClientCore::new("ws", "ws/st0", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  let _ = c.membership.set_account_sub("u-alice")
+  let _ = c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  c.attach_station_transport("ws/st0", h0.transport(), workspace="ws")
+  c.attach_station_transport("ws/st1", h1.transport(), workspace="ws")
+  let _ = rt.run_ready()
+  c.ws_records_tx.pending_targets.set("ws/st0", (6L, false))
+  fail_list[0] = 1
+  let topic = protocol::Topic::{ name: "wsRecords", params: [("workspace", base_codec::json_str("ws"))] }
+  c.ws_records_topic_shown(topic)
+  let _ = rt.run_ready()
+  cvr8_must(fail_list[0] == 0, "kinds_list fault consumed")
+  cvr8_must(h1.asked.is_empty(), "non-pending station st1 must send 0 GETs on kinds_list Err")
+  let want_p5 = "/ws-records?sinceRev=5&kinds=" + ws_records_all_kinds_query()
+  cvr8_must(collections_paths(h0.asked) == want_p5, "pending station st0 must use real covered_rev=5, got " + collections_paths(h0.asked))
+  c.stop()
+  s.dispose()
+}
+
+test "R9c: tried_on_connect skips already-tried stations with 0 SQL and resets on stream reopen or wsRecords event" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let db = wsq_open(s, "acct-r9c-tried")
+  wsq_in(db, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_record_rev_put(b, "ws", "st0", 1L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match ws_records_kinds_mark_covered(b, "ws", "st0", 1L, incomplete=false, target_rev=1L) { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  })
+  let h = WsqHeld::{ asked: [] }
+  let c = ClientCore::new("ws", "ws/st0", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  let _ = c.membership.set_account_sub("u-alice")
+  let _ = c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  c.attach_station_transport("ws/st0", h.transport(), workspace="ws")
+  let _ = rt.run_ready()
+  // Confirm up to date via read_ws_records_if_needed -> records tried_on_connect.
+  c.read_ws_records_if_needed("ws/st0")
+  cvr8_must(c.ws_records_tx.tried_on_connect.contains("ws/st0"), "verified station recorded in tried_on_connect")
+  // Subsequent ws_records_topic_shown executes 0 SQL statements.
+  let topic = protocol::Topic::{ name: "wsRecords", params: [("workspace", base_codec::json_str("ws"))] }
+  let before0 = s.ran.length()
+  c.ws_records_topic_shown(topic)
+  let _ = rt.run_ready()
+  cvr8_must(s.ran.length() == before0, "tried_on_connect skipped catch-up with 0 SQL, got " + (s.ran.length() - before0).to_string())
+  // ws_records_note_event clears tried_on_connect so next topic_shown checks again.
+  c.ws_records_note_event("ws/st0", Some(2L))
+  cvr8_must(!c.ws_records_tx.tried_on_connect.contains("ws/st0"), "ws_records_note_event cleared tried_on_connect")
+  let _ = c.ws_records_tx.pending_targets.remove("ws/st0")
+  let before1 = s.ran.length()
+  c.ws_records_topic_shown(topic)
+  let _ = rt.run_ready()
+  cvr8_must(s.ran.length() > before1, "topic_shown re-checked after ws_records_note_event")
+  c.stop()
+  s.dispose()
+}
+
+test "R9d: ReadErr and failed GETs never poison tried_on_connect; 404 and terminal 200 cache cleanly until event or reopen" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-r9d"
+  seed_empty_account(s, name)
+  let fail_kinds : Array[Int] = [0]
+  let fail_rev : Array[Int] = [0]
+  let wrap_sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.all" {
+        match base_codec::json_get(args, "sql") {
+          Some(base_codec::Json::Str(q)) if fail_kinds[0] > 0 && q.contains("FROM ws_record_kinds WHERE ws = ? AND station = ?") => {
+            fail_kinds[0] -= 1
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected kinds get fault" })
+          }
+          Some(base_codec::Json::Str(q)) if fail_rev[0] > 0 && q.contains("FROM ws_record_rev WHERE ws = ? AND station = ?") => {
+            fail_rev[0] -= 1
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected rev get fault" })
+          }
+          _ => ()
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { s.sh.random(n) },
+  )
+  let db = match store::open_account_db(wrap_sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open wrapped db: " + e.message)
+  }
+  wsq_in(db, fn(b) {
+    match store::ws_records_ready(b, "ws", ws_records::record_wins) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match store::ws_record_rev_put(b, "ws", "st0", 2L) { sql::SqlResult::Ok(_) => (); sql::SqlResult::Err(e) => return sql::SqlResult::Err(e) }
+    match ws_records_kinds_mark_covered(b, "ws", "st0", 1L, incomplete=false, target_rev=0L) { sql::SqlResult::Ok(_) => sql::SqlResult::Ok(()); sql::SqlResult::Err(e) => sql::SqlResult::Err(e) }
+  })
+  let h = WsqHeld::{ asked: [] }
+  let c = ClientCore::new("ws", "ws/st0", rt, db, core_offline_transport(), fn() -> Unit {})
+  let _ = c.set_db_account_sub("u-alice")
+  let _ = c.membership.set_account_sub("u-alice")
+  let _ = c.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [("ws", "WS", "owner")]), req_seq=1L)
+  c.attach_station_transport("ws/st0", h.transport(), workspace="ws")
+  let _ = rt.run_ready()
+  let topic = protocol::Topic::{ name: "wsRecords", params: [("workspace", base_codec::json_str("ws"))] }
+  let p1 = "/ws-records?sinceRev=1&kinds=" + ws_records_all_kinds_query()
+
+  // P1-1a: WS_RECORD_KINDS_GET failure must NOT set tried_on_connect.
+  fail_kinds[0] = 1
+  c.read_ws_records_if_needed("ws/st0")
+  cvr8_must(fail_kinds[0] == 0, "kinds get fault consumed")
+  cvr8_must(!c.ws_records_tx.tried_on_connect.contains("ws/st0"), "kinds ReadErr must not cache tried_on_connect")
+
+  // P1-1b: WS_RECORD_REV_GET failure must NOT set tried_on_connect; next topic_shown retries and issues GET.
+  fail_rev[0] = 1
+  c.read_ws_records_if_needed("ws/st0")
+  cvr8_must(fail_rev[0] == 0, "rev get fault consumed")
+  cvr8_must(!c.ws_records_tx.tried_on_connect.contains("ws/st0"), "rev ReadErr must not cache tried_on_connect")
+  c.ws_records_topic_shown(topic)
+  let _ = rt.run_ready()
+  cvr8_must(h.asked.length() == 1 && h.asked[0].0 == p1, "topic_shown retried after ReadErr: " + collections_paths(h.asked))
+
+  // P1-2a: HTTP 503 clears/skips tried_on_connect so next topic_shown retries.
+  let k503 = h.asked[0].1
+  k503(effect::Exit::Succeeded(HttpReply::{ status: 503, headers: [], body: "{}".to_bytes() }))
+  let _ = rt.run_ready()
+  cvr8_must(!c.ws_records_tx.tried_on_connect.contains("ws/st0"), "503 must not keep tried_on_connect")
+  c.ws_records_topic_shown(topic)
+  let _ = rt.run_ready()
+  cvr8_must(h.asked.length() == 2, "topic_shown retried after 503")
+
+  // P1-2b: HTTP 404 caches tried_on_connect (0 SQL on repeat topic_shown), cleared by event.
+  let k404 = h.asked[1].1
+  k404(effect::Exit::Succeeded(HttpReply::{ status: 404, headers: [], body: "{}".to_bytes() }))
+  let _ = rt.run_ready()
+  cvr8_must(c.ws_records_tx.tried_on_connect.contains("ws/st0"), "404 caches tried_on_connect")
+  let before0 = s.ran.length()
+  c.ws_records_topic_shown(topic)
+  let _ = rt.run_ready()
+  cvr8_must(s.ran.length() == before0 && h.asked.length() == 2, "404 skips repeat topic_shown with 0 SQL")
+  c.ws_records_note_event("ws/st0", Some(3L))
+  cvr8_must(!c.ws_records_tx.tried_on_connect.contains("ws/st0"), "event clears 404 tried_on_connect")
+  c.stop()
+  s.dispose()
+}

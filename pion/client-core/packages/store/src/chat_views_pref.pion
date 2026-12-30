@@ -1,0 +1,375 @@
+// Personal local Saved Views stored in the current account's `workspace_pref(workspace, "chatView:<id>", json)`
+// (never in `device/prefs`, which is shared across accounts on this device), plus device-layer `boardViews` format
+// validation, `chatViewOptions` two-level shallow merge / null-deletion validation, and legacy 3-key compatibility
+// readers (`boardViews`, `boardGroups`, `boardShowEmpty`).
+
+import "base_codec"
+import "shell"
+import "sql"
+import "ws_records"
+
+pub let CHAT_VIEW_PREF_PREFIX : String = "chatView:"
+pub let CHAT_VIEW_PREF_END : String = "chatView;"
+pub let CHAT_VIEW_PERSONAL_MAX : Int = 100
+pub let CHAT_VIEW_OPTIONS_KEYS_MAX : Int = 200
+pub let CHAT_VIEW_OPTION_FIELDS_MAX : Int = 32
+pub let CHAT_VIEW_OPTION_KEY_MAX : Int = 64
+pub let CHAT_VIEW_OPTION_VAL_BYTES_MAX : Int = 256
+pub let CHAT_VIEW_OPTION_OUTER_KEY_MAX_UNITS : Int = 320
+pub let CHAT_VIEW_ID_SEG_MAX : Int = 64
+
+/// One personal Saved View read from `workspace_pref(workspace, "chatView:<id>")`.
+pub struct PersonalChatViewRow {
+  pub id : String
+  pub body_json : String
+  pub name : String
+  pub layout : String
+}
+
+let SQL_CHAT_VIEWS_PREFIX : String = "SELECT key, json FROM workspace_pref WHERE workspace = ? AND key >= ? AND key < ? ORDER BY key LIMIT ?"
+let SQL_CHAT_VIEWS_AT_CAP : String = "SELECT 1 FROM workspace_pref WHERE workspace = ? AND key >= ? AND key < ? LIMIT 1 OFFSET ?"
+
+fn cv_extract_name_layout(canonical : base_codec::Json) -> (String, String) {
+  let name = match base_codec::json_get(canonical, "name") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+  let layout = match base_codec::json_get(canonical, "display") {
+    Some(d) => match base_codec::json_get(d, "layout") { Some(base_codec::Json::Str(s)) => s; _ => "" }
+    None => ""
+  }
+  (name, layout)
+}
+
+/// Bounded prefix range read of personal Saved Views in `workspace` (at most `CHAT_VIEW_PERSONAL_MAX` rows).
+/// Fails closed if more than 100 rows exist or any stored row is malformed / violates `chat_view` personal schema.
+pub fn chat_views_pref_list(db : sql::Sql, workspace : String) -> sql::SqlResult[Array[PersonalChatViewRow]] {
+  let limit = CHAT_VIEW_PERSONAL_MAX + 1
+  let rows = match db.all(SQL_CHAT_VIEWS_PREFIX, params=[
+    base_codec::json_str(workspace),
+    base_codec::json_str(CHAT_VIEW_PREF_PREFIX),
+    base_codec::json_str(CHAT_VIEW_PREF_END),
+    base_codec::json_int(limit),
+  ]) {
+    sql::SqlResult::Ok(r) => r
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if rows.length() > CHAT_VIEW_PERSONAL_MAX {
+    return sql::SqlResult::Err(sql_err("chat_view: too many personal saved views (max " + CHAT_VIEW_PERSONAL_MAX.to_string() + ")"))
+  }
+  let out : Array[PersonalChatViewRow] = []
+  let prefix_len = CHAT_VIEW_PREF_PREFIX.length()
+  for r in rows {
+    let key = sql::col_text(r, 0)
+    let raw_json = sql::col_text(r, 1)
+    let id = key.slice(prefix_len, key.length())
+    if !ws_records::is_id(id) {
+      return sql::SqlResult::Err(sql_err("chat_view: invalid stored id " + id))
+    }
+    let parsed = match base_codec::json_parse_strict(raw_json) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(_) => return sql::SqlResult::Err(sql_err("chat_view: unreadable stored view " + id))
+    }
+    let norm = match ws_records::record_body_for("chat_view", "personal", parsed) {
+      Ok(n) => n
+      Err(e) => return sql::SqlResult::Err(sql_err("chat_view: invalid stored view " + id + ": " + e.message))
+    }
+    let (name, layout) = cv_extract_name_layout(norm)
+    out.push(PersonalChatViewRow::{ id, body_json: base_codec::json_stringify(norm), name, layout })
+  }
+  sql::SqlResult::Ok(out)
+}
+
+fn sql_err(message : String) -> shell::ShellError {
+  shell::ShellError::{ message }
+}
+
+/// Validate and store (insert or update) one personal Saved View in the current account's `workspace_pref`.
+/// Returns `(row, changed)` where `changed` is `false` when the stored canonical JSON was already identical.
+/// Rejects overwriting a corrupt stored row (caller must explicitly delete it first) and checks the 100-view cap
+/// using an O(1) `LIMIT 1 OFFSET 99` probe that reads zero existing JSON bodies.
+pub fn chat_view_pref_put_changed(db : sql::Sql, workspace : String, id : String, raw_body : base_codec::Json) -> Result[(PersonalChatViewRow, Bool), (String, String)] {
+  if workspace.length() == 0 {
+    return Err(("invalid", "workspace: required"))
+  }
+  if !ws_records::is_id(id) {
+    return Err(("invalid", "id: 1 to 128 of A-Z a-z 0-9 _ . : -"))
+  }
+  let norm = match ws_records::record_body_for("chat_view", "personal", raw_body) {
+    Ok(n) => n
+    Err(e) => return Err(("invalid", e.message))
+  }
+  let body_json = base_codec::json_stringify(norm)
+  let key = CHAT_VIEW_PREF_PREFIX + id
+  let existing = match get_workspace_pref(db, workspace, key) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => return Err(("storage_error", e.to_string()))
+  }
+  match existing {
+    Some(old_raw) => {
+      let old_parsed = match base_codec::json_parse_strict(old_raw) {
+        base_codec::JsonParseResult::Ok(j) => j
+        base_codec::JsonParseResult::Err(_) => return Err(("storage_error", "chat_view: existing stored view " + id + " is corrupt; delete it first"))
+      }
+      let old_norm = match ws_records::record_body_for("chat_view", "personal", old_parsed) {
+        Ok(n) => n
+        Err(e) => return Err(("storage_error", "chat_view: existing stored view " + id + " is corrupt (" + e.message + "); delete it first"))
+      }
+      if base_codec::json_matches_canonical(old_norm, body_json) {
+        let (name, layout) = cv_extract_name_layout(norm)
+        return Ok((PersonalChatViewRow::{ id, body_json, name, layout }, false))
+      }
+    }
+    None => {
+      let probe = match db.all(SQL_CHAT_VIEWS_AT_CAP, params=[
+        base_codec::json_str(workspace),
+        base_codec::json_str(CHAT_VIEW_PREF_PREFIX),
+        base_codec::json_str(CHAT_VIEW_PREF_END),
+        base_codec::json_int(CHAT_VIEW_PERSONAL_MAX - 1),
+      ]) {
+        sql::SqlResult::Ok(r) => r
+        sql::SqlResult::Err(e) => return Err(("storage_error", e.to_string()))
+      }
+      if !probe.is_empty() {
+        return Err(("invalid", "too many personal saved views (max " + CHAT_VIEW_PERSONAL_MAX.to_string() + ")"))
+      }
+    }
+  }
+  match put_workspace_pref(db, workspace, key, body_json) {
+    sql::SqlResult::Ok(_) => {
+      let (name, layout) = cv_extract_name_layout(norm)
+      Ok((PersonalChatViewRow::{ id, body_json, name, layout }, true))
+    }
+    sql::SqlResult::Err(e) => Err(("storage_error", e.to_string()))
+  }
+}
+
+pub fn chat_view_pref_put(db : sql::Sql, workspace : String, id : String, raw_body : base_codec::Json) -> Result[PersonalChatViewRow, (String, String)] {
+  match chat_view_pref_put_changed(db, workspace, id, raw_body) {
+    Ok((row, _)) => Ok(row)
+    Err(e) => Err(e)
+  }
+}
+
+/// Delete one personal Saved View from the current account's `workspace_pref`. Returns `true` iff a row existed.
+pub fn chat_view_pref_delete_changed(db : sql::Sql, workspace : String, id : String) -> Result[Bool, (String, String)] {
+  if workspace.length() == 0 {
+    return Err(("invalid", "workspace: required"))
+  }
+  if !ws_records::is_id(id) {
+    return Err(("invalid", "id: 1 to 128 of A-Z a-z 0-9 _ . : -"))
+  }
+  let key = CHAT_VIEW_PREF_PREFIX + id
+  let existed = match get_workspace_pref(db, workspace, key) {
+    sql::SqlResult::Ok(Some(_)) => true
+    sql::SqlResult::Ok(None) => false
+    sql::SqlResult::Err(e) => return Err(("storage_error", e.to_string()))
+  }
+  if !existed { return Ok(false) }
+  match delete_workspace_pref(db, workspace, key) {
+    sql::SqlResult::Ok(_) => Ok(true)
+    sql::SqlResult::Err(e) => Err(("storage_error", e.to_string()))
+  }
+}
+
+pub fn chat_view_pref_delete(db : sql::Sql, workspace : String, id : String) -> Result[Unit, (String, String)] {
+  match chat_view_pref_delete_changed(db, workspace, id) {
+    Ok(_) => Ok(())
+    Err(e) => Err(e)
+  }
+}
+
+// ── Device-layer `boardViews` format validation ──
+
+fn is_valid_view_seg(s : String) -> Bool {
+  let n = s.length()
+  if n < 1 || n > CHAT_VIEW_ID_SEG_MAX || s == "." || s == ".." {
+    return false
+  }
+  for i in 0..<n {
+    let c = s.code_unit_at(i).to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
+/// Validate a `boardViews[ws]` entry: `"board"`, `"builtin:<plugin>/<view>"`, or `"plugin:<plugin>/<view>"`.
+pub fn is_valid_board_view(v : base_codec::Json) -> Bool {
+  let s = match v {
+    base_codec::Json::Str(s) => s
+    _ => return false
+  }
+  if s == "board" { return true }
+  let rest = if s.starts_with("builtin:") {
+    s.slice(8, s.length())
+  } else if s.starts_with("plugin:") {
+    s.slice(7, s.length())
+  } else {
+    return false
+  }
+  let slash = rest.index_of("/")
+  if slash <= 0 || slash >= rest.length() - 1 { return false }
+  let plugin = rest.slice(0, slash)
+  let view = rest.slice(slash + 1, rest.length())
+  if view.index_of("/") >= 0 { return false }
+  is_valid_view_seg(plugin) && is_valid_view_seg(view)
+}
+
+// ── Device-layer `chatViewOptions` two-level shallow merge & validation ──
+
+fn is_valid_option_key(k : String) -> Bool {
+  let n = k.length()
+  if n < 1 || n > CHAT_VIEW_OPTION_KEY_MAX { return false }
+  for i in 0..<n {
+    let c = k.code_unit_at(i).to_int() & 0xFF
+    let ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 46 || c == 95 || c == 45
+    if !ok { return false }
+  }
+  true
+}
+
+fn no_ctrl_chars(s : String) -> Bool {
+  for i in 0..<s.length() {
+    let c = s.code_unit_at(i).to_int() & 0xFF
+    if c < 32 || c == 127 { return false }
+  }
+  true
+}
+
+/// Validate outer key `<workspace>\n<fullViewId>` for `chatViewOptions`.
+pub fn is_valid_chat_view_option_scope_key(k : String) -> Bool {
+  if utf16_len(k) > CHAT_VIEW_OPTION_OUTER_KEY_MAX_UNITS { return false }
+  let nl = k.index_of("\n")
+  if nl <= 0 || nl >= k.length() - 1 { return false }
+  let ws = k.slice(0, nl)
+  let view_id = k.slice(nl + 1, k.length())
+  if view_id.index_of("\n") >= 0 { return false }
+  no_ctrl_chars(ws) && no_ctrl_chars(view_id)
+}
+
+/// Shallow-merge a patch object into `prev` options for one `<ws>\n<viewId>` key.
+/// `null` deletes a single option key; returning `Ok(None)` deletes the outer entry when empty.
+pub fn merge_chat_view_options(scope_key : String, prev : Option[base_codec::Json], patch : base_codec::Json) -> Result[Option[base_codec::Json], String] {
+  if !is_valid_chat_view_option_scope_key(scope_key) {
+    return Err(":bad_key")
+  }
+  let pfs = match patch {
+    base_codec::Json::Obj(fs) => fs
+    _ => return Err(":must_be_object")
+  }
+  let merged : Map[String, base_codec::Json] = Map::new()
+  match prev {
+    Some(base_codec::Json::Obj(old_fs)) => {
+      for f in old_fs {
+        if is_valid_option_key(f.0) {
+          match f.1 {
+            base_codec::Json::Str(s) if s.to_bytes().length() <= CHAT_VIEW_OPTION_VAL_BYTES_MAX => merged.set(f.0, f.1)
+            _ => ()
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  for f in pfs {
+    if !is_valid_option_key(f.0) {
+      return Err("." + f.0)
+    }
+    match f.1 {
+      base_codec::Json::Null => { let _ = merged.remove(f.0) }
+      base_codec::Json::Str(s) => {
+        if s.to_bytes().length() > CHAT_VIEW_OPTION_VAL_BYTES_MAX {
+          return Err("." + f.0)
+        }
+        merged.set(f.0, base_codec::json_str(s))
+      }
+      _ => return Err("." + f.0)
+    }
+  }
+  if merged.length() == 0 {
+    return Ok(None)
+  }
+  if merged.length() > CHAT_VIEW_OPTION_FIELDS_MAX {
+    return Err(":too_many_options")
+  }
+  Ok(Some(map_to_sorted_obj(merged)))
+}
+
+/// Validate the full `chatViewOptions` map (used when validating stored prefs).
+pub fn is_valid_chat_view_options_map(v : base_codec::Json) -> Bool {
+  let outer = match v {
+    base_codec::Json::Obj(fs) => fs
+    _ => return false
+  }
+  if outer.length() > CHAT_VIEW_OPTIONS_KEYS_MAX { return false }
+  for f in outer {
+    if !is_valid_chat_view_option_scope_key(f.0) { return false }
+    let inner = match f.1 {
+      base_codec::Json::Obj(ifs) => ifs
+      _ => return false
+    }
+    if inner.length() == 0 || inner.length() > CHAT_VIEW_OPTION_FIELDS_MAX { return false }
+    for inf in inner {
+      if !is_valid_option_key(inf.0) { return false }
+      match inf.1 {
+        base_codec::Json::Str(s) if s.to_bytes().length() <= CHAT_VIEW_OPTION_VAL_BYTES_MAX => ()
+        _ => return false
+      }
+    }
+  }
+  true
+}
+
+// ── Legacy 3-key compatibility helpers (read-only; never clears or reverse-overwrites) ──
+
+/// Effective selected view id for `ws`: `boardViews[ws]` when valid, else `""` (default list).
+pub fn chat_view_effective_view(prefs : base_codec::Json, ws : String) -> String {
+  match base_codec::json_get(prefs, "boardViews") {
+    Some(base_codec::Json::Obj(fs)) =>
+    match base_codec::json_get(base_codec::Json::Obj(fs), ws) {
+      Some(v) if is_valid_board_view(v) => match v { base_codec::Json::Str(s) => s; _ => "" }
+      _ => ""
+    }
+    _ => ""
+  }
+}
+
+/// Effective options for `(ws, view_id)`: reads `chatViewOptions["<ws>\n<view_id>"]` and falls back to legacy
+/// `boardGroups[ws]` (mapping legacy `"project"` to `"state"`, leaving stored value untouched) and `boardShowEmpty[ws]`
+/// (default `"true"`) only for keys absent from `chatViewOptions`.
+pub fn chat_view_effective_options(prefs : base_codec::Json, ws : String, view_id : String) -> base_codec::Json {
+  let out : Map[String, base_codec::Json] = Map::new()
+  // Legacy defaults first (never modifying stored prefs).
+  let legacy_group = match base_codec::json_get(prefs, "boardGroups") {
+    Some(bg) => match base_codec::json_get(bg, ws) {
+      Some(base_codec::Json::Str("station")) => "station"
+      Some(base_codec::Json::Str("person")) => "person"
+      // Legacy "project" falls back to "state" at read time while staying preserved on disk.
+      _ => "state"
+    }
+    None => "state"
+  }
+  let legacy_show_empty = match base_codec::json_get(prefs, "boardShowEmpty") {
+    Some(be) => match base_codec::json_get(be, ws) {
+      Some(base_codec::Json::Bool(false)) => "false"
+      _ => "true"
+    }
+    None => "true"
+  }
+  out.set("grouping", base_codec::json_str(legacy_group))
+  out.set("showEmpty", base_codec::json_str(legacy_show_empty))
+  let scope_key = ws + "\n" + view_id
+  match base_codec::json_get(prefs, "chatViewOptions") {
+    Some(opts) => match base_codec::json_get(opts, scope_key) {
+      Some(base_codec::Json::Obj(fs)) => {
+        for f in fs {
+          match f.1 {
+            base_codec::Json::Str(_) => out.set(f.0, f.1)
+            _ => ()
+          }
+        }
+      }
+      _ => ()
+    }
+    None => ()
+  }
+  map_to_sorted_obj(out)
+}
