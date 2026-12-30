@@ -1120,3 +1120,86 @@ test "router views: chatRow and chatPeek normalize off-bus to Value+Delta, switc
     }
   }
 }
+
+test "router views: terminals normalizes unkeyed and keyed to Value+Delta without view tag and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let empty = core_bus::TypedView::Terminals(core_bus::TypedTerminalsView::{
+    terminals: core_bus::Rows::of([]), outdated: false, open: true, known: true, confirmed: true, denied: None,
+  })
+  let one = core_bus::TypedView::Terminals(core_bus::TypedTerminalsView::{
+    terminals: core_bus::Rows::of([core_bus::TypedTerminalItem::{
+      id: "term-1", by: "Lin", by_email: Some("lin@example.com"), at: 1794650000000.0, cwd: "/work/proj",
+      chat: Some("c-1"), typing: Some("Ana"), looking: core_bus::Rows::of(["Bo"]), ended: false,
+    }]),
+    outdated: false, open: true, known: true, confirmed: true, denied: None,
+  })
+  let denied = core_bus::TypedView::Terminals(core_bus::TypedTerminalsView::{
+    terminals: core_bus::Rows::of([]), outdated: false, open: false, known: false, confirmed: false, denied: Some(true),
+  })
+  let want0 = rv_parse_json("{\"terminals\":[],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}")
+  let want1 = rv_parse_json("{\"terminals\":[{\"id\":\"term-1\",\"by\":\"Lin\",\"byEmail\":\"lin@example.com\",\"at\":1794650000000,\"cwd\":\"/work/proj\",\"chat\":\"c-1\",\"typing\":\"Ana\",\"looking\":[\"Bo\"],\"ended\":false}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}")
+  let want2 = rv_parse_json("{\"terminals\":[],\"outdated\":false,\"open\":false,\"known\":false,\"confirmed\":false,\"denied\":true}")
+  let cur = [empty]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "terminals", params: [("station", base_codec::json_str("ws1/st1"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "terminals" }, fn(_) { () })
+  // 1. Off-bus unkeyed (`keyed=false`) first frame is Value without `"view"` tag and matches fixed JSON.
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first terminals mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for terminals")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical terminals refresh must stay silent")
+  cur[0] = one
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want1), "unkeyed delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on unkeyed terminals update")
+  }
+  cur[0] = denied
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want1, ops)
+      rv_must(json_equal(replayed, want2), "unkeyed denied delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on unkeyed terminals denied")
+  }
+  // 2. Off-bus keyed (`keyed=true`) also normalizes to Value+Delta without `"view"` tag.
+  rv_must(wire_delta_view("terminals", false) && wire_delta_view("terminals", true), "wire_delta_view must cover both keyed=false and keyed=true")
+  cur[0] = empty
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first terminals mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for terminals")
+  }
+  cur[0] = one
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want1), "keyed delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on keyed terminals update")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::Terminals.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Terminals(v))) => rv_must(v.terminals.length() == 1 && v.open && v.known && v.confirmed, "native first TypedView::Terminals")
+    _ => rv_must(false, "expected native TypedView::Terminals first")
+  }
+  cur[0] = denied
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Terminals(v))) => rv_must(v.denied == Some(true) && !v.known && !v.confirmed, "native update stays TypedView::Terminals")
+    _ => rv_must(false, "expected native TypedView::Terminals update")
+  }
+}

@@ -23,25 +23,25 @@ fn terminals_ask(address : String) -> (String, collections::OrderedMap[String, c
 
 ///|
 /// A terminal's row's note: who types, how many more look (or nobody), the folder it opened in; its end once it ended.
-fn terminal_note(t : Option[codec::Json]) -> String {
-  if settings::flag(t, "ended") {
+fn terminal_note(t : core_bus::TypedTerminalItem) -> String {
+  if t.ended {
     return sf::t("web-pages.terminal.ended")
   }
-  let looking = settings::items(t, "looking").length()
-  let who = match settings::field(t, "typing") {
-    Some(codec::Json::String(name)) => {
+  let looking = t.looking.length()
+  let who = match t.typing {
+    Some(name) => {
       let typing = sf::t("web-pages.terminal.typing", args=[("name", name)])
       if looking > 0 { typing + " · " + sf::t("web-pages.terminal.looking", args=[("count", looking.to_string())]) } else { typing }
     }
-    _ => if looking > 0 { sf::t("web-pages.terminal.looking", args=[("count", looking.to_string())]) } else { sf::t("web-pages.terminal.nobody") }
+    None => if looking > 0 { sf::t("web-pages.terminal.looking", args=[("count", looking.to_string())]) } else { sf::t("web-pages.terminal.nobody") }
   }
-  who + " · " + settings::text(t, "cwd")
+  who + " · " + t.cwd
 }
 
 ///|
 /// Its title (settings' terminal_name; the folder it opened in whole in its note).
-fn terminal_title(t : Option[codec::Json]) -> String {
-  settings::terminal_name(settings::text(t, "cwd"))
+fn terminal_title(t : core_bus::TypedTerminalItem) -> String {
+  settings::terminal_name(t.cwd)
 }
 
 ///|
@@ -84,20 +84,37 @@ fn terminals_offered(core : settings::Core, s : Option[core_bus::TypedStationVie
 fn station_terminal_rows_node(g : view::View, core : settings::Core, address : String, online : () -> Bool, offered : () -> Bool) -> Unit {
   // (not in a replay of a run from before the app asked for them: @sfcore's STILLFAIL_TERMINALS)
   guard (core.terminals_on)() else { return }
-  let v = fn() { (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value }
-  let shown = fn() { offered() && online() && settings::flag(v(), "known") && !settings::flag(v(), "outdated") && terminals_here() }
-  let terminals = fn() { if shown() { settings::items(v(), "terminals") } else { [] } }
-  g.each(terminals, fn(t) { settings::text(Some(t), "id") }, fn(row, t) {
-    let tv = fn() { Some(t.get()) }
-    let id = settings::text(signals::untracked(tv), "id")
-    sf::link_row_node(row, fn() { terminal_title(tv()) }, fn() {
-      let t = signals::untracked(tv)
-      if !settings::flag(t, "ended") {
-        sfbase::open_terminal(address, id, settings::text(t, "cwd"), "", watch=!settings::flag(signals::untracked(v), "open"))
+  let v = fn() { sfbase::terminals_view((core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value) }
+  let shown = fn() {
+    match v() {
+      Some(tv) => offered() && online() && tv.known && !tv.outdated && terminals_here()
+      None => false
+    }
+  }
+  let terminals = fn() {
+    if !shown() {
+      []
+    } else {
+      match v() {
+        Some(tv) => tv.terminals.items.to_array()
+        None => []
       }
-    }, note=fn() { terminal_note(tv()) }, goes=!settings::flag(signals::untracked(tv), "ended"), lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "terminal" }) }), loc="src/sfpages/station_terminals_node.pion@stillfail")
+    }
+  }
+  g.each(terminals, fn(t) { t.id }, fn(row, t) {
+    let tv = fn() { t.get() }
+    let id = signals::untracked(tv).id
+    sf::link_row_node(row, fn() { terminal_title(tv()) }, fn() {
+      let cur = signals::untracked(tv)
+      if !cur.ended {
+        let watch = match signals::untracked(v) { Some(tv0) => !tv0.open, None => true }
+        sfbase::open_terminal(address, id, cur.cwd, "", watch=watch)
+      }
+    }, note=fn() { terminal_note(tv()) }, goes=!signals::untracked(tv).ended, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "terminal" }) }), loc="src/sfpages/station_terminals_node.pion@stillfail")
   }, loc="src/sfpages/station_terminals_node.pion@stillfail")
-  g.show(fn() { shown() && settings::flag(v(), "open") }, fn(n) {
+  g.show(fn() {
+    shown() && match v() { Some(tv) => tv.open, None => false }
+  }, fn(n) {
     sf::link_row_node(n, fn() { sf::t("web-pages.terminal.openRow") }, fn() { sfbase::open_terminal(address, "new", "", "") }, lead=.LeadLine(fn(l) { st_mark_node(l, fn() { "terminal" }) }), loc="src/sfpages/station_terminals_node.pion@stillfail")
   }, loc="src/sfpages/station_terminals_node.pion@stillfail")
 }

@@ -1612,3 +1612,76 @@ test "workspaceWays as sent is WorkspaceWaysView: full, omitted/null optionals, 
     if core_bus::view_read("workspaceWays", raw) is Some(_) { panic("core_bus accepted invalid WorkspaceWaysView: " + raw) }
   }
 }
+
+test "terminals as sent is TerminalsView: empty, denied, outdated, full items, byte parity with legacy as_shaped, and evaluator" {
+  let check_shape = fn(v : core_bus::TypedTerminalsView, what : String) {
+    ans_is("TerminalsView", "terminals", core_bus::TypedView::Terminals(v), what)
+  }
+  let check_parity = fn(held : Option[views::TerminalsHeld], open : Bool, confirmed : Bool, denied : Bool, legacy_raw : String, what : String) {
+    let typed = views::project_terminals(held, open, confirmed, denied)
+    check_shape(typed, what)
+    let (name, wire) = core_bus::view_text(core_bus::TypedView::Terminals(typed))
+    let legacy = base_codec::json_stringify(present::as_shaped("TerminalsView", cst_parse(legacy_raw)))
+    if name != "terminals" || wire != legacy {
+      panic(what + " parity mismatch:\n  typed:  " + wire + "\n  legacy: " + legacy)
+    }
+    if !present::conforms_shape("TerminalsView", cst_parse(wire)) {
+      panic(what + " failed conforms_shape")
+    }
+  }
+  check_parity(None, false, false, false, "{\"terminals\":[],\"outdated\":false,\"open\":false,\"known\":false,\"confirmed\":false}", "unknown empty")
+  check_parity(None, true, false, true, "{\"terminals\":[],\"outdated\":false,\"open\":true,\"known\":false,\"confirmed\":false,\"denied\":true}", "denied")
+  check_parity(Some(views::TerminalsHeld::{ terminals: [], outdated: true }), true, true, false, "{\"terminals\":[],\"outdated\":true,\"open\":true,\"known\":true,\"confirmed\":true}", "outdated")
+  let list = [
+    cst_parse("{\"id\":\"term-1\",\"by\":\"Lin\",\"byEmail\":\"lin@example.com\",\"at\":1794650000000,\"cwd\":\"/work/proj\",\"chat\":\"c-1\",\"typing\":\"Ana\",\"looking\":[\"Bo\",42,\"\"],\"ended\":true}"),
+    cst_parse("{\"id\":\"term-2\",\"by\":\"Bo\",\"at\":123.5,\"cwd\":\"/tmp\",\"looking\":[]}"),
+    cst_parse("{\"id\":\"term-3\",\"by\":\"Cy\",\"at\":1500,\"cwd\":\"\",\"looking\":[]}"),
+    cst_parse("{\"id\":\"term-4\",\"by\":\"Di\",\"at\":\"bad\",\"cwd\":\"/d\",\"looking\":[]}"),
+    cst_parse("{\"id\":\"missing-by\",\"cwd\":\"/x\"}"),
+    cst_parse("{\"id\":\"missing-cwd\",\"by\":\"x\"}"),
+  ]
+  let legacy_full = "{\"terminals\":[{\"id\":\"term-1\",\"by\":\"Lin\",\"byEmail\":\"lin@example.com\",\"at\":1794650000000,\"cwd\":\"/work/proj\",\"chat\":\"c-1\",\"typing\":\"Ana\",\"looking\":[\"Bo\",\"\"],\"ended\":true},{\"id\":\"term-2\",\"by\":\"Bo\",\"at\":123.5,\"cwd\":\"/tmp\",\"looking\":[]},{\"id\":\"term-3\",\"by\":\"Cy\",\"at\":1500,\"cwd\":\"\",\"looking\":[]},{\"id\":\"term-4\",\"by\":\"Di\",\"at\":0,\"cwd\":\"/d\",\"looking\":[]}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}"
+  check_parity(Some(views::TerminalsHeld::{ terminals: list, outdated: false }), true, true, false, legacy_full, "full mixed items")
+  // Canonical Double normalization: scientific notation 1.5e3 -> 1500 and -0.0 -> 0.
+  let norm_list = [
+    cst_parse("{\"id\":\"sci\",\"by\":\"Cy\",\"at\":1.5e3,\"cwd\":\"\",\"looking\":[]}"),
+    cst_parse("{\"id\":\"neg0\",\"by\":\"Di\",\"at\":-0.0,\"cwd\":\"\",\"looking\":[]}"),
+  ]
+  let norm_want = "{\"terminals\":[{\"id\":\"sci\",\"by\":\"Cy\",\"at\":1500,\"cwd\":\"\",\"looking\":[]},{\"id\":\"neg0\",\"by\":\"Di\",\"at\":0,\"cwd\":\"\",\"looking\":[]}],\"outdated\":false,\"open\":true,\"known\":true,\"confirmed\":true}"
+  check_parity(Some(views::TerminalsHeld::{ terminals: norm_list, outdated: false }), true, true, false, norm_want, "numeric canonicalization")
+  // Real ClientCore evaluator emits CoreEvent::View(_, TypedView::Terminals(_)) on an authorized open station.
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  match core.evaluate_station_memory_topic(11L, protocol::Topic::{ name: "terminals", params: [("station", base_codec::json_str(OPS_WS + "/st1"))] }) {
+    Some(protocol::CoreEvent::View(11L, core_bus::TypedView::Terminals(tv))) => {
+      check_shape(tv, "evaluator initial")
+      if tv.known || tv.confirmed || tv.outdated || tv.terminals.length() != 0 {
+        panic("unexpected initial terminals from evaluator")
+      }
+    }
+    _ => panic("expected CoreEvent::View(TypedView::Terminals) on authorized station")
+  }
+}
+
+test "terminals evaluator gates unauthorized station with Err and pending auth confirm with Waiting" {
+  let rt = effect::Runtime::new()
+  let db = SimAccountDb::new(rt)
+  let core = ops_core(rt, db, HeldStation::new())
+  match core.evaluate_station_memory_topic(12L, protocol::Topic::{ name: "terminals", params: [("station", base_codec::json_str(""))] }) {
+    Some(protocol::CoreEvent::Err(12L, _)) => ()
+    _ => panic("expected CoreEvent::Err on empty station")
+  }
+  let pgen = core.auth.workspace_auth_gen(OPS_WS).to_int64()
+  let _ = core.membership.install_pending_auth_confirm(OPS_WS, pgen, 2L)
+  let _ = core.auth.bump_workspace(OPS_WS)
+  match core.evaluate_station_memory_topic(13L, protocol::Topic::{ name: "terminals", params: [("station", base_codec::json_str(OPS_WS + "/st1"))] }) {
+    Some(protocol::CoreEvent::Waiting(13L)) => ()
+    _ => panic("expected CoreEvent::Waiting while workspace auth is being confirmed")
+  }
+  core.membership.revoked.set(OPS_WS, true)
+  match core.evaluate_station_memory_topic(14L, protocol::Topic::{ name: "terminals", params: [("station", base_codec::json_str(OPS_WS + "/st1"))] }) {
+    Some(protocol::CoreEvent::Err(14L, _)) => ()
+    _ => panic("expected CoreEvent::Err on revoked workspace station")
+  }
+}

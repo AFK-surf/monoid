@@ -493,7 +493,18 @@ test "the card's 屏幕 before its station answers: what it said last opens at o
     ("browser", codec::Json::True),
     ("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕"))]), tab("browser:a1", "Docs")])),
   ]))
-  let terminals = said_last([("open", codec::Json::True), ("terminals", codec::Json::Array([obj([("id", str("term-1")), ("cwd", str("/work/proj")), ("ended", codec::Json::False)])]))])
+  let terminals_read_was = terminals_view_read.v
+  terminals_view_read.v = fn(v : Option[codec::Json]) -> Option[core_bus::TypedTerminalsView] {
+    match v {
+      Some(j) =>
+      match core_bus::view_read("terminals", j.stringify()) {
+        Some(core_bus::TypedView::Terminals(tv)) => Some(tv)
+        _ => Option::None
+      }
+      Option::None => Option::None
+    }
+  }
+  let terminals = said_last([("open", codec::Json::True), ("terminals", codec::Json::Array([obj([("id", str("term-1")), ("by", str("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", str("/work/proj")), ("looking", codec::Json::Array([])), ("ended", codec::Json::False)])]))])
   let read = fn(v : () -> codec::Json) { signals::computed(fn(_) { Read::{ value: Some(v()), error: Option::None, version: 1 } }, loc="src/settings/station_net_node_wbtest_test.pion@stillfail") }
   let base = first_core(["ws1/st1"], "member")
   let did : Array[String] = []
@@ -542,6 +553,7 @@ test "the card's 屏幕 before its station answers: what it said last opens at o
   let now = press(browser)
   open_screen_of.v = screen_was
   open_terminal_of.v = terminal_was
+  terminals_view_read.v = terminals_read_was
   if now != "closed; screen ws1/st1 browser:u_1 " { halt::saying(browser + ": " + now, loc="station_net_node_wbtest.kept_tab") }
 }
 

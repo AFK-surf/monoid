@@ -253,7 +253,7 @@ test "a terminal looked at: 控制, then 接管 once somebody types in it: one b
       sfbase::reset()
       terminal_sessions.clear()
       let base = sfbase::made_source()
-      let listed = sfbase::Topic::{ value: Some(settings::obj([("open", codec::Json::True), ("terminals", codec::Json::Array([settings::obj([("id", settings::str("term-a")), ("title", settings::str("build"))])]))])), error: Option::None, version: 1 }
+      let listed = sfbase::Topic::{ value: Some(settings::obj([("outdated", codec::Json::False), ("open", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True), ("terminals", codec::Json::Array([settings::obj([("id", settings::str("term-a")), ("by", settings::str("Lin")), ("at", codec::Json::Number(1794650000000.0, Option::None)), ("cwd", settings::str("/build")), ("looking", codec::Json::Array([]))])]))])), error: Option::None, version: 1 }
       let src = sfbase::Source::{ ..base, topic_read: fn(name, params) { if name == "terminals" { listed } else { (base.topic_read)(name, params) } }, call: fn(_, _, done) { done(Ok(settings::obj([]))) }, stream: fn(_, _, _, on_val, _) {
         told.push(on_val)
         told.length()

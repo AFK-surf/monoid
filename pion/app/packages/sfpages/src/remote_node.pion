@@ -126,7 +126,10 @@ fn remote_row_confirmed(src : sfbase::Source, r : RemoteRow) -> Bool {
   if r.kind == "terminal" {
     let tr = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get()
     tr.is_confirmed_known() &&
-    remote_live_terminal(settings::items(tr.value, "terminals"), r.id) is Some(_)
+    match sfbase::terminals_view(tr.value) {
+      Some(tv) => remote_live_terminal(tv.terminals, r.id) is Some(_)
+      None => false
+    }
   } else {
     sfbase::live_screen_confirmed(src.topic("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get(), r.id)
   }
@@ -286,55 +289,58 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
     })
   }
   if asks_t {
-    let tv_root = src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get().value
-    let watch = !settings::flag(tv_root, "open")
-    for tm in settings::items(tv_root, "terminals") {
-      let tv = Some(tm)
-      if settings::flag(tv, "ended") {
-        continue
+    match sfbase::terminals_view(src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(address))]; collections::ordered_map_from_array(pairs) })).get().value) {
+      Some(tv_root) => {
+        let watch = !tv_root.open
+        for tm in tv_root.terminals.items {
+          if tm.ended {
+            continue
+          }
+          let id = tm.id
+          let cwd = tm.cwd
+          let title = {
+            let l = terminal_title(tm)
+            if l != "" { l } else { sf::t("web-pages.terminal.title") }
+          }
+          let typing = {
+            let who = tm.typing.unwrap_or("")
+            if who != "" { sf::t("web-pages.terminal.typing", args=[("name", who)]) } else { "" }
+          }
+          // (never its title again, nor nothing: the folder whole where its name is only its last part, who types beside
+          // it; else who types, else who opened it)
+          let under = if cwd != "" && cwd != title {
+            cwd
+          } else if typing != "" {
+            typing
+          } else {
+            let by = tm.by
+            if by != "" { by } else { sf::t("web-pages.terminal.title") }
+          }
+          // (one a window of its own shows: said so, pressed it comes to the front)
+          let under = if sfbase::window_has_terminal(address, id) { sf::t("web-pages.remote.live.window") } else { under }
+          rows.push(RemoteRow::{
+            key: "t/" + address + "/" + id,
+            station: address,
+            kind: "terminal",
+            id: id,
+            icon: "terminal",
+            title: title,
+            under: under,
+            machine: "",
+            // (who types beside its folder, in a slot of its own)
+            status: if cwd != "" && cwd != title && !sfbase::window_has_terminal(address, id) { typing } else { "" },
+            agent: false,
+            lit: false,
+            // (opened by the person, as the station says by their address: byEmail)
+            mine: me_low != "" && sf::lower(tm.by_email.unwrap_or("")) == me_low,
+            closable: !watch,
+            cwd: cwd,
+            watch: watch,
+            last: false,
+          })
+        }
       }
-      let id = settings::text(tv, "id")
-      let cwd = settings::text(tv, "cwd")
-      let title = {
-        let l = terminal_title(tv)
-        if l != "" { l } else { sf::t("web-pages.terminal.title") }
-      }
-      let typing = {
-        let who = settings::text(tv, "typing")
-        if who != "" { sf::t("web-pages.terminal.typing", args=[("name", who)]) } else { "" }
-      }
-      // (never its title again, nor nothing: the folder whole where its name is only its last part, who types beside
-      // it; else who types, else who opened it)
-      let under = if cwd != "" && cwd != title {
-        cwd
-      } else if typing != "" {
-        typing
-      } else {
-        let by = settings::text(tv, "by")
-        if by != "" { by } else { sf::t("web-pages.terminal.title") }
-      }
-      // (one a window of its own shows: said so, pressed it comes to the front)
-      let under = if sfbase::window_has_terminal(address, id) { sf::t("web-pages.remote.live.window") } else { under }
-      rows.push(RemoteRow::{
-        key: "t/" + address + "/" + id,
-        station: address,
-        kind: "terminal",
-        id: id,
-        icon: "terminal",
-        title: title,
-        under: under,
-        machine: "",
-        // (who types beside its folder, in a slot of its own)
-        status: if cwd != "" && cwd != title && !sfbase::window_has_terminal(address, id) { typing } else { "" },
-        agent: false,
-        lit: false,
-        // (opened by the person, as the station says by their address: byEmail)
-        mine: settings::flag(tv, "mine") || (me_low != "" && sf::lower(settings::text(tv, "byEmail")) == me_low),
-        closable: !watch,
-        cwd: cwd,
-        watch: watch,
-        last: false,
-      })
+      None => ()
     }
   }
   rows
@@ -342,10 +348,9 @@ fn remote_station_rows(src : sfbase::Source, address : String, asks_t : Bool, me
 
 ///|
 /// The terminal of id `id` among `terminals` (a station's, as the core lists them) not ended, the first.
-fn remote_live_terminal(terminals : Array[codec::Json], id : String) -> Option[codec::Json] {
-  for t in terminals {
-    let tv = Some(t)
-    if settings::text(tv, "id") == id && !settings::flag(tv, "ended") {
+fn remote_live_terminal(terminals : core_bus::Rows[core_bus::TypedTerminalItem], id : String) -> Option[core_bus::TypedTerminalItem] {
+  for t in terminals.items {
+    if t.id == id && !t.ended {
       return Some(t)
     }
   }
@@ -424,8 +429,10 @@ fn remote_row_close(src : sfbase::Source, ws : String, r : RemoteRow) -> Unit {
   let on : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(r.station))])
   if r.kind == "terminal" {
     let tr = signals::untracked(fn() { src.topic("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(r.station))]; collections::ordered_map_from_array(pairs) })).get() })
-    guard tr.is_confirmed_known() && settings::flag(tr.value, "open") else { return sfbase::station_wait_said(src, r.station, tr) }
-    let exists = remote_live_terminal(settings::items(tr.value, "terminals"), r.id) is Some(_)
+    let tv = sfbase::terminals_view(tr.value)
+    let open = match tv { Some(cur) => cur.open, None => false }
+    guard tr.is_confirmed_known() && open else { return sfbase::station_wait_said(src, r.station, tr) }
+    let exists = match tv { Some(cur) => remote_live_terminal(cur.terminals, r.id) is Some(_), None => false }
     guard exists else { return }
     on.set("terminal", codec::Json::String(r.id))
     (src.call)("terminal.end", codec::Json::Object(on), failed_said(sf::t("web-pages.terminal.endWhat")))
@@ -571,11 +578,14 @@ fn remote_empty_node(v : view::View, ws : () -> String, at : sf::ListAt) -> Unit
 
 ///|
 /// Whether a new terminal can be opened on station `address` from here, by what it said in this run or last
-/// (sfbase::cap_said): asked for, and the station letting this person open terminals. Pressed, one opens at once either
+/// (sfbase::terminals_said): asked for, and the station letting this person open terminals. Pressed, one opens at once either
 /// way: the core asks the station before it opens it. Followed.
 fn remote_can_term(src : sfbase::Source, address : String) -> Bool {
   guard (src.asks_terminals)() else { return false }
-  settings::flag(sfbase::cap_said(src.topic("terminals", collections::ordered_map_from_array([("station", codec::Json::String(address))])).get()), "open")
+  match sfbase::terminals_said(src.topic("terminals", collections::ordered_map_from_array([("station", codec::Json::String(address))])).get()) {
+    Some(tv) => tv.open
+    None => false
+  }
 }
 
 ///|
