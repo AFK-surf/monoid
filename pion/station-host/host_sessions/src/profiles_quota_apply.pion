@@ -19,6 +19,7 @@ fn session_goes_on_with(
   reset_acc : String,
   srow : Map[String, base_codec::Json],
   now_ms : Int64,
+  w_opt~ : Option[World] = None,
 ) -> Bool {
   let s_prof = text_column(srow, "profile")
   let own_runtime = text_column(srow, "runtime")
@@ -58,6 +59,8 @@ fn session_goes_on_with(
   let listed = parse_session_profiles(srow)
   let disabled = string_items(prop(cfg, "disabledRuntimes"))
   let console_only = is_console_only_mode(owner.borrow.share)
+  let effort = text_column(srow, "effort")
+  let elsewhere : Array[(base_codec::Json, station_drivers::Profile)] = []
   for entry in raw_profs {
     let cid = field(entry, "id")
     if cid == "" || cid == s_prof { continue }
@@ -91,8 +94,18 @@ fn session_goes_on_with(
       }
     }
     if kept_rts.length() == 0 { continue }
-    let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, kept_rts, non_agy_ok, disabled, listed, model, takes_level(own_runtime, match model { Some(_) => model; None => prof_raw.model }, live, snap.check_json(cid), text_column(srow, "effort")))
-    if own_ok || across_rts.length() > 0 { return true }
+    let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, kept_rts, non_agy_ok, disabled, listed, model, takes_level(own_runtime, match model { Some(_) => model; None => prof_raw.model }, live, snap.check_json(cid), effort))
+    if own_ok { return true }
+    if across_rts.length() > 0 { elsewhere.push((entry, prof_raw)) }
+  }
+  if elsewhere.length() == 0 { return false }
+  // (of another runtime's only what the failover takes a chat of its level to, as where the wait's time is read)
+  let goes = level_lets_go(w_opt, db, owner, cfg, home, now_ms, own_runtime, s_prof, model, ws, effort, snap, speed~, only_paid=fn() -> Bool { refill_only_paid(w_opt, db, owner, cfg, srow, pinned) })
+  let slots = owner.borrow.slots_snapshot()
+  for at in elsewhere {
+    let (entry, prof) = at
+    let quota = snap.health_at(prof.id, Some(owner), now_ms, account_key=snap.resolve_account_key(prof)).quota
+    if goes(prof, station_drivers::quota_for_model(quota, model), prof.max_concurrent_sessions.is_some() || host_upkeep::remote_cap_in(slots, entry).is_some()) { return true }
   }
   false
 }
@@ -191,13 +204,13 @@ fn quota_read_wake_waiting(w_opt : Option[World], db : sql_db::Db, owner : TurnO
   for item in waits {
     let (key, ended_at) = item
     if read_at <= ended_at { continue }
-    let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, ws, speed, fast FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    let srow = match db.first("SELECT * FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
       Ok(Some(r)) => r
       _ => continue
     }
     let model = match optional(text_column(srow, "model")) { Some(m) => Some(m); None => default_model }
     if !station_drivers::quota_within_windows(station_drivers::quota_for_model(quota, model), now_ms) { continue }
-    if !session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms) { continue }
+    if !session_goes_on_with(db, owner, snap, cfg_opt, home, id, account, srow, now_ms, w_opt~) { continue }
     // (the count was moved on as this wait was armed)
     let failures = owner.failover.refill_failures.get(key).unwrap_or(0)
     let floor = ended_at + refill_failure_backoff_ms(if failures > 0 && failures < 6 { failures - 1 } else { failures })
@@ -233,7 +246,7 @@ fn allowance_reset_wake_waiting(
     let now_mono = owner.mono_ms()
     for key in owner.waiting.keys() {
       let k = base_codec::json_str(key)
-      let srow = match db.first("SELECT runtime, profile, profile_pinned, profiles, model, ws, speed, fast FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
+      let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=?1)", [k]) {
         Ok(Some(r)) => r
         _ => continue
       }
@@ -242,7 +255,7 @@ fn allowance_reset_wake_waiting(
         _ => continue
       }
       if !is_rate_limit_refill(last) { continue }
-      if session_goes_on_with(db, owner, snap, cfg_opt, home, id, reset_acc, srow, now_ms) {
+      if session_goes_on_with(db, owner, snap, cfg_opt, home, id, reset_acc, srow, now_ms, w_opt~) {
         let _ = owner.failover.refill_failures.remove(key)
         owner.failover.allowance_reset_turns.set(key, text_column(last, "id"))
         owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono, seconds: 1L })

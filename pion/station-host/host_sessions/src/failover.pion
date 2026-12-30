@@ -448,8 +448,7 @@ fn select_profile_with_config(
       if station_drivers::quota_unavailable(health) { pass(id, "allowance unavailable"); continue }
       if !circuit.open() && station_drivers::quota_used_max(eff_quota, now_ms) >= 100 && !station_drivers::quota_overage_credits(eff_quota) { pass(id, "used up"); continue }
       if returning && !station_drivers::billed_per_use(prof_raw) {
-        let crowded = eff_cap.is_some() && station_drivers::urgency(eff_quota, now_ms).crowded
-        if crowded || !station_drivers::can_return_to_paid(eff_quota, now_ms) { pass(id, "too little left to go back to"); continue }
+        if too_little_to_return(eff_quota, eff_cap.is_some(), now_ms) { pass(id, "too little left to go back to"); continue }
       }
       let load = moving_loads.get(account_of(runtime, acc_key)).unwrap_or(0)
       if moving && !station_drivers::billed_per_use(prof_raw) && !station_drivers::room_to_move(eff_quota, load, now_ms) {
@@ -1350,6 +1349,7 @@ fn session_refills_at_with_config(
   w_opt~ : Option[World] = None,
   speed~ : String = "",
   effort~ : String = "",
+  only_paid~ : () -> Bool = fn() -> Bool { false },
 ) -> Int64 {
   let snap = ProfileStatusSnapshot::load(db)
   let need_uf = speed.trim() == "ultrafast"
@@ -1372,6 +1372,7 @@ fn session_refills_at_with_config(
   }
   let limits : Map[String, Int] = Map::new()
   let loads = account_loads(snap, cfg, data_dir, active, slots, caps=Some(limits))
+  let mut level_refused = false
   let refill_console_only = slots.get("pool:profile_mode") == Some("console_only") || match owner { Some(o) => is_console_only_mode(o.borrow.share); None => false }
   if !pinned {
     for entry in raw_profs {
@@ -1433,7 +1434,9 @@ fn session_refills_at_with_config(
       rts = kept_rts
       if rts.length() == 0 { continue }
       rts_map.set(id, rts)
-      let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, rts, non_agy_ok, disabled, listed, model, takes_level(own_runtime, eff_model, live, snap.check_json(id), effort))
+      let takes = takes_level(own_runtime, eff_model, live, snap.check_json(id), effort)
+      if !takes { level_refused = true }
+      let (own_ok, across_rts) = refill_candidate_runtimes(entry, prof_raw, own_runtime, speed, rts, non_agy_ok, disabled, listed, model, takes)
       if own_ok {
         same.push(prof)
       } else if across_rts.length() > 0 {
@@ -1476,6 +1479,15 @@ fn session_refills_at_with_config(
     Some(o) => team_held(w_opt, db, o, own_profile, own_runtime, own_model.unwrap_or(""), now_ms) > 0L
     None => false
   })
+  // (judged again as the wait is due, so one whose level keeps it here only later is held then)
+  let reached : Array[station_drivers::Profile] = []
+  match owner {
+    Some(o) if level_refused && across.length() > 0 => {
+      let goes = level_lets_go(w_opt, db, o, cfg, eff_home, now_ms, own_runtime, own_profile, model, ws, effort, snap, speed~, any_room~, only_paid~)
+      for p in across { if goes(p, station_drivers::quota_for_model((signals.health_fn)(p.id).quota, model), caps.contains(p.id)) { reached.push(p) } }
+    }
+    _ => { for p in across { reached.push(p) } }
+  }
   station_drivers::refills_at_for_candidates(
     own_health,
     own_runtime,
@@ -1483,7 +1495,7 @@ fn session_refills_at_with_config(
     now_ms,
     since_ms,
     same,
-    across,
+    reached,
     signals,
     disabled,
     tools_out,
@@ -1520,5 +1532,6 @@ fn session_refills_at(w : World, db : sql_db::Db, owner : TurnOwner, srow : Map[
     w_opt=Some(w),
     speed=kept_speed(srow),
     effort=text_column(srow, "effort"),
+    only_paid=fn() -> Bool { refill_only_paid(Some(w), db, owner, cfg, srow, pinned) },
   )
 }

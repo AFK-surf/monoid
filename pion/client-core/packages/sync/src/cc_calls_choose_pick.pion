@@ -295,11 +295,11 @@ fn choose_mar_clear_fast_only(o : present::ChooseOf, v : base_codec::Json, draft
 
 /// Whether raw `draft` on an existing MAR or Pi session with no option (one that names no model) is purely letting go of
 /// its saved level: the one change that needs none, asked alone.
-fn choose_clear_effort_only(o : present::ChooseOf, v : base_codec::Json, draft : base_codec::Json) -> Bool {
-  let runtime = present::cj_text(present::cj_at(v, "value"), "runtime")
+fn choose_clear_effort_only(o : present::ChooseOf, value : base_codec::Json, option : Option[String], draft : base_codec::Json) -> Bool {
+  let runtime = present::cj_text(value, "runtime")
   (o is present::ChooseOf::Session(_)) &&
   (runtime == Some("mar") || runtime == Some("pi")) &&
-  present::cj_none(present::cj_at(v, "option")) &&
+  option.is_none() &&
   present::cj_in(draft, "effort") && present::cj_text(draft, "effort").is_none() &&
   !ch_any_field(draft, ["model", "runtime", "fast", "speed", "context", "profile", "profiles", "tui", "agyFileInput"])
 }
@@ -326,7 +326,7 @@ fn ClientCore::choose_save_state(self : ClientCore, key : String, o : present::C
   let explicit_new_mode = (o is present::ChooseOf::New) && present::cj_true(v, "claudeModeAvailable") && present::cj_get(draft, "tui").is_some()
   let explicit_new_agy_file = (o is present::ChooseOf::New) && present::cj_true(v, "agyFileInputAvailable") && present::cj_get(draft, "agyFileInput").is_some()
   let clear_mar_fast = choose_mar_clear_fast_only(o, v, draft)
-  let clear_effort = choose_clear_effort_only(o, v, draft)
+  let clear_effort = choose_clear_effort_only(o, present::cj_at(v, "value"), present::cj_text(v, "option"), draft)
   // A reply can arrive before the station publishes its new value. An edit
   // back to the old value still needs a write after the previous one settles.
   let in_flight = self.choose.saving.get(key).unwrap_or(0) > 0

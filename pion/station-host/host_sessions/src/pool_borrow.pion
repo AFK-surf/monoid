@@ -131,6 +131,11 @@ fn session_cheap_to_leave(db : sql_db::Db, key : String, now_ms : Int64) -> Bool
   station_drivers::cheap_to_leave(calls, points)
 }
 
+// A subscription a chat on a key does not go back to: `capped`, one that takes so many sessions at once.
+fn too_little_to_return(quota : Option[station_drivers::ProfileQuota], capped : Bool, now_ms : Int64) -> Bool {
+  (capped && station_drivers::urgency(quota, now_ms).crowded) || !station_drivers::can_return_to_paid(quota, now_ms)
+}
+
 fn maybe_return_to_pool(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -160,11 +165,17 @@ fn maybe_return_to_pool(
   let snap = Some(ProfileStatusSnapshot::given_or_load(snap, db))
   let (eff_listed, strict) = resolve_pool_scope(w_opt, db, cfg, owner.data, rt, model, listed, ws, home, snap~, console_only=is_console_only_mode(owner.borrow.share))
   if listed.length() > 0 && eff_listed.length() == 0 { return None }
+  // (it leaves a key for a subscription alone: another key that does not take its level holds nothing back)
+  let held_by_subscription = fn() -> Unit {
+    if !metered_only_upgrade || held.length() == 0 { return }
+    held.clear()
+    if select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, only_paid=true, returning=true, exclude_key=key, moving=true, snap~, speed=kept_speed(row), effort=text_column(row, "effort"), held~).is_ok() { held.clear() }
+  }
   let has_existing_ctx = text_column(row, "runtime_session_id") != ""
   match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, returning=cur_billed, exclude_key=key, moving=metered_only_upgrade, snap~, speed=kept_speed(row), effort=text_column(row, "effort"), held~) {
     Ok(back) if back.id != prof_id => {
       let back_billed = station_drivers::billed_per_use(back)
-      if metered_only_upgrade && back_billed { return None }
+      if metered_only_upgrade && back_billed { held_by_subscription(); return None }
       let upgrading_to_paid = cur_billed && !back_billed
       if has_existing_ctx && !upgrading_to_paid && !session_cheap_to_leave(db, key, now_ms) {
         return None
@@ -181,11 +192,7 @@ fn maybe_return_to_pool(
       }
     }
     _ => {
-      // (it leaves a key for a subscription alone: another key that does not take its level holds nothing back)
-      if metered_only_upgrade && held.length() > 0 {
-        held.clear()
-        if select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, model, ws, eff_listed, [], strict, only_paid=true, returning=true, exclude_key=key, moving=true, snap~, speed=kept_speed(row), effort=text_column(row, "effort"), held~).is_ok() { held.clear() }
-      }
+      held_by_subscription()
       None
     }
   }

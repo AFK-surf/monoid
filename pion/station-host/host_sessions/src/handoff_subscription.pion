@@ -492,6 +492,11 @@ fn handoff_desc_without_metered(described : base_codec::Json) -> base_codec::Jso
   }
 }
 
+// (`refill_failover`'s subscriptions alone, for whoever says when such a session can go on)
+fn refill_only_paid(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, row : Map[String, base_codec::Json], pinned : Bool) -> Bool {
+  handoff_session_eligible(db, owner, row, pinned) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, text_column(row, "profile"), text_column(row, "runtime"))
+}
+
 /// The account a session waiting for its subscription's refill goes on with. A subscription's session that may be
 /// handed off takes no billed-per-use key here: with no subscription back it runs on as it was, its limit then asking
 /// another station first. Only where its account is gone (a lease taken back) does any account here take it, rather
@@ -509,7 +514,7 @@ fn refill_failover(
 ) -> (String, String) {
   let rt = text_column(row, "runtime")
   let prof = text_column(row, "profile")
-  let sub_first = handoff_session_eligible(db, owner, row, pinned) && !handoff_profile_is_billed_api(w_opt, cfg, owner.data, prof, rt)
+  let sub_first = refill_only_paid(w_opt, db, owner, cfg, row, pinned)
   let (rt_w, prof_w) = maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof, pinned, only_paid=sub_first)
   let (rt_w, prof_w) = if sub_first && failover_profile_config(w_opt, cfg, owner.data, prof_w, rt_w).is_err() {
     maybe_failover_before_turn_with_config(w_opt, db, owner, cfg, home, now_ms, row, key, rt_w, prof_w, pinned)

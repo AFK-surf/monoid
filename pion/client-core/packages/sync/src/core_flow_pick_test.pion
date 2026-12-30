@@ -872,11 +872,17 @@ test "a chat that names no model takes the levels its accounts share for their o
       ch_must(!present::cj_in(present::cj_at(full, "value"), "model") && ch_text(full, ["draft", "effort"]) == "ultra" && ch_s(full, "changed") == "false", desc + " keeps its level: " + ch_s(full, "draft"))
       // Its model is not picked here, so another level is not saved, nor the level let go of with something else.
       let other = ch_ok(core, 1, "pick.set", flow_pick_params(form, ",\"canSave\":true,\"effort\":\"high\""))
-      let beside = ch_ok(core, 2, "pick.set", flow_pick_params(form, ",\"canSave\":true,\"effort\":null,\"context\":400000"))
-      ch_must(ch_s(other, "canSave") == "false" && ch_s(beside, "canSave") == "false", desc + " saves more than letting go of its level")
+      ch_must(ch_s(other, "canSave") == "false", desc + " saves another level")
+      // (the panel offers to confirm just what a save takes)
+      let clears = fn(id : Int) -> Bool { present::cj_true(ch_pick(core, id, ch_st("st1"), form), "clearsEffort") }
+      for beside in [",\"context\":400000", ",\"fast\":true", ",\"profiles\":[\"a\"]", ",\"profile\":\"a\""] {
+        let _ = ch_ok(core, 20, "pick.set", flow_pick_params(form, ",\"open\":true"))
+        let both = ch_ok(core, 2, "pick.set", flow_pick_params(form, ",\"canSave\":true,\"effort\":null" + beside))
+        ch_must(ch_s(both, "canSave") == "false" && !clears(21), desc + " saves more than letting go of its level: " + beside)
+      }
       let _ = ch_ok(core, 3, "pick.set", flow_pick_params(form, ",\"open\":true"))
       let cleared = ch_ok(core, 4, "pick.set", flow_pick_params(form, ",\"canSave\":true,\"effort\":null"))
-      ch_must(ch_s(cleared, "canSave") == "true", desc + " cannot let go of its level")
+      ch_must(ch_s(cleared, "canSave") == "true" && clears(22), desc + " cannot let go of its level")
       let _ = ch_call(core, 5, "pick.save", flow_pick_params(form))
       let _ = core.rt.run_ready()
       ch_must(st.count("POST", settings) == 1 && cp_last_body(st, "POST", settings) == "{\"effort\":null}", desc + " cleared by " + cp_last_body(st, "POST", settings))

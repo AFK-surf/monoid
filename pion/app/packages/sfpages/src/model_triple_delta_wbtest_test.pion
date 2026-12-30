@@ -363,21 +363,19 @@ test "can_confirm allows effort and Standard edits on dropped MAR restrictions w
   check("absent-agy-unchanged-false", "{\"changed\":true,\"agyFileInputAvailable\":true,\"agyFileInputChanged\":false,\"option\":null,\"draft\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":false},\"value\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":false}}", false)
   check("absent-agy-changed-true", "{\"changed\":true,\"agyFileInputAvailable\":true,\"agyFileInputChanged\":true,\"option\":null,\"draft\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":false},\"value\":{\"model\":\"gemini-old\",\"runtime\":\"agy\",\"agyFileInput\":true}}", true)
   check("absent-model-effort", "{\"changed\":true,\"fastUnavailable\":true," + dropped + ",\"option\":null,\"draft\":{\"model\":\"gpt-6-astra\",\"runtime\":\"mar\",\"effort\":\"high\",\"fast\":false,\"context\":400000,\"profiles\":[]},\"value\":{" + absent_val + "}}", false)
-  // A MAR or Pi chat that names no model has no option either: only letting go of its saved level can confirm
+  // A MAR or Pi chat that names no model has no option either: letting go of its saved level alone can confirm, which
+  // the core says (`clearsEffort`), never what the draft looks like with its accounts dropped
   for rt in ["mar", "pi"] {
     let kept_dropped = if rt == "mar" { ",\"profiles\":[]" } else { "" }
     for item in [("unpinned", "", "null", ""), ("pinned", ",\"profile\":\"a\"", "\"gone\"", kept_dropped), ("subset", ",\"profiles\":[\"a\",\"b\"]", "\"gone\"", kept_dropped)] {
       let (who, accounts, said, picked) = item
-      let of = fn(changed : Bool, said : String, picked : String) -> String {
-        "{\"changed\":" + changed.to_string() + ",\"dropped\":" + said + ",\"option\":null,\"value\":{\"runtime\":\"" + rt + "\",\"effort\":\"max\"" + accounts + "},\"draft\":{\"runtime\":\"" + rt + "\"" + picked + "}}"
+      let of = fn(changed : Bool, clears : String) -> String {
+        "{\"changed\":" + changed.to_string() + clears + ",\"dropped\":" + said + ",\"option\":null,\"value\":{\"runtime\":\"" + rt + "\",\"effort\":\"max\"" + accounts + "},\"draft\":{\"runtime\":\"" + rt + "\"" + picked + "}}"
       }
       let label = "no-model-" + rt + "-" + who
-      check(label + "-open", of(false, said, ",\"effort\":\"max\"" + picked), false)
-      check(label + "-clear", of(true, said, picked), true)
-      check(label + "-level", of(true, said, ",\"effort\":\"high\"" + picked), false)
-      check(label + "-clear-context", of(true, said, ",\"context\":400000" + picked), false)
-      check(label + "-clear-fast", of(true, said, ",\"fast\":true" + picked), false)
-      if accounts != "" { check(label + "-clear-accounts", of(true, "null", ""), false) }
+      check(label + "-open", of(false, ""), false)
+      check(label + "-clear", of(true, ",\"clearsEffort\":true"), true)
+      check(label + "-with-more", of(true, ""), false)
     }
   }
 }
@@ -438,7 +436,7 @@ test "a chat that names no model lets go of its saved level and saves that alone
         let (kept, dropped, picked) = if pinned { (",\"profile\":\"a\"", "\"gone\"", if rt == "mar" { ",\"profiles\":[]" } else { "" }) } else { ("", "null", "") }
         let pick = fn(effort : String) -> Option[codec::Json] {
           let chat = "\"runtime\":\"" + rt + "\""
-          let raw = "{\"option\":null,\"options\":[{\"model\":\"gpt-6.3-astra\",\"name\":\"GPT-6.3 Astra\",\"runtimes\":[\"" + rt + "\"]}],\"value\":{" + chat + ",\"effort\":\"max\"" + kept + "},\"draft\":{" + chat + effort + picked + "},\"dropped\":" + dropped + ",\"changed\":" + (effort == "").to_string() + ",\"accounts\":[],\"who\":\"Example\",\"efforts\":[]}"
+          let raw = "{\"option\":null,\"options\":[{\"model\":\"gpt-6.3-astra\",\"name\":\"GPT-6.3 Astra\",\"runtimes\":[\"" + rt + "\"]}],\"value\":{" + chat + ",\"effort\":\"max\"" + kept + "},\"draft\":{" + chat + effort + picked + "},\"dropped\":" + dropped + ",\"changed\":" + (effort == "").to_string() + ",\"clearsEffort\":" + (effort == "").to_string() + ",\"accounts\":[],\"who\":\"Example\",\"efforts\":[]}"
           match codec::parse_json(raw) { Ok(j) => Some(j); Err(_) => panic("pick json") }
         }
         let now = signals::signal(pick(",\"effort\":\"max\""))

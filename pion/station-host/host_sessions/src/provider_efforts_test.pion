@@ -150,6 +150,12 @@ test "provider efforts: another key or address forgets what the one before offer
       gone(door.status_of_with_pending(db, "one").0.unwrap_or(base_codec::json_null()), "the new check failed")
     }
   }
+  // (a check that reports none waits to be written over one that does: what is read until then is the store's)
+  keep_checked_at(db, "one", saved, "", false, 1L)
+  door.queue_checked("one", cc_json("{\"state\":\"ok\",\"detail\":\"reports none\",\"models\":[\"a\"]}"), "", false, 2L, 0L)
+  let _ = edit("{\"access\":{\"kind\":\"api-provider\",\"key\":\"new4\"}}")
+  gone(stored_check_json(db, "one"), "as the store has it, whatever waited")
+  debug_assert(field(stored_check_json(db, "one"), "detail") == "reports none", "what waited is what is kept")
   keep_checked_at(db, "one", saved, "", false, 3L)
   debug_assert(db.exec("CREATE TRIGGER refuse BEFORE UPDATE ON profile_status BEGIN SELECT RAISE(ABORT, 'full'); END").is_ok(), "refuse writes")
   // (a turn or a setting goes by what the store says: with the levels there to stay, so does the key they are of)
@@ -276,6 +282,25 @@ test "provider efforts: a CMFT chat keeps a level only where the model it runs t
           pe_reported(w, db, "one", "{\"a\":[\"high\"]}")
           pe_reported(w, db, "two", "{\"a\":[\"high\"]}")
           ds_must(pe_dispatched(w, db, dir, thread, "less-" + n.to_string(), said, why + ", then taken back") == "", why + ", then taken back")
+        }
+      }
+    }
+  }
+  // (its first pick prefers the account that takes the level, of those the connect binds alone)
+  pe_reported(w, db, "one", "{\"a\":[\"high\"]}")
+  pe_reported(w, db, "two", some)
+  for rt in ["mar", "pi"] {
+    for model in ["", ",\"model\":\"a\""] {
+      for from_frame in [false, true] {
+        for of in [("", "max", "two max"), (",\"profiles\":[\"one\",\"two\"]", "max", "two max"), (",\"profiles\":[\"one\"]", "max", "one "), ("", "high", "one high")] {
+          let (bound, asked, want) = of
+          let why = rt + (if from_frame { " frame" } else { " bind" }) + model + bound + " asks " + asked
+          ds_write(dir + "/config.json", pe_config("{\"runtime\":\"" + rt + "\"" + model + bound + (if from_frame { "" } else { ",\"effort\":\"" + asked + "\"" }) + "}"))
+          n = n + 1
+          let thread = "cmft:router:p" + n.to_string()
+          let kept = pe_dispatched(w, db, dir, thread, "m-" + n.to_string(), if from_frame { asked } else { "" }, why)
+          let on = text_column(htsc_first(db, "SELECT profile FROM sessions WHERE key=?1", [base_codec::json_str("channel:c:comma-1:" + thread)]), "profile")
+          ds_must(on + " " + kept == want, why + ": " + on + " " + kept)
         }
       }
     }

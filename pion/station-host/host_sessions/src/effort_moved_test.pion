@@ -47,6 +47,26 @@ fn ev_ways(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json
   ]
 }
 
+// `cfg` with its account `other` one Claude Code alone runs the model on, where MAR's or Pi's level may be dropped. `kinds`:
+// how `own`, `bad` and `other` are paid for, each "k" for a key billed per use, "s" for a subscription.
+fn ev_beside(owner : TurnOwner, cfg : base_codec::Json, kinds~ : String) -> base_codec::Json {
+  let subscription = fn(id : String, runtime : String, runtimes : String) -> base_codec::Json {
+    sched_j("{\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"runtime\":\"" + runtime + "\",\"home\":\"homes/" + id + "\",\"access\":{\"kind\":\"subscription\"},\"runtimes\":[\"" + runtimes + "\"],\"models\":[\"" + EM_MODEL + "\"]}")
+  }
+  let accounts : Array[base_codec::Json] = []
+  for p in values(prop(cfg, "profiles")) {
+    accounts.push(match field(p, "id") {
+      "own" if kinds.starts_with("s") => subscription("own", "codex", "mar")
+      "bad" if kinds.slice(1, 2) == "s" => subscription("bad", "codex", "mar")
+      "other" => if kinds.ends_with("s") { subscription("other", "claude", "claude") } else { with_key(with_key(subscription("other", "claude", "claude"), "access", sched_j("{\"kind\":\"anthropic-api\",\"key\":\"sk-made-up\"}")), "disabledRuntimes", sched_j("[\"mar\",\"pi\"]")) }
+      _ => p
+    })
+  }
+  let cfg = with_key(cfg, "profiles", base_codec::json_arr(accounts))
+  sched_must(station_sys::write_file_mode(owner.data + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  cfg
+}
+
 test "a level as a chat moves by itself: it goes to an account that takes it, or stays where it is" (w : World) {
   station_sys::set_world(w)
   for runtime in ["mar", "pi"] {
@@ -113,11 +133,8 @@ test "a level as a chat moves by itself: its account no longer takes it, so anot
 
 test "a level as a chat moves by itself: held back by it alone, the chat goes to no other runtime and is told what is taken" (w : World) {
   station_sys::set_world(w)
-  let of = [("own", EM_MAX), ("low", EM_LOW)]
-  let (db, owner, cfg0) = ev_station("held", of)
-  // (another runtime runs the model: going there would drop the level)
-  let cfg = sched_j(base_codec::json_stringify(cfg0).replace("\"runtimes\":[\"mar\",\"pi\"]", "\"runtimes\":[\"mar\",\"pi\",\"claude\"]"))
-  sched_must(station_sys::write_file_mode(owner.data + "/config.json", base_codec::json_stringify(cfg).to_bytes(), 384), "config.json")
+  let (db, owner, cfg0) = ev_station("held", [("own", EM_MAX), ("low", EM_LOW), ("other", "")])
+  let cfg = ev_beside(owner, cfg0, kinds="kkk")
   let across = fn(effort : String) -> Result[(String, station_drivers::Profile), String] {
     select_profile_across_with_config(Some(w), db, owner, cfg, Some("w1"), MFC_NOW, "mar", Some(EM_MODEL), Some("w1"), [], ["own"], true, effort~)
   }
@@ -126,9 +143,9 @@ test "a level as a chat moves by itself: held back by it alone, the chat goes to
     Err(e) => sched_must(e.ends_with("的思考深度只有 low、high"), "told: " + e)
   }
   sched_must(across("high") is Ok(("mar", p)) && p.id == "low", "a level it takes")
-  // (what holds it is not the level: gone, the account is no answer, and another runtime is one as ever)
+  // (what holds it is not the level: signed out, that account is no answer, and another runtime is one as ever)
   jno_must_run(db, "UPDATE profile_status SET check_json='{\"state\":\"login\"}' WHERE profile='low'", [])
-  sched_must(across("max") is Err(e) && !e.contains("思考深度"), "signed out")
+  sched_must(across("max") is Ok(("claude", p)) && p.id == "other", "signed out")
   em_takes(db, "low", EM_LOW)
   ev_chat(db, "mar", "max", true)
   let before = mfc_row(db)
@@ -251,5 +268,121 @@ test "a level as a chat moves by itself: a chat waiting for an account that take
     })
     sched_must(tried.join(",") == of.1, of.0 + ": " + tried.join(","))
     engine.close()
+  }
+}
+
+// What account `id` takes, `used` percent of its allowance until `back`.
+fn ev_used(db : sql_db::Db, id : String, levels : String, used : Int, back : Int64) -> Unit {
+  em_takes(db, id, levels)
+  let quota = "{\"state\":\"ok\",\"checkedAt\":" + MFC_NOW.to_string() + ",\"windows\":[{\"label\":\"5h\",\"usedPercent\":" + used.to_string() + ",\"resetsAt\":" + back.to_string() + ",\"minutes\":300}]}"
+  jno_must_run(db, "UPDATE profile_status SET quota_json=?1 WHERE profile=?2", [base_codec::json_str(quota), base_codec::json_str(id)])
+}
+
+test "a level as a chat moves by itself: at a limit it is woken only where it then goes on, never for a runtime its level keeps it from" (w : World) {
+  station_sys::set_world(w)
+  let min = 60_000L
+  let mono = 5000L
+  // (`own` is used up for an hour, `other` runs the model on Claude Code alone, `bad` here at a level or two: how the
+  // three are paid for, the chat's level, `bad`'s use and when it is back (-1: there is none), `other`'s, where the chat
+  // goes on and in how long)
+  for of in [
+    ("kkk", "max", 0, 60L, 0, 60L, "own", 60L),
+    ("skk", "max", 0, 60L, 0, 60L, "own", 60L),
+    ("sks", "max", 0, 60L, 0, 60L, "own", 60L),
+    ("sss", "max", 0, 60L, 0, 60L, "own", 60L),
+    ("kss", "max", 0, 60L, 0, 60L, "own", 60L),
+    // (from a key it goes back to a subscription whatever another key takes, but to none about to run out)
+    ("kks", "max", 0, 60L, 0, 60L, "other", 1L),
+    ("kks", "max", 0, 60L, 96, 60L, "own", 60L),
+    ("kks", "max", 0, 60L, 100, 40L, "other", 40L),
+    // (used up too, `bad` keeps it from nothing until it is back)
+    ("kkk", "max", 100, 90L, 0, 60L, "other", 1L),
+    ("kkk", "max", 100, 50L, 100, 40L, "other", 40L),
+    ("kkk", "max", 100, 30L, 100, 40L, "own", 60L),
+    ("kkk", "max", -1, 0L, 0, 60L, "other", 1L),
+    ("skk", "max", -1, 0L, 100, 40L, "other", 40L),
+    // (at no level any account of its own does)
+    ("kkk", "", 0, 60L, 0, 60L, "bad", 1L),
+    ("sss", "", 0, 60L, 0, 60L, "bad", 1L),
+  ] {
+    let (kinds, effort, bad_used, bad_back, other_used, other_back, to, after) = of
+    // (Codex's subscriptions run MAR alone here)
+    for runtime in (if kinds.starts_with("kk") { ["mar", "pi"] } else { ["mar"] }) {
+      for levels in [EM_LOW, "[]"] {
+        let (db, owner, cfg0) = ev_station("refill", if bad_used < 0 { [("own", ""), ("other", "")] } else { [("own", ""), ("bad", ""), ("other", "")] })
+        let cfg = ev_beside(owner, cfg0, kinds~)
+        ev_used(db, "own", EM_MAX, 100, MFC_NOW + 60L * min)
+        if bad_used >= 0 { ev_used(db, "bad", levels, bad_used, MFC_NOW + bad_back * min) }
+        ev_used(db, "other", "", other_used, MFC_NOW + other_back * min)
+        ev_chat(db, runtime, effort, true)
+        let what = runtime + " " + kinds + " at \"" + effort + "\", bad takes " + levels + ", used " + bad_used.to_string() + " for " + bad_back.to_string() + ", other " + other_used.to_string() + " for " + other_back.to_string()
+        b5_insert_turn(db, "t-wait", "chat", "failed", "rate_limit: 5h", None, None, ended_at=MFC_NOW)
+        let last = ma_row(db, "SELECT * FROM turns WHERE id='t-wait'")
+        let told = plan_rate_limit_wait(db, owner, "chat", "t-wait", MFC_NOW, w_opt=Some(w))
+        arm_waiting_after_turn(db, owner, "chat", "t-wait", mono, w_opt=Some(w), now_wall_ms=MFC_NOW)
+        let due = fn() -> Int64 { match owner.waiting.get("chat") { Some(t) => t.due_mono_ms - mono; None => panic(what + ": waits for nothing") } }
+        sched_must(told == Some(MFC_NOW + due()), what + ": told another time than it is woken")
+        let mut goes = -1L
+        for _ in 0..<8 {
+          let at = due()
+          if resolve_due_refill(db, cfg, owner, "chat", cap_row(db), last, MFC_NOW + at, mono + at, home=Some("w1"), w_opt=Some(w)).is_some() { goes = at; break }
+        }
+        sched_must(goes == after * min, what + ": goes on in " + (goes / 1000L).to_string() + " s")
+        // (never told to go on where it only meets the limit again)
+        if to != "own" {
+          let _ = refill_failover(Some(w), db, owner, cfg, Some("w1"), MFC_NOW + goes, cap_row(db), "chat", false)
+          let on = cap_row(db)
+          sched_must(text_column(on, "profile") == to && text_column(on, "runtime") == (if to == "other" { "claude" } else { runtime }), what + ": on " + em_said(on))
+        }
+        db.close()
+      }
+    }
+  }
+}
+
+test "a level as a chat moves by itself: another account's allowance read or given back wakes it only where it can go on there" (w : World) {
+  station_sys::set_world(w)
+  let mono = 5000L
+  let later = MFC_NOW + 3_600_000L
+  // (how the three are paid for, the chat's level, what is back, how much of `bad` is used, whether the chat is woken)
+  for of in [
+    ("kkk", "max", "bad", 0, false), ("kkk", "max", "other", 0, false), ("kkk", "max", "other", 100, true), ("kkk", "max", "own", 0, true),
+    ("kks", "max", "other", 0, true), ("kss", "max", "other", 0, false), ("sss", "max", "other", 0, false), ("sss", "max", "bad", 0, false),
+    ("kkk", "", "bad", 0, true), ("kkk", "", "other", 0, true),
+  ] {
+    let (kinds, effort, id, bad_used, woken) = of
+    for runtime in (if kinds.starts_with("kk") { ["mar", "pi"] } else { ["mar"] }) {
+      for levels in [EM_LOW, "[]"] {
+        let (db, owner, cfg0) = ev_station("back-again", [("own", ""), ("bad", ""), ("other", "")])
+        let _ = ev_beside(owner, cfg0, kinds~)
+        ev_used(db, "own", EM_MAX, if id == "own" { 0 } else { 100 }, later)
+        ev_used(db, "bad", levels, bad_used, later)
+        ev_chat(db, runtime, effort, true)
+        b5_insert_turn(db, "t-wait", "chat", "failed", "rate_limit: 5h", None, None, ended_at=MFC_NOW - 80_000L)
+        let timer = WaitingTimer::{ due_mono_ms: mono + 7_200_000L, seconds: 7200L }
+        owner.waiting.set("chat", timer)
+        let read = quota_read_wake_waiting(Some(w), db, owner, id, MFC_NOW, mono, flush=fn() { () })
+        owner.waiting.set("chat", timer)
+        let reset = allowance_reset_wake_waiting(Some(w), db, owner, id, on_wake=fn() { () })
+        let want = if woken { 1 } else { 0 }
+        let what = runtime + " " + kinds + " at \"" + effort + "\", bad takes " + levels + ", used " + bad_used.to_string() + ", back: " + id
+        sched_must(read == want && reset == want && owner.failover.allowance_reset_turns.contains("chat") == woken, what + ": read " + read.to_string() + ", reset " + reset.to_string())
+        db.close()
+      }
+    }
+  }
+}
+
+test "a level as a chat moves by itself: from a key it goes back to a subscription elsewhere, whatever another key takes" (w : World) {
+  station_sys::set_world(w)
+  // (`good`, where there is one, is another key that takes its level: the pick here is it, not a subscription)
+  for of in [("kks", false, "other"), ("kks", true, "other"), ("kss", false, "own"), ("kss", true, "own")] {
+    let (kinds, good, to) = of
+    let (db, owner, cfg0) = ev_station("return", if good { [("good", EM_MAX), ("own", EM_MAX), ("bad", EM_LOW), ("other", "")] } else { [("own", EM_MAX), ("bad", EM_LOW), ("other", "")] })
+    let cfg = ev_beside(owner, cfg0, kinds~)
+    ev_chat(db, "mar", "max", true)
+    let _ = maybe_failover_before_turn_with_config(Some(w), db, owner, cfg, Some("w1"), MFC_NOW, cap_row(db), "chat", "mar", "own", false)
+    sched_must(text_column(cap_row(db), "profile") == to, kinds + (if good { " with another key" } else { "" }) + ": on " + em_said(cap_row(db)))
+    db.close()
   }
 }

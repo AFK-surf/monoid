@@ -532,6 +532,8 @@ fn ClientCore::choose_pick_view(self : ClientCore, station : String, of_name : S
     if device_tui { out.push(("defaultTui", base_codec::json_bool(true))) }
     out.push(("claudeModeAvailable", base_codec::json_bool(true)))
   }
+  // (what a save goes by, `choose_save_state`: the person's own draft, nothing lent beside it)
+  if choose_clear_effort_only(o, value, panel_option, self.choose.drafts.get(key).unwrap_or(base_codec::Json::Null)) { out.push(("clearsEffort", base_codec::json_bool(true))) }
   if agy_file_input_available {
     out.push(("defaultAgyFileInput", base_codec::json_bool(device_agy_file)))
     out.push(("agyFileInputAvailable", base_codec::json_bool(true)))

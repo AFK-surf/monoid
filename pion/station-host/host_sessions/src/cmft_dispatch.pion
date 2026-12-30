@@ -427,7 +427,7 @@ fn cmft_dispatch(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, 
       }
     }
     None => {
-      let p = cmft_pick(w, db, owner, cfg, ws_opt, accounts, target.runtime, target.model, target.profiles)?
+      let p = cmft_pick(w, db, owner, cfg, ws_opt, accounts, target.runtime, target.model, target.profiles, effort=target.effort)?
       let effort = cmft_allowed_effort(db, cfg, p.runtime, p.model, target.effort, p.profile)
       let room = cmft_room(owner.data, key)
       if !station_sys::mkdir_p(room) || !station_sys::mkdir_p(owner.data + "/repos") { return Err("could not create the session's workspace") }
