@@ -199,6 +199,18 @@ fn runtime_cloud_op_k(
               Some(opt_inv_id) => reconcile_sibling_slots_for_invitation_action(sess, sub, opt_inv_id)
               None => ()
             }
+            match sso_finish_org_from_path(path) {
+              Some(org_id) => {
+                let target_s = if sub == sess.core.membership.effective_sub() { Some(sess) } else { slot_of(sess, sub) }
+                match target_s {
+                  // Do not clear gates or dial directly yet: bump unlock seq so stale 403s are ignored,
+                  // then let the forced `/v1/me?sso=1` reread restore real `transport_mode` / Hub routes.
+                  Some(ts) => { let _ = ts.core.sso_mark_org_finishing(org_id) }
+                  None => ()
+                }
+              }
+              None => ()
+            }
           }
           let reread_slot : Option[RuntimeSession] = if sub == sess.core.membership.effective_sub() {
             Some(sess)
@@ -235,6 +247,18 @@ fn runtime_cloud_op_k(
       fk(effect::Exit::Succeeded(()))
     })
   })
+}
+
+fn sso_finish_org_from_path(path : String) -> Option[String] {
+  let q = path.index_of("?")
+  let clean = if q >= 0 { path.slice(0, q) } else { path }
+  let parts = clean.split("/")
+  if parts.length() == 6 && parts[1] == "v1" && parts[2] == "orgs" &&
+  parts[3].length() > 0 && parts[4] == "sso" && parts[5] == "finish" {
+    Some(views::decode_uri_component(parts[3]).unwrap_or(parts[3]))
+  } else {
+    None
+  }
 }
 
 fn invitation_action_from_path(path : String) -> Option[Option[String]] {
@@ -746,7 +770,10 @@ fn runtime_reread_workspace_k(sess : RuntimeSession, ws : String, done : () -> U
               }
             }
           }
-          effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 || herr.status == 404 {
+          effect::Exit::Succeeded(Err(herr)) => if herr.status == 403 && herr.code == "sso_required" {
+            // Mark SSO-blocked instead of triggering `/v1/me` reconcile loops.
+            runtime_sso_required_http(sess, cs, ws, herr, req_seq=ws_seq)
+          } else if herr.status == 403 || herr.status == 404 {
             // Reconcile through `/v1/me`, never dropping the workspace here (as `cloud.sync`).
             cs.trigger_me_reconcile()
           } else if herr.status == 401 {

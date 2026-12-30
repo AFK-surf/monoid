@@ -118,6 +118,96 @@ test "R2-G2: cold-start buffered OAuth callback calls auth.complete without logg
 }
 
 ///|
+test "org SSO mobile callback uses ://auth/callback?sso=1, consumes sso_mobile_pending with org/ws/account/state/done, ignores unmatched cold-start callbacks, and cancels cleanly" {
+  let _t = ui::Tester::new(fn(_c) { }, w=390.0, h=844.0, platform=2, loc="src/sfcore/signin_said_wbtest_test.pion:org-sso@stillfail")
+  let sent : Array[String] = []
+  let _ = core::serve(fn(json) { sent.push(json) })
+  hostapi::set_test_log_capture(true)
+  hostapi::clear_test_logs()
+  // 1. Mobile SSO callback (`://auth/callback?sso=1&...`) must NOT call auth.complete and MUST pass pending org/ws/account and invoke pending done.
+  let got : Array[String] = []
+  sso_turn.v += 1
+  let turn1 = sso_turn.v
+  sso_expected_state.v = "st-sso-1"
+  sso_mobile_pending.v = Some((turn1, "org-acme", "ws-acme", "u-sub-2", "st-sso-1", fn(r) {
+    match r {
+      Ok(v) => got.push("ok:" + v)
+      Err(e) => got.push("err:" + e)
+    }
+  }))
+  state.auto = true
+  pending_web_auth_back_with(core::app_scheme() + "://auth/callback?sso=1&code=SECRET_SSO_CODE_777&state=st-sso-1")
+  if !state.auto { panic("SSO callback must not disturb sign-in auto state") }
+  if sso_mobile_pending.v is Some(_) { panic("sso_mobile_pending must be cleared after consumption") }
+  if sent.length() != 1 || !sent[0].contains("\"call\":\"org.sso.finish\"") || !sent[0].contains("\"org\":\"org-acme\"") || !sent[0].contains("\"workspace\":\"ws-acme\"") || !sent[0].contains("\"account\":\"u-sub-2\"") {
+    panic("expected org.sso.finish with pending org/ws/account, got: " + sent.join(" | "))
+  }
+  if sent[0].contains("\"call\":\"auth.complete\"") {
+    panic("SSO callback must not invoke auth.complete")
+  }
+  let logs = hostapi::take_test_logs()
+  hostapi::set_test_log_capture(false)
+  for line in logs {
+    if line.contains("SECRET_SSO_CODE_777") {
+      panic("SSO code leaked to host log: " + line)
+    }
+  }
+  // 2. Callback error on mobile SSO forwards error code to pending done.
+  let err_got : Array[String] = []
+  sso_turn.v += 1
+  let turn2 = sso_turn.v
+  sso_mobile_pending.v = Some((turn2, "org-acme", "ws-acme", "u-sub-2", "st-sso-2", fn(r) {
+    match r {
+      Ok(v) => err_got.push("ok:" + v)
+      Err(e) => err_got.push("err:" + e)
+    }
+  }))
+  pending_web_auth_back_with(core::app_scheme() + "://auth/callback?sso=1&error=sso_refused")
+  if err_got != ["err:sso_refused"] { panic("expected err:sso_refused, got: " + err_got.join(",")) }
+  // 3. org_sso_cancel invalidates the turn so a late deep link from an earlier turn cannot affect a newer turn.
+  let cancelled_got : Array[String] = []
+  let newer_got : Array[String] = []
+  sso_turn.v += 1
+  let old_turn = sso_turn.v
+  sso_mobile_pending.v = Some((old_turn, "org-acme", "ws-acme", "u-sub-2", "st-old", fn(r) {
+    match r {
+      Ok(v) => cancelled_got.push("ok:" + v)
+      Err(e) => cancelled_got.push("err:" + e)
+    }
+  }))
+  org_sso_cancel()
+  if sso_mobile_pending.v is Some(_) { panic("org_sso_cancel must clear sso_mobile_pending") }
+  // Register a newer turn and deliver a stale callback carrying the old turn's state.
+  sso_turn.v += 1
+  let new_turn = sso_turn.v
+  sso_expected_state.v = "st-new"
+  sso_mobile_pending.v = Some((new_turn, "org-acme", "ws-acme", "u-sub-2", "st-new", fn(r) {
+    match r {
+      Ok(v) => newer_got.push("ok:" + v)
+      Err(e) => newer_got.push("err:" + e)
+    }
+  }))
+  // Account switch clears pending SSO immediately.
+  accounts_told(codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("sub", codec::Json::String("u-sub-other"))]))]))
+  if sso_mobile_pending.v is Some(_) { panic("accounts_told change must clear sso_mobile_pending") }
+  // 4. Cold-start SSO callback with NO pending turn does NOT emit an ownerless org.sso.finish.
+  sent.clear()
+  pending_web_auth_back_with(core::app_scheme() + "://auth/callback?sso=1&code=ORPHAN_CODE&state=st-orphan")
+  if !sent.is_empty() { panic("unmatched cold-start SSO callback must not call org.sso.finish, got: " + sent.join(" | ")) }
+  // 5. Non-SSO ://auth/callback?... still routes to auth.complete.
+  sent.clear()
+  pending_web_auth_back_with(core::app_scheme() + "://auth/callback?state=st-login-1&code=LOGIN_CODE_1")
+  if sent.length() != 1 || !sent[0].contains("\"call\":\"auth.complete\"") {
+    panic("non-SSO callback must still route to auth.complete, got: " + sent.join(" | "))
+  }
+  if cancelled_got != ["ok:cancelled"] || newer_got != ["ok:cancelled"] {
+    panic("expected org_sso_cancel and accounts_told to notify ok:cancelled, got: " + cancelled_got.join(",") + " / " + newer_got.join(","))
+  }
+  ended(Ok("lin@example.com"))
+  core::serve_end()
+}
+
+///|
 test "p4c2: sfcore::start wires core::on_stopped to invalidate queued core channel messages without dropping other channels" {
   let prev_stopped = core::on_stopped.v
   let sent : Array[String] = []

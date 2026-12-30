@@ -140,7 +140,8 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
       req.on("data", (c) => chunks.push(c));
       req.on("end", () => {
         const body = Buffer.concat(chunks).toString("utf8");
-        if (req.url === "/v1/me") {
+        const reqPath = (req.url || "").split("?")[0];
+        if (reqPath === "/v1/me") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({
             user: { sub: "u-hub", email: "lin@example.com", name: "Lin", picture: "" },
@@ -432,7 +433,8 @@ export function registerHubTests({ Core, viewOf, WS, BUILD }) {
       req.on("data", (c) => chunks.push(c));
       req.on("end", () => {
         const body = Buffer.concat(chunks).toString("utf8");
-        if (req.url === "/v1/me") {
+        const reqPath = (req.url || "").split("?")[0];
+        if (reqPath === "/v1/me") {
           res.writeHead(200, { "content-type": "application/json" });
           res.end(JSON.stringify({
             user: { sub: "u-hub", email: "lin@example.com", name: "Lin", picture: "" },
@@ -589,7 +591,8 @@ function registerHalfDeadHubTest({ Core, viewOf, WS, BUILD }) {
       req.on("end", () => {
         const body = Buffer.concat(chunks).toString("utf8");
         const json = (v) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(v)); };
-        if (req.url === "/v1/me") {
+        const reqPath = (req.url || "").split("?")[0];
+        if (reqPath === "/v1/me") {
           return json({ user: { sub: "u-hub", email: "lin@example.com", name: "Lin", picture: "" }, workspaces: [{ id: WS, name: "Hub WS", role: "owner", created_at: 1700000000, stations: 1, members: 1, hub_url: hubUrl }], relay_urls: [], invitations: [] });
         }
         if (req.url === `/v1/workspaces/${WS}`) {

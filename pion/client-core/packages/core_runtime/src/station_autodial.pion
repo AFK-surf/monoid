@@ -707,7 +707,7 @@ fn cached_workspace_has_station(sess : RuntimeSession, ws : String, station : St
 /// Self-heal Hub WS vs cached workspace roster split-brain: when Hub reports an online station not in the
 /// cached workspace view (`stations` or `rigs`), trigger a per-workspace cooldown-throttled `/v1/workspaces/<ws>` read.
 fn note_hub_online_station(sess : RuntimeSession, ws : String, station : String) -> Unit {
-  if sess.stopped || sess.cloud.is_none() || station.length() == 0 || !sess.core.can_read_workspace(ws) {
+  if sess.stopped || sess.cloud.is_none() || station.length() == 0 || !sess.core.can_read_workspace(ws) || sess.core.sso_required_in(ws) {
     return
   }
   if cached_workspace_has_station(sess, ws, station) {
@@ -732,7 +732,7 @@ fn note_hub_online_station(sess : RuntimeSession, ws : String, station : String)
 /// (for example after switching to tasks-only while `/v1/events` missed the update): trigger a
 /// per-workspace cooldown-throttled `/v1/workspaces/<ws>` read if `station` is still in cached `stations`.
 fn note_station_removed(sess : RuntimeSession, ws : String, station : String) -> Unit {
-  if sess.stopped || sess.cloud.is_none() || station.length() == 0 || !sess.core.can_read_workspace(ws) {
+  if sess.stopped || sess.cloud.is_none() || station.length() == 0 || !sess.core.can_read_workspace(ws) || sess.core.sso_required_in(ws) {
     return
   }
   if !cached_workspace_has_station_in(sess, ws, station, false) {
@@ -796,7 +796,7 @@ fn workspace_view_read_out(sess : RuntimeSession, ws : String) -> Bool {
 /// account's gate is closed (the cloud turned it away for too many asks, `cc_account_limited.pion`): then it waits for
 /// the gate, read once as it opens, as `sync/cloud.ts` `#workspace` waits.
 fn read_workspace_view(sess : RuntimeSession, ws : String) -> Unit {
-  if workspace_view_read_out(sess, ws) {
+  if sess.core.sso_required_in(ws) || workspace_view_read_out(sess, ws) {
     return
   }
   if sess.core.limited_closed() {

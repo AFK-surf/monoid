@@ -429,6 +429,17 @@ test "ops_request_equiv: screen, machineLogin, signin, cloud and ops_more" {
   oeq_invalid("org.device_request.mine", "{}", "missing org")
   oeq_invalid("org.device_request.mine", "{\"org\":\"o1\"}", "missing account")
 
+  oeq_ok("org.sso.start", "{\"account\":\"acc1\",\"org\":\"a/b?c#d\"}", cl, "POST", "/v1/orgs/a%2Fb%3Fc%23d/sso/start", "{}", eff_none)
+  oeq_ok("org.sso.start", "{\"account\":\"acc1\",\"org\":\"a/b?c#d\",\"redirect_uri\":\"https://app.example/sso/complete\"}", cl, "POST", "/v1/orgs/a%2Fb%3Fc%23d/sso/start", "{\"redirect_uri\":\"https://app.example/sso/complete\"}", eff_none)
+  oeq_invalid("org.sso.start", "{}", "missing org")
+  oeq_invalid("org.sso.start", "{\"org\":\"o1\"}", "missing account")
+  oeq_ok("org.sso.finish", "{\"account\":\"acc1\",\"org\":\"a/b?c#d\",\"code\":\"c1\",\"state\":\"s1\"}", cl, "POST", "/v1/orgs/a%2Fb%3Fc%23d/sso/finish", "{\"code\":\"c1\",\"state\":\"s1\"}", eff_none)
+  oeq_ok("org.sso.finish", "{\"account\":\"acc1\",\"org\":\"a/b?c#d\",\"code\":\"c1\",\"state\":\"s1\",\"iss\":\"https://idp.example\"}", cl, "POST", "/v1/orgs/a%2Fb%3Fc%23d/sso/finish", "{\"code\":\"c1\",\"state\":\"s1\",\"iss\":\"https://idp.example\"}", eff_none)
+  oeq_invalid("org.sso.finish", "{}", "missing org")
+  oeq_invalid("org.sso.finish", "{\"org\":\"o1\"}", "missing code")
+  oeq_invalid("org.sso.finish", "{\"org\":\"o1\",\"code\":\"c1\"}", "missing state")
+  oeq_invalid("org.sso.finish", "{\"org\":\"o1\",\"code\":\"c1\",\"state\":\"s1\"}", "missing account")
+
   oeq_ok("invitation.accept", "{\"account\":\"acc1\",\"id\":\"a/b?c#d\"}", cl, "POST", "/v1/invitations/a%2Fb%3Fc%23d/accept", "null", eff_none)
   oeq_ok("invitation.accept", "{\"account\":\"acc1\",\"token\":\"t1\"}", cl, "POST", "/v1/invitations/accept", "{\"token\":\"t1\"}", eff_none)
   oeq_invalid("invitation.accept", "{\"id\":123}", "missing id")

@@ -316,6 +316,7 @@ fn new_slot_runtime_session(dev : RuntimeSession, db : sql::Sql, core : sync::Cl
     asleep_calls: Map::new(),
     sign_out_routes: Map::new(),
     hub_pool: None,
+    hub_sso_asked_for: None,
     desired_mesh_stations: Map::new(),
     autodialed: Map::new(),
     autodial_waiting: Map::new(),

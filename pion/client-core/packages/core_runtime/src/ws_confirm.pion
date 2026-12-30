@@ -248,7 +248,7 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String, done :
       None => ()
     }
   }
-  if sess.stopped || sess.core.membership.is_session_invalidated() {
+  if sess.stopped || sess.core.membership.is_session_invalidated() || sess.core.sso_required_in(ws_id) {
     now_done()
     return
   }
@@ -357,7 +357,11 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String, done :
                   }
                 }
                 effect::Exit::Succeeded(Err(herr)) => {
-                  if herr.status == 403 || herr.status == 404 {
+                  if herr.status == 403 && herr.code == "sso_required" {
+                    sess.ws_confirm_retry_attempt.remove(ws_id)
+                    sess.ws_confirm_retry_pending.remove(ws_id)
+                    runtime_sso_required_http(sess, cs, ws_id, herr, req_seq=req_seq)
+                  } else if herr.status == 403 || herr.status == 404 {
                     sess.ws_confirm_retry_attempt.remove(ws_id)
                     sess.ws_confirm_retry_pending.remove(ws_id)
                     cs.trigger_me_reconcile()

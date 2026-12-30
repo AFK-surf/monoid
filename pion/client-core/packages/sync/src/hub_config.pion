@@ -196,7 +196,7 @@ pub fn ClientCore::trust_mode_of(self : ClientCore, ws : String) -> TrustMode {
 
 pub fn ClientCore::hub_workspace_allowed(self : ClientCore, ws : String) -> Bool {
   ws != "" && self.can_read_workspace(ws) && !self.workspace_cloud_confirm_pending(ws)
-  && !self.vault_safe(ws) && !self.lock_head_unheld(ws)
+  && !self.vault_safe(ws) && !self.lock_head_unheld(ws) && !self.sso_required_in(ws)
 }
 
 /// Whether the Hub carries station `addr` (`<workspace>/<station>`): its way now is the Hub's, or its workspace is

@@ -693,6 +693,9 @@ fn CloudSync::start_me_batch_fiber(self : CloudSync, batch : MeBatch, retried : 
                 // Already retried once with a fresh token and still got 401: keep `pending` dirty
                 // without spinning a timer; token rotation / wake / events open can re-drive.
                 finish_batch_dirty(MeOutcome::Unauthorized(herr.message), Some(("unauthorized", herr.message)), false, false)
+              } else if herr.status == 403 && herr.code == "sso_required" {
+                // Terminal until user finishes SSO: end this batch without scheduling infinite backoff retries.
+                finish_batch_terminal(MeOutcome::Unauthorized(herr.message), Some(("sso_required", herr.message)))
               } else if is_transient_cloud_http_status(herr.status) {
                 finish_batch_dirty(MeOutcome::TransientError(herr.message), Some(("cloud_error", herr.message)), true, false)
               } else {

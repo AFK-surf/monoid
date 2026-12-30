@@ -91,6 +91,9 @@ struct RuntimeSession {
   mesh_transports : Map[String, sync::MeshStationTransport]
   sign_out_routes : Map[Int64, SignOutRoutes]
   mut hub_pool : Option[sync::HubClientPool]
+  /// Sorted comma-joined `linked_hub_routes(sess)` keys for which a Hub `403 sso_required` already triggered `/v1/me?sso=1`.
+  /// Cleared only on Hub grant `200` or session reset/account switch (never by `forget_refusals`).
+  mut hub_sso_asked_for : Option[String]
   /// Every account signed in here and what the device holds once for them, shared by each account's slot
   /// (`account_slots.pion`): among it the one mesh every station's transport is on (`mesh-wire.ts` `meshWire`,
   /// `mesh_attach.pion`), made as the first is attached; closed only as the session stops or the last account's
@@ -461,6 +464,7 @@ fn clear_runtime_ephemeral_caches(sess : RuntimeSession) -> Unit {
   sess.hub_missing_station_refresh_at.clear()
   sess.station_removed_refresh_at.clear()
   ws_confirm_let_go(sess)
+  sess.hub_sso_asked_for = None
   clear_all_ws_confirm_401_state(sess)
   let mdks = sess.md_stores.keys()
   for i in 0..<mdks.length() {
@@ -501,6 +505,7 @@ fn bump_runtime_session_gen(sess : RuntimeSession) -> Int64 {
     Some(pool) => pool.retire()
     None => ()
   }
+  sess.hub_sso_asked_for = None
   clear_all_ws_confirm_401_state(sess)
   // (stations waiting to be dialed for the session that ended: none dialed for the next)
   autodial_waits_let_go(sess)
@@ -590,6 +595,7 @@ fn stop_runtime_session(sess : RuntimeSession) -> Unit {
   sess.hub_missing_station_refresh_at.clear()
   sess.station_removed_refresh_at.clear()
   ws_confirm_let_go(sess)
+  sess.hub_sso_asked_for = None
   clear_all_ws_confirm_401_state(sess)
   match sess.cloud {
     Some(cs) => cs.stop()
@@ -679,6 +685,7 @@ fn new_runtime_session(
     asleep_calls: Map::new(),
     sign_out_routes: Map::new(),
     hub_pool: None,
+    hub_sso_asked_for: None,
     slots: SlotSet::new(),
     desired_mesh_stations: Map::new(),
     autodialed: Map::new(),
