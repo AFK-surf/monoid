@@ -645,8 +645,10 @@ fn cloud_commit_told_soon(sess : RuntimeSession, ws : String) -> Unit {
 /// The pages the views of `wss` committed change told, each once: what each workspace's alone would tell
 /// (`refresh_scoped` of `CloudCommit`), a page of all of them or of none read again once, not once a workspace.
 /// Enqueued and coalesced onto the sliced frame refresh queue (`refresh_cloud_commit_later`) so background cloud
-/// commits yield between topics to foreground `client.focus` and user interactions without exceeding
-/// `FRAME_REFRESHES_MOST` across consecutive commits.
+/// commits yield between topics to foreground `client.focus` and user interactions; `FRAME_REFRESHES_MOST` (64) is
+/// the slice-yield threshold, and the shared placeholder token keeps consecutive cloud commits in one slot so
+/// length stays `<= FRAME_REFRESHES_MOST` after yielding (a cloud token arriving when 64 ordinary entries are already
+/// queued can transiently push length to 65 before the next yield).
 fn cloud_committed_told(sess : RuntimeSession, wss : Array[String]) -> Unit {
   // `CloudCommit` already includes unfiltered `"search"` and `"chatSearch"`; consume the flip flag here.
   let _ = sess.core.take_ui_config_changed_ws()
