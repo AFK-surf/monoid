@@ -1072,3 +1072,46 @@ test "lock_draft_view and lock_live_view decode typed values and enforce sensiti
   }
   if core_bus::view_is_sensitive(core_bus::TypedView::LockLive(true)) { panic("lockLive must not be sensitive") }
 }
+
+///|
+test "share_in_view reads native mark, last_said, and wire JSON, and rejects invalid shapes" {
+  let raw = "{\"site\":\"youtube.com\",\"items\":[{\"id\":\"s-c4\",\"session\":\"s-c4\",\"title\":\"Video\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"\",\"maker\":{\"id\":\"openai\"}}],\"last\":{\"seq\":1,\"preview\":\"done\"},\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"time\":{\"lastActiveAt\":{\"ago\":\"20m\",\"full\":\"\"}}}],\"kept\":{\"station\":\"ws1/st1\",\"id\":\"s-c4\",\"text\":\"last here\"},\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Willow\"}],\"newOn\":\"ws1/st1\",\"loading\":false,\"note\":\"pick one\"}"
+  guard share_in_view(Some(tt_codec(raw))) is Some(sv) else { panic("wire shareIn not decoded") }
+  if sv.site != Some("youtube.com") || sv.items.length() != 1 || sv.stations.length() != 1 || sv.new_on != Some("ws1/st1") || sv.loading || sv.note != Some("pick one") {
+    panic("shareIn top fields mismatch")
+  }
+  guard sv.kept is Some(k) && k.station == "ws1/st1" && k.id == "s-c4" && k.text == "last here" else { panic("shareIn kept mismatch") }
+  if sv.items.items[0].title != "Video" || sv.items.items[0].agents.length() != 1 { panic("shareIn item mismatch") }
+  let mark = codec::Json::String("shareIn mark 1")
+  guard core_bus::view_read("shareIn", raw) is Some(view) else { panic("shareIn view_read") }
+  if core_bus::view_is_sensitive(view) { panic("shareIn must not be sensitive") }
+  guard dl_marked(mark, view, fn() { share_in_view(Some(mark)) }) == Some(sv) else { panic("shareIn native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "shareIn", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = share_in_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(sv) else { panic("shareIn last_said mismatch") }
+  let null_opt = "{\"site\":null,\"items\":[],\"kept\":null,\"stations\":[],\"newOn\":null,\"loading\":true,\"note\":null}"
+  guard share_in_view(Some(tt_codec(null_opt))) is Some(nv) && nv.site is None && nv.kept is None && nv.new_on is None && nv.loading && nv.note is None else {
+    panic("shareIn explicit null optionals rejected")
+  }
+  let omitted = "{\"items\":[],\"stations\":[],\"loading\":false}"
+  guard share_in_view(Some(tt_codec(omitted))) is Some(ov) && ov.site is None && ov.kept is None && ov.new_on is None && !ov.loading && ov.note is None else {
+    panic("shareIn omitted optionals rejected")
+  }
+  let legacy = "{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c3\",\"session\":\"s3\",\"title\":\"Legacy\",\"agents\":[{\"runtime\":\"codex\",\"model\":\"o3\"}],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\",\"thread\":1}],\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Willow\"}],\"loading\":false}"
+  guard share_in_view(Some(tt_codec(legacy))) is Some(lgv) && lgv.items.length() == 1 && lgv.items.items[0].agents.length() == 1 && lgv.items.items[0].agents.items[0].runtime == "codex" && lgv.items.items[0].agents.items[0].agent_text == "" else {
+    panic("legacy shareIn missing agentText rejected")
+  }
+  for s in [
+    "{}",
+    "{\"items\":null,\"stations\":[],\"loading\":false}",
+    "{\"items\":[],\"stations\":null,\"loading\":false}",
+    "{\"items\":[],\"stations\":[],\"loading\":null}",
+    "{\"items\":[{\"id\":\"c1\"}],\"stations\":[],\"loading\":false}",
+    "{\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"title\":\"T\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":null}],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Willow\"}],\"stations\":[],\"loading\":false}",
+  ] {
+    if share_in_view(Some(tt_codec(s))) is Some(_) { panic("invalid shareIn accepted: " + s) }
+  }
+  if share_in_view(Option::None) is Some(_) || share_in_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

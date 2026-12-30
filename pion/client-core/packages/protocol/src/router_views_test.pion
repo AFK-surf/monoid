@@ -2016,3 +2016,95 @@ test "router views: lockDraft and lockLive normalize keyed and unkeyed without v
     _ => panic("native bus must receive TypedView::LockLive(true)")
   }
 }
+
+test "router views: shareIn normalizes off-bus (keyed=false and keyed=true) without view tag, keeps native TypedView::ShareIn, and tolerates unknown fields" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let row1 = core_bus::TypedChatItem::empty("c1", "s1", "ws1/st1", "Maple", "First", false)
+  let row2 = core_bus::TypedChatItem::empty("c2", "s2", "ws1/st1", "Maple", "Second", true)
+  let st1 = core_bus::TypedShareInStation::{ station: "ws1/st1", name: "Maple" }
+  let base = core_bus::TypedView::ShareIn(core_bus::TypedShareInView::{
+    site: Some("youtube.com"),
+    items: core_bus::Rows::of([row1]),
+    kept: None,
+    stations: core_bus::Rows::of([st1]),
+    new_on: Some("ws1/st1"),
+    loading: false,
+    note: None,
+  })
+  let updated = core_bus::TypedView::ShareIn(core_bus::TypedShareInView::{
+    site: Some("youtube.com"),
+    items: core_bus::Rows::of([row2, row1]),
+    kept: Some(core_bus::TypedShareInKept::{ station: "ws1/st1", id: "c2", text: "youtube.com 的链接上次发到这里" }),
+    stations: core_bus::Rows::of([st1]),
+    new_on: Some("ws1/st1"),
+    loading: false,
+    note: None,
+  })
+  let want0 = rv_parse_json("{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"title\":\"First\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}],\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":false}")
+  let want1 = rv_parse_json("{\"site\":\"youtube.com\",\"items\":[{\"id\":\"c2\",\"session\":\"s2\",\"title\":\"Second\",\"agents\":[],\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"},{\"id\":\"c1\",\"session\":\"s1\",\"title\":\"First\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\"}],\"kept\":{\"station\":\"ws1/st1\",\"id\":\"c2\",\"text\":\"youtube.com 的链接上次发到这里\"},\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\"}],\"newOn\":\"ws1/st1\",\"loading\":false}")
+  let cur = [base]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "shareIn", params: [("scope", base_codec::json_str("ws1")), ("source", base_codec::json_str("https://youtu.be/x"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "shareIn" }, fn(_) { () })
+  rv_must(wire_delta_view("shareIn", false) && wire_delta_view("shareIn", true), "wire_delta_view must cover shareIn keyed=false and keyed=true")
+  // 1. Off-bus unkeyed (`keyed=false`)
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first shareIn mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed shareIn frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for shareIn")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical shareIn refresh must stay silent")
+  cur[0] = updated
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply(want0, ops), want1), "unkeyed shareIn delta replay mismatch")
+    }
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want1), "unkeyed shareIn value fallback mismatch")
+    }
+    _ => rv_must(false, "expected Delta or Value on unkeyed shareIn update")
+  }
+  // 2. Off-bus keyed (`keyed=true`)
+  cur[0] = base
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first shareIn mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed shareIn frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for shareIn")
+  }
+  cur[0] = updated
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want1), "keyed shareIn value mismatch")
+    }
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply(want0, ops), want1), "keyed shareIn delta replay mismatch")
+    }
+    _ => rv_must(false, "expected Value or Delta on keyed shareIn update")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::ShareIn
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ShareIn(v))) => rv_must(v.site == Some("youtube.com") && v.items.length() == 2 && v.kept is Some(_), "native first TypedView::ShareIn")
+    _ => rv_must(false, "expected native TypedView::ShareIn first")
+  }
+  cur[0] = base
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ShareIn(v))) => rv_must(v.items.length() == 1 && v.kept is None, "native update stays TypedView::ShareIn")
+    _ => rv_must(false, "expected native TypedView::ShareIn update")
+  }
+  // 4. Unknown field compatibility in wire decode
+  let with_extra = "{\"site\":\"youtube.com\",\"futureTop\":1,\"items\":[{\"id\":\"c1\",\"session\":\"s1\",\"title\":\"First\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\",\"futureItem\":true}],\"kept\":{\"station\":\"ws1/st1\",\"id\":\"c1\",\"text\":\"t\",\"futureKept\":[]},\"stations\":[{\"station\":\"ws1/st1\",\"name\":\"Maple\",\"futureSt\":\"x\"}],\"loading\":false}"
+  guard core_bus::view_read("shareIn", with_extra) is Some(core_bus::TypedView::ShareIn(ev)) else {
+    panic("shareIn must ignore unknown fields")
+  }
+  rv_must(ev.items.length() == 1 && ev.stations.length() == 1 && ev.kept is Some(_), "unknown field decode mismatch")
+}

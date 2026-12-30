@@ -99,6 +99,7 @@ fn rtch_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::DriveBrowse(_)) => other.write_string("db")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LockDraft(_)) => other.write_string("ld")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::LockLive(_)) => other.write_string("ll")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ShareIn(_)) => other.write_string("si")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")

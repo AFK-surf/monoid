@@ -18,7 +18,17 @@ pub fn fixture_share_topic(params : collections::OrderedMap[String, codec::Json]
     _ => ""
   }
   let chat = fn(id : String, title : String, preview : String, maker : String, runtime : String, ago : String) -> codec::Json {
-    codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(id)), ("station", codec::Json::String("ws1/st1")), ("session", codec::Json::String(id)), ("title", codec::Json::String(title)), ("stationName", codec::Json::String("Willow")), ("last", codec::Json::Object(collections::ordered_map_from_array([("preview", codec::Json::String(preview))]))), ("time", codec::Json::Object(collections::ordered_map_from_array([("lastActiveAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String(ago))])))]))), ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(maker)), ("name", codec::Json::String(maker))]))), ("runtime", codec::Json::String(runtime))]))]))]))
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(id)),
+      ("station", codec::Json::String("ws1/st1")),
+      ("session", codec::Json::String(id)),
+      ("title", codec::Json::String(title)),
+      ("unread", codec::Json::False),
+      ("stationName", codec::Json::String("Willow")),
+      ("last", codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Number(1.0, Option::None)), ("preview", codec::Json::String(preview))]))),
+      ("time", codec::Json::Object(collections::ordered_map_from_array([("lastActiveAt", codec::Json::Object(collections::ordered_map_from_array([("ago", codec::Json::String(ago)), ("full", codec::Json::String(""))])))]))),
+      ("agents", codec::Json::Array([codec::Json::Object(collections::ordered_map_from_array([("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(maker)), ("name", codec::Json::String(maker))]))), ("runtime", codec::Json::String(runtime)), ("agentText", codec::Json::String(""))]))])),
+    ]))
   }
   // the one a thing from the same site went to last first, as the core lists them
   let all = [
