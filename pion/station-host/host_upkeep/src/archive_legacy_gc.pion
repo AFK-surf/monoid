@@ -49,6 +49,15 @@ fn Catalog::due_dirty_keys(self : Catalog,now : Int64,force : Bool) -> Result[Ar
   Ok(due)
 }
 
+fn catalog_pad20_int64(v : Int64) -> String {
+  let s = v.to_string()
+  if s.length() >= 20 { return s }
+  let sb = StringBuilder::new()
+  for _ in s.length()..<20 { sb.write_string("0") }
+  sb.write_string(s)
+  sb.to_string()
+}
+
 fn Catalog::due_dirty_batch(
   self : Catalog,
   now : Int64,
@@ -57,21 +66,24 @@ fn Catalog::due_dirty_batch(
   max_bytes : Int64,
 ) -> Result[Array[(String, String)], String] {
   let due : Array[(String, String)] = []
-  let by_key : Map[String, String] = Map::new()
+  let by_sort : Map[String, (String, String)] = Map::new()
   for row in self.entries("d:")? {
     if catalog_dirty_row_due(row.1, now, force)? {
-      by_key.set(row.0, row.1)
+      let fields = row.1.split(" ")
+      let at = base_codec::parse_int64_str(fields[0]).unwrap_or(0L)
+      let sort_key = catalog_pad20_int64(at) + "\t" + row.0
+      by_sort.set(sort_key, row)
     }
   }
-  let keys = station_replica::sort_strings(by_key.keys())
+  let sort_keys = station_replica::sort_strings(by_sort.keys())
   if force || (max_bundles <= 0 && max_bytes <= 0L) {
-    for k in keys { due.push((k, by_key[k])) }
+    for sk in sort_keys { due.push(by_sort[sk]) }
     return Ok(due)
   }
   let mut total_bytes = 0L
-  for k in keys {
-    let row_val = by_key[k]
-    let fields = row_val.split(" ")
+  for sk in sort_keys {
+    let pair = by_sort[sk]
+    let fields = pair.1.split(" ")
     let raw_size = base_codec::parse_int64_str(fields[4]).unwrap_or(0L)
     let size = if raw_size < 0L { 0L } else { raw_size }
     if due.length() > 0 && (
@@ -80,7 +92,7 @@ fn Catalog::due_dirty_batch(
     ) {
       break
     }
-    due.push((k, row_val))
+    due.push(pair)
     total_bytes += size
   }
   Ok(due)

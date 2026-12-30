@@ -332,7 +332,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           if let Some(wc) = warm.cat { wc.release_caches() }
           if let Some(sp) = warm.snap { sp.release_caches() }
           dcu_delete_paths_best_effort(self, db, t, pair.0, pair.1, warm.cat, warm.all_uploaded)
-          if warm.abort_reason == "prelist_mod_changed" { prelist_mod_aborts += 1 }
+          if self.is_stopping() { return if force { Err("Backup cleanup stopped") } else { Ok(()) } }
+          if warm.abort_reason == "prelist_mod_changed" { prelist_mod_aborts += 1 } else { prelist_mod_aborts = 0 }
           if attempt < 3 { continue }
           if !dcu_warm_abort_yields(force, warm) { failure = Some(if warm.abort_err != "" { warm.abort_err } else { catalog_busy }) }
           break
@@ -407,7 +408,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
               if !warm.warmed_due_dirty.contains(row.0) { has_unwarmed_dirty = true }
             }
             let prelist_miss = sweep && cat.match_prelist(warm.prelisted).is_none()
-            let unwarmed_work = (!pending && warm.snap.is_none()) || prelist_miss || has_unwarmed_dirty
+            let unwarmed_work = (!pending && warm.snap.is_none()) || (skip_sweep && pending) || prelist_miss || has_unwarmed_dirty
             if cmp_contended && unwarmed_work {
               cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else if prelist_miss { "prelist_miss" } else { "unwarmed_work" }
               cat.release_caches()
@@ -524,7 +525,7 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
         }
         let cleanup_cat = match locked_cat { Some(c) => Some(c); None => warm.cat }
         dcu_delete_paths_best_effort(self, db, t, pair.0, pair.1, cleanup_cat, cleanup_paths)
-        if result == Err(DCU_RETRY_PREWRITE) { continue }
+        if result == Err(DCU_RETRY_PREWRITE) { prelist_mod_aborts = 0; continue }
         if result == Err(DCU_YIELD_BUSY) {
           if force { failure = Some(catalog_busy) }
           break

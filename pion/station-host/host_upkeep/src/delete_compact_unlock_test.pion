@@ -618,28 +618,24 @@ test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes
   let loc_a = live_ok(mark_cat.get("b:s:" + a_keep_sha)).unwrap_or("")
   let loc_b = live_ok(mark_cat.get("b:s:" + b_victim_sha)).unwrap_or("")
   ca_round_must(loc_a != "" && loc_b != "" && loc_a != loc_b, "two distinct bundles")
-  let d_key_b = "d:" + loc_b.split(" ")[1]
   live_ok(mark_cat.set("f:" + a_dead_sha, None))
   live_ok(mark_cat.release_cas(a_dead_sha))
   live_ok(mark_cat.set("f:" + b_dead_sha, None))
   live_ok(mark_cat.release_cas(b_dead_sha))
   live_ok(mark_cat.commit([], rig.now_ref[0]))
 
-  // Age both `d:` rows past 20h and remember which `entries("d:")` index belongs to Pack B.
+  // Age both `d:` rows past 20h.
   let d_cat = live_ok(side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN))
   let d_rows = live_ok(d_cat.entries("d:"))
   ca_round_must(d_rows.length() == 2, "two dirty bundle markers")
-  let mut idx_b = -1
-  for i in 0..<d_rows.length() {
-    let dp = d_rows[i].1.split(" ")
-    live_ok(d_cat.set(d_rows[i].0, Some((rig.now_ref[0] - 72000001L).to_string() + " " + dp[1] + " " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5])))
-    if d_rows[i].0 == d_key_b { idx_b = i }
+  for row in d_rows {
+    let dp = row.1.split(" ")
+    live_ok(d_cat.set(row.0, Some((rig.now_ref[0] - 72000001L).to_string() + " " + dp[1] + " " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5])))
   }
-  ca_round_must(idx_b == 0 || idx_b == 1, "located dirty marker for Pack B")
   live_ok(d_cat.commit([], rig.now_ref[0]))
   cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
 
-  let staged_puts : Array[String] = []
+  let staged_puts : Array[(String, Bytes)] = []
   let mut injected = false
   let mut in_side = false
   let mut failed_fence_put = false
@@ -665,7 +661,7 @@ test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes
     }
     let resp = base_send(method, url, headers, body)
     if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
-      staged_puts.push(key)
+      staged_puts.push((key, body.slice(0, body.length())))
     }
     resp
   }, fn() {})
@@ -674,8 +670,26 @@ test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes
   ca_round_must(res.is_err(), "compact must fail when fence.commit returns offline")
   ca_round_must(injected && staged_puts.length() == 2, "both dirty packs pre-packed before lock")
   ca_round_must(failed_fence_put, "hook fired on locked PUT /fence.enc")
-  let adopted_key = staged_puts[1 - idx_b]
-  let unadopted_key = staged_puts[idx_b]
+  // Identify Pack A vs Pack B directly by bundle directory membership, independent of iteration/sort order.
+  let mut adopted_key = ""
+  let mut unadopted_key = ""
+  for sp in staged_puts {
+    let raw = sp.1
+    let ptr = raw.length() - 28
+    let toc_len = ((raw[ptr + 4].to_int() & 255) << 24) |
+    ((raw[ptr + 5].to_int() & 255) << 16) |
+    ((raw[ptr + 6].to_int() & 255) << 8) |
+    (raw[ptr + 7].to_int() & 255)
+    let toc_id = crypto::sha256_hex(raw.slice(ptr - toc_len, ptr))
+    let desc = station_replica::BundleRef::{ id: toc_id, size: raw.length(), toc_bytes: None }
+    let dir = live_ok(station_replica::open_bundle(d_cat.key, d_cat.ctx("bundles/v1"), desc, fn(off, len) { Ok(raw.slice(off, off + len)) }))
+    for e in dir.entries {
+      if e.hash == a_keep_sha { adopted_key = sp.0 }
+      if e.hash == b_victim_sha { unadopted_key = sp.0 }
+    }
+  }
+  ca_round_must(adopted_key != "" && unadopted_key != "" && adopted_key != unadopted_key,
+    "identified adopted Pack A and unadopted Pack B from bundle entries")
   ca_round_must(rig.bucket.objects.contains(adopted_key),
     "adopted pre-pack bundle must NOT be deleted on uncertain fence.commit: " + adopted_key)
   ca_round_must(!rig.bucket.objects.contains(unadopted_key),

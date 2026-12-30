@@ -589,6 +589,11 @@ fn dcu_warm_compact(
       Err(e) if dcu_is_cancel(arch, e) => { cat.release_caches(); return Err(e) }
       Err(e) => return Ok(CompactWarmup::{ ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true, abort_reason: "scan", abort_err: e })
     }
+    if arch.is_stopping() {
+      cat.release_caches()
+      dcu_delete_paths_best_effort(arch, db, t, ws, origin, Some(cat), all_uploaded)
+      return Err("Backup cleanup stopped")
+    }
     if catalog_mod_seq(t, ws, origin) != mod_seq0 {
       return Ok(CompactWarmup::{
         ..dcu_empty_compact(), cat: Some(cat), prewrite_aborted: true, warm_roots_aborted: true,
