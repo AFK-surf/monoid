@@ -4,9 +4,7 @@
 // Pure `#derive(Eq, Json)` matching `shared/shapes/chat.ts` 1:1; `view_text` strips `None`-as-`null` fields
 // via `strip_null_fields`, keeping `ChatsView`'s `keepNone` keys and `note.text`.
 //
-// Also retains the shared `b*` / `j*` / `rows_same` / `bus_json_equal` helpers used by
-// the remaining unmigrated `core_bus` bridge files (`typed_chat`, `typed_chat_letters`, `typed_history`,
-// `typed_profile`, `typed_station`, `typed_station_parts`, `typed_connect`).
+// Also retains the shared `rows_same` / `bus_json_equal` helpers used across `core_bus`.
 
 import "base_codec"
 import "json"
@@ -593,21 +591,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Shared helpers retained for the remaining unmigrated `core_bus` bridge files.
-
-fn bfield(v : Option[base_codec::Json], key : String) -> Option[base_codec::Json] {
-  match v {
-    Some(base_codec::Json::Obj(fields)) => {
-      let mut i = fields.length() - 1
-      while i >= 0 {
-        if fields[i].0 == key { return Some(fields[i].1) }
-        i = i - 1
-      }
-      None
-    }
-    _ => None
-  }
-}
+// Shared equality helpers for typed views and `BusJson`.
 
 fn bdouble_eq(a : Double, b : Double) -> Bool { a == b || (a != a && b != b) }
 
@@ -617,26 +601,6 @@ fn bopt_double_eq(a : Option[Double], b : Option[Double]) -> Bool {
     (None, None) => true
     _ => false
   }
-}
-
-fn btext(v : Option[base_codec::Json], key : String) -> String {
-  match bfield(v, key) { Some(base_codec::Json::Str(s)) => s; _ => "" }
-}
-
-fn bopt_text(v : Option[base_codec::Json], key : String) -> Option[String] {
-  match bfield(v, key) { Some(base_codec::Json::Str(s)) => Some(s); _ => None }
-}
-
-fn bflag(v : Option[base_codec::Json], key : String) -> Bool {
-  match bfield(v, key) { Some(base_codec::Json::Bool(true)) => true; _ => false }
-}
-
-fn bitems(v : Option[base_codec::Json], key : String) -> Array[base_codec::Json] {
-  match bfield(v, key) { Some(base_codec::Json::Arr(a)) => a; _ => [] }
-}
-
-fn bis_obj(v : Option[base_codec::Json]) -> Bool {
-  match v { Some(base_codec::Json::Obj(_)) => true; _ => false }
 }
 
 fn rows_same[T : Eq](a : ImmArray[T], b : ImmArray[T]) -> Bool {
