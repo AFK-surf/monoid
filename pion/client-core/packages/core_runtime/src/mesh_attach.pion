@@ -72,7 +72,7 @@ fn drive_mesh_admission(
   ctrl : sync::MeshStationTransport,
   req_session_gen : Int64,
 ) -> Unit {
-  if sess.stopped || sess.session_gen != req_session_gen || !sess.live_sync_enabled || !sess.core.can_read_workspace(ws) {
+  if sess.stopped || sess.session_gen != req_session_gen || !sess.live_sync_enabled || !sess.core.can_read_workspace(ws) || sess.core.sso_required_in(ws) {
     return
   }
   let req_ep = match sess.core.membership.required_cred_epoch_of(ws) {
@@ -87,6 +87,7 @@ fn drive_mesh_admission(
       sess.session_gen == req_session_gen &&
       sess.live_sync_enabled &&
       sess.core.can_read_workspace(ws) &&
+      !sess.core.sso_required_in(ws) &&
       sess.mesh_transports.get(st).is_some()
     },
   )
@@ -590,6 +591,10 @@ fn handle_station_connect_call(sess : RuntimeSession, id : Int64, params : base_
     emit_call_err(sess, id, "access_revoked", "workspace access revoked")
     return
   }
+  if sess.core.sso_required_in(target_ws) {
+    emit_call_err(sess, id, "sso_required", "organization SSO verification required")
+    return
+  }
   let target_st = match sess.core.membership.bind_station_checked(target_ws, raw_target_st) {
     Ok(canon) => canon
     Err(msg) => {
@@ -723,7 +728,7 @@ fn readmit_unless_hub_carried(
   ctrl : sync::MeshStationTransport,
   req_session_gen : Int64,
 ) -> Unit {
-  if sess.core.hub_carried(st) {
+  if sess.core.sso_required_in(ws) || sess.core.hub_carried(st) {
     return
   }
   drive_mesh_admission(sess, ws, st, ctrl, req_session_gen)

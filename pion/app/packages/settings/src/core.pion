@@ -83,6 +83,7 @@ pub struct Core {
   pub local_install : (Bool) -> Unit
   pub open_link : (String) -> Unit
   pub vault_oauth : (String, String, String, String, (Result[String, String]) -> Unit) -> Unit
+  pub org_sso : (String, String, (Result[String, String]) -> Unit) -> Unit
   pub open_screen : (String, String) -> Unit
   pub pick_picture : ((Option[Bytes]) -> Unit) -> Bool
   pub bars : () -> (Array[Array[String]], Int)

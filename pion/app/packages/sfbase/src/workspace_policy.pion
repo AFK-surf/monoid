@@ -444,6 +444,7 @@ fn device_out_words(p : Page, ws : String) -> Option[String] {
   guard of != "" && of != ws else { return Option::None }
   match signals::untracked(fn() { workspace_device_block(of) }) {
     Some(b) => Some(match b.code {
+      "sso_required" => if b.label != "" { sf::t("web-pages.deviceAccess.ssoTitleNamed", args=[("label", b.label)]) } else { sf::t("web-pages.deviceAccess.ssoTitle") }
       "device_off_network_blocked" => sf::t("web-pages.deviceAccess.offNetworkTitle")
       "device_revoked" => sf::t("web-pages.deviceAccess.revokedTitle")
       "device_exception_expired" => sf::t("web-pages.deviceAccess.expiredTitle")

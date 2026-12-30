@@ -119,12 +119,21 @@ pub enum RefreshTokenError {
   Transient(String)
 }
 
+/// Organization SSO verification metadata carried by `/v1/me?sso=1` placeholder rows or
+/// `403 { "error": "sso_required", "org": "...", "label": "..." }` responses.
+#derive(Eq)
+pub struct CloudSsoRequired {
+  pub org : String
+  pub label : String
+}
+
 /// Structured HTTP error carrying exact status code (no fragile substring parsing).
 pub struct CloudHttpError {
   pub status : Int
   pub code : String
   pub message : String
   pub retry_after_ms : Option[Int]
+  pub sso : Option[CloudSsoRequired]
 }
 
 /// Real `AccountEvent` variants strictly matching `cloud/src/types.ts:49-63`
@@ -196,6 +205,9 @@ pub struct CloudSync {
   mut on_workspace_unauthorized : Option[(String, Int64, Int64, Int64, CloudHttpError) -> Unit]
   // (whether this device may enter a workspace, as an ask for its credential was answered: `cc_device_access.pion`)
   mut on_device_access : Option[(String, DeviceAccessSaid) -> Unit]
+  // (whether an organization requires SSO step-up before reading or dialing this workspace)
+  mut on_sso_required : Option[(String, CloudSsoRequired, Int64) -> Unit]
+  mut sso_blocked_getter : Option[(String) -> Bool]
 }
 
 pub fn CloudSync::new(
@@ -261,6 +273,8 @@ pub fn CloudSync::new(
     on_me_unauthorized_res: None,
     on_workspace_unauthorized: None,
     on_device_access: None,
+    on_sso_required: None,
+    sso_blocked_getter: None,
   }
   cs.retry_failed_cred_deletes()
   cs
@@ -321,6 +335,29 @@ pub fn CloudSync::set_on_device_access(self : CloudSync, cb : Option[(String, De
 fn CloudSync::say_device_access(self : CloudSync, ws : String, said : DeviceAccessSaid) -> Unit {
   match self.on_device_access {
     Some(cb) => cb(ws, said)
+    None => ()
+  }
+}
+
+/// Told when a workspace request or credential ask returns `403 sso_required`.
+pub fn CloudSync::set_on_sso_required(self : CloudSync, cb : Option[(String, CloudSsoRequired, Int64) -> Unit]) -> Unit {
+  self.on_sso_required = cb
+}
+
+pub fn CloudSync::set_sso_blocked_getter(self : CloudSync, getter : Option[(String) -> Bool]) -> Unit {
+  self.sso_blocked_getter = getter
+}
+
+fn CloudSync::is_sso_blocked_in(self : CloudSync, ws : String) -> Bool {
+  match self.sso_blocked_getter {
+    Some(g) => g(ws)
+    None => false
+  }
+}
+
+fn CloudSync::say_sso_required(self : CloudSync, ws : String, sso : CloudSsoRequired, req_seq : Int64 = 0L) -> Unit {
+  match self.on_sso_required {
+    Some(cb) => cb(ws, sso, req_seq)
     None => ()
   }
 }
@@ -700,8 +737,8 @@ fn CloudSync::fork_event_workspace_refresh(
   let captured_boundary_id = self.current_boundary_id(wid)
   // (the account's gate closed: read as it opens, `cc_account_limited.pion`)
   let waits = self.workspace_waits(wid)
-  // No bearer (signed out while the event was queued): nothing is asked.
-  if waits || self.token.length() == 0 {
+  // No bearer (signed out while the event was queued) or SSO-blocked: nothing is asked.
+  if waits || self.token.length() == 0 || self.is_sso_blocked_in(wid) {
     return
   }
   // Reserve the read before the fiber can yield to an account refresh or wait for a token.
@@ -756,7 +793,11 @@ fn CloudSync::fork_event_workspace_refresh(
             }
             effect::Exit::Succeeded(Err(herr)) => {
               self.workspace_answered(wid, herr.status, herr.retry_after_ms)
-              if herr.status == 403 || herr.status == 404 {
+              if herr.status == 403 && herr.code == "sso_required" {
+                // Mark workspace SSO-blocked without calling `trigger_me_reconcile()` to avoid 403 -> /v1/me loops.
+                let sso = match herr.sso { Some(s) => s; None => CloudSsoRequired::{ org: "", label: "" } }
+                self.say_sso_required(wid, sso, req_seq=req_seq)
+              } else if herr.status == 403 || herr.status == 404 {
                 // NEVER drop_workspace directly on 403/404 (prevents stale 403/404 from wiping rejoined
                 // workspaces or account-level `403 not_beta` from wiping valid workspaces): reconcile `/v1/me`!
                 self.trigger_me_reconcile()
@@ -890,7 +931,7 @@ pub fn CloudSync::start_events_ws(
         None => ()
       }
       match self.on_unauthorized_err {
-        Some(cb) => cb(CloudHttpError::{ status: 401, code: "unauthorized", message: "events ws unauthorized", retry_after_ms: None })
+        Some(cb) => cb(CloudHttpError::{ status: 401, code: "unauthorized", message: "events ws unauthorized", retry_after_ms: None, sso: None })
         None => ()
       }
     }),

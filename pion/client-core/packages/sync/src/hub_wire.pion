@@ -869,17 +869,27 @@ fn SharedHubLink::open_granted_k(
   k : (effect::Exit[Unit]) -> Unit,
 ) -> Unit {
   let allowed = json_strs(grant, "workspaces")
+  let sso_blocked = json_strs(grant, "sso_blocked")
   let grant_url = hub_normalize_url(j_str(grant, "hub_url")).unwrap_or("")
   if self.closed || grant_url != self.url || j_str(grant, "token") == ""
   || j_str(grant, "client_id") == "" {
     k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
     return
   }
+  let mut remaining = 0
   for ws in self.workspaces {
+    if sso_blocked.contains(ws) {
+      continue
+    }
     if !allowed.contains(ws) {
       k(effect::Exit::Failed(hub_error(HUB_UNAVAILABLE)))
       return
     }
+    remaining += 1
+  }
+  if remaining == 0 {
+    k(effect::Exit::Failed(hub_error(HUB_TOKEN_REFUSED)))
+    return
   }
   let dial_started_at = self.sh.rt.now()
   // Keep the open completion until it delivers its handle, so a shutdown racing with open can close it.

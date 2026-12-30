@@ -71,7 +71,7 @@ function unkept(file: Response): Response {
  * made, L4ES sending back a manager who connected a workspace's compute, a service sending back a person who signed in to it for their vault, a console asking for a machine's station
  * to be added (/connect/station), and a station's web service on a page of its own. Every other page is the app's.
  */
-const WEB_PAGES = /^\/(login|auth\/callback|slack\/installed|l4es\/connected|vault\/oauth|connect\/station|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
+const WEB_PAGES = /^\/(login|auth\/callback|slack\/installed|l4es\/connected|sso\/complete|vault\/oauth|connect\/station|w\/[^/]+\/s\/[^/]+\/services\/[^/]+)\/?$/;
 
 /** The file that answers `request`: web.html (at /web, as Cloudflare serves a page's .html) for one of WEB_PAGES. */
 function fileOf(request: Request): Request {

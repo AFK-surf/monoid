@@ -265,7 +265,7 @@ test "runtime: 4H-27 every call to still.fail cloud as an account says a beta ap
 /// The held `fetch` of `url` sent as `bearer`, taken out of the held calls.
 fn rls_take_as(h : Harness, url : String, bearer : String) -> Option[HeldCall] {
   for c in h.held {
-    if !c.taken && c.op == "fetch" && call_url(c) == url && call_header(c, "authorization") == "Bearer " + bearer {
+    if !c.taken && c.op == "fetch" && fetch_url_matches(c, url) && call_header(c, "authorization") == "Bearer " + bearer {
       c.taken = true
       return Some(c)
     }

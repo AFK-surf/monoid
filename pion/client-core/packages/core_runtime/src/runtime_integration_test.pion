@@ -802,11 +802,23 @@ fn call_header(c : HeldCall, name : String) -> String {
   }
 }
 
+fn call_method(c : HeldCall) -> String {
+  match base_codec::json_get(c.args, "method") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn fetch_url_matches(c : HeldCall, url : String) -> Bool {
+  let got = call_url(c)
+  got == url || (call_method(c) == "GET" && url.ends_with("/v1/me") && got == url + "?sso=1")
+}
+
 /// The held `fetch` of `url` (method and path), taken out of the held calls.
 fn Harness::take_fetch(self : Harness, url : String) -> Option[HeldCall] {
   for i in 0..<self.held.length() {
     let c = self.held[i]
-    if !c.taken && c.op == "fetch" && call_url(c) == url {
+    if !c.taken && c.op == "fetch" && fetch_url_matches(c, url) {
       c.taken = true
       return Some(c)
     }
@@ -817,7 +829,7 @@ fn Harness::take_fetch(self : Harness, url : String) -> Option[HeldCall] {
 fn Harness::fetches_of(self : Harness, url : String) -> Int {
   let mut n = 0
   for i in 0..<self.held.length() {
-    if !self.held[i].taken && self.held[i].op == "fetch" && call_url(self.held[i]) == url {
+    if !self.held[i].taken && self.held[i].op == "fetch" && fetch_url_matches(self.held[i], url) {
       n += 1
     }
   }

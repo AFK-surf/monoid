@@ -355,6 +355,8 @@ fn main() -> Unit {
   sfbase::take_window_said()
   // 添加 › Slack 账号: the sign-in on this host's browser (sfcore's vault_oauth.mbt)
   sfbase::vault_oauth_of.v = sfcore::vault_oauth
+  sfbase::org_sso_of.v = Some(sfcore::org_sso_start)
+  sfbase::org_sso_cancel_of.v = sfcore::org_sso_cancel
   if sfbase::lone_page.v is Option::None {
     // scripted runs: a chat opened by words in its title once Home lists it (STILLFAIL_OPEN_CHAT), or by its station and
     // session at once (STILLFAIL_OPEN_SESSION=<workspace>/<station>|<session>)

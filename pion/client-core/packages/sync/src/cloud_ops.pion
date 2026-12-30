@@ -109,6 +109,10 @@ fn cloud_error_key(code : String) -> Option[String] {
     "device_revoked" => Some("core-misc.cloud.device_revoked")
     "device_exception_expired" => Some("core-misc.cloud.device_exception_expired")
     "device_request_already_pending" => Some("core-misc.cloud.device_request_already_pending")
+    "sso_required" => Some("core-misc.cloud.sso_required")
+    "sso_identity_mismatch" => Some("core-misc.cloud.sso_identity_mismatch")
+    "sso_identity_taken" => Some("core-misc.cloud.sso_identity_taken")
+    "sso_expired" => Some("core-misc.cloud.sso_expired")
     "reason_required" => Some("core-misc.cloud.reason_required")
     "reason_too_long" => Some("core-misc.cloud.reason_too_long")
     "org_station_boundary" => Some("core-misc.cloud.org_station_boundary")
@@ -554,9 +558,11 @@ pub fn cloud_op_rereads(
   let made = method == "POST" && at == "/v1/workspaces"
   let joined = at.starts_with("/v1/invitations/") && at.ends_with("/accept")
   let declined = method == "POST" && at.starts_with("/v1/invitations/") && at.ends_with("/decline")
+  let sso_finished = method == "POST" && p.length() == 5 && p[0] == "v1" && p[1] == "orgs" && p[3] == "sso" && p[4] == "finish"
   let reaches = made ||
   joined ||
   declined ||
+  sso_finished ||
   at == "/v1/me" ||
   at.starts_with("/v1/me/") ||
   at == "/v1/billing/sync" ||

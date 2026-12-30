@@ -14,6 +14,7 @@ interface RenderedStandPage {
   lead: string;
   actionHref: string | null;
   actionLabel: string | null;
+  actionLinks: { href: string; label: string }[];
 }
 
 interface MountOptions {
@@ -71,12 +72,14 @@ function extractStandPage(vnode: unknown): RenderedStandPage {
     const n = cur as VNode;
     if (n.type === "StandPage") {
       const actions = flatten(n.props.actions);
-      const link = actions.find((a): a is VNode => Boolean(a && typeof a === "object" && (a as VNode).type === "ButtonLink"));
+      const links = actions.filter((a): a is VNode => Boolean(a && typeof a === "object" && (a as VNode).type === "ButtonLink"));
+      const link = links[0];
       return {
         title: String(n.props.title ?? ""),
         lead: String(n.props.lead ?? ""),
         actionHref: link ? String(link.props.href ?? "") : null,
         actionLabel: link ? textOf(link.children) : null,
+        actionLinks: links.map((item) => ({ href: String(item.props.href ?? ""), label: textOf(item.children) })),
       };
     }
     if (typeof n.type === "function") {
@@ -109,7 +112,7 @@ function loadTranspiled(relPath: string): string {
   return code;
 }
 
-function mountOAuthPage(pageFile: "l4es.tsx" | "slack.tsx" | "vault-oauth.tsx", opts: MountOptions): MountedPage {
+function mountOAuthPage(pageFile: "l4es.tsx" | "slack.tsx" | "vault-oauth.tsx" | "sso.tsx", opts: MountOptions): MountedPage {
   const replaced: string[] = [];
   const calls: { method: string; params: Record<string, unknown> }[] = [];
   const unhandled: unknown[] = [];
@@ -699,4 +702,172 @@ test("OAuth pages ignore late settlement after unmount without unhandled rejecti
   vaultGate.reject(new Error("late failure"));
   await vaultPage.flush();
   assert.deepEqual(vaultPage.unhandled, []);
+
+  const ssoGate = deferred<void>();
+  const ssoPage = mountOAuthPage("sso.tsx", {
+    search: "?org=org-acme&code=c1&state=s1",
+    takeSignedIn: () => ssoGate.promise,
+  });
+  ssoPage.unmount();
+  ssoGate.reject(new Error("late failure"));
+  await ssoPage.flush();
+  assert.deepEqual(ssoPage.unhandled, []);
+});
+
+// ---------------------------------------------------------------------------
+// 5. Organization OIDC SSO callback page (`sso.tsx` & `oauth-callbacks.ts`)
+// ---------------------------------------------------------------------------
+
+test("planSsoCallback handles done, returned, error, missing params, and valid callback", () => {
+  assert.deepEqual(oauthCallbacks.planSsoCallback("?done=1"), { kind: "done" });
+  assert.deepEqual(oauthCallbacks.planSsoCallback("?returned=1"), { kind: "returned" });
+  assert.deepEqual(oauthCallbacks.planSsoCallback("?error=sso_denied"), { kind: "error", error: "sso_denied" });
+  assert.deepEqual(oauthCallbacks.planSsoCallback("?error=sso_refused"), { kind: "error", error: "sso_refused" });
+  assert.deepEqual(oauthCallbacks.planSsoCallback(""), { kind: "error", error: "sso_unavailable" });
+  assert.deepEqual(oauthCallbacks.planSsoCallback("?org=org-acme&code=c1"), { kind: "error", error: "sso_unavailable" });
+  assert.deepEqual(oauthCallbacks.planSsoCallback("?org=org-acme&state=s1"), { kind: "error", error: "sso_unavailable" });
+  assert.deepEqual(oauthCallbacks.planSsoCallback("?code=c1&state=s1"), { kind: "error", error: "sso_unavailable" });
+  assert.deepEqual(oauthCallbacks.planSsoCallback("?org=org-acme&code=c1&state=s1"), {
+    kind: "finish",
+    org: "org-acme",
+    code: "c1",
+    state: "s1",
+    iss: null,
+  });
+  assert.deepEqual(oauthCallbacks.planSsoCallback("?org=org-acme&code=c1&state=s1&iss=https%3A%2F%2Fidp.example"), {
+    kind: "finish",
+    org: "org-acme",
+    code: "c1",
+    state: "s1",
+    iss: "https://idp.example",
+  });
+});
+
+test("finishSso completes with iss, handles signedOut, retries forbidden/org_not_found, stops on terminal error, and catches throws", async () => {
+  const calls: { method: string; params: Record<string, unknown> }[] = [];
+  const res = await oauthCallbacks.finishSso(
+    { kind: "finish", org: "org-acme", code: "c1", state: "s1", iss: "https://idp.example" },
+    {
+      takeSignedIn: async () => {},
+      accounts: async () => [{ sub: "u-1", email: "lin@example.com" }],
+      call: async (method, params) => {
+        calls.push({ method, params });
+        return { ok: true };
+      },
+    },
+  );
+  assert.equal(res, "done");
+  assert.deepEqual(calls, [
+    {
+      method: "org.sso.finish",
+      params: { account: "u-1", org: "org-acme", code: "c1", state: "s1", iss: "https://idp.example" },
+    },
+  ]);
+
+  let called = false;
+  const signedOut = await oauthCallbacks.finishSso(
+    { kind: "finish", org: "org-acme", code: "c1", state: "s1", iss: null },
+    {
+      takeSignedIn: async () => {},
+      accounts: async () => [],
+      call: async () => {
+        called = true;
+        return {};
+      },
+    },
+  );
+  assert.equal(signedOut, "signedOut");
+  assert.equal(called, false);
+
+  const tried: string[] = [];
+  const retried = await oauthCallbacks.finishSso(
+    { kind: "finish", org: "org-acme", code: "c1", state: "s1", iss: null },
+    {
+      takeSignedIn: async () => {},
+      accounts: async () => [
+        { sub: "u-0", email: "stale@example.com" },
+        { sub: "u-1", email: "one@example.com" },
+        { sub: "u-2", email: "two@example.com" },
+      ],
+      call: async (_m, params) => {
+        tried.push(String(params.account));
+        if (params.account === "u-0") throw { code: "invalid_token", message: "expired" };
+        if (params.account === "u-1") throw { code: "forbidden", message: "forbidden" };
+        return { ok: true };
+      },
+    },
+  );
+  assert.equal(retried, "done");
+  assert.deepEqual(tried, ["u-0", "u-1", "u-2"]);
+
+  const triedTerminal: string[] = [];
+  const terminal = await oauthCallbacks.finishSso(
+    { kind: "finish", org: "org-acme", code: "c1", state: "s1", iss: null },
+    {
+      takeSignedIn: async () => {},
+      accounts: async () => [
+        { sub: "u-1", email: "one@example.com" },
+        { sub: "u-2", email: "two@example.com" },
+      ],
+      call: async (_m, params) => {
+        triedTerminal.push(String(params.account));
+        throw { code: "sso_identity_mismatch", message: "mismatch" };
+      },
+    },
+  );
+  assert.deepEqual(terminal, { error: "sso_identity_mismatch" });
+  assert.deepEqual(triedTerminal, ["u-1"]);
+
+  const r1 = await oauthCallbacks.finishSso(
+    { kind: "finish", org: "org-acme", code: "c1", state: "s1", iss: null },
+    {
+      takeSignedIn: async () => { throw { code: "offline", message: "offline" }; },
+      accounts: async () => [],
+      call: async () => ({}),
+    },
+  );
+  assert.deepEqual(r1, { error: "offline" });
+
+  const r2 = await oauthCallbacks.finishSso(
+    { kind: "finish", org: "org-acme", code: "c1", state: "s1", iss: null },
+    {
+      takeSignedIn: async () => {},
+      accounts: async () => { throw new Error("boom"); },
+      call: async () => ({}),
+    },
+  );
+  assert.deepEqual(r2, { error: "boom" });
+});
+
+test("sso.tsx distinguishes sso_refused from sso_denied, renders returned state, and sends signedOut users to /login?return_to=%2F", async () => {
+  const refused = mountOAuthPage("sso.tsx", { search: "?error=sso_refused" });
+  await refused.flush();
+  assert.equal(refused.current().title, "web-pages.cloud.ssoComplete.failed");
+  assert.equal(refused.current().lead, 'web-pages.cloud.ssoComplete.sso_unavailable:{"name":"still.fail"}');
+  assert.equal(refused.current().actionHref, "/");
+  refused.unmount();
+
+  const returned = mountOAuthPage("sso.tsx", { search: "?returned=1" });
+  await returned.flush();
+  assert.equal(returned.current().title, "web-pages.cloud.ssoComplete.returned");
+  assert.equal(returned.current().lead, 'web-pages.cloud.ssoComplete.returnedBody:{"name":"still.fail"}');
+  returned.unmount();
+
+  const signedOut = mountOAuthPage("sso.tsx", {
+    search: "?org=org-acme&code=c1&state=s1",
+    accounts: async () => [],
+  });
+  await signedOut.flush();
+  assert.equal(signedOut.current().actionHref, "/login?return_to=%2F");
+  signedOut.unmount();
+
+  const expired = mountOAuthPage("sso.tsx", { search: "?error=sso_expired" });
+  await expired.flush();
+  assert.equal(expired.current().title, "web-pages.cloud.ssoComplete.failed");
+  assert.equal(expired.current().lead, 'web-pages.cloud.ssoComplete.sso_expired:{"name":"still.fail"}');
+  assert.deepEqual(expired.current().actionLinks, [
+    { href: "/login", label: "web-pages.signIn.again" },
+    { href: "/", label: 'web-pages.cloud.backTo:{"name":"still.fail"}' },
+  ]);
+  expired.unmount();
 });
