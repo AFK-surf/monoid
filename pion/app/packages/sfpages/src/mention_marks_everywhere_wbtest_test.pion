@@ -107,10 +107,23 @@ fn mme_rows(rev : signals::Signal[Int]) -> sfbase::Source {
     if name == "chatRow" {
       let n = rev.get()
       let agent = fn(runtime : String, maker : String) {
-        codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::String(runtime)), ("runtime", codec::Json::String(runtime)), ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(maker))])))]))
+        codec::Json::Object(collections::ordered_map_from_array([
+          ("runtime", codec::Json::String(runtime)),
+          ("agentText", codec::Json::String(runtime)),
+          ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String(maker))]))),
+        ]))
       }
       let agents = if n <= 1 { [agent("codex", "openai")] } else { [agent("codex", "openai"), agent("claude", "anthropic")] }
-      let row = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("x")), ("title", codec::Json::String("发布清单")), ("agents", codec::Json::Array(agents))]))
+      let asked = settings::text(Some(codec::Json::Object(params)), "session")
+      let row = codec::Json::Object(collections::ordered_map_from_array([
+        ("id", codec::Json::String(asked)),
+        ("session", codec::Json::String(asked)),
+        ("title", codec::Json::String("发布清单")),
+        ("agents", codec::Json::Array(agents)),
+        ("unread", codec::Json::False),
+        ("station", codec::Json::String("ws1/st1")),
+        ("stationName", codec::Json::String("Willow")),
+      ]))
       // (0: not said yet; -1: no such row, `null`: gone, or no longer the viewer's)
       return sfbase::Topic::{ value: if n == 0 { Option::None } else if n < 0 { Some(codec::Json::Null) } else { Some(row) }, error: Option::None, version: n }
     }
@@ -313,16 +326,18 @@ test "board draft card, editor, and dispatch sync renamed chat mentions while pr
         let asked = settings::text(Some(codec::Json::Object(params)), "session")
         if asked == "c2" || asked == "s-c2" {
           let agent = codec::Json::Object(collections::ordered_map_from_array([
-            ("key", codec::Json::String("codex")),
             ("runtime", codec::Json::String("codex")),
+            ("agentText", codec::Json::String("Codex")),
             ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("openai"))]))),
           ]))
           let row = codec::Json::Object(collections::ordered_map_from_array([
             ("id", codec::Json::String("c2")),
             ("session", codec::Json::String("s-c2")),
-            ("station", codec::Json::String("ws1/st1")),
             ("title", codec::Json::String(title.get())),
             ("agents", codec::Json::Array([agent])),
+            ("unread", codec::Json::False),
+            ("station", codec::Json::String("ws1/st1")),
+            ("stationName", codec::Json::String("Willow")),
           ]))
           return sfbase::Topic::{ value: Some(row), error: Option::None, version: 1 }
         }

@@ -85,8 +85,8 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
       Some(Option::None) =>
       match (named(), peek_state()) {
         (Named::Chat(_, _, history, seq), Some(st)) =>
-        match peek_row(st) {
-          Some(Some(item)) => Some((item, settings::flag(st.value, "archived"), history, seq))
+        match peek_card_row(st) {
+          Some(Some((item, archived))) => Some((item, archived, history, seq))
           _ => Option::None
         }
         _ => Option::None
@@ -141,7 +141,7 @@ fn chat_card_node(parent : view::View, src : sfbase::Source, scope_ : String, he
             if st.error is Some(_) {
               Gone
             } else {
-              match peek_row(st) {
+              match peek_card_row(st) {
                 Some(Some(_)) => Found
                 Some(Option::None) => Gone
                 Option::None =>

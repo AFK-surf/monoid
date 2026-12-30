@@ -231,10 +231,26 @@ fn peek_ours(here : String, station : String) -> Bool {
 /// never listed yet); Some(None) where its station has no such chat unarchived (archived, being archived, gone) or the
 /// core could not say; the chat, whether the workspace's list shows it or not.
 fn peek_row(s : sfbase::TopicState) -> Option[Option[sfbase::ChatItem]] {
-  match (s.value, s.error) {
-    (Some(v), _) if (match v { .Object(_) => true, _ => false }) => Some(Some(sfbase::chat_item(v)))
-    (Some(_), _) | (_, Some(_)) => Some(Option::None)
-    _ => Option::None
+  match sfbase::chat_row_of(s.value) {
+    Some(item) => Some(Some(item))
+    Option::None =>
+    match (s.value, s.error) {
+      (Some(_), _) | (_, Some(_)) => Some(Option::None)
+      _ => Option::None
+    }
+  }
+}
+
+///|
+/// A linked chat as its preview row (`chatPeek`, as `s` says it) gives it, with its `archived` flag read typed.
+fn peek_card_row(s : sfbase::TopicState) -> Option[Option[(sfbase::ChatItem, Bool)]] {
+  match sfbase::chat_peek_typed_of(s.value) {
+    Some(raw) => Some(Some((sfbase::chat_item_from_typed(raw), raw.archived.unwrap_or(false))))
+    Option::None =>
+    match (s.value, s.error) {
+      (Some(_), _) | (_, Some(_)) => Some(Option::None)
+      _ => Option::None
+    }
   }
 }
 

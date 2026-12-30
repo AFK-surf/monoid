@@ -492,7 +492,7 @@ pub fn chat_moving(src : Source, r : ChatRef) -> Bool {
   if chat_move_asked(r.station, r.session) { return true }
   // Recheck a menu against the topics already held. A row press must not subscribe to the timeline.
   let held = read_held_found(src)
-  let moving = fn(topic : Option[TopicState]) {
+  let moving_chat = fn(topic : Option[TopicState]) {
     match topic {
       Some(t) =>
       match t.value {
@@ -502,7 +502,13 @@ pub fn chat_moving(src : Source, r : ChatRef) -> Bool {
       None => false
     }
   }
-  moving(held("chat", chat_params(r))) || moving(held("chatRow", whole_params(r.station, r.session)))
+  let moving_row = fn(topic : Option[TopicState]) {
+    match topic {
+      Some(t) => match chat_row_typed_of(t.value) { Some(row) => row.moving.is_some(); None => false }
+      None => false
+    }
+  }
+  moving_chat(held("chat", chat_params(r))) || moving_row(held("chatRow", whole_params(r.station, r.session)))
 }
 
 ///|

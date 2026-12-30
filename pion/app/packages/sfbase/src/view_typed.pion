@@ -373,3 +373,23 @@ pub fn message_peek_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedMe
 pub fn workspace_ways_view(v : Option[codec::Json]) -> Option[core_bus::TypedWorkspaceWaysView] {
   match view_said("workspaceWays", v) { Some(core_bus::TypedView::WorkspaceWays(x)) => Some(x); _ => Option::None }
 }
+
+/// A chat's whole row (`chatRow`), none while not answered or absent.
+pub fn chat_row_typed_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatItem] {
+  match view_said("chatRow", v) { Some(core_bus::TypedView::ChatRow(x)) => Some(x); _ => Option::None }
+}
+
+/// A chat's preview row (`chatPeek`), none while not answered or absent.
+pub fn chat_peek_typed_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatItem] {
+  match view_said("chatPeek", v) { Some(core_bus::TypedView::ChatPeek(x)) => Some(x); _ => Option::None }
+}
+
+/// `chatRow` as `ChatItem` (`chat_item_from_typed`).
+pub fn chat_row_of(v : Option[codec::Json]) -> Option[ChatItem] {
+  collections::opt_map(chat_row_typed_of(v), chat_item_from_typed)
+}
+
+/// `chatPeek` as `ChatItem` (`chat_item_from_typed`).
+pub fn chat_peek_of(v : Option[codec::Json]) -> Option[ChatItem] {
+  collections::opt_map(chat_peek_typed_of(v), chat_item_from_typed)
+}

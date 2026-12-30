@@ -794,6 +794,19 @@ struct ListKnown {
   unknown : Array[String]
 }
 
+fn row_agents_known(row : core_bus::TypedChatItem, known : Array[String], unknown : Array[String]) -> core_bus::TypedChatItem {
+  let agents = row.agents.items
+  let mut kept : Option[Array[core_bus::TypedRowAgent]] = None
+  for ai in 0..<agents.length() {
+    let agent = agents[ai]
+    if !known.contains(agent.runtime) {
+      if !unknown.contains(agent.runtime) { unknown.push(agent.runtime) }
+      if kept.is_none() { let prev : Array[core_bus::TypedRowAgent] = []; for j in 0..<ai { prev.push(agents[j]) }; kept = Some(prev) }
+    } else if kept is Some(ks) { ks.push(agent) }
+  }
+  match kept { Some(ks) => core_bus::TypedChatItem::{ ..row, agents: core_bus::Rows::of(ks) }; None => row }
+}
+
 fn list_buckets_known[T](
   buckets : core_bus::Rows[T], known : Array[String], unknown : Array[String],
   items_of : (T) -> core_bus::Rows[core_bus::TypedChatItem],
@@ -806,18 +819,10 @@ fn list_buckets_known[T](
     let mut next_rows : Option[Array[core_bus::TypedChatItem]] = None
     for ri in 0..<cur.items.length() {
       let row = cur.items[ri]
-      let agents = row.agents.items
-      let mut kept : Option[Array[core_bus::TypedRowAgent]] = None
-      for ai in 0..<agents.length() {
-        let agent = agents[ai]
-        if !known.contains(agent.runtime) {
-          if !unknown.contains(agent.runtime) { unknown.push(agent.runtime) }
-          if kept.is_none() { let prev : Array[core_bus::TypedRowAgent] = []; for j in 0..<ai { prev.push(agents[j]) }; kept = Some(prev) }
-        } else if kept is Some(ks) { ks.push(agent) }
-      }
-      if kept is Some(ks) {
+      let filtered = row_agents_known(row, known, unknown)
+      if !physical_equal(filtered, row) {
         let copy = match next_rows { Some(ys) => ys; None => cur.items.to_array() }
-        copy[ri] = core_bus::TypedChatItem::{ ..row, agents: core_bus::Rows::of(ks) }
+        copy[ri] = filtered
         next_rows = Some(copy)
       }
     }

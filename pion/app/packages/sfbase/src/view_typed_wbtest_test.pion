@@ -529,3 +529,30 @@ test "workspace_ways_view reads native mark, last_said, and wire JSON, validates
   }
   if workspace_ways_view(Option::None) is Some(_) || workspace_ways_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+test "chat_row_typed_of and chat_peek_typed_of read native mark, last_said, and wire JSON, and reject invalid payloads" {
+  let raw_row = "{\"id\":\"r1\",\"session\":\"s1\",\"thread\":7,\"title\":\"Whole Row\",\"agents\":[{\"runtime\":\"claude\",\"agentText\":\"Opus\"}],\"unread\":true,\"station\":\"ws1/st1\",\"stationName\":\"Maple\",\"time\":{\"lastActiveAt\":{\"ago\":\"2m\",\"full\":\"12/29 10:00\"}}}"
+  let raw_peek = "{\"id\":\"r1\",\"session\":\"s1\",\"thread\":7,\"title\":\"Peek Row\",\"agents\":[],\"unread\":false,\"station\":\"ws1/st1\",\"stationName\":\"Maple\",\"archived\":true}"
+  guard chat_row_typed_of(Some(tt_codec(raw_row))) is Some(row_t) else { panic("wire chatRow not decoded") }
+  guard chat_row_of(Some(tt_codec(raw_row))) is Some(row_i) else { panic("chat_row_of failed") }
+  if row_t.title != "Whole Row" || row_i.title != "Whole Row" || row_i.ago != "2m" || !row_i.unread { panic("chatRow fields mismatch") }
+  guard chat_peek_typed_of(Some(tt_codec(raw_peek))) is Some(peek_t) else { panic("wire chatPeek not decoded") }
+  guard chat_peek_of(Some(tt_codec(raw_peek))) is Some(peek_i) else { panic("chat_peek_of failed") }
+  if peek_t.title != "Peek Row" || peek_t.archived != Some(true) || peek_i.title != "Peek Row" { panic("chatPeek fields mismatch") }
+  let mark_r = codec::Json::String("view chatRow 1")
+  let mark_p = codec::Json::String("view chatPeek 1")
+  guard core_bus::view_read("chatRow", raw_row) is Some(view_r) else { panic("chatRow view_read") }
+  guard core_bus::view_read("chatPeek", raw_peek) is Some(view_p) else { panic("chatPeek view_read") }
+  if core_bus::view_is_sensitive(view_r) || core_bus::view_is_sensitive(view_p) { panic("must not be sensitive") }
+  guard dl_marked(mark_r, view_r, fn() { chat_row_typed_of(Some(mark_r)) }) == Some(row_t) else { panic("native chatRow mark mismatch") }
+  guard dl_marked(mark_p, view_p, fn() { chat_peek_typed_of(Some(mark_p)) }) == Some(peek_t) else { panic("native chatPeek mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "chatRow", params: collections::ordered_map_new(), key: "k", value: mark_r, version: -2, typed: Some(view_r) }]
+  let kept = chat_row_typed_of(Some(mark_r))
+  last_said.v = last
+  guard kept == Some(row_t) else { panic("last_said chatRow mismatch") }
+  if chat_row_typed_of(Some(tt_codec("{\"title\":\"Only title\"}"))) is Some(_) { panic("incomplete chatRow accepted") }
+  if chat_peek_typed_of(Some(tt_codec("{\"title\":\"Only title\"}"))) is Some(_) { panic("incomplete chatPeek accepted") }
+  if chat_row_typed_of(Option::None).is_some() || chat_row_typed_of(Some(codec::Json::Null)).is_some() { panic("none expected for chatRow") }
+  if chat_peek_typed_of(Option::None).is_some() || chat_peek_typed_of(Some(codec::Json::Null)).is_some() { panic("none expected for chatPeek") }
+}

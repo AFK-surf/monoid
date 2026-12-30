@@ -601,10 +601,10 @@ test "answered card: a refused answer reads again the watch of its chat wherever
   }
   // a watch asked of the station its chat moved from, its read now of the chat at the other (as its read notes it)
   let moved = watch(a, "k1")
-  core.note_row_target(moved, b, base_codec::json_obj([("thread", base_codec::json_int(7))]))
+  core.note_row_target(moved, b, Some(7L))
   // another chat's watch at that station, of another thread
   let other = watch(b, "k2")
-  core.note_row_target(other, b, base_codec::json_obj([("thread", base_codec::json_int(8))]))
+  core.note_row_target(other, b, Some(8L))
   let ev = CoreEvent::OverlayRolledBack(b, "ck-1", "chat.send", "refused", "")
   core.local_outbox.tell_target(ev, Some(7))
   let s = StationTally::new()
