@@ -438,6 +438,10 @@ fn PcState::parsed_drop_station(self : PcState, address : String) -> Unit {
   }
 }
 
+fn ClientCore::pc_sync_losses(self : ClientCore) -> Unit {
+  self.pc_sync_losses_at(true)
+}
+
 fn ClientCore::pc_flush_moved(self : ClientCore, ws : String) -> Unit {
   if self.pc.moved.get(ws) is Some(xs) {
     self.pc.moved.remove(ws)
@@ -446,23 +450,39 @@ fn ClientCore::pc_flush_moved(self : ClientCore, ws : String) -> Unit {
     for st in xs {
       if self.pc_link_differs(st) { dirty.push(st) }
     }
-    self.pc_mark_stations(dirty)
+    self.pc_write_dirty(dirty)
+  } else {
+    self.pc_write_dirty([])
   }
 }
 
 fn ClientCore::pc_mark_stations(self : ClientCore, stations : Array[String]) -> Unit {
-  if stations.length() == 0 { return }
-  self.pc_sync_losses()
+  self.pc_sync_losses_at(false)
+  self.pc_write_dirty(stations)
+}
+
+fn ClientCore::pc_write_dirty(self : ClientCore, stations : Array[String]) -> Unit {
+  if stations.length() == 0 && self.pc.dirty_retry.length() == 0 { return }
+  let batch : Array[String] = []
+  let seen : Map[String, Bool] = Map::new()
+  for st in self.pc.dirty_retry.keys() { pc_push_new(batch, seen, st) }
+  for st in stations { pc_push_new(batch, seen, st) }
   let db0 = self.db
   let r = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
-    store::pc_mark_dirty(b, stations)
+    store::pc_mark_dirty(b, batch)
   })
-  if r is sql::SqlResult::Ok(_) && self.db.id == db0.id && db0.has_soon_open() {
-    if !self.pc.soon_pending {
-      self.pc.soon_pending = true
-      self.pc.soon_losses = db0.soon_rollback_count()
-      self.pc.soon_commits = db0.soon_commit_count()
+  if self.db.id != db0.id { return }
+  if r is sql::SqlResult::Ok(_) {
+    self.pc.dirty_retry.clear()
+    if db0.has_soon_open() {
+      if !self.pc.soon_pending {
+        self.pc.soon_pending = true
+        self.pc.soon_losses = db0.soon_rollback_count()
+        self.pc.soon_commits = db0.soon_commit_count()
+      }
+      for st in batch { self.pc.dirty_soon.set(st, true) }
     }
-    for st in stations { self.pc.dirty_soon.set(st, true) }
+  } else {
+    for st in batch { self.pc.dirty_retry.set(st, true) }
   }
 }

@@ -282,6 +282,7 @@ test "pc_dirty_batch pc_standing_part flushes 48 moved stations in one batched s
   pcs_turns(rt)
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "hidden move defers dirty writes")
   let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("missing roster") }
+  // Call pc_standing_part directly while hidden so pc_on_view_changed does not mix unrelated wake SQL into the count window.
   let start = s.ran.length()
   let (state, _) = core.pc_standing_part(OPS_WS, roster)
   let single = psf_asked(s, start, "INSERT OR IGNORE INTO pc_dirty (address) VALUES", "")
@@ -302,7 +303,7 @@ test "pc_dirty_batch pc_standing_part flushes 48 moved stations in one batched s
   }
   let metrics = "single=" + single.to_string() + " batched=" + batched.to_string() + " begins_fg=" + begins_fg.to_string() + " commits_fg=" + commits_fg.to_string() + " commits_total=" + commits_total.to_string() + " in_tx_after=" + in_tx_after.to_string() + " has_soon_after=" + has_soon_after.to_string() + " dirty=" + dirty.length().to_string() + " sorted=" + sorted.to_string()
   pcs_must(state == "stale" && sorted, "semantic mismatch: state=" + state + " " + metrics)
-  pcs_must(single == 0 && batched == 1 && commits_fg == 0 && commits_total == 1 && has_soon_after, "expected 1 batched soon_tx insert and 1 deferred commit: " + metrics)
+  pcs_must(single == 0 && batched == 1 && begins_fg <= 1 && commits_fg == 0 && commits_total == 1 && has_soon_after, "expected 1 batched soon_tx insert and 1 deferred commit: " + metrics)
   core.stop()
   s.dispose()
 }
@@ -332,6 +333,73 @@ test "pc_dirty_batch single-station callers use soon_tx and rollback_soon re-mar
   core.pc_sync_losses()
   let _ = pcb_ok(core.db.flush_soon())
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 2, "rollback recovery re-marked both stations")
+  core.stop()
+  s.dispose()
+}
+
+test "pc_dirty_batch failed batch write returns stale and retries all 48 stations" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  core.set_frame_driven(fn() -> Bool { true })
+  let ids : Array[Int] = []
+  for i in 1..<49 { ids.push(i) }
+  psr_put_roster(core, ids, [], 1)
+  for i in ids {
+    psr_add_station(core, st, i)
+    pss_write(core, i, psd_overview(0))
+  }
+  psd_sub(core, pl_window())
+  pcs_turns(rt)
+  let _ = pcb_ok(core.db.flush_soon())
+  let _ = ch_call(core, 102, "client.focus", "{\"visible\":false}")
+  for i in ids {
+    core.note_station_link(pcs_address(i), ConnectionState::Disconnected("lost"))
+  }
+  core.note_station_link(pcs_address(1), ConnectionState::Disconnected("lost"))
+  pcs_turns(rt)
+  let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("missing roster") }
+  s.refuse.set("sql.run", "disk full")
+  let (state1, _) = core.pc_standing_part(OPS_WS, roster)
+  pcs_must(state1 == "stale" && core.pc.dirty_retry.length() == 48 && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "failed batch keeps 48 retry stations and returns stale: state=" + state1 + " retry=" + core.pc.dirty_retry.length().to_string())
+  s.refuse.remove("sql.run")
+  let (state2, _) = core.pc_standing_part(OPS_WS, roster)
+  let _ = pcb_ok(core.db.flush_soon())
+  let dirty = match store::pc_dirty_of(core.db, OPS_WS, 100) {
+    sql::SqlResult::Ok(xs) => xs
+    sql::SqlResult::Err(e) => panic("pc_dirty_of: " + e.message)
+  }
+  pcs_must(state2 == "stale" && core.pc.dirty_retry.length() == 0 && dirty.length() == 48, "retry wrote all 48 stations: state=" + state2 + " retry=" + core.pc.dirty_retry.length().to_string() + " dirty=" + dirty.length().to_string())
+  core.stop()
+  s.dispose()
+}
+
+test "pc_dirty_batch failed rollback recovery keeps dirty_retry and recovers on next sync" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  core.set_frame_driven(fn() -> Bool { true })
+  let ids = [1, 2]
+  psr_put_roster(core, ids, [], 1)
+  for i in ids {
+    psr_add_station(core, st, i)
+    pss_write(core, i, psd_overview(0))
+  }
+  psd_sub(core, pl_window())
+  pcs_turns(rt)
+  let _ = pcb_ok(core.db.flush_soon())
+  core.pc_station_confirmed(pcs_address(1))
+  core.pc_station_confirmed(pcs_address(2))
+  core.db.rollback_soon()
+  s.refuse.set("sql.run", "disk full")
+  core.pc_sync_losses()
+  pcs_must(core.pc.dirty_retry.length() == 2 && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "failed rollback recovery kept both stations in dirty_retry")
+  s.refuse.remove("sql.run")
+  core.pc_sync_losses()
+  let _ = pcb_ok(core.db.flush_soon())
+  pcs_must(core.pc.dirty_retry.length() == 0 && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 2, "next sync recovered both stations")
   core.stop()
   s.dispose()
 }

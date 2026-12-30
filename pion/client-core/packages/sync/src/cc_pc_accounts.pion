@@ -149,6 +149,7 @@ pub struct PcState {
   mut soon_commits : Int64
   mut soon_losses : Int64
   dirty_soon : Map[String, Bool]
+  dirty_retry : Map[String, Bool]
   /// How many accounts were counted again in this run (`pc_account_again`).
   mut counted : Int
   /// What each workspace's making left to place and count (`PC_REGROUP_KEYS`): done a slice a turn before anything else
@@ -203,6 +204,7 @@ pub fn PcState::new() -> PcState {
     soon_commits: 0L,
     soon_losses: 0L,
     dirty_soon: Map::new(),
+    dirty_retry: Map::new(),
     counted: 0,
     regroup_left: Map::new(),
   }
@@ -215,6 +217,7 @@ fn PcState::clear(self : PcState) -> Unit {
   self.account_guard.clear()
   self.soon_pending = false
   self.dirty_soon.clear()
+  self.dirty_retry.clear()
   self.made.clear()
   self.unkept.clear()
   self.rosters.clear()
@@ -1239,7 +1242,7 @@ fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : A
 /// makings so kept-table reads fall back rather than mixing old accounts with new profiles); made whole in the turns
 /// after where they are not.
 fn ClientCore::pc_standing_part(self : ClientCore, ws : String, roster : PcRoster) -> (String, Bool) {
-  self.pc_sync_losses()
+  self.pc_sync_losses_at(false)
   // (past a downgrade's boundary, until each of its stations is confirmed again: what is kept is of stations read
   // before it, never checked station by station as it is read, so it is said of nothing, and nothing is made of it
   // meanwhile)
@@ -1256,6 +1259,8 @@ fn ClientCore::pc_standing_part(self : ClientCore, ws : String, roster : PcRoste
     Some((_, sig)) =>
     if sig != roster.sig {
       ("stale", sig.ends_with(PC_VIEW_PART))
+    } else if self.pc.dirty_retry.length() > 0 {
+      ("stale", false)
     } else {
       match store::pc_dirty_any(self.db, ws) {
         sql::SqlResult::Ok(false) => ("fresh", false)
@@ -1358,8 +1363,9 @@ fn ClientCore::pc_station_confirmed(self : ClientCore, st : String) -> Unit {
 /// or another write in it): every row and mark it wrote is as before it, so what this core holds of it in memory (the
 /// profiles parsed, the stations read as they were, which workspace is made or being made) is let go of, and each
 /// workspace made or being made is made again from what is kept. Its commit seen: held as it is.
-fn ClientCore::pc_sync_losses(self : ClientCore) -> Unit {
+fn ClientCore::pc_sync_losses_at(self : ClientCore, retry : Bool) -> Unit {
   if !self.pc.soon_pending {
+    if retry { self.pc_write_dirty([]) }
     return
   }
   if self.db.soon_rollback_count() == self.pc.soon_losses {
@@ -1367,13 +1373,13 @@ fn ClientCore::pc_sync_losses(self : ClientCore) -> Unit {
       self.pc.soon_pending = false
       self.pc.dirty_soon.clear()
     }
+    if retry { self.pc_write_dirty([]) }
     return
   }
   self.pc.soon_pending = false
-  let lost : Array[String] = []
-  for st in self.pc.dirty_soon.keys() { lost.push(st) }
+  for st in self.pc.dirty_soon.keys() { self.pc.dirty_retry.set(st, true) }
   self.pc.dirty_soon.clear()
-  self.pc_mark_stations(lost)
+  if retry { self.pc_write_dirty([]) }
   let again : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   for ws in self.pc.built.keys() {
