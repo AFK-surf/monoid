@@ -180,27 +180,29 @@ fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
     ("triggeringMessages", prop(rec, "triggeringMessages")),
   ])
   if prop(rec, "preserveSession") is Bool(true) {
-    let wms = match base_codec::json_get(rec, "deltaWatermarks") {
-      Some(Arr(xs)) => base_codec::json_arr(xs)
-      _ => base_codec::json_arr([])
-    }
-    with_key(
+    let mut r = with_key(
       with_key(
         with_key(
-          with_key(
-            with_key(base, "preserveSession", base_codec::json_bool(true)),
-            "deltaEntries",
-            prop(rec, "deltaEntries"),
-          ),
-          "deltaLetters",
-          prop(rec, "deltaLetters"),
+          with_key(base, "preserveSession", base_codec::json_bool(true)),
+          "deltaEntries",
+          prop(rec, "deltaEntries"),
         ),
-        "threadMap",
-        prop(rec, "threadMap"),
+        "deltaLetters",
+        prop(rec, "deltaLetters"),
       ),
-      "deltaWatermarks",
-      wms,
+      "threadMap",
+      prop(rec, "threadMap"),
     )
+    if base_codec::json_get(rec, "deltaWatermarks") is Some(Arr(_)) {
+      r = with_key(r, "deltaWatermarks", prop(rec, "deltaWatermarks"))
+    }
+    if base_codec::json_get(rec, "deltaStagedEdits") is Some(Arr(_)) {
+      r = with_key(r, "deltaStagedEdits", prop(rec, "deltaStagedEdits"))
+    }
+    if base_codec::json_get(rec, "confirmedHandoffIds") is Some(Arr(_)) {
+      r = with_key(r, "confirmedHandoffIds", prop(rec, "confirmedHandoffIds"))
+    }
+    r
   } else {
     base
   }
@@ -343,7 +345,7 @@ fn handoff_threads_go(
   home_ws~ : String = "",
 ) -> Result[base_codec::Json, String] {
   let key = field(rec, "session")
-  let ws = match handoff_ws_of(db, key)? { Some(at) if at != "" => at; _ => field(rec, "workspace") }
+  let ws = match handoff_ws_of(db, key)? { Some(at) if at != "" && !handoff_ws_is_inactive(at) => at; _ => field(rec, "workspace") }
   if ws == "" { return Err("the workspace it was in is not known") }
   let again = field(rec, "state") == "activating"
   let preserve_session = prop(rec, "preserveSession") is Bool(true)
@@ -371,6 +373,11 @@ fn handoff_threads_go(
         let (de, dl, delta_wms, delta_pending) = handoff_connect_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_de, prev_dl)?
         next = with_key(with_key(next, "deltaEntries", base_codec::json_arr(de)), "deltaLetters", base_codec::json_arr(dl))
         next = with_key(with_key(next, "deltaWatermarks", base_codec::json_arr(delta_wms)), "deltaPending", base_codec::json_bool(delta_pending))
+        let delta_edits = if again { values(prop(rec, "deltaStagedEdits")) } else { [] }
+        for ed in handoff_connect_read_staged_edits(t, key)? { delta_edits.push(ed) }
+        next = with_key(next, "deltaStagedEdits", base_codec::json_arr(delta_edits))
+        let conf_ids = match handoff_record(handoff_in_path(owner.data, key))? { Some(in_rec) => handoff_connect_collect_confirmed_ids(in_rec); None => [] }
+        next = with_key(next, "confirmedHandoffIds", base_codec::json_arr(conf_ids))
       }
       going = next
       if handoff_write_json(handoff_out_path(owner.data, key), going) { Ok(()) } else { Err("that its threads go could not be written") }

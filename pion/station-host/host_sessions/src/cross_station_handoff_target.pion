@@ -300,18 +300,6 @@ fn handoff_sweep_stale_files(
   verified_or_cleaned
 }
 
-fn handoff_merge_remote_described(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
-  if values(prop(incoming,"has")).length() > 0 { return incoming }
-  let mut merged = existing
-  for key in ["stations","autoStation","station","mode","shared"] {
-    merged = match base_codec::json_get(incoming,key) {
-      Some(v) => with_key(merged,key,v)
-      None => without_key(merged,key)
-    }
-  }
-  merged
-}
-
 /// Target-side Phase 1 handler (`session.handoff`): origin auth, idempotency, TOCTOU local admission,
 /// real-inbound-matching surface + `find_workspace_thread_in_tx`, frozen `prepared` S_B.
 fn handoff_handle_prepare(
@@ -553,6 +541,7 @@ fn handoff_handle_prepare(
       primary_dst_tid = prep.3
       created_tids = prep.4
       rebound = prep.5
+      handoff_connect_ingest_staged_edits_in_tx(t, handoff_id, session_key, thread_map, None, values(prop(request, "stagedEdits")))?
     } else {
       bound_tids = handoff_legacy_prepare_threads_in_tx(
         t, session_key, local_connect, base_surface, ws, home_ws_str, created_by, now_ms, owner, threads,
@@ -663,19 +652,25 @@ fn handoff_handle_activate(
   }
   let msgs = values(prop(request, "triggeringMessages"))
   let (session_key, rec, at) = match handoff_taker_of(db, data, peer, ws, named, values(prop(request, "threads")), req_handoff_id=handoff_id)? { Some(one) => one; None => return Err("unknown handoff session") }
-  let preserve_session = !(rec is Null) && handoff_is_preserved_connect(rec)
-  // (what its record says once it has all of it)
+  let rec_pres = !(rec is Null) && handoff_is_preserved_connect(rec)
+  let cids : Array[String] = []
+  if rec_pres { for c in values(prop(request, "confirmedHandoffIds")) { if c is Str(s) && s != "" { cids.push(s) } } }
   let record = match at {
-    None => if rec is Null { None } else { Some(with_all(with_key(rec, "state", base_codec::json_str("active")), preserve_session)) }
+    None => if rec is Null { None } else {
+      let base = with_all(with_key(rec, "state", base_codec::json_str("active")), rec_pres)
+      Some(if rec_pres { handoff_connect_confirm_chain_hops(base, cids, field(rec, "here")) } else { base })
+    }
     Some(i) => {
       let hops = values(prop(rec, "chain"))
-      if has_all(hops[i], preserve_session) {
-        return Ok(if preserve_session && handoff_ws_of(db, session_key)? == Some(ws) { handoff_connect_preserved_active_reply(db, session_key) } else { said(session_key) })
+      if has_all(hops[i], rec_pres) {
+        return Ok(if rec_pres && handoff_ws_of(db, session_key)? == Some(ws) { handoff_connect_preserved_active_reply(db, session_key) } else { said(session_key) })
       }
-      hops[i] = with_all(hops[i], preserve_session)
-      Some(with_key(rec, "chain", base_codec::json_arr(hops)))
+      hops[i] = with_all(hops[i], rec_pres)
+      let base = with_key(rec, "chain", base_codec::json_arr(hops))
+      Some(if rec_pres { handoff_connect_confirm_chain_hops(base, cids, field(rec, "here")) } else { base })
     }
   }
+  let preserve_session = rec_pres
   let by = match ix(db.first("SELECT created_by FROM sessions WHERE key=?1", [base_codec::json_str(session_key)]))? { Some(r) => text_column(r, "created_by"); None => "" }
   let use_chain_lookup = at is Some(_)
   if !preserve_session && handoff_ws_of(db, session_key)? == Some("coming:" + ws) {
@@ -702,7 +697,7 @@ fn handoff_handle_activate(
       let e_map = handoff_n_map_clone(base_entry_map)
       let l_map = handoff_n_map_clone(base_letter_map)
       if !use_chain_lookup {
-        let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws, handoff_id=field(rec, "handoffId"), was_handed=prop(rec, "wasHanded") is Bool(true), rebound=values(prop(rec, "reboundThreads")))?
+        let (wc, cm) = handoff_connect_activate_ws_in_tx(t, session_key, ws, handoff_id=field(rec, "handoffId"), was_handed=prop(rec, "wasHanded") is Bool(true), rebound=values(prop(rec, "reboundThreads")), from=peer, here=field(rec, "here"), link=field(rec, "link"))?
         was_coming = wc
         cleared_moved = cm
       }
@@ -712,13 +707,15 @@ fn handoff_handle_activate(
         hop_opt~, dst_e_map~, dst_l_map~,
       )?
       handoff_connect_verify_watermarks_in_tx(t, session_key, req_wms, tmap, hop_opt, fe, fl)?
-      if (match record { Some(r) => handoff_connect_all_confirmed(r); None => false }) {
-        handoff_connect_replay_staged_edits_in_tx(t, field(rec, "handoffId"), touched)?
+      handoff_connect_ingest_staged_edits_in_tx(t, field(rec, "handoffId"), session_key, tmap, hop_opt, values(prop(request, "deltaStagedEdits")))?
+      let all_conf = match record { Some(r) => handoff_connect_all_confirmed(r); None => false }
+      if all_conf {
+        handoff_connect_replay_staged_edits_in_tx(t, field(rec, "handoffId"), touched, drop_unmatched=true)?
       }
       final_entry_map = fe
       final_letter_map = fl
     }
-    for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told, reset_stale=preserve_session && !use_chain_lookup))? }
+    for m in msgs { ix(handoff_take_in_tx(t, session_key, m, by, now_ms, touched, told, reset_stale=preserve_session && !use_chain_lookup, skip_edit=preserve_session))? }
     Ok(())
   })?
   let record = if preserve_session { handoff_connect_update_record_maps(record, at, final_entry_map, final_letter_map) } else { record }

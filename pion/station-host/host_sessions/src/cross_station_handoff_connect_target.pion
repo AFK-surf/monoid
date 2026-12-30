@@ -212,8 +212,8 @@ fn handoff_connect_sync_ext_thread_meta_in_tx(
       tid,
     ))?
   }
-  if is_new || was_handed {
-    ix(t.run(
+  if is_new {
+    let _ = ix(t.run(
       "UPDATE threads SET project=COALESCE(project,?1), project_locked=CASE WHEN project_locked=0 THEN ?2 ELSE project_locked END, auto_project=CASE WHEN ?1 IS NOT NULL THEN ?3 ELSE auto_project END, tags=COALESCE(tags,?4), links=COALESCE(links,?5), default_hidden=MAX(default_hidden,?6), shown_at=COALESCE(shown_at,?7), hidden_at=COALESCE(hidden_at,?8), hidden_by=COALESCE(hidden_by,?9), created_by=COALESCE(created_by,?10), created_at=CASE WHEN ?11>0 AND ?11<created_at THEN ?11 ELSE created_at END WHERE id=?12",
       [
         handoff_json_opt_val(th, "project"),
@@ -225,6 +225,20 @@ fn handoff_connect_sync_ext_thread_meta_in_tx(
         handoff_json_opt_val(th, "shown_at"),
         handoff_json_opt_val(th, "hidden_at"),
         handoff_json_opt_val(th, "hidden_by"),
+        handoff_json_opt_val(th, "created_by"),
+        sql_db::int64_to_json(handoff_json_i64(th, "created_at", 0L)),
+        tid_j,
+      ],
+    ))?
+  } else if was_handed {
+    let _ = ix(t.run(
+      "UPDATE threads SET project=COALESCE(project,?1), project_locked=CASE WHEN project_locked=0 THEN ?2 ELSE project_locked END, auto_project=CASE WHEN ?1 IS NOT NULL THEN ?3 ELSE auto_project END, tags=COALESCE(tags,?4), links=COALESCE(links,?5), created_by=COALESCE(created_by,?6), created_at=CASE WHEN ?7>0 AND ?7<created_at THEN ?7 ELSE created_at END WHERE id=?8",
+      [
+        handoff_json_opt_val(th, "project"),
+        sql_db::int64_to_json(handoff_json_i64(th, "project_locked", 0L)),
+        sql_db::int64_to_json(handoff_json_i64(th, "auto_project", 1L)),
+        handoff_json_opt_val(th, "tags"),
+        handoff_json_opt_val(th, "links"),
         handoff_json_opt_val(th, "created_by"),
         sql_db::int64_to_json(handoff_json_i64(th, "created_at", 0L)),
         tid_j,
@@ -290,7 +304,7 @@ fn handoff_connect_prepare_threads_in_tx(
   let mut primary_src_tid = 0L
   let mut primary_dst_tid = 0L
   let sk_j = base_codec::json_str(session_key)
-  let record_rebound = fn(tid : Int64) -> Result[Unit, String] {
+  let record_rebound = fn(tid : Int64, src_th : base_codec::Json) -> Result[Unit, String] {
     let tid_j = sql_db::int64_to_json(tid)
     let left_at = match t.first("SELECT left_at FROM thread_sessions WHERE thread=?1 AND session=?2 LIMIT 1", [tid_j, sk_j]) {
       Ok(Some(r)) => sql_db::row_val(r, "left_at")
@@ -342,8 +356,15 @@ fn handoff_connect_prepare_threads_in_tx(
       Ok(None) => false
       Err(e) => return Err(e.message)
     }
+    let src_vis = base_codec::json_obj([
+      ("default_hidden", sql_db::int64_to_json(handoff_json_i64(src_th, "default_hidden", 0L))),
+      ("shown_at", handoff_json_opt_val(src_th, "shown_at")),
+      ("hidden_at", handoff_json_opt_val(src_th, "hidden_at")),
+      ("hidden_by", handoff_json_opt_val(src_th, "hidden_by")),
+    ])
     rebound.push(base_codec::json_obj([
       ("thread", tid_j), ("leftAt", left_at), ("wasExclusive", base_codec::json_bool(!has_other_at_prepare)),
+      ("srcVisibility", src_vis),
       ("prevMaxN", sql_db::int64_to_json(prev_max_n)),
       ("prevMaxLetterN", sql_db::int64_to_json(prev_max_ln)), ("prevMeta", prev_meta),
       ("prevReads", base_codec::json_arr(prev_reads)), ("prevMentions", base_codec::json_arr(prev_mentions)),
@@ -392,7 +413,7 @@ fn handoff_connect_prepare_threads_in_tx(
         }
       }
     }
-    if !is_new { record_rebound(tid)? }
+    if !is_new { record_rebound(tid, th)? }
     handoff_connect_sync_ext_thread_meta_in_tx(t, tid, th, is_new, was_handed, has_other=has_other_on_tid)?
     match t.run(
       "INSERT OR REPLACE INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL)",
@@ -478,7 +499,7 @@ fn handoff_connect_prepare_threads_in_tx(
       }
     }
     used_native.set(tid, true)
-    if !is_new { record_rebound(tid)? }
+    if !is_new { record_rebound(tid, th)? }
     handoff_connect_sync_native_thread_meta_in_tx(t, tid, th, created_at)?
     match t.run(
       "INSERT OR REPLACE INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,?3,?4,NULL)",
@@ -511,6 +532,9 @@ fn handoff_connect_activate_ws_in_tx(
   handoff_id~ : String = "",
   was_handed~ : Bool = false,
   rebound~ : Array[base_codec::Json] = [],
+  from~ : String = "",
+  here~ : String = "",
+  link~ : String = "",
 ) -> Result[(Bool, Bool), String] {
   let k = base_codec::json_str(session_key)
   let ws_col = if ws == "" { base_codec::json_null() } else { base_codec::json_str(ws) }
@@ -523,7 +547,7 @@ fn handoff_connect_activate_ws_in_tx(
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }
-    handoff_connect_apply_staged_marks_in_tx(t, session_key, handoff_id, was_handed, rebound)?
+    handoff_connect_apply_staged_marks_in_tx(t, session_key, handoff_id, was_handed, rebound, from~, here~, link~)?
   }
   match t.run("DELETE FROM handed_over WHERE session=?1", [k]) {
     Ok(n) => { if n > 0 { cleared_moved = true } }

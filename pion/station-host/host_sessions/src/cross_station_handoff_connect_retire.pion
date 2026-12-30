@@ -108,6 +108,7 @@ fn handoff_connect_finalize_source_db(
       }
       if ix(t.has_schema("table", "handed_in"))? {
         ix(station_store::handed_in_left(t, key))?
+        let _ = ix(t.run("DELETE FROM handed_in WHERE session=?1 AND state='connect_edit'", [k]))?
       }
     }
     match t.run_opened_view_session(

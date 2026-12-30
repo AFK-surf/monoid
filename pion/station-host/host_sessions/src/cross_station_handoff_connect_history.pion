@@ -15,6 +15,7 @@ struct HandoffConnectExport {
   thread_pages : Array[(Int64, Array[base_codec::Json])]
   session_pages : Array[base_codec::Json]
   watermarks : Array[base_codec::Json]
+  staged_edits : Array[base_codec::Json]
 }
 
 fn handoff_connect_thread_meta_json(
@@ -185,6 +186,7 @@ fn handoff_connect_export_ro(
     ]))
     Ok(())
   }
+  let staged_edits : Array[base_codec::Json] = []
   let run_all = fn() -> Result[Unit, String] {
     for spec in threads { export_one(spec, false, thread_metas)? }
     for spec in native_threads { export_one(spec, true, native_thread_metas)? }
@@ -228,12 +230,13 @@ fn handoff_connect_export_ro(
       o_ch = text_column(last, "child")
       if rows.length() < HANDOFF_CHAT_PAGE_LIMIT { break }
     }
+    for ed in handoff_connect_read_staged_edits(db, key)? { staged_edits.push(ed) }
     Ok(())
   }
   let res = run_all()
   db.close()
   res?
-  Ok(HandoffConnectExport::{ thread_metas, native_thread_metas, thread_pages, session_pages, watermarks })
+  Ok(HandoffConnectExport::{ thread_metas, native_thread_metas, thread_pages, session_pages, watermarks, staged_edits })
 }
 
 fn handoff_connect_thread_map_contains_dst(thread_map : Array[base_codec::Json], dst_tid : Int64) -> Bool {
@@ -306,6 +309,24 @@ fn handoff_n_map_clone(src : Map[String, Int64]) -> Map[String, Int64] {
     if let Some(v) = src.get(k) { out.set(k, v) }
   }
   out
+}
+
+/// Merges a single thread's (`tid`) updated `n`-map into an existing nested map JSON without dropping
+/// other threads' mappings, taking `max` for `:_floor` and `:_src_max`.
+fn handoff_n_map_merge_thread(existing_json : base_codec::Json, tid : Int64, updated : Map[String, Int64]) -> base_codec::Json {
+  let merged = handoff_n_map_load(existing_json)
+  let prefix = tid.to_string() + ":"
+  for k in updated.keys() {
+    if !k.starts_with(prefix) { continue }
+    if let Some(v) = updated.get(k) {
+      if k.ends_with(":_floor") || k.ends_with(":_src_max") {
+        if v > merged.get(k).unwrap_or(0L) { merged.set(k, v) }
+      } else {
+        merged.set(k, v)
+      }
+    }
+  }
+  handoff_n_map_to_json(merged)
 }
 
 fn handoff_connect_prev_session_json(existing : Map[String, base_codec::Json]) -> base_codec::Json {
@@ -700,11 +721,26 @@ fn handoff_handle_connect_rows(
     let chg_r : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = []
     let chg_m : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = []
     let stashed_marks : Array[(String, String)] = []
+    let stashed_aux : Array[(String, base_codec::Json)] = []
     let track_v = st == "prepared" && handoff_connect_rebound_contains(meta, target_tid)
+    let tid_s = target_tid.to_string()
     for tb in tables {
       let tname = field(tb, "table")
       if track_v && handoff_connect_is_visibility_mark_table(tname) {
         for r in values(prop(tb, "rows")) { stashed_marks.push((tname, field(r, "viewer"))) }
+        continue
+      }
+      if track_v && handoff_connect_is_aux_entry_table(tname) {
+        for r in values(prop(tb, "rows")) {
+          let row = match handoff_json_opt_val(r, "n") {
+            Num(rn, _) => match e_map.get(tid_s + ":" + rn.to_int64().to_string()) {
+              Some(mn) => with_key(r, "n", sql_db::int64_to_json(mn))
+              None => r
+            }
+            _ => r
+          }
+          stashed_aux.push((tname, row))
+        }
         continue
       }
       for r in values(prop(tb, "rows")) {
@@ -713,7 +749,7 @@ fn handoff_handle_connect_rows(
     }
     if track_v {
       handoff_connect_undo_merge_in_tx(t, handoff_id, session_key, target_tid, ins_e, ins_l, changed_reads=chg_r, changed_mentions=chg_m)?
-      handoff_connect_stash_marks_in_tx(t, handoff_id, session_key, target_tid, stashed_marks)?
+      handoff_connect_stash_marks_in_tx(t, handoff_id, session_key, target_tid, stashed_marks, aux_rows=stashed_aux)?
     }
     final_entry_map = e_map
     final_letter_map = l_map
@@ -725,7 +761,10 @@ fn handoff_handle_connect_rows(
   let mut updated = with_key(meta, "lastRowAt", sql_db::int64_to_json(now_ms))
   if is_chain_hop {
     let hops = values(prop(updated, "chain"))
-    hops[chain_hop_idx] = with_key(with_key(hops[chain_hop_idx], "resolvedEntryNMap", handoff_n_map_to_json(final_entry_map)), "resolvedLetterNMap", handoff_n_map_to_json(final_letter_map))
+    let prev_hop = hops[chain_hop_idx]
+    let next_e = handoff_n_map_merge_thread(prop(prev_hop, "resolvedEntryNMap"), target_tid, final_entry_map)
+    let next_l = handoff_n_map_merge_thread(prop(prev_hop, "resolvedLetterNMap"), target_tid, final_letter_map)
+    hops[chain_hop_idx] = with_key(with_key(prev_hop, "resolvedEntryNMap", next_e), "resolvedLetterNMap", next_l)
     updated = with_key(updated, "chain", base_codec::json_arr(hops))
   } else {
     updated = with_key(with_key(with_key(updated, "lastPage", base_codec::json_str(page)), "entryNMap", handoff_n_map_to_json(final_entry_map)), "letterNMap", handoff_n_map_to_json(final_letter_map))

@@ -1,0 +1,220 @@
+// Round 8 regression tests for PR #18749 (Codex Astra persistent sixth review):
+// 1. P0 #1: connect_edit carries across B->C (both prepare stagedEdits and retire deltaStagedEdits) & keeps unmatched until all_confirmed.
+// 2. P0 #2: A->B->A bounce-back settles own hop immediately; B->C carries confirmedHandoffIds so C replays immediately.
+// 3. P0 #3: post-route-switch baseline downgrade (handed:ws-1 + activating without deltaWatermarks/handed_over) rebuilds watermarks & verifies every thread.
+// 4. P1 #4: multi-thread chain-hop rows merge preserves thread 1's _src_max when thread 2 page follows.
+// 5. P1 #5: handle_handoff_activate_done checks gen before touching disk.
+// 6. P1 #6: default_hidden/shown_at/hidden_at/hidden_by deferred to activation (aligned on exclusive, untouched on shared abort).
+// 7. P1 #7: deleted_ns viewer fallback prefers undo_all's `before` (20) over prepare's stale `prevReads` (5).
+// 8. P2: deferred aux entry rows (closed_cards/proposal_outcomes) stay out of main tables during `prepared` until activate.
+import "base_codec"
+import "host_connects"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+test "cross_station_handoff_connect_history: (r8-p0-1,2) staged edits carry B->C, bounce-back settles own hop, confirmedHandoffIds replays" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = csh_test_dir("chh-r8-a")
+  let dir_b = csh_test_dir("chh-r8-b")
+  let dir_c = csh_test_dir("chh-r8-c")
+  for d in [dir_a, dir_b, dir_c] { csh_write_config(d, true) }
+  let db_a = csh_test_db(dir_a)
+  let db_b = csh_test_db(dir_b)
+  let db_c = csh_test_db(dir_c)
+  for db in [db_b, db_c] {
+    chh_ensure_extra_tables(db)
+    let _ = db.run("INSERT INTO profile_status(profile, check_json, quota_json) VALUES('prof-1','{\"state\":\"ok\",\"models\":[\"claude-sonnet-4-6\"]}','{}')", [])
+  }
+  let owner_a = wt_test_owner(dir_a)
+  let owner_b = wt_test_owner(dir_b)
+  let owner_c = wt_test_owner(dir_c)
+  let now = 1700000000000L
+  let key = "feishu-1:C_R8:100.1"
+
+  let tid_a = chh_seed_rich_session(db_a, key, "feishu-1", "feishu:feishu-1", "C_R8", "100.1", 1)
+  let elig_ab = match handoff_check_eligibility(db_a, dir_a, key, "ws-1") { Ok(e) => e; Err(e) => panic(e) }
+  let out_ab = execute_cross_station_handoff_with(
+    chh_make_job(dir_a, key, "station-a", "station-b", "ws-1", elig_ab.threads, elig_ab.native_threads, "[]", now),
+    fn(_d, req) {
+      match field(req, "method") {
+        "describe" => Ok(chh_peer_desc(true))
+        "session.handoff" => handoff_handle_prepare(None, db_b, owner_b, dir_b, chh_cloud("ws-1", "station-b"), "station-b", "station-b", "station-a", "ws-1", req, now)
+        "session.handoff.rows" => handoff_handle_connect_rows(db_b, owner_b, dir_b, "station-a", "ws-1", req, now)
+        m => Err("AB " + m)
+      }
+    },
+    fn(_c, _ch, _tts, _st, _exp) { Ok(()) },
+  )
+  chh_must(out_ab.ok, "AB prepare ok")
+  let rec_ab_prep = match base_codec::json_parse(out_ab.record) { Ok(r) => r; Err(_) => panic("parse ab") }
+  // Append edit-A and a new message `m-late` on A before retiring A.
+  chh_must(db_a.run("INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, at) VALUES(?1,10,'edit',1,NULL,'person','lin@example.com','edit-A',2000),(?1,11,'message',NULL,'m-late','person','lin@example.com','orig-late',2100)", [sql_db::int64_to_json(tid_a)]).is_ok(), "A deltas")
+  let going_ab = match handoff_threads_go(db_a, owner_a, rec_ab_prep, now + 50L, home_ws="ws-1") { Ok(g) => g; Err(e) => panic(e) }
+
+  // B self-activates without A's activate, receives Slack edits (for m-1 and late m-late).
+  chh_must(handoff_step(db_b, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, "ws-1")?; Ok(()) }).is_ok(), "B self-act")
+  let in_b = match handoff_record(handoff_in_path(dir_b, key)) { Ok(Some(m)) => m; _ => panic("in_b") }
+  chh_must(handoff_write_json(handoff_in_path(dir_b, key), with_key(with_key(in_b, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(false))), "mark B self-active")
+  let local_mc = chh_text(db_b, "SELECT connect AS v FROM thread_sessions WHERE session=?1 LIMIT 1", [base_codec::json_str(key)])
+  let ev_b1 = host_connects::ConnectInboundEvent::{ ..pe_event("m-1", "edit-B"), kind: "slack-edit", connect_id: local_mc, workspace: "ws-1", surface: "feishu:feishu-1", channel: "C_R8", thread_ts: "100.1", author: "lin@example.com" }
+  let ev_b2 = host_connects::ConnectInboundEvent::{ ..ev_b1, message_ts: "m-late", text: "edit-B-late" }
+  chh_must(edit_inbound_in_db(db_b, 3000L, ev_b1, "ws-1", "ws-1", data=dir_b) == Ok(true), "B stashes edit-B")
+  chh_must(edit_inbound_in_db(db_b, 3100L, ev_b2, "ws-1", "ws-1", data=dir_b) == Ok(true), "B stashes edit-B-late")
+
+  // B -> C carries stagedEdits in prepare and cleans connect_edit on B upon retire.
+  let later = now + 600000L
+  let elig_bc = match handoff_check_eligibility(db_b, dir_b, key, "ws-1") { Ok(e) => e; Err(e) => panic(e) }
+  let out_bc = execute_cross_station_handoff_with(
+    chh_make_job(dir_b, key, "station-b", "station-c", "ws-1", elig_bc.threads, elig_bc.native_threads, "[]", later),
+    fn(_d, req) {
+      match field(req, "method") {
+        "describe" => Ok(chh_peer_desc(true))
+        "session.handoff" => handoff_handle_prepare(None, db_c, owner_c, dir_c, chh_cloud("ws-1", "station-c"), "station-c", "station-c", "station-b", "ws-1", req, later)
+        "session.handoff.rows" => handoff_handle_connect_rows(db_c, owner_c, dir_c, "station-b", "ws-1", req, later)
+        m => Err("BC " + m)
+      }
+    },
+    fn(_c, _ch, _tts, _st, _exp) { Ok(()) },
+  )
+  chh_must(out_bc.ok, "BC prepare ok")
+  let rec_bc_prep = match base_codec::json_parse(out_bc.record) { Ok(r) => r; Err(_) => panic("parse bc") }
+  let going_bc = match handoff_threads_go(db_b, owner_b, rec_bc_prep, later + 50L, home_ws="ws-1") { Ok(g) => g; Err(e) => panic(e) }
+  chh_must(chh_int(db_b, "SELECT COUNT(*) AS c FROM handed_in WHERE session=?1 AND state='connect_edit'", [base_codec::json_str(key)]) == 0L, "P0 #1: B cleared connect_edit on retire")
+  chh_must(handoff_threads_tell(going_bc, fn(req) {
+    match field(req, "method") {
+      "describe" => Ok(chh_peer_desc(true))
+      "session.handoff.rows" => handoff_handle_connect_rows(db_c, owner_c, dir_c, "station-b", "ws-1", req, later + 60L)
+      "session.handoff.activate" => handoff_handle_activate(db_c, owner_c, dir_c, "station-b", "ws-1", req, later + 70L)
+      m => Err("BC tell " + m)
+    }
+  }, data=dir_b, to_station="station-c").is_ok(), "activate C")
+
+  // A -> C catch-up finishes confirmation -> C replays edit-B (winning over edit-A) AND edit-B-late!
+  chh_must(handoff_threads_tell(going_ab, fn(req) {
+    match field(req, "method") {
+      "describe" => Ok(chh_peer_desc(true))
+      "session.handoff.rows" => handoff_handle_connect_rows(db_c, owner_c, dir_c, "station-a", "ws-1", req, later + 80L)
+      "session.handoff.activate" => handoff_handle_activate(db_c, owner_c, dir_c, "station-a", "ws-1", req, later + 90L)
+      m => Err("AC " + m)
+    }
+  }, data=dir_a, to_station="station-c").is_ok(), "A->C activate")
+  let tid_c = chh_int(db_c, "SELECT id AS c FROM threads WHERE channel='C_R8' AND thread_ts='100.1' LIMIT 1", [])
+  chh_must(chh_text(db_c, "SELECT text AS v FROM entries WHERE thread=?1 AND kind='edit' AND target=1 ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid_c)]) == "edit-B", "P0 #1: C final edit is edit-B")
+  chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND kind='edit' AND text='edit-B-late'", [sql_db::int64_to_json(tid_c)]) == 1L, "P0 #1: late orig edit-B-late applied on C")
+
+  // P0 #2: bounce-back helper confirms own hop (chain[i-1].station == here) without confirming foreign hops.
+  let ring = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("ho-ba")), ("preserveSession", base_codec::json_bool(true)),
+    ("historyConfirmed", base_codec::json_bool(true)), ("here", base_codec::json_str("station-a")),
+    ("chain", base_codec::json_arr([
+      base_codec::json_obj([("station", base_codec::json_str("station-a"))]),
+      base_codec::json_obj([("station", base_codec::json_str("station-b")), ("handoffId", base_codec::json_str("ho-ab")), ("historyConfirmed", base_codec::json_bool(false))]),
+      base_codec::json_obj([("station", base_codec::json_str("station-c")), ("handoffId", base_codec::json_str("ho-bc-other")), ("historyConfirmed", base_codec::json_bool(false))]),
+    ])),
+  ])
+  let settled = handoff_connect_confirm_chain_hops(ring, [], "station-a")
+  chh_must(handoff_connect_history_confirmed(values(prop(settled, "chain"))[1]), "P0 #2: own hop confirmed on bounce-back")
+  chh_must(!handoff_connect_history_confirmed(values(prop(settled, "chain"))[2]), "P0 #2: foreign hop NOT confirmed")
+  chh_must(handoff_connect_collect_confirmed_ids(settled).length() == 2, "P0 #2: collects confirmed ids for B->C")
+
+  // P0 #1b: unmatched edit preserved when drop_unmatched=false, dropped when drop_unmatched=true.
+  chh_must(handoff_step(db_c, fn(t) {
+    ix(handoff_connect_stash_edit_in_tx(t, "ho-keep", key, tid_c, "no-such-ts", "lin@example.com", "wait", 4000L))?
+    handoff_connect_replay_staged_edits_in_tx(t, "ho-keep", [], drop_unmatched=false)
+  }).is_ok(), "replay keep unmatched")
+  chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff='connect_edit:ho-keep'", []) == 1L, "P0 #1b: unmatched edit kept before all_confirmed")
+  chh_must(handoff_step(db_c, fn(t) { handoff_connect_replay_staged_edits_in_tx(t, "ho-keep", [], drop_unmatched=true) }).is_ok(), "replay drop unmatched")
+  chh_must(chh_int(db_c, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff='connect_edit:ho-keep'", []) == 0L, "P0 #1b: unmatched edit dropped after all_confirmed")
+
+  for db in [db_a, db_b, db_c] { db.close() }
+  for d in [dir_a, dir_b, dir_c] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }
+}
+
+test "cross_station_handoff_connect_history: (r8-p0-3,p1-4..7,p2) downgrade rebuild, multi-thread merge, gen-first done, default_hidden, undo before, deferred aux" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_test_dir("chh-r8-misc")
+  csh_write_config(dir, true)
+  let db = csh_test_db(dir)
+  chh_ensure_extra_tables(db)
+  let owner = wt_test_owner(dir)
+  let now = 1700000000000L
+
+  // P0 #3: baseline 02e1cdf693 wrote handed:ws-1 + activating without deltaWatermarks/handed_over -> handoff_move_of rebuilds both!
+  let k3 = "feishu-1:oc_r83:om_r83"
+  let t3 = chh_seed_rich_session(db, k3, "feishu-1", "feishu:feishu-1", "oc_r83", "om_r83", 1)
+  chh_must(db.run("UPDATE sessions SET ws='handed:ws-1' WHERE key=?1", [base_codec::json_str(k3)]).is_ok(), "baseline handed")
+  let rec3 = base_codec::json_obj([
+    ("handoffId", base_codec::json_str("ho-r83")), ("session", base_codec::json_str(k3)),
+    ("targetSession", base_codec::json_str(k3)), ("workspace", base_codec::json_str("ws-1")),
+    ("to", base_codec::json_str("station-b")), ("state", base_codec::json_str("activating")),
+    ("preserveSession", base_codec::json_bool(true)), ("primaryThreadA", sql_db::int64_to_json(t3)),
+    ("threadMap", base_codec::json_arr([base_codec::json_obj([("from", sql_db::int64_to_json(t3)), ("to", base_codec::json_int(77))])])),
+    ("exportedWatermarks", base_codec::json_arr([base_codec::json_obj([("sourceThreadId", sql_db::int64_to_json(t3)), ("maxN", base_codec::json_int(1)), ("maxLetterN", base_codec::json_int(0)), ("channel", base_codec::json_str("oc_r83")), ("threadTs", base_codec::json_str("om_r83")), ("isNative", base_codec::json_bool(false))])])),
+  ])
+  let rebuilt = match handoff_move_of(db, owner, rec3, home_ws="ws-1") { Ok(Some(r)) => r; Ok(None) => panic("expected rebuilt"); Err(e) => panic(e) }
+  chh_must(base_codec::json_get(rebuilt, "deltaWatermarks") is Some(Arr(wms)) && wms.length() == 1, "P0 #3: deltaWatermarks rebuilt")
+  chh_must(chh_text(db, "SELECT ws AS v FROM handed_over WHERE session=?1", [base_codec::json_str(k3)]) == "ws-1", "P0 #3: handed_over written with live ws (not handed:ws-1)")
+
+  // P0 #3b: target rejects activate missing a mapped thread watermark.
+  let miss_t = handoff_connect_verify_watermarks_in_tx(
+    db, k3, [], [base_codec::json_obj([("from", base_codec::json_int(1)), ("to", base_codec::json_int(10))]), base_codec::json_obj([("from", base_codec::json_int(2)), ("to", base_codec::json_int(20))])],
+    None, Map::new(), Map::new(),
+  )
+  chh_must(miss_t.is_err(), "P0 #3b: missing thread watermark rejected")
+
+  // P1 #4: handoff_n_map_merge_thread keeps thread 1's _src_max when thread 2 updates.
+  let m1 : Map[String, Int64] = Map::new()
+  m1.set("10:_src_max", 25L)
+  m1.set("10:1", 5L)
+  let j1 = handoff_n_map_merge_thread(base_codec::json_obj([]), 10L, m1)
+  let m2 : Map[String, Int64] = Map::new()
+  m2.set("20:_src_max", 3L)
+  let j2 = handoff_n_map_merge_thread(j1, 20L, m2)
+  let loaded = handoff_n_map_load(j2)
+  chh_must(loaded.get("10:_src_max") == Some(25L) && loaded.get("10:1") == Some(5L) && loaded.get("20:_src_max") == Some(3L), "P1 #4: merge preserves thread 1 map & _src_max")
+
+  // P1 #5: handle_handoff_activate_done checks gen BEFORE reading/unlinking disk.
+  let k5 = "feishu-1:oc_r85:om_r85"
+  chh_must(handoff_write_json(handoff_out_path(dir, k5), base_codec::json_obj([("handoffId", base_codec::json_str("hid-ab"))])), "write hid-ab")
+  handle_handoff_activate_done(owner, dir, k5, "hid-ab", true)
+  chh_must(match handoff_record(handoff_out_path(dir, k5)) { Ok(Some(_)) => true; _ => false }, "P1 #5: cleared gen does NOT unlink matching file")
+
+  // P1 #6: default_hidden deferred on prepare (shared stays 0 on abort; exclusive aligns 1->0 on activate).
+  chh_must(db.run("UPDATE threads SET default_hidden=0 WHERE id=?1", [sql_db::int64_to_json(t3)]).is_ok(), "reset default_hidden=0")
+  chh_must(handoff_step(db, fn(t) { handoff_connect_sync_ext_thread_meta_in_tx(t, t3, base_codec::json_obj([("default_hidden", base_codec::json_int(1))]), false, true, has_other=true) }).is_ok(), "prepare shared default_hidden=1")
+  chh_must(chh_int(db, "SELECT default_hidden AS c FROM threads WHERE id=?1", [sql_db::int64_to_json(t3)]) == 0L, "P1 #6: reused thread default_hidden untouched in prepare")
+  chh_must(db.run("UPDATE threads SET default_hidden=1 WHERE id=?1", [sql_db::int64_to_json(t3)]).is_ok(), "set local hidden=1")
+  chh_must(db.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(k3)]).is_ok(), "stage k3")
+  let rb6 = base_codec::json_obj([("thread", sql_db::int64_to_json(t3)), ("wasExclusive", base_codec::json_bool(true)), ("srcVisibility", base_codec::json_obj([("default_hidden", base_codec::json_int(0))]))])
+  chh_must(handoff_step(db, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, k3, "ws-1", handoff_id="ho-r86", was_handed=true, rebound=[rb6])?; Ok(()) }).is_ok(), "activate k3")
+  chh_must(chh_int(db, "SELECT default_hidden AS c FROM threads WHERE id=?1", [sql_db::int64_to_json(t3)]) == 0L, "P1 #6: exclusive bounce-back aligns default_hidden to 0")
+
+  // P1 #7: deleted_ns fallback uses undo_all's `before` (20) when another device changed `at`.
+  let k7 = "feishu-1:oc_r87:om_r87"
+  let t7 = chh_seed_rich_session(db, k7, "feishu-1", "feishu:feishu-1", "oc_r87", "om_r87", 1)
+  chh_must(db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,50,'message','e-50','person','lin@example.com','x',5000)", [sql_db::int64_to_json(t7)]).is_ok(), "seed 50")
+  chh_must(db.run("INSERT OR REPLACE INTO reads(viewer, thread, n, at) VALUES('v@example.com',?1,50,9999)", [sql_db::int64_to_json(t7)]).is_ok(), "read at 50 with changed at=9999")
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_undo_merge_in_tx(t, "ho-r87", k7, t7, [50L], [], changed_reads=[("v@example.com", Some((base_codec::json_int(20), base_codec::json_int(2000))), base_codec::json_int(50), base_codec::json_int(5000))])
+  }).is_ok(), "undo record before=20 after=50@5000")
+  chh_must(db.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(k7)]).is_ok(), "stage k7")
+  let rb7 = base_codec::json_obj([
+    ("thread", sql_db::int64_to_json(t7)), ("leftAt", base_codec::json_int(1000)), ("wasExclusive", base_codec::json_bool(false)),
+    ("prevReads", base_codec::json_arr([base_codec::json_obj([("viewer", base_codec::json_str("v@example.com")), ("n", base_codec::json_int(5)), ("at", base_codec::json_int(500))])])),
+  ])
+  chh_must(handoff_step(db, fn(t) { handoff_connect_unstage_in_tx(t, k7, "ws-1", base_codec::json_obj([("ws", base_codec::json_str("handed:ws-1"))]), [rb7], [], handoff_id="ho-r87") }).is_ok(), "abort k7")
+  chh_must(chh_int(db, "SELECT n AS c FROM reads WHERE thread=?1 AND viewer='v@example.com'", [sql_db::int64_to_json(t7)]) == 20L, "P1 #7: deleted_ns restores undo before=20 (not stale 5)")
+
+  // P2: deferred aux entry rows stay out of closed_cards during staging and apply only on activate.
+  chh_must(db.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(k7)]).is_ok(), "re-stage k7")
+  let cc = base_codec::json_obj([("n", base_codec::json_int(1)), ("viewer", base_codec::json_str("v@example.com")), ("at", base_codec::json_int(6000))])
+  chh_must(handoff_step(db, fn(t) { handoff_connect_stash_marks_in_tx(t, "ho-r88", k7, t7, [], aux_rows=[("closed_cards", cc)]) }).is_ok(), "stash aux")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM closed_cards WHERE thread=?1", [sql_db::int64_to_json(t7)]) == 0L, "P2: closed_cards deferred during prepared")
+  chh_must(handoff_step(db, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, k7, "ws-1", handoff_id="ho-r88", was_handed=false, rebound=[rb7])?; Ok(()) }).is_ok(), "activate k7")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM closed_cards WHERE thread=?1 AND n=1", [sql_db::int64_to_json(t7)]) == 1L, "P2: closed_cards applied on activate")
+
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

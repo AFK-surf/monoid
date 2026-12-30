@@ -75,7 +75,8 @@ fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json, r
       handoff_connect_restore_returned_owed(db, owner, key, rec, owner.wall_ms_opt(None))?
       return Ok(None)
     }
-    let here = field(rec, "state") == "activating" && match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false }
+    let missing_wms = prop(rec, "preserveSession") is Bool(true) && !(base_codec::json_get(rec, "deltaWatermarks") is Some(Arr(_)))
+    let here = field(rec, "state") == "activating" && (missing_wms || match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false })
     return Ok(Some(if here { handoff_threads_go(db, owner, rec, owner.wall_ms_opt(None), remoting~, home_ws~)? } else { rec }))
   }
   if !handoff_went(db, key, to, handoff_id)? {
