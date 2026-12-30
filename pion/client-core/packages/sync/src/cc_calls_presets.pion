@@ -93,7 +93,13 @@ fn preset_made(base : base_codec::Json, p : base_codec::Json, dirs : Array[base_
   let mut raw = present::cj_with(base, "name", present::cj_at(p, "name"))
   raw = present::cj_with(raw, "dirs", base_codec::json_arr(dirs))
   raw = present::cj_with(raw, "instructions", match present::cj_get(p, "instructions") { Some(base_codec::Json::Str(s)) => base_codec::json_str(s); _ => base_codec::json_str("") })
-  raw = present::cj_without(present::cj_without(present::cj_without(raw, "autoStation"), "station"), "stations")
+  raw = present::cj_without(present::cj_without(present::cj_without(present::cj_without(present::cj_without(raw, "autoStation"), "allStations"), "stationLabels"), "station"), "stations")
+  if present::cj_get(p, "stationLabels") is Some(lv) && !present::cj_none(lv) {
+    raw = present::cj_with(raw, "stationLabels", lv)
+  }
+  if present::cj_get(p, "allStations") is Some(base_codec::Json::Bool(true)) {
+    raw = present::cj_with(raw, "allStations", base_codec::json_bool(true))
+  }
   if present::cj_get(p, "autoStation") is Some(base_codec::Json::Bool(true)) {
     raw = present::cj_with(raw, "autoStation", base_codec::json_bool(true))
   }

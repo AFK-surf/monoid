@@ -320,18 +320,13 @@ pub fn preset_meta(p : base_codec::Json, station_names : Map[String, String], la
       None => sid
     }
   }
-  if cj_true(p, "autoStation") {
-    parts.push(i18n::tr(lang, "web-main.preset.autoStation"))
-  } else {
-    match single {
-      Some(s) => parts.push(name_of_station(s))
-      None =>
-      if subs.length() == 1 {
-        parts.push(name_of_station(subs[0]))
-      } else if subs.length() > 1 {
-        parts.push(i18n::tr(lang, "web-main.preset.stationsCount", args=[("n", subs.length().to_string())]))
-      }
-    }
+  match preset_station_target(p) {
+    StationTarget::Labels(ls) => parts.push(station_labels_summary(ls))
+    StationTarget::All => parts.push(i18n::tr(lang, "web-main.preset.allStations"))
+    StationTarget::AutoWhitelist => parts.push(i18n::tr(lang, "web-main.preset.autoStation"))
+    StationTarget::Single(s) => parts.push(name_of_station(s))
+    StationTarget::Many(ss) => parts.push(i18n::tr(lang, "web-main.preset.stationsCount", args=[("n", ss.length().to_string())]))
+    StationTarget::Unrestricted => ()
   }
   match cj_string(p, "instructions") {
     Some(instr) => if instr.trim().length() > 0 { parts.push(i18n::tr(lang, "web-main.preset.hasInstructions")) }

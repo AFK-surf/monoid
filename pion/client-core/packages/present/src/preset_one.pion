@@ -56,6 +56,8 @@ pub fn preset_one_view(
     dirs: core_bus::Rows::of(dirs),
     instructions: cj_string(r, "instructions").unwrap_or(""),
     auto_station: cj_true(r, "autoStation"),
+    all_stations: cj_true(r, "allStations"),
+    station_labels: typed_station_labels_of(cj_at(r, "stationLabels")),
     station: cj_string(r, "station").unwrap_or(""),
     stations: preset_strings(r, "stations"),
     model: preset_model_view(cj_at(r, "model")),

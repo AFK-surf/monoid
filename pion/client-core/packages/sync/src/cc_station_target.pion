@@ -1,0 +1,460 @@
+// Unified Station target persistence, effective target/pool resolution, and wire serialization
+// shared by `cc_choose.pion`, `cc_choose_new.pion`, `cc_choose_auto_pool.pion`, `cc_choose_place.pion`,
+// `cc_calls_choose.pion`, and `cc_new_chat_retained.pion`.
+
+import "base_codec"
+import "present"
+import "views"
+
+/// Parse a raw `ws:<scope>:last` (`choice:last`) JSON value into a `StationTarget`.
+/// Supports JSON objects (`all`/`labels`/`many`), legacy `AUTO_STATION`, and single station id strings.
+fn station_target_from_last_json(v : Option[base_codec::Json]) -> present::StationTarget {
+  match v {
+    Some(base_codec::Json::Obj(_)) => match present::station_target_from_pref_json(v.unwrap_or(base_codec::Json::Null)) {
+      Some(t) => t
+      None => present::StationTarget::Unrestricted
+    }
+    Some(base_codec::Json::Str(s)) => {
+      if s == present::AUTO_STATION {
+        present::StationTarget::AutoWhitelist
+      } else if s.length() > 0 {
+        present::StationTarget::Single(present::choose_station_id(s))
+      } else {
+        present::StationTarget::Unrestricted
+      }
+    }
+    _ => present::StationTarget::Unrestricted
+  }
+}
+
+/// Read the workspace's persisted station target preference from the single `ws:<scope>:last` (`choice:last`) key
+/// (with legacy `scope:<ws>` / `last` fallbacks matching `choose_kept`).
+fn ClientCore::choose_kept_raw(self : ClientCore, scope_ws : String) -> Option[base_codec::Json] {
+  match self.choose_record("ws:" + scope_ws + ":last") {
+    Some(x) => Some(x)
+    None =>
+    match self.choose_record("scope:" + scope_ws) {
+      Some(x) => Some(x)
+      None => self.choose_record("last")
+    }
+  }
+}
+
+/// Read the workspace's persisted station target preference (`ws:<scope>:last`).
+fn ClientCore::choose_kept_target(self : ClientCore, scope_ws : String) -> present::StationTarget {
+  station_target_from_last_json(self.choose_kept_raw(scope_ws))
+}
+
+/// Persist the workspace's station target preference atomically in the single `ws:<scope>:last` key.
+/// Single stations and legacy whitelist stay plain strings; `All`, `Labels`, and `Many` store JSON objects.
+fn ClientCore::choose_keep_target(self : ClientCore, scope_ws : String, target : present::StationTarget) -> Unit {
+  match target {
+    present::StationTarget::All | present::StationTarget::Labels(_) | present::StationTarget::Many(_) => {
+      self.choose_put("ws:" + scope_ws + ":last", present::station_target_pref_json(target))
+    }
+    present::StationTarget::Single(id) => {
+      self.choose_put("ws:" + scope_ws + ":last", Some(base_codec::json_str(present::choose_station_id(id))))
+    }
+    present::StationTarget::AutoWhitelist => {
+      self.choose_put("ws:" + scope_ws + ":last", Some(base_codec::json_str(present::AUTO_STATION)))
+    }
+    present::StationTarget::Unrestricted => {
+      self.choose_put("ws:" + scope_ws + ":last", None)
+    }
+  }
+}
+
+/// Whether `target` is allowed inside a restricted preset constraint `restricted`.
+fn ClientCore::target_within_constraint(
+  self : ClientCore,
+  scope_ws : String,
+  restricted : present::StationTarget,
+  want : present::StationTarget,
+) -> Bool {
+  match (restricted, want) {
+    (present::StationTarget::Single(a), present::StationTarget::Single(b)) => a == b
+    (present::StationTarget::Many(ss), present::StationTarget::Single(b)) => present::ch_has(ss, b)
+    (present::StationTarget::Many(ss), present::StationTarget::Many(ws_ids)) => {
+      if ws_ids.length() == 0 { return false }
+      for id in ws_ids {
+        if !present::ch_has(ss, id) { return false }
+      }
+      true
+    }
+    (present::StationTarget::Labels(ls), present::StationTarget::Single(b)) => {
+      for row in self.choose_listed(scope_ws) {
+        if cj_string(row, "id") == Some(b) && present::station_labels_match_row(ls, row) {
+          return true
+        }
+      }
+      false
+    }
+    (present::StationTarget::Many(a), present::StationTarget::Labels(_)) => false
+    (present::StationTarget::Labels(a), present::StationTarget::Labels(b)) => views::station_labels_equal(a, b)
+    _ => false
+  }
+}
+
+/// Effective target for New Chat in `scope_ws`:
+/// - Restricted presets (`Single`, `Many`, `Labels`) govern directly, EXCEPT when the user explicitly
+///   chose a narrower valid single/sub-pool target inside the preset's constraint (e.g. picking one station
+///   within a `Many` or `Labels` preset).
+/// - Non-restricted presets (`All`, `AutoWhitelist`, `Unrestricted`) respect a later explicit target kept by the user.
+fn ClientCore::choose_effective_target(
+  self : ClientCore,
+  scope_ws : String,
+  picked : Option[(base_codec::Json, String)],
+  kept_override? : Option[present::StationTarget] = None,
+) -> present::StationTarget {
+  let kept = match kept_override {
+    Some(Some(t)) => t
+    _ => self.choose_kept_target(scope_ws)
+  }
+  match picked {
+    Some((p, _)) => {
+      let pt = present::preset_station_target(p)
+      match pt {
+        present::StationTarget::Single(_) => return pt
+        present::StationTarget::Many(ss) => {
+          match kept {
+            present::StationTarget::Single(id) if present::ch_has(ss, id) => return kept
+            present::StationTarget::Many(ids) if ids.length() > 0 && self.target_within_constraint(scope_ws, pt, kept) => return kept
+            _ => return pt
+          }
+        }
+        present::StationTarget::Labels(_) => {
+          match kept {
+            present::StationTarget::Single(_) if self.target_within_constraint(scope_ws, pt, kept) => return kept
+            present::StationTarget::Labels(_) if self.target_within_constraint(scope_ws, pt, kept) => return kept
+            _ => return pt
+          }
+        }
+        _ => ()
+      }
+    }
+    None => ()
+  }
+  match kept {
+    present::StationTarget::Unrestricted => match picked {
+      Some((p, _)) => match present::preset_station_target(p) {
+        present::StationTarget::All => present::StationTarget::All
+        present::StationTarget::AutoWhitelist => present::StationTarget::AutoWhitelist
+        _ => kept
+      }
+      None => kept
+    }
+    _ => kept
+  }
+}
+
+/// Online chat stations (non-task-only) matching `target`.
+/// Returns `(pool, is_pool_mode)`.
+fn ClientCore::choose_target_pool(
+  self : ClientCore,
+  scope_ws : String,
+  target : present::StationTarget,
+  online : Array[base_codec::Json],
+  page : Option[String] = None,
+) -> (Array[base_codec::Json], Bool) {
+  match target {
+    present::StationTarget::All => {
+      let pool : Array[base_codec::Json] = []
+      for s in online {
+        if choose_chat_station(s) { pool.push(s) }
+      }
+      (pool, true)
+    }
+    present::StationTarget::AutoWhitelist => {
+      let pool = self.choose_auto_pool(online, choose_allowlisted(online), page=page)
+      (pool, true)
+    }
+    present::StationTarget::Labels(ls) => {
+      let pool : Array[base_codec::Json] = []
+      for s in online {
+        if choose_chat_station(s) && present::station_labels_match_row(ls, s) {
+          pool.push(s)
+        }
+      }
+      (pool, true)
+    }
+    present::StationTarget::Many(ids) => {
+      let pool : Array[base_codec::Json] = []
+      for s in online {
+        if !choose_chat_station(s) { continue }
+        let sid = present::choose_station_id(row_text(s, "id"))
+        let sst = present::choose_station_id(row_text(s, "station"))
+        if (sid.length() > 0 && present::ch_has(ids, sid)) || (sst.length() > 0 && present::ch_has(ids, sst)) {
+          pool.push(s)
+        }
+      }
+      (pool, true)
+    }
+    present::StationTarget::Single(_) => ([], false)
+    present::StationTarget::Unrestricted => {
+      let allowlisted = choose_allowlisted(online)
+      if allowlisted.length() > 0 || self.choose_has_auto_pool(online) {
+        let pool = self.choose_auto_pool(online, allowlisted, page=page)
+        (pool, pool.length() > 0)
+      } else {
+        ([], false)
+      }
+    }
+  }
+}
+
+/// Bare ids of stations currently in `online` matching `target` (used as fallback snapshot for older hosts).
+fn target_matched_station_ids(target : present::StationTarget, online : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  match target {
+    present::StationTarget::Labels(ls) => {
+      for s in online {
+        if choose_chat_station(s) && present::station_labels_match_row(ls, s) {
+          let sid = present::choose_station_id(row_text(s, "id"))
+          if sid.length() > 0 && !present::ch_has(out, sid) { out.push(sid) }
+        }
+      }
+    }
+    present::StationTarget::Many(ids) => {
+      for id in ids {
+        let bare = present::choose_station_id(id)
+        if bare.length() > 0 && !present::ch_has(out, bare) { out.push(bare) }
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+/// Whether `row` (with bare id `row_id`) is permitted under `target`.
+fn target_allows_row(target : present::StationTarget, row_id : String, row : base_codec::Json) -> Bool {
+  match target {
+    present::StationTarget::Unrestricted | present::StationTarget::All | present::StationTarget::AutoWhitelist => true
+    present::StationTarget::Single(s) => row_id == s
+    present::StationTarget::Many(ids) => present::ch_has(ids, row_id)
+    present::StationTarget::Labels(ls) => present::station_labels_match_row(ls, row)
+  }
+}
+
+/// Blocked code & i18n key when a pool target resolves to zero online stations.
+fn target_empty_keys(target : present::StationTarget) -> (String, String) {
+  match target {
+    present::StationTarget::Labels(_) => ("labels_empty", "core-logic.choose.problem.labels_empty")
+    present::StationTarget::Many(_) => ("stations_empty", "core-logic.choose.problem.stations_empty")
+    present::StationTarget::All => ("all_empty", "core-logic.choose.problem.all_empty")
+    _ => ("auto_empty", "core-logic.choose.problem.auto_empty")
+  }
+}
+
+/// Error i18n key when a pool target has zero online stations during create/place.
+fn target_empty_error_key(target : present::StationTarget) -> String {
+  match target {
+    present::StationTarget::Labels(_) => "core-logic.choose.error.labels_empty"
+    present::StationTarget::Many(_) => "core-logic.choose.error.stations_empty"
+    present::StationTarget::All => "core-logic.choose.error.all_empty"
+    _ => "core-logic.choose.error.auto_empty"
+  }
+}
+
+/// Whether a preset binds a station constraint that forbids picking arbitrary stations outside it.
+fn preset_binds_restricted_target(p : base_codec::Json) -> Option[present::StationTarget] {
+  match present::preset_station_target(p) {
+    present::StationTarget::Single(s) => Some(present::StationTarget::Single(s))
+    present::StationTarget::Many(ids) => Some(present::StationTarget::Many(ids))
+    present::StationTarget::Labels(ls) => Some(present::StationTarget::Labels(ls))
+    _ => None
+  }
+}
+
+/// Resolve station target fields from a `newChat.pick` request body, returning `Some(target)`
+/// when the caller explicitly requested a station target change.
+fn pick_params_target(params : base_codec::Json) -> Result[Option[present::StationTarget], String] {
+  match present::cj_get(params, "stationLabels") {
+    Some(lv) if !present::cj_none(lv) => {
+      match views::parse_station_labels_json(lv) {
+        Ok(Some(ls)) => return Ok(Some(present::StationTarget::Labels(ls)))
+        Ok(None) => ()
+        Err(msg) => return Err(msg)
+      }
+    }
+    _ => ()
+  }
+  match present::cj_get(params, "stations") {
+    Some(base_codec::Json::Arr(xs)) => {
+      let ids : Array[String] = []
+      for x in xs {
+        match x {
+          base_codec::Json::Str(s) => {
+            let bare = present::choose_station_id(s.trim())
+            if bare.length() > 0 && !present::ch_has(ids, bare) { ids.push(bare) }
+          }
+          _ => ()
+        }
+      }
+      if ids.length() > views::STATION_LABELS_MOST {
+        return Err("stations: at most " + views::STATION_LABELS_MOST.to_string() + " stations")
+      }
+      if ids.length() == 1 {
+        return Ok(Some(present::StationTarget::Single(ids[0])))
+      } else if ids.length() >= 2 {
+        return Ok(Some(present::StationTarget::Many(ids)))
+      }
+    }
+    _ => ()
+  }
+  if present::cj_true(params, "allStations") {
+    return Ok(Some(present::StationTarget::All))
+  }
+  if present::cj_true(params, "autoStation") {
+    return Ok(Some(present::StationTarget::AutoWhitelist))
+  }
+  match present::cj_text(params, "station") {
+    Some(s) => {
+      if s == present::AUTO_STATION {
+        return Ok(Some(present::StationTarget::AutoWhitelist))
+      }
+      Ok(Some(present::StationTarget::Single(present::choose_station_id(s))))
+    }
+    None => Ok(None)
+  }
+}
+
+/// Apply target fields (`stationMode`, `stationLabels`, `selectedStations`) to a `NewChatView` builder.
+fn set_view_target_fields(set : (String, base_codec::Json) -> Unit, target : present::StationTarget, auto_mode : Bool) -> Unit {
+  let effective_mode = match present::station_target_mode(target) {
+    Some(m) => Some(m)
+    None => if auto_mode { Some("auto") } else { Some("station") }
+  }
+  set("stationMode", present::cj_opt_str(effective_mode))
+  match target {
+    present::StationTarget::Labels(ls) => {
+      set("stationLabels", views::station_labels_to_json(ls))
+      set("selectedStations", base_codec::Json::Null)
+    }
+    present::StationTarget::Many(ids) => {
+      set("stationLabels", base_codec::Json::Null)
+      set("selectedStations", present::ch_str_arr(ids))
+    }
+    _ => {
+      set("stationLabels", base_codec::Json::Null)
+      set("selectedStations", base_codec::Json::Null)
+    }
+  }
+}
+
+/// Encode `target` onto a `POST /scheduling/place` request field list.
+fn push_place_target_fields(fields : Array[(String, base_codec::Json)], target : present::StationTarget) -> Unit {
+  match target {
+    present::StationTarget::Labels(ls) if ls.length() > 0 => {
+      fields.push(("require", base_codec::json_obj([("labels", views::station_labels_to_json(ls))])))
+    }
+    present::StationTarget::Many(ids) if ids.length() >= 2 => {
+      fields.push(("stations", present::ch_str_arr(ids)))
+    }
+    _ => ()
+  }
+}
+
+/// Encode `target` onto a `POST /sessions` create payload.
+/// - `All` / `AutoWhitelist` -> `autoStation: true`
+/// - `Many(ids)` -> `stations: ids` (no `autoStation: true`)
+/// - `Labels(ls)` -> BOTH `stationLabels: ls` and resolved `stations` snapshot (for older hosts)
+/// - `Single(_)` -> `autoStation: false` when `presetCopy` is present (no `stations` / `stationLabels`)
+fn apply_session_target_wire(
+  ask : base_codec::Json,
+  target : present::StationTarget,
+  online : Array[base_codec::Json],
+  of_name : String,
+  auto_mode : Bool,
+) -> base_codec::Json {
+  if of_name != "new" {
+    return if present::cj_get(ask, "presetCopy").is_some() && present::cj_get(ask, "stations").is_none() {
+      j_set_field(ask, "autoStation", base_codec::json_bool(false))
+    } else {
+      ask
+    }
+  }
+  match target {
+    present::StationTarget::All | present::StationTarget::AutoWhitelist => {
+      j_set_field(ask, "autoStation", base_codec::json_bool(true))
+    }
+    present::StationTarget::Labels(ls) if ls.length() > 0 => {
+      let mut out = j_set_field(ask, "stationLabels", views::station_labels_to_json(ls))
+      let snap = target_matched_station_ids(target, online)
+      if snap.length() > 0 {
+        out = j_set_field(out, "stations", present::ch_str_arr(snap))
+      }
+      j_set_field(out, "autoStation", base_codec::json_bool(false))
+    }
+    present::StationTarget::Many(ids) if ids.length() >= 2 => {
+      let out = j_set_field(ask, "stations", present::ch_str_arr(ids))
+      j_set_field(out, "autoStation", base_codec::json_bool(false))
+    }
+    present::StationTarget::Single(_) => {
+      if present::cj_get(ask, "presetCopy").is_some() {
+        j_set_field(present::cj_without(present::cj_without(ask, "stations"), "stationLabels"), "autoStation", base_codec::json_bool(false))
+      } else {
+        ask
+      }
+    }
+    present::StationTarget::Unrestricted => {
+      if auto_mode {
+        j_set_field(ask, "autoStation", base_codec::json_bool(true))
+      } else if present::cj_get(ask, "presetCopy").is_some() && present::cj_get(ask, "stations").is_none() {
+        j_set_field(ask, "autoStation", base_codec::json_bool(false))
+      } else {
+        ask
+      }
+    }
+    _ => ask
+  }
+}
+
+/// Label for a pool target in `choose_auto_of` / `choose_pick_watches_auto_pool`:
+/// handles `preset-all`, `preset-labels:<canonical>`, `preset-auto`, and `preset-stations:<ids>`.
+fn ClientCore::choose_target_preset_pool(self : ClientCore, ws : String, form : String) -> Option[Array[base_codec::Json]] {
+  if !self.can_read_workspace(ws) || !self.can_read_confirmed_key(ws, "stations:" + ws) { return None }
+  if form == "preset-all" {
+    guard self.choose_online(ws) is Ok((up, _)) else { return None }
+    let pool : Array[base_codec::Json] = []
+    for row in up {
+      if choose_chat_station(row) { pool.push(row) }
+    }
+    return Some(pool)
+  }
+  if form.starts_with("preset-labels:") {
+    guard present::preset_labels_form_parse(form) is Some(ls) else { return Some([]) }
+    guard self.choose_online(ws) is Ok((up, _)) else { return None }
+    let pool : Array[base_codec::Json] = []
+    for row in up {
+      if choose_chat_station(row) && present::station_labels_match_row(ls, row) {
+        pool.push(row)
+      }
+    }
+    return Some(pool)
+  }
+  None
+}
+
+/// Serialize a preset's target fields into `presetCopy` (for `POST /sessions`).
+fn push_preset_copy_target_fields(copy : Array[(String, base_codec::Json)], p : base_codec::Json) -> Unit {
+  match present::preset_station_target(p) {
+    present::StationTarget::Labels(ls) => copy.push(("stationLabels", views::station_labels_to_json(ls)))
+    present::StationTarget::All => copy.push(("allStations", base_codec::json_bool(true)))
+    present::StationTarget::AutoWhitelist => copy.push(("autoStation", base_codec::json_bool(true)))
+    present::StationTarget::Many(ids) => copy.push(("stations", present::ch_str_arr(ids)))
+    present::StationTarget::Single(s) => copy.push(("stations", present::ch_str_arr([s])))
+    present::StationTarget::Unrestricted => ()
+  }
+}
+
+/// Canonical JSON key for a target (used in `new_chat_stamp_of`).
+fn station_target_stamp_json(t : present::StationTarget) -> base_codec::Json {
+  match t {
+    present::StationTarget::Unrestricted => base_codec::json_str("unrestricted")
+    present::StationTarget::All => base_codec::json_str("all")
+    present::StationTarget::AutoWhitelist => base_codec::json_str("auto")
+    present::StationTarget::Single(s) => base_codec::json_obj([("mode", base_codec::json_str("station")), ("station", base_codec::json_str(s))])
+    present::StationTarget::Many(ids) => base_codec::json_obj([("mode", base_codec::json_str("stations")), ("stations", present::ch_str_arr(ids))])
+    present::StationTarget::Labels(ls) => base_codec::json_obj([("mode", base_codec::json_str("labels")), ("labels", views::station_labels_to_json(ls))])
+  }
+}

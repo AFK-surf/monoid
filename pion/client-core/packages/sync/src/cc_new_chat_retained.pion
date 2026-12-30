@@ -117,23 +117,32 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
   // what the person chose: the station kept (or automatic assignment), the preset picked (its record whole: its name
   // is in `problem`), a model borrowed for it; how a chat runs there is held to what it resolves to below, not to its
   // record, which a chat made writes again
-  let kept = self.choose_kept(scope_ws)
+  let kept_raw = self.choose_kept_raw(scope_ws)
+  let kept = match kept_raw {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let kept_target = station_target_from_last_json(kept_raw)
   let picked = self.choose_picked_one(scope_ws)
+  let target = self.choose_effective_target(scope_ws, picked, kept_override=Some(kept_target))
   let mut auto_choice : Option[base_codec::Json] = None
   let chosen = [
     base_codec::json_str(kept),
+    station_target_stamp_json(target),
     match picked { Some((p, at)) => base_codec::json_arr([p, base_codec::json_str(at)]); None => base_codec::Json::Null },
     or_null(self.choose_lent_for(addr, "new")),
   ]
-  // Only automatic assignment depends on the pool. With a fixed station the background
+  // Only pool/automatic assignment depends on the pool. With a fixed station the background
   // refresh updates the displayed count without reading every online station on reopen.
-  if choose_can_assign(kept, picked) {
+  if !(target is present::StationTarget::Single(_)) {
     let up = match self.choose_online(scope_ws) { Ok((rows, _)) => rows; Err(_) => [] }
-    let candidates = match self.overview_cache.page_pool {
-      Some((ws, pool)) if ws == scope_ws => pool
-      _ => self.choose_auto_pool(up, choose_allowlisted(up))
+    let (candidates, auto) = match (target, self.overview_cache.page_pool) {
+      (present::StationTarget::Unrestricted, Some((ws, pool))) if ws == scope_ws =>
+      (pool, self.choose_is_auto_mode(scope_ws, up, picked, pool=pool, kept=kept))
+      (present::StationTarget::AutoWhitelist, Some((ws, pool))) if ws == scope_ws =>
+      (pool, self.choose_is_auto_mode(scope_ws, up, picked, pool=pool, kept=kept))
+      _ => self.choose_target_pool(scope_ws, target, up)
     }
-    let auto = self.choose_is_auto_mode(scope_ws, up, picked, pool=candidates, kept=kept)
     chosen.push(base_codec::json_bool(auto))
     chosen.push(base_codec::json_int(candidates.length()))
     if auto {
@@ -189,7 +198,7 @@ fn ClientCore::new_chat_stamp_of(self : ClientCore, scope_ws : String, addr : St
       // With no choice and no automatic assignment the first online station wins.
       chosen.push(if up.length() > 0 { or_null(present::cj_get(up[0], "id")) } else { base_codec::Json::Null })
     }
-  } else if kept != id {
+  } else if (match target { present::StationTarget::Single(s) => s != id; _ => kept != id }) {
     // A fixed choice that no longer resolves falls back to the first online station.
     // Do not reuse that fallback without checking the current order.
     return None

@@ -7,7 +7,7 @@ import "station_sys"
 
 /// Session `key` left to automatic assignment, as a chat opened so is kept.
 fn ss_keep_auto(db : sql_db::Db, key : String) -> Unit {
-  ss_keep(db, key, SessionStations::{ auto: true, stations: [] })
+  ss_keep(db, key, SessionStations::{ auto: true, stations: [], labels: [] })
 }
 
 fn ss_keep(db : sql_db::Db, key : String, s : SessionStations) -> Unit {
@@ -99,9 +99,9 @@ test "session stations: a native chat opened on one station is never handed off 
 
   fo_seed_session(db, "s-one", "claude", "a", 0, "NULL", "opus")
   debug_assert(!handoff_session_eligible(db, owner, hs_row(db, "s-one"), false), "no row: stays")
-  ss_keep(db, "s-one", SessionStations::{ auto: false, stations: ["st-a"] })
+  ss_keep(db, "s-one", SessionStations::{ auto: false, stations: ["st-a"], labels: [] })
   debug_assert(ss_rows(db, "s-one") == 0L, "one station keeps no row")
-  ss_keep(db, "s-one", SessionStations::{ auto: false, stations: [] })
+  ss_keep(db, "s-one", SessionStations::{ auto: false, stations: [], labels: [] })
   debug_assert(!handoff_session_eligible(db, owner, hs_row(db, "s-one"), false), "autoStation false: stays")
   // (spent subscriptions before a turn: the turn goes on here, OpenRouter, no handoff)
   debug_assert(hs_preturn(Some(w), db, owner, "s-one", now), "the turn starts here")
@@ -126,7 +126,7 @@ test "session stations: a native chat opened on one station is never handed off 
   debug_assert(!hs_preturn(Some(w), db, owner, "s-auto", now), "waits for its handoff")
   debug_assert(hs_take_job(owner) == Some(("pre_turn_exhausted", true, true)), "handed off before a turn")
   fo_seed_session(db, "s-two", "claude", "a", 0, "NULL", "opus")
-  ss_keep(db, "s-two", SessionStations::{ auto: false, stations: ["st-a", "st-b"] })
+  ss_keep(db, "s-two", SessionStations::{ auto: false, stations: ["st-a", "st-b"], labels: [] })
   debug_assert(handoff_session_eligible(db, owner, hs_row(db, "s-two"), false), "two stations may move")
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
@@ -176,7 +176,7 @@ test "session stations: a chat of two stations is handed only to the other, neve
   let (dir_b, db_b) = cso_station("ss-two-b")
   let key = "chat:c-two"
   let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
-  ss_keep(db_a, key, SessionStations::{ auto: false, stations: ["st-a", "st-b"] })
+  ss_keep(db_a, key, SessionStations::{ auto: false, stations: ["st-a", "st-b"], labels: [] })
   // (the other listed refuses: never the third)
   let (refused, asked1) = ss_stage(w, "st-a", db_a, dir_a, db_b, dir_b, key, tid_a, [("st-c", "C"), ("st-b", "B")], ["st-b"], 10000L)
   debug_assert(!refused.ok && ss_prepared(asked1) == ["st-b"], "st-c never asked, got " + ss_prepared(asked1).length().to_string())
@@ -314,7 +314,7 @@ test "session stations: A -> B -> C keeps the stations a chat may go to on every
   let (dir_c, db_c) = cso_station("ss-hop-c")
   let key = "chat:c-hops"
   let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 2)
-  ss_keep(db_a, key, SessionStations::{ auto: false, stations: ["st-a", "st-b", "st-c"] })
+  ss_keep(db_a, key, SessionStations::{ auto: false, stations: ["st-a", "st-b", "st-c"], labels: [] })
   let ab = ss_hand(w, "st-a", db_a, dir_a, db_b, dir_b, key, tid_a, [("st-d", "D"), ("st-b", "B")], 10000L)
   debug_assert(ab.to == "st-b", "A to B")
   debug_assert(session_stations_read(db_b, key).stations == ["st-a", "st-b", "st-c"], "B keeps the three")
@@ -327,4 +327,119 @@ test "session stations: A -> B -> C keeps the stations a chat may go to on every
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_b)
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir_c)
+}
+
+test "session stations: labels selector persists as JSON object without DDL change and filters handoff dynamically" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db) = cso_station("ss-labels")
+  let key = "chat:c-labels"
+  let want = [("gpu", "true"), ("region", "tokyo")]
+  ss_keep(db, key, SessionStations::{ auto: false, stations: [], labels: want })
+  let read = session_stations_read(db, key)
+  debug_assert(!read.auto && read.stations.length() == 0 && read.labels == want, "labels round-trip via TEXT column")
+  debug_assert(session_stations_allow_auto(read), "label-scoped chat allows auto handoff")
+  debug_assert(session_stations_admits(read, "st-a", "st-b") && !session_stations_admits(read, "st-a", "st-a"), "admits other stations pending desc probe")
+  let wire_back = session_stations_of_wire(session_stations_wire(read))
+  debug_assert(wire_back.labels == want, "wire round-trip preserves labels")
+  // Dynamic desc check
+  let match_desc = base_codec::json_obj([("scheduling", base_codec::json_obj([("labels", base_codec::json_obj([("gpu", base_codec::json_str("true")), ("region", base_codec::json_str("tokyo")), ("extra", base_codec::json_str("1"))]))]))])
+  let miss_desc = base_codec::json_obj([("scheduling", base_codec::json_obj([("labels", base_codec::json_obj([("gpu", base_codec::json_str("true")), ("region", base_codec::json_str("osaka"))]))]))])
+  debug_assert(session_stations_desc_matches(read, match_desc), "desc matching all labels accepted")
+  debug_assert(!session_stations_desc_matches(read, miss_desc), "desc missing label value rejected")
+  // allStations maps to auto: true
+  let all_asked = session_stations_asked(base_codec::json_obj([("allStations", base_codec::json_bool(true))]), None)
+  debug_assert(all_asked.auto && session_stations_allow_auto(all_asked), "allStations allows auto handoff")
+  // /scheduling/place request accepts require.labels and stations intersection
+  let v = fp_viewer("member", "lin@example.com", "u-1", "ws-1")
+  let req = match sched_place_request(base_codec::json_obj([("request", base_codec::json_obj([
+    ("kind", base_codec::json_str("chat")),
+    ("require", base_codec::json_obj([("labels", base_codec::json_obj([("gpu", base_codec::json_str("true"))]))])),
+    ("stations", ss_strs(["ws-1/st-a", "st-b", "st-a"])),
+  ]))]), v) {
+    Ok(r) => r
+    Err(e) => panic("sched_place_request refused: " + e)
+  }
+  let (stripped, allowed) = sched_request_without_stations(req)
+  debug_assert(allowed == ["st-a", "st-b"] && base_codec::json_get(stripped, "stations").is_none(), "stations stripped cleanly")
+  debug_assert(field(prop(prop(stripped, "require"), "labels"), "gpu") == "true", "require.labels forwarded")
+  let w_in = base_codec::json_obj([("targets", base_codec::json_arr([
+    base_codec::json_obj([("id", base_codec::json_str("st-a"))]),
+    base_codec::json_obj([("id", base_codec::json_str("st-c"))]),
+  ]))])
+  let w_out = sched_world_intersect_stations(w_in, allowed)
+  debug_assert(values(prop(w_out, "targets")).length() == 1 && field(values(prop(w_out, "targets"))[0], "id") == "st-a", "world targets narrowed by intersection")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "preset records: stationLabels and allStations validate and normalize with mutual exclusion" {
+  let raw = base_codec::json_obj([
+    ("id", base_codec::json_str("p-lbl")),
+    ("owner", base_codec::json_str("u-1")),
+    ("rev", base_codec::json_int(1)),
+    ("updatedAt", base_codec::json_int(10)),
+    ("createdAt", base_codec::json_int(10)),
+    ("createdBy", base_codec::json_str("lin@example.com")),
+    ("home", base_codec::json_str("st1")),
+    ("name", base_codec::json_str("GPU")),
+    ("dirs", base_codec::json_arr([])),
+    ("instructions", base_codec::json_str("")),
+    ("stationLabels", base_codec::json_obj([("region", base_codec::json_str("tokyo")), ("gpu", base_codec::json_str("true"))])),
+    ("allStations", base_codec::json_bool(true)),
+    ("autoStation", base_codec::json_bool(true)),
+  ])
+  match preset_record_of(raw) {
+    Ok(r) => {
+      debug_assert(base_codec::json_get(r, "allStations").is_none() && base_codec::json_get(r, "autoStation").is_none(), "labels wins mutual exclusion")
+      debug_assert(field(prop(r, "stationLabels"), "gpu") == "true" && field(prop(r, "stationLabels"), "region") == "tokyo", "labels kept")
+    }
+    Err(e) => panic("preset_record_of failed: " + e)
+  }
+}
+
+test "session stations regressions: label preset checks on chat_create and handoff skips peers lacking sessionStationLabels" (w : World) {
+  station_sys::set_world(w)
+  let p_lbl = base_codec::json_obj([
+    ("id", base_codec::json_str("p-gpu")),
+    ("name", base_codec::json_str("GPU")),
+    ("stationLabels", base_codec::json_obj([("gpu", base_codec::json_str("true"))])),
+  ])
+  let good_labels = base_codec::json_obj([("gpu", base_codec::json_str("true")), ("zone", base_codec::json_str("a"))])
+  let bad_labels = base_codec::json_obj([("zone", base_codec::json_str("a"))])
+  debug_assert(preset_station_refusal(p_lbl, "st-a", target_labels=good_labels).is_none(), "matching labels accepted")
+  debug_assert(preset_station_refusal(p_lbl, "st-a", target_labels=bad_labels).is_some(), "non-matching labels rejected")
+  debug_assert(preset_station_refusal(p_lbl, "st-a", target_labels=base_codec::json_null()).is_some(), "missing labels rejected")
+
+  // sched_chat_station_mode routes stationLabels preset to ChatAuto; sched_chat_request emits require.labels
+  let cloud = base_codec::json_obj([("station", base_codec::json_str("st-here"))])
+  let mode = sched_chat_station_mode(cloud, base_codec::json_obj([("preset", base_codec::json_str("p-gpu"))]), fn(_) { Some(p_lbl) })
+  debug_assert(mode is ChatAuto, "stationLabels preset routes to ChatAuto")
+  let req = sched_chat_request("chat:s1", "k1", "lin@example.com", "claude", "", "", "p-gpu", labels=[("gpu", "true")])
+  debug_assert(field(prop(prop(req, "require"), "labels"), "gpu") == "true", "sched_chat_request includes require.labels")
+
+  // Handoff skips a peer that matches labels but does NOT advertise sessionStationLabels: true
+  let (dir_a, db_a) = cso_station("ss-lbl-cap-a")
+  let key = "chat:c-lbl-cap"
+  let tid_a = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 1)
+  ss_keep(db_a, key, SessionStations::{ auto: false, stations: [], labels: [("gpu", "true")] })
+  let job = NativeChatHandoffJob::{
+    ..csh_chat_make_job(dir_a, db_a, key, tid_a, [("st-old", "Old")], 10000L),
+    here: "st-a", here_name: "st-a", origin_link: cso_link("st-a", key), reason: "rate_limit",
+    station_scope_json: ss_scope_json(session_stations_read(db_a, key)),
+  }
+  let mut prepared = false
+  let out = execute_native_chat_handoff_with(job, fn(_dest : String, ask : base_codec::Json) -> Result[base_codec::Json, String] {
+    if field(ask, "method") == CONNECT_DESCRIBE_METHOD {
+      // Matches labels, has sessionChatHandoff, but lacks sessionStationLabels!
+      return Ok(base_codec::json_obj([
+        ("sessionChatHandoff", base_codec::json_bool(true)),
+        ("scheduling", base_codec::json_obj([("labels", good_labels)])),
+      ]))
+    }
+    prepared = true
+    Err("should never prepare legacy peer without sessionStationLabels")
+  })
+  debug_assert(!out.ok && !prepared, "legacy peer without sessionStationLabels skipped fail-closed")
+  db_a.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
 }

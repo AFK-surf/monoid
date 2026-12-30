@@ -1,5 +1,5 @@
 // Chat drafts, composer state, new-chat setup, and share-in views.
-import { opt, struct, vec, words, type Shape } from "./dsl.ts";
+import { map, opt, struct, vec, words, type Shape } from "./dsl.ts";
 
 export const COMPOSER_SHAPES: Record<string, Shape> = {
   DraftView: struct([
@@ -89,8 +89,11 @@ export const COMPOSER_SHAPES: Record<string, Shape> = {
     ["presetMarks", vec("PresetMark"), { default: true, doc: "The picked preset's first folders' marks, its control's look." }],
     ["presetModel", "bool", { default: true, doc: "The picked preset names the model its chats run (choose.ts `presetBinds`): `pick` is the preset's, and the\nmodel control shows it and does not open (to run another is to edit the preset or pick none)." }],
     ["presetStations", "bool", { default: true, doc: "The picked preset names the stations its chats start on: `stations` are those alone." }],
-    ["autoStation", "bool", { default: true, doc: "Whether new chats in this workspace are automatically load-balanced across allowlisted stations." }],
-    ["autoPoolCount", "i64", { default: true, client: "I54", doc: "How many online non-tasks stations in this workspace are opted into the automatic assignment allowlist." }],
+    ["autoStation", "bool", { default: true, doc: "Whether new chats in this workspace are automatically load-balanced across a station pool." }],
+    ["autoPoolCount", "i64", { default: true, client: "I54", doc: "How many online non-tasks stations in this workspace are in the effective automatic pool." }],
+    ["stationMode", opt("String"), { doc: "Effective station target mode: \"all\", \"auto\", \"labels\", \"stations\", or \"station\"." }],
+    ["stationLabels", opt(map("String")), { doc: "Active label selector when stationMode is \"labels\"." }],
+    ["selectedStations", opt(vec("String")), { doc: "Selected station ids when stationMode is \"stations\"." }],
     ["safeModeBlock", opt("SafeModeBlock"), { doc: "Present when the selected target station is unprotected in a safe-mode workspace, so accounts shared from protected stations cannot reach it. Absent otherwise." }],
   ], { doc: "A new chat's page (the `newChat` topic): the stations it can start on, the one it starts on, and what it runs\nthere, as last picked on this device (`newChat.pick`); what the station no longer has gives way to the first it has.\nHow hard it thinks, how fast, the account kept to and who could run it are its control's (`pick`, as it draws them\nclosed): the core's own value (choose.ts `newChat`) has them too (`effort`, `fast`, `profile`, `efforts`, `accounts`,\n`pickAccount`), and the combinations used most here (`frequent`)." }),
   NewChatPick: struct([
@@ -120,6 +123,7 @@ export const COMPOSER_SHAPES: Record<string, Shape> = {
     ["summary", "String", { said: true, doc: "As StationRow's: said after its dot while it is away." }],
     ["online", "bool"],
     ["acceptAutoChats", "bool", { default: true, doc: "Whether this station is opted into automatic assignment for new chats and presets." }],
+    ["labels", opt(map("String")), { doc: "Scheduling labels advertised by this station, when present." }],
     ["consoleManaged", opt("bool"), { doc: "As StationRow's." }],
     ["profileMode", opt("String"), { doc: "As StationRow's." }],
     ["host", opt("HostRow"), { doc: "Its machine's meters, under its name while it is up." }],

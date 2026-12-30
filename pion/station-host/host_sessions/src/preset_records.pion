@@ -159,8 +159,108 @@ fn preset_model_of(v : base_codec::Json) -> Option[base_codec::Json] {
   Some(base_codec::json_obj(out))
 }
 
+let PRESET_LABELS_MOST : Int = 64
+let PRESET_LABEL_LEN_MOST : Int = 256
+
+fn preset_labels_sorted(xs : Array[(String, String)]) -> Array[(String, String)] {
+  let dedup : Array[(String, String)] = []
+  for kv in xs {
+    let mut replaced = false
+    for j in 0..<dedup.length() {
+      if dedup[j].0 == kv.0 {
+        dedup[j] = kv
+        replaced = true
+        break
+      }
+    }
+    if !replaced { dedup.push(kv) }
+  }
+  let n = dedup.length()
+  let mut gap = n / 2
+  while gap > 0 {
+    for i in gap..<n {
+      let cur = dedup[i]
+      let mut j = i
+      while j >= gap && js_json::js_less(cur.0, dedup[j - gap].0) {
+        dedup[j] = dedup[j - gap]
+        j -= gap
+      }
+      dedup[j] = cur
+    }
+    gap /= 2
+  }
+  dedup
+}
+
+fn preset_station_labels_of(v : base_codec::Json) -> Result[Option[Array[(String, String)]], String] {
+  match v {
+    Null => Ok(None)
+    Obj(fs) => {
+      if fs.length() == 0 { return Ok(None) }
+      if fs.length() > PRESET_LABELS_MOST { return Err("stationLabels: at most " + PRESET_LABELS_MOST.to_string() + " labels") }
+      let out : Array[(String, String)] = []
+      for kv in fs {
+        let k = kv.0.trim()
+        if k == "" || js_json::utf16_len(k) > PRESET_LABEL_LEN_MOST {
+          return Err("stationLabels: key must be 1 to " + PRESET_LABEL_LEN_MOST.to_string() + " characters")
+        }
+        match kv.1 {
+          Str(s) => {
+            if js_json::utf16_len(s) > PRESET_LABEL_LEN_MOST {
+              return Err("stationLabels." + k + ": value must be at most " + PRESET_LABEL_LEN_MOST.to_string() + " characters")
+            }
+            out.push((k, s))
+          }
+          _ => return Err("stationLabels." + k + ": value must be a string")
+        }
+      }
+      let sorted = preset_labels_sorted(out)
+      if sorted.length() == 0 { Ok(None) } else { Ok(Some(sorted)) }
+    }
+    _ => Err("stationLabels: must be an object of string labels")
+  }
+}
+
+fn preset_labels_json(labels : Array[(String, String)]) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = []
+  for kv in preset_labels_sorted(labels) {
+    fs.push((kv.0, base_codec::json_str(kv.1)))
+  }
+  base_codec::json_obj(fs)
+}
+
+fn preset_station_labels_lenient(v : base_codec::Json) -> Array[(String, String)] {
+  match v {
+    Obj(fs) => {
+      let out : Array[(String, String)] = []
+      for kv in fs {
+        if out.length() >= PRESET_LABELS_MOST { break }
+        let k = kv.0.trim()
+        if k == "" || js_json::utf16_len(k) > PRESET_LABEL_LEN_MOST { continue }
+        match kv.1 {
+          Str(s) => {
+            let lv = s.trim()
+            if lv != "" && js_json::utf16_len(lv) <= PRESET_LABEL_LEN_MOST { out.push((k, lv)) }
+          }
+          _ => ()
+        }
+      }
+      preset_labels_sorted(out)
+    }
+    _ => []
+  }
+}
+
 // Where a preset's chats are opened, as given (`stationsOf`).
+// Precedence: stationLabels -> stations (1 => station, >=2 => stations) -> station -> allStations -> autoStation.
 fn preset_stations_of(o : base_codec::Json) -> Array[(String,base_codec::Json)] {
+  match base_codec::json_get(o, "stationLabels") {
+    Some(lv) => {
+      let ls = preset_station_labels_lenient(lv)
+      if ls.length() > 0 { return [("stationLabels", preset_labels_json(ls))] }
+    }
+    None => ()
+  }
   match prop(o,"stations") {
     Arr(xs) => {
       let list : Array[String] = []
@@ -171,12 +271,12 @@ fn preset_stations_of(o : base_codec::Json) -> Array[(String,base_codec::Json)] 
         for s in list { js.push(base_codec::json_str(s)) }
         return [("stations",base_codec::json_arr(js))]
       }
-      return []
     }
     _ => ()
   }
   let s = trimmed_text(prop(o,"station"))
   if s != "" { return [("station",base_codec::json_str(s))] }
+  if prop(o,"allStations") is Bool(true) { return [("allStations",base_codec::json_bool(true))] }
   if prop(o,"autoStation") is Bool(true) { return [("autoStation",base_codec::json_bool(true))] }
   []
 }
@@ -219,6 +319,13 @@ fn preset_record_of(raw : base_codec::Json) -> Result[base_codec::Json,String] {
   let created_at = match created_at { Some(n) => n; None => return Err("createdAt: a time in ms") }
   let home = match prop(raw,"home") { Str(s) if s != "" && s.length() <= PRESET_ADDRESS_MOST => s; _ => return Err("home: the id of the station it was made on") }
   let out : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(id)),("name",base_codec::json_str(name)),("dirs",base_codec::json_arr(dirs)),("instructions",base_codec::json_str(instructions))]
+  match base_codec::json_get(raw, "stationLabels") {
+    None => ()
+    Some(lv) => match preset_station_labels_of(lv) {
+      Ok(_) => ()
+      Err(e) => return Err(e)
+    }
+  }
   for f in preset_stations_of(raw) { out.push(f) }
   match preset_model_of(prop(raw,"model")) { Some(m) => out.push(("model",m)); None => () }
   for f in [("createdBy",base_codec::json_str(created_by)),("createdAt",base_codec::json_int64(created_at)),("updatedAt",base_codec::json_int64(updated)),("owner",base_codec::json_str(owner)),("rev",base_codec::json_int64(rev)),("home",base_codec::json_str(home))] { out.push(f) }

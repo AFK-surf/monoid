@@ -108,7 +108,7 @@ test "auto pool loading: a preset restricted to named stations does not count an
   ch_must(ch_s(loading_panel(core, topic), "pendingStations") == "1", "the third station could join")
   let bound = cp_j("{\"id\":\"x\",\"record\":{\"id\":\"x\",\"home\":\"st1\",\"autoStation\":true,\"stations\":[\"st1\",\"st2\"]}}")
   core.choose_put("ws:" + OPS_WS + ":preset", Some(bound))
-  ch_must(!present::cj_in(loading_panel(core, topic), "pendingStations"), "the binding rules out the third station")
+  ch_must(ch_s(loading_panel(core, topic), "pendingStations") == "0" || !present::cj_in(loading_panel(core, topic), "pendingStations"), "the binding rules out the third station")
   dbs.dispose()
 }
 

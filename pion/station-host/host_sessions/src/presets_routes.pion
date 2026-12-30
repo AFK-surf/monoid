@@ -204,7 +204,7 @@ fn presets_route(at : PresetsAt, data : String, method : String, path : String, 
       None => return Some((presets_error(404,"no clone " + parts[3]),false))
     }
   }
-  if method == "GET" && path == "/presets/kept" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_kept(at,sub,email)))]))),false)) }
+  if method == "GET" && path == "/presets/kept" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_kept(at,sub,email))),("presetStationTargets",base_codec::json_bool(true))]))),false)) }
   if method == "GET" && path == "/presets/others" { return Some((reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(presets_others(at,sub,email)))]))),false)) }
   if method == "PUT" && path == "/presets/kept" {
     if body.to_bytes().length() > 1000000 { return Some((presets_error(413,"request too large: at most 100 records and a megabyte at a time"),false)) }
@@ -212,7 +212,7 @@ fn presets_route(at : PresetsAt, data : String, method : String, path : String, 
     if given.length() > 100 { return Some((presets_error(413,"at most 100 records at a time"),false)) }
     if sub == "" { return Some((presets_error(403,"records are taken only from a person's own devices"),false)) }
     return Some(match presets_carry(at,sub,email,given) {
-      Ok((records,refused,changed)) => (reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(records)),("refused",base_codec::json_arr(refused))]))),changed)
+      Ok((records,refused,changed)) => (reply(200,base_codec::json_stringify(base_codec::json_obj([("records",base_codec::json_arr(records)),("refused",base_codec::json_arr(refused)),("presetStationTargets",base_codec::json_bool(true))]))),changed)
       Err(e) => (presets_error(400,e),false)
     })
   }

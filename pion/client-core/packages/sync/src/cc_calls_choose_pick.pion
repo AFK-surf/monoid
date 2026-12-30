@@ -55,7 +55,14 @@ fn ClientCore::choose_set(self : ClientCore, station : String, of_name : String,
         self.choose.adding.remove(choose_adding_key(station, form))
         // (nothing drafted under the preset's other control puts a model back)
         if choose_is_preset(o) {
-          self.choose.drafts.remove(choose_pick_key(station, if form == "preset" { "connect-new:preset-auto" } else { "connect-new:preset" }))
+          let prefix = choose_pick_key(station, "connect-new:preset")
+          let stale : Array[String] = []
+          for dk in self.choose.drafts.keys() {
+            if dk == prefix || dk == prefix + "-auto" || dk == prefix + "-all" || dk.starts_with(prefix + "-labels:") || dk.starts_with(prefix + "-stations:") {
+              if dk != key { stale.push(dk) }
+            }
+          }
+          for dk in stale { self.choose.drafts.remove(dk) }
         }
       }
       present::ChooseOf::Board(id) => self.choose_put(choose_board_key(station, id), None)
@@ -217,8 +224,15 @@ fn ClientCore::choose_lent_drop(self : ClientCore, key : String) -> Unit {
 }
 
 /// What a borrowing asked from control `of_name` writes in the end: a preset's controls keep one model.
+fn choose_is_preset_form(of_name : String) -> Bool {
+  of_name == "connect-new:preset-auto" ||
+  of_name == "connect-new:preset-all" ||
+  of_name.starts_with("connect-new:preset-labels:") ||
+  of_name.starts_with("connect-new:preset-stations:")
+}
+
 fn choose_borrow_slot(station : String, of_name : String) -> String {
-  let slot_of = if of_name == "connect-new:preset-auto" || of_name.starts_with("connect-new:preset-stations:") { "connect-new:preset" } else { of_name }
+  let slot_of = if choose_is_preset_form(of_name) { "connect-new:preset" } else { of_name }
   choose_pick_key(station, slot_of)
 }
 
@@ -232,9 +246,17 @@ fn ClientCore::choose_borrow_let_go(self : ClientCore, station : String, of_name
   self.choose_borrow_void(station, of_name)
   let slot = choose_borrow_slot(station, of_name)
   self.choose_lent_drop(slot)
-  // (the preset's other control's too)
-  let auto = choose_pick_key(station, "connect-new:preset-auto")
-  if slot == choose_borrow_slot(station, "connect-new:preset-auto") { self.choose_lent_drop(auto) }
+  // (every sibling preset control's lent entry too)
+  if slot == choose_pick_key(station, "connect-new:preset") {
+    let prefix = choose_pick_key(station, "connect-new:preset")
+    let drop_keys : Array[String] = []
+    for lk in self.choose.lent_keys {
+      if lk != slot && (lk == prefix + "-auto" || lk == prefix + "-all" || lk.starts_with(prefix + "-labels:") || lk.starts_with(prefix + "-stations:")) {
+        drop_keys.push(lk)
+      }
+    }
+    for lk in drop_keys { self.choose_lent_drop(lk) }
+  }
 }
 
 /// `#pick` as `save`, `repick` and `borrow` read it: its value, refused where not known yet.
@@ -454,8 +476,9 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       match self.with_overview_read_scope(fn() -> Result[Unit, protocol::CoreError] {
         let keep_auto = match self.choose_online(scope_ws) {
           Ok((up, _)) => {
-            let pool = self.choose_auto_pool(up, choose_allowlisted(up))
-            self.choose_is_auto_mode(scope_ws, up, self.choose_picked_one(scope_ws), pool=pool) && (pool.length() <= 1 || auto_pool_has(pool, station))
+            let eff = self.choose_effective_target(scope_ws, self.choose_picked_one(scope_ws))
+            let (pool, is_pool) = self.choose_target_pool(scope_ws, eff, up)
+            is_pool && (pool.length() <= 1 || auto_pool_has(pool, station))
           }
           Err(_) => false
         }
@@ -494,7 +517,8 @@ fn ClientCore::choose_save(self : ClientCore, station : String, of_name : String
       } else {
         next
       }
-      let kept = if form == "preset-auto" { auto_clean_choice(preset_next) } else { preset_next }
+      let is_pool_form = form == "preset-auto" || form == "preset-all" || form.starts_with("preset-labels:") || form.starts_with("preset-stations:")
+      let kept = if is_pool_form { auto_clean_choice(preset_next) } else { preset_next }
       self.choose.adding.set(choose_adding_key(station, form), kept)
       // (said here: a dialog holds what was saved by this answer, the topic comes after it)
       ChooseSaved::Done(base_codec::json_obj([("saved", base_codec::json_bool(true)), ("value", kept)]))

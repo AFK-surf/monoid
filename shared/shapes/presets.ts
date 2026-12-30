@@ -1,5 +1,5 @@
 // Presets, station memory, and shared skills.
-import { opt, struct, vec, type Shape } from "./dsl.ts";
+import { map, opt, struct, vec, type Shape } from "./dsl.ts";
 
 export const PRESET_SHAPES: Record<string, Shape> = {
   StationPresets: struct([
@@ -36,6 +36,8 @@ export const PRESET_SHAPES: Record<string, Shape> = {
     ["dirs", vec("PresetOneDir")],
     ["instructions", "String", { said: true, doc: "What people want of its chats, as they wrote it." }],
     ["autoStation", "bool", { default: true, doc: "Its chats start on the least busy of the stations up that run what it names." }],
+    ["allStations", "bool", { default: true, doc: "Its chats may start on any online chat station in the workspace." }],
+    ["stationLabels", opt(map("String")), { doc: "Its chats start on online chat stations matching all these scheduling labels." }],
     ["station", "String", { default: true, doc: "The one station its chats start on (its id or address); \"\" for none named." }],
     ["stations", vec("String"), { default: true, doc: "The stations its chats start on, the least busy of them up; none for none named." }],
     ["model", opt("PresetModel"), { doc: "Model configuration for chats opened with this preset; absent when unrestricted." }],

@@ -218,7 +218,15 @@ fn create_chat_in_db(
     let preset_name = field(args,"preset").trim()
     let preset_opt = if preset_name != "" { find_preset(preset_name, optional(text_column(src,"ws"))) } else { None }
     if preset_name != "" && preset_opt.is_none() { return Err(reject("unknown preset: " + preset_name)) }
-    if preset_opt is Some(p) && preset_station_refusal(p,field(cloud,"station")) is Some(why) { return Err(reject(why)) }
+    if preset_opt is Some(p) {
+      let here_labels : Option[base_codec::Json] = match cfg {
+        Obj(_) => Some(prop(host_upkeep::station_scheduling_of(cfg), "labels"))
+        _ => None
+      }
+      if preset_station_refusal(p, field(cloud, "station"), target_labels?=here_labels) is Some(why) {
+        return Err(reject(why))
+      }
+    }
     let mut use_rt = sql_db::row_val(src,"runtime")
     let mut use_prof = sql_db::row_val(src,"profile")
     let mut use_model = sql_db::row_val(src,"model")

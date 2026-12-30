@@ -1,3 +1,5 @@
+import "codec"
+import "collections"
 import "sfbase"
 
 ///|
@@ -7,4 +9,40 @@ test "a draft's workspace: its station's, or a new chat's own" {
   if !(draft_workspace("new:ws1") == "ws1") { panic("assert_eq failed at station_pick_wbtest.mbt:5") }
   // (a side chat's draft, a board draft's shape: its workspace before `:board:`, as both cores read it)
   if !(draft_workspace(side_draft_key(sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" })) == "ws1") { panic("a side chat's draft's workspace") }
+}
+
+///|
+test "station target tags: collect, AND toggle, summary, match, and view mode" {
+  let mk = fn(id : String, online : Bool, mode : String, labels : Array[(String, codec::Json)]) -> codec::Json {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("id", codec::Json::String(id)),
+      ("station", codec::Json::String("ws1/" + id)),
+      ("online", if online { codec::Json::True } else { codec::Json::False }),
+      ("mode", codec::Json::String(mode)),
+      ("labels", codec::Json::Object(collections::ordered_map_from_array(labels))),
+    ]))
+  }
+  let s1 = mk("st1", true, "chat", [("工作区白名单", codec::Json::String("true")), ("gpu", codec::Json::String("true")), ("region", codec::Json::String("tokyo"))])
+  let s2 = mk("st2", true, "chat", [("gpu", codec::Json::String("true")), ("region", codec::Json::String("shanghai"))])
+  let s3 = mk("st3", false, "chat", [("gpu", codec::Json::String("true"))])
+  let s4 = mk("st4", true, "tasks", [("gpu", codec::Json::String("true"))])
+  let tags = sp_collect_station_tags([s1, s2, s3, s4])
+  // Whitelist comes first, online chat counts exclude offline (s3) and tasks-only (s4).
+  if !(tags[0].0.0 == "工作区白名单" && tags[0].1 == 1) { panic("whitelist first with count 1") }
+  if !sp_labels_match_station([("gpu", "true"), ("region", "tokyo")], Some(s1)) { panic("s1 matches gpu+tokyo") }
+  if sp_labels_match_station([("gpu", "true"), ("region", "tokyo")], Some(s2)) { panic("s2 does not match gpu+tokyo") }
+  // Toggle semantics: add -> replace conflicting key value -> remove exact
+  let t1 = sp_labels_toggle([], ("region", "tokyo"))
+  if !(sp_labels_summary(t1) == "region=tokyo") { panic("single label summary") }
+  let t2 = sp_labels_toggle(t1, ("gpu", "true"))
+  if !(sp_labels_summary(t2) == "gpu +1") { panic("multi label summary: " + sp_labels_summary(t2)) }
+  let t3 = sp_labels_toggle(t2, ("region", "shanghai"))
+  if !(t3 == [("gpu", "true"), ("region", "shanghai")]) { panic("same key replaces value") }
+  let t4 = sp_labels_toggle(t3, ("gpu", "true"))
+  if !(t4 == [("region", "shanghai")]) { panic("second click removes exact tag") }
+  // View mode & selectedStations helpers
+  let v_all = Some(codec::Json::Object(collections::ordered_map_from_array([("stationMode", codec::Json::String("all")), ("autoStation", codec::Json::True)])))
+  if !(sp_view_mode(v_all) == "all") { panic("view mode all") }
+  let v_many = Some(codec::Json::Object(collections::ordered_map_from_array([("stationMode", codec::Json::String("stations")), ("selectedStations", codec::Json::Array([codec::Json::String("st1"), codec::Json::String("st2")]))])))
+  if !(sp_view_mode(v_many) == "stations" && sp_view_selected_ids(v_many) == ["st1", "st2"]) { panic("view mode stations") }
 }

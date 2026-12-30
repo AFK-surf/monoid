@@ -48,6 +48,7 @@ fn sched_chat_station_mode(cloud : base_codec::Json, args : base_codec::Json, fi
   if preset != "" {
     match find_preset(preset) {
       Some(p) => {
+        if preset_labels_bound(p).length() > 0 { return ChatAuto }
         let bound = preset_stations_bound(p)
         if bound.length() == 1 {
           return if is_chat_create_here(cloud, bound[0]) { ChatLocal } else { ChatRemote(bound[0]) }
@@ -124,6 +125,7 @@ fn sched_chat_request(
   model : String,
   speed : String,
   preset_id : String,
+  labels~ : Array[(String, String)] = [],
 ) -> base_codec::Json {
   let out : Array[(String, base_codec::Json)] = [
     ("kind", base_codec::json_str("chat_placement")),
@@ -137,6 +139,9 @@ fn sched_chat_request(
   if model != "" { out.push(("model", base_codec::json_str(model))) }
   let sp = speed.trim()
   if sp == "standard" || sp == "fast" || sp == "ultrafast" { out.push(("speed", base_codec::json_str(sp))) }
+  if labels.length() > 0 {
+    out.push(("require", base_codec::json_obj([("labels", preset_labels_json(labels))])))
+  }
   base_codec::json_obj(out)
 }
 
@@ -702,7 +707,18 @@ fn Remoting::chat_auto(
           fn(name, ws_opt) { find_preset_by_name_or_id(w, owner.data, name, ws=ws_opt) },
           now_ms,
         )
-        let request = sched_chat_request(session, user_key, requester, rt, model, speed, preset_id)
+        let req_labels : Array[(String, String)] = {
+          let pn = field(args, "preset").trim()
+          if pn != "" {
+            match find_preset_by_name_or_id(w, owner.data, pn, ws=optional(text_column(src, "ws"))) {
+              Some(p) => preset_labels_bound(p)
+              None => []
+            }
+          } else {
+            []
+          }
+        }
+        let request = sched_chat_request(session, user_key, requester, rt, model, speed, preset_id, labels=req_labels)
         let input = sched_live_input(w, self.db, owner, ws, rs)
         let (shadow_policy, shadow_mark) = match shadow { Some(p) => (p.text, p.mark()); None => ("", "") }
         let job = SchedChatJob::{
@@ -749,6 +765,19 @@ fn Remoting::chat_placed(
   let ws_opt : Option[String] = if p.has_workspace { Some(p.workspace) } else { None }
   let id_json = match base_codec::json_parse(p.rid) { Ok(v) => v; Err(_) => base_codec::json_null() }
   if target == "" || target == p.here {
+    let pn = field(args, "preset").trim()
+    if pn != "" {
+      match find_preset_by_name_or_id(w, owner.data, pn, ws=ws_opt) {
+        Some(pr) => {
+          let here_labels = prop(host_upkeep::station_scheduling_of(base_codec::json_obj(read_config_obj(w, owner.data))), "labels")
+          if preset_labels_refusal(pr, p.here, here_labels) is Some(why) {
+            answer(p.rid, Err(why), p.done)
+            return false
+          }
+        }
+        None => ()
+      }
+    }
     let (rep, made_local) = create_chat_local_reply(w, db, waits, owner, p.session, args, id_json, p.done)
     match rep { Some(r) => { let _ = p.done.send(r) }; None => () }
     if made_local { owner.inbox_changed = true }

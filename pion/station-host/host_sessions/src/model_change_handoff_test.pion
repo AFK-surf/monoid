@@ -56,7 +56,7 @@ test "model change: no local write before a decision, scope, reject, queue, stay
   let key = "chat:c-settings"
   let _ = csh_chat_seed_native(db,dir,key,"ws1",1)
   let _ = db.run("UPDATE sessions SET profile='a',model='old' WHERE key=?1",[base_codec::json_str(key)])
-  ss_keep(db,key,SessionStations::{auto:false,stations:["st1","st2"]})
+  ss_keep(db,key,SessionStations::{auto:false,stations:["st1","st2"],labels:[]})
   let peer = hs_dir("model-target")
   hs_config(peer,false,false)
   let target = hs_store(peer)

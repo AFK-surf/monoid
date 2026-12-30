@@ -13,7 +13,7 @@ fn psh_names() -> Map[String, String] {
 
 /// A record with every field a page reads, its model's among them.
 fn psh_full(runtime : String) -> base_codec::Json {
-  ov_test_json("{\"id\":\"p\",\"home\":\"st1\",\"name\":\"Daily\",\"instructions\":\"be brief\",\"autoStation\":true,\"station\":\"w/st1\",\"stations\":[\"st1\",7,\"st2\"]," +
+  ov_test_json("{\"id\":\"p\",\"home\":\"st1\",\"name\":\"Daily\",\"instructions\":\"be brief\",\"autoStation\":true,\"allStations\":true,\"stationLabels\":{\"gpu\":\"true\"},\"station\":\"w/st1\",\"stations\":[\"st1\",7,\"st2\"]," +
     "\"dirs\":[{\"path\":\"/w/app\",\"repo\":\"github.com/acme/app\",\"station\":\"w/st1\"},{\"path\":\"/w/b\",\"station\":\"w/st9\"}]," +
     "\"model\":{\"model\":\"claude-opus-5-5\",\"runtime\":\"" + runtime + "\",\"effort\":\"high\",\"fast\":false,\"tui\":true,\"agyFileInput\":true,\"speed\":\"fast\",\"context\":200000,\"profile\":\"a\",\"profiles\":[\"a\",\"b\"]}}")
 }
@@ -26,7 +26,11 @@ test "a preset whole as it is sent is the shape the contract declares: nothing s
   }
   let one = preset_one_view(psh_full("claude"), "Bo", psh_names(), "en", Some("f1"))
   pos_is("PresetOne", core_bus::TypedView::Preset(one), "every field", full=true)
-  if one.name != "Daily" || !one.auto_station || one.station != "w/st1" || one.whose != "Bo" || one.stations.items.to_array() != ["st1", "st2"] { panic("its own") }
+  if one.name != "Daily" || !one.auto_station || !one.all_stations || one.station != "w/st1" || one.whose != "Bo" || one.stations.items.to_array() != ["st1", "st2"] { panic("its own") }
+  match one.station_labels {
+    Some(ls) if ls.items.length() == 1 && ls.items[0].key == "gpu" && ls.items[0].value == "true" => ()
+    _ => panic("its stationLabels")
+  }
   if one.dirs.items[0].station_name != "Willow" || one.dirs.items[1].station_name != "st9" || one.dirs.items[1].repo != "" { panic("its folders") }
   match one.model {
     Some(m) if m.context == Some(200000) && m.fast == Some(false) && m.tui == Some(true) && m.agy_file_input == Some(true) => ()

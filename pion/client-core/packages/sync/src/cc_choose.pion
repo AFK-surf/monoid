@@ -912,6 +912,13 @@ fn ClientCore::choose_rows(self : ClientCore, rows : Array[base_codec::Json]) ->
             if !present::cj_true(r, "acceptAutoChats") && present::cj_true(present::cj_at(ov, "autoChats"), "enabled") {
               r = present::cj_with(r, "acceptAutoChats", base_codec::json_bool(true))
             }
+            match present::cj_get(r, "labels") {
+              Some(base_codec::Json::Obj(fs)) if fs.length() > 0 => ()
+              _ => match present::station_labels_of(ov) {
+                base_codec::Json::Obj(fs) if fs.length() > 0 => r = present::cj_with(r, "labels", base_codec::Json::Obj(fs))
+                _ => ()
+              }
+            }
             if !present::cj_is_obj(present::cj_at(r, "overview")) {
               let row : Array[(String, base_codec::Json)] = []
               match present::cj_get(ov, "counts") {
@@ -1027,18 +1034,20 @@ fn ClientCore::choose_kept(self : ClientCore, scope_ws : String) -> String {
   }
 }
 
-/// `keptStation`: the station the scope's new chats last started on ("" for none or automatic assignment).
+/// `keptStation`: the station the scope's new chats last started on ("" for none or pool/automatic assignment).
 pub fn ClientCore::choose_kept_station(self : ClientCore, scope_ws : String) -> String {
-  let v = self.choose_kept(scope_ws)
-  if v == present::AUTO_STATION {
-    ""
-  } else {
-    v
+  match self.choose_kept_target(scope_ws) {
+    present::StationTarget::Single(id) => id
+    _ => ""
   }
 }
 
 fn ClientCore::choose_keep_station(self : ClientCore, scope_ws : String, id : String) -> Unit {
-  self.choose_put("ws:" + scope_ws + ":last", Some(base_codec::json_str(id)))
+  if id == present::AUTO_STATION {
+    self.choose_keep_target(scope_ws, present::StationTarget::AutoWhitelist)
+  } else {
+    self.choose_keep_target(scope_ws, present::StationTarget::Single(id))
+  }
 }
 
 /// `#held`: the station the scope's new chats last started on, as listed, up or not.
@@ -1296,9 +1305,21 @@ fn ClientCore::choose_bound(self : ClientCore, scope_ws : String) -> Option[(Str
 
 /// `allows`: whether a new chat of `scope` may start on station `id` as the preset picked binds it.
 pub fn ClientCore::choose_allows(self : ClientCore, scope_ws : String, id : String) -> Bool {
-  match self.choose_bound(scope_ws) {
-    Some((_, _, Some(stations))) => present::ch_has(stations, id)
-    _ => true
+  match self.choose_picked_one(scope_ws) {
+    Some((p, _)) => match present::preset_station_target(p) {
+      present::StationTarget::Single(s) => id == s
+      present::StationTarget::Many(ss) => present::ch_has(ss, id)
+      present::StationTarget::Labels(ls) => {
+        for s in self.choose_listed(scope_ws) {
+          if cj_string(s, "id") == Some(id) {
+            return present::station_labels_match_row(ls, s)
+          }
+        }
+        false
+      }
+      _ => true
+    }
+    None => true
   }
 }
 

@@ -347,43 +347,71 @@ pub fn record_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
     return Err("a preset has 20 folders at most")
   }
   let mut st_auto = false
+  let mut st_all = false
+  let mut st_labels : Array[(String, String)] = []
   let mut st_one : Option[String] = None
   let st_many : Array[String] = []
-  match base_codec::json_get(raw, "stations") {
-    Some(base_codec::Json::Arr(xs)) => {
-      let list : Array[String] = []
-      for i in 0..<xs.length() {
-        match xs[i] {
-          base_codec::Json::Str(s) => {
-            let t = trim_js_pv(s)
-            if t.length() > 0 && !str_in_pv(list, t) {
-              list.push(t)
+  let parsed_labels = match base_codec::json_get(raw, "stationLabels") {
+    None => None
+    Some(lv) => match parse_station_labels_json(lv) {
+      Ok(opt) => opt
+      Err(msg) => return Err(msg)
+    }
+  }
+  match parsed_labels {
+    Some(ls) => st_labels = ls
+    None =>
+    match base_codec::json_get(raw, "stations") {
+      Some(base_codec::Json::Arr(xs)) => {
+        let list : Array[String] = []
+        for i in 0..<xs.length() {
+          match xs[i] {
+            base_codec::Json::Str(s) => {
+              let t = trim_js_pv(s)
+              if t.length() > 0 && !str_in_pv(list, t) {
+                list.push(t)
+              }
             }
+            _ => ()
           }
-          _ => ()
+        }
+        if list.length() == 1 {
+          st_one = Some(list[0])
+        } else if list.length() > 1 {
+          for i in 0..<list.length() {
+            st_many.push(list[i])
+          }
         }
       }
-      if list.length() == 1 {
-        st_one = Some(list[0])
-      } else if list.length() > 1 {
-        for i in 0..<list.length() {
-          st_many.push(list[i])
+      _ => {
+        let s = match j_str_pv(raw, "station") {
+          Some(x) => trim_js_pv(x)
+          None => ""
+        }
+        if s.length() > 0 {
+          st_one = Some(s)
+        } else if base_codec::json_get(raw, "allStations") is Some(base_codec::Json::Bool(true)) {
+          st_all = true
+        } else {
+          match base_codec::json_get(raw, "autoStation") {
+            Some(base_codec::Json::Bool(true)) => { st_auto = true }
+            _ => ()
+          }
         }
       }
     }
-    _ => {
-      let s = match j_str_pv(raw, "station") {
-        Some(x) => trim_js_pv(x)
-        None => ""
-      }
-      if s.length() > 0 {
-        st_one = Some(s)
-      } else {
-        match base_codec::json_get(raw, "autoStation") {
-          Some(base_codec::Json::Bool(true)) => { st_auto = true }
-          _ => ()
-        }
-      }
+  }
+  if st_labels.length() == 0 && st_one.is_none() && st_many.length() == 0 && !st_all && !st_auto {
+    let s = match j_str_pv(raw, "station") {
+      Some(x) => trim_js_pv(x)
+      None => ""
+    }
+    if s.length() > 0 {
+      st_one = Some(s)
+    } else if base_codec::json_get(raw, "allStations") is Some(base_codec::Json::Bool(true)) {
+      st_all = true
+    } else if base_codec::json_get(raw, "autoStation") is Some(base_codec::Json::Bool(true)) {
+      st_auto = true
     }
   }
   let model_opt = match base_codec::json_get(raw, "model") {
@@ -416,8 +444,14 @@ pub fn record_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
     ("dirs", base_codec::json_arr(dirs_j)),
     ("instructions", base_codec::json_str(instructions)),
   ]
+  if st_all {
+    out.push(("allStations", base_codec::json_bool(true)))
+  }
   if st_auto {
     out.push(("autoStation", base_codec::json_bool(true)))
+  }
+  if st_labels.length() > 0 {
+    out.push(("stationLabels", station_labels_to_json(st_labels)))
   }
   match st_one {
     Some(s) => out.push(("station", base_codec::json_str(s)))
@@ -443,6 +477,57 @@ pub fn record_of(raw : base_codec::Json) -> Result[base_codec::Json, String] {
   Ok(base_codec::json_obj(out))
 }
 
+/// Whether preset record `r` carries new station target fields (`allStations: true` or non-empty `stationLabels`).
+pub fn preset_has_station_targets(r : base_codec::Json) -> Bool {
+  match base_codec::json_get(r, "allStations") {
+    Some(base_codec::Json::Bool(true)) => return true
+    _ => ()
+  }
+  match base_codec::json_get(r, "stationLabels") {
+    Some(base_codec::Json::Obj(fs)) => fs.length() > 0
+    _ => false
+  }
+}
+
+/// Whether preset record `r` explicitly mentions either new station target key (`allStations` or `stationLabels`).
+pub fn preset_mentions_station_targets(r : base_codec::Json) -> Bool {
+  base_codec::json_get(r, "allStations").is_some() || base_codec::json_get(r, "stationLabels").is_some()
+}
+
+/// Preserve `allStations` / `stationLabels` from `existing` when merging a newer record from a legacy station
+/// that stripped those fields entirely (e.g., an old-station rename).
+pub fn preserve_stripped_station_targets(existing : base_codec::Json, incoming : base_codec::Json) -> base_codec::Json {
+  if !preset_has_station_targets(existing) || preset_mentions_station_targets(incoming) {
+    return incoming
+  }
+  match (base_codec::json_get(incoming, "station"), base_codec::json_get(incoming, "stations")) {
+    (Some(base_codec::Json::Str(s)), _) if s.length() > 0 => return incoming
+    (_, Some(base_codec::Json::Arr(xs))) if xs.length() > 0 => return incoming
+    _ => ()
+  }
+  match base_codec::json_get(incoming, "autoStation") {
+    Some(base_codec::Json::Bool(true)) => return incoming
+    _ => ()
+  }
+  match incoming {
+    base_codec::Json::Obj(fs) => {
+      let out = fs.copy()
+      match base_codec::json_get(existing, "allStations") {
+        Some(base_codec::Json::Bool(true)) => base_codec::json_obj_set(out, "allStations", base_codec::json_bool(true))
+        _ => ()
+      }
+      match base_codec::json_get(existing, "stationLabels") {
+        Some(base_codec::Json::Obj(ls)) if ls.length() > 0 => {
+          base_codec::json_obj_set(out, "stationLabels", base_codec::json_obj(ls))
+        }
+        _ => ()
+      }
+      base_codec::json_obj(out)
+    }
+    _ => incoming
+  }
+}
+
 /// `preset-records.ts newerRecord` on JSON records.
 pub fn newer_record_json(a : base_codec::Json, b : base_codec::Json) -> base_codec::Json {
   let ra = j_int64_pv(a, "rev")
@@ -459,6 +544,12 @@ pub fn newer_record_json(a : base_codec::Json, b : base_codec::Json) -> base_cod
   let ub = j_int64_pv(b, "updatedAt")
   if ua != ub {
     return if ua > ub { a } else { b }
+  }
+  // Same rev/gone/updatedAt: prefer a record carrying intact station target fields over one stripped by an older station.
+  let ha = preset_has_station_targets(a)
+  let hb = preset_has_station_targets(b)
+  if ha != hb {
+    return if ha { a } else { b }
   }
   if cmp_str_pv(preset_records_canonical(a), preset_records_canonical(b)) >= 0 { a } else { b }
 }

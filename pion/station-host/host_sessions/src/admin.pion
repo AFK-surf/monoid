@@ -151,6 +151,7 @@ fn open_local_preset_refusal(
   here_station : String,
   mode : String,
   req_model : Option[String],
+  here_labels? : base_codec::Json,
 ) -> Option[OpenLocalErr] {
   let name = field(p, "name").trim()
   let m = prop(p, "model")
@@ -162,7 +163,7 @@ fn open_local_preset_refusal(
       return Some(open_err_coded("station.presets.modelBound", args=[("preset", name), ("model", bound_model)]))
     }
   }
-  if preset_station_refusal(p, here_station).is_some() {
+  if preset_station_refusal(p, here_station, target_labels?=here_labels).is_some() {
     return Some(open_err_coded("station.presets.stationBound", args=[("preset", name)]))
   }
   None
@@ -238,6 +239,9 @@ fn normalize_preset_for_save(copy : base_codec::Json, here_station : String, is_
   if model is Obj(_) { fields.push(("model", model)) }
   let stations = prop(copy, "stations")
   if stations is Arr(_) { fields.push(("stations", stations)) }
+  let sl = prop(copy, "stationLabels")
+  if sl is Obj(_) { fields.push(("stationLabels", sl)) }
+  if prop(copy, "allStations") is Bool(true) { fields.push(("allStations", base_codec::json_bool(true))) }
   if prop(copy, "autoStation") is Bool(true) { fields.push(("autoStation", base_codec::json_bool(true))) }
   Ok(base_codec::json_obj(fields))
 }
@@ -250,6 +254,7 @@ fn parse_open_local_options(
   choosing_profile~ : Bool = false,
   data~ : String = "",
   here_station~ : String = "",
+  here_labels? : base_codec::Json,
 ) -> Result[OpenLocalOptions, OpenLocalErr] {
   let preset_id = field(asked, "preset").trim()
   let raw_preset_copy = prop(asked, "presetCopy")
@@ -267,7 +272,7 @@ fn parse_open_local_options(
   let preset_to_write : Option[base_codec::Json] = match raw_preset {
     Some(p) => {
       let norm = normalize_preset_for_save(p, here_station, has_preset_copy)?
-      match open_local_preset_refusal(p, here_station, mode, req_model) {
+      match open_local_preset_refusal(p, here_station, mode, req_model, here_labels?=here_labels) {
         Some(e) => return Err(e)
         None => ()
       }
@@ -491,6 +496,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
     choosing_profile=true,
     data=owner.data,
     here_station=here_station,
+    here_labels=prop(host_upkeep::station_scheduling_of(base_codec::json_obj(read_config_obj(w, owner.data))), "labels"),
   ) {
     Ok(o) => o
     Err(e) => return open_err_reply(words_lazy(), e)

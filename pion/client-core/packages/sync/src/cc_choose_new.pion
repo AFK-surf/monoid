@@ -392,13 +392,16 @@ fn ClientCore::choose_pick_auto(self : ClientCore, allowlisted : Array[base_code
   Some(self.choose_pick_best(self.choose_runtime_pool(allowlisted, addr, wanted), scope_ws, pm).unwrap_or(station))
 }
 
-/// A fixed station or a preset that names stations rules out automatic assignment.
+/// A fixed station or a preset that names a single station rules out automatic assignment.
 fn choose_can_assign(kept : String, picked : Option[(base_codec::Json, String)]) -> Bool {
   if kept.length() > 0 && kept != present::AUTO_STATION { return false }
-  match picked { Some((p, _)) => present::preset_binds(p).1.is_none(); None => true }
+  match picked {
+    Some((p, _)) => !(present::preset_station_target(p) is present::StationTarget::Single(_))
+    None => true
+  }
 }
 
-/// `#isAutoMode`: whether the workspace assigns new chats automatically.
+/// `#isAutoMode`: whether the workspace assigns new chats automatically (pool mode: `all`, `auto`, `labels`, or `stations`).
 fn ClientCore::choose_is_auto_mode(
   self : ClientCore,
   scope_ws : String,
@@ -407,12 +410,21 @@ fn ClientCore::choose_is_auto_mode(
   pool? : Array[base_codec::Json],
   kept? : String,
 ) -> Bool {
-  let last = match kept { Some(id) => id; None => self.choose_kept(scope_ws) }
-  if !choose_can_assign(last, picked) { return false }
-  if last == present::AUTO_STATION { return true }
-  let preset_auto = match picked { Some((p, _)) => present::cj_true(p, "autoStation"); None => false }
-  let any = match pool { Some(rows) => rows.length() > 0; None => self.choose_has_auto_pool(online) }
-  any || preset_auto
+  let kept_override : Option[present::StationTarget] = match kept {
+    Some(id) if id == present::AUTO_STATION => Some(present::StationTarget::AutoWhitelist)
+    Some(id) if id.length() > 0 => Some(present::StationTarget::Single(present::choose_station_id(id)))
+    Some(_) => None
+    None => None
+  }
+  let target = self.choose_effective_target(scope_ws, picked, kept_override=kept_override)
+  match target {
+    present::StationTarget::All | present::StationTarget::AutoWhitelist | present::StationTarget::Labels(_) | present::StationTarget::Many(_) => true
+    present::StationTarget::Single(_) => false
+    present::StationTarget::Unrestricted => match pool {
+      Some(rows) => rows.length() > 0
+      None => self.choose_has_auto_pool(online)
+    }
+  }
 }
 
 /// `#onStation`: station `addr`'s models as a new chat there runs them (of profiles enabled and open to its
@@ -564,13 +576,22 @@ fn ClientCore::choose_new_chat(self : ClientCore, scope_ws : String) -> base_cod
 fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> base_codec::Json {
   let lang = self.lang
   let null = base_codec::Json::Null
-  let raw_kept = self.choose_kept(scope_ws)
-  let kept = if raw_kept == present::AUTO_STATION { "" } else { raw_kept }
+  let picked = self.choose_picked_one(scope_ws)
+  let target = self.choose_effective_target(scope_ws, picked)
+  let kept_single = match target {
+    present::StationTarget::Single(id) => id
+    _ => ""
+  }
+  let raw_kept = match target {
+    present::StationTarget::Single(id) => id
+    present::StationTarget::AutoWhitelist => present::AUTO_STATION
+    _ => self.choose_kept(scope_ws)
+  }
   let view : Array[(String, base_codec::Json)] = [
-    ("kept", base_codec::json_str(kept)),
+    ("kept", base_codec::json_str(kept_single)),
     ("next", base_codec::json_str(self.choose_pending(scope_ws).key)),
     ("any", base_codec::json_bool(false)),
-    ("autoStation", base_codec::json_bool(raw_kept == present::AUTO_STATION)),
+    ("autoStation", base_codec::json_bool(present::station_target_is_pool(target))),
     ("autoPoolCount", base_codec::json_int(0)),
     ("efforts", base_codec::json_arr([])),
     ("accounts", base_codec::json_arr([])),
@@ -579,6 +600,7 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     ("frequent", base_codec::json_arr([])),
   ]
   let set = fn(k : String, v : base_codec::Json) { base_codec::json_obj_set(view, k, v) }
+  set_view_target_fields(set, target, present::station_target_is_pool(target))
   let (online, any) = match self.choose_online(scope_ws) {
     Ok(x) => x
     Err(e) => {
@@ -589,21 +611,24 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   set("any", base_codec::json_bool(any))
   let allowlisted = choose_allowlisted(online)
   self.overview_cache.page_pool = None
-  let auto_pool = self.choose_auto_pool(online, allowlisted, page=Some(scope_ws))
-  set("autoPoolCount", base_codec::json_int(auto_pool.length()))
-  let picked = self.choose_picked_one(scope_ws)
+  let (auto_pool, auto_mode) = self.choose_target_pool(scope_ws, target, online, page=Some(scope_ws))
+  let pool_count = match target {
+    present::StationTarget::Single(_) => self.choose_auto_pool(online, allowlisted, page=Some(scope_ws)).length()
+    _ => auto_pool.length()
+  }
+  set("autoPoolCount", base_codec::json_int(pool_count))
   let (binds_model, binds_stations) = match picked { Some((p, _)) => present::preset_binds(p); None => (None, None) }
+  let binds_restricted = match picked { Some((p, _)) => preset_binds_restricted_target(p); None => None }
   let has_binds = picked.is_some()
-  let auto_mode = self.choose_is_auto_mode(scope_ws, online, picked, pool=auto_pool, kept=raw_kept)
   set("autoStation", base_codec::json_bool(auto_mode))
+  set_view_target_fields(set, target, auto_mode)
   let mut station : Option[base_codec::Json] = None
   let mut agg : Option[AutoOptions] = None
   let mut stations_shown : Array[base_codec::Json] = []
   if auto_mode {
-    // (none on the allowlist, but the workspace's scheduling policy in force: every station up, `choose_auto_pool`)
     if binds_model.is_none() && auto_pool.length() > 1 {
-      let (target, merged) = self.choose_auto_page(scope_ws, auto_pool)
-      station = target
+      let (target_st, merged) = self.choose_auto_page(scope_ws, auto_pool)
+      station = target_st
       agg = Some(merged)
     } else {
       station = self.choose_pick_best(auto_pool, scope_ws, binds_model)
@@ -613,7 +638,11 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   } else {
     // The station a person picked stays picked while it is down; only one never picked, or no longer the workspace's,
     // gives way to the first up.
-    let held = self.choose_held(scope_ws, kept=raw_kept)
+    let held_id = match target {
+      present::StationTarget::Single(id) => id
+      _ => raw_kept
+    }
+    let held = self.choose_held(scope_ws, kept=held_id)
     station = match held { Some(h) => Some(h); None => if online.length() > 0 { Some(online[0]) } else { None } }
     let down = match held { Some(h) => !present::cj_true(h, "online"); None => false }
     set("down", base_codec::json_bool(down))
@@ -632,16 +661,23 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     set("presetName", base_codec::json_str(pname))
     set("presetMarks", base_codec::json_arr(pmarks))
     set("presetModel", base_codec::json_bool(has_binds && binds_model.is_some()))
-    set("presetStations", base_codec::json_bool(has_binds && binds_stations.is_some()))
+    set("presetStations", base_codec::json_bool(has_binds && binds_restricted.is_some()))
   }
   set("stations", base_codec::json_arr(stations_shown))
   let mut st = match station {
     Some(s) => s
     None => {
-      if auto_mode && online.length() > 0 {
-        set("blocked", base_codec::json_str("auto_empty"))
-        let msg = self.choose_mar_fast_preset_problem(auto_pool, binds_model).unwrap_or(i18n::tr(lang, "core-logic.choose.problem.auto_empty"))
-        set("problem", base_codec::json_str(msg))
+      if auto_mode {
+        let (bk, pk) = target_empty_keys(target)
+        if online.length() > 0 || target is present::StationTarget::Labels(_) || target is present::StationTarget::Many(_) || target is present::StationTarget::All {
+          set("blocked", base_codec::json_str(bk))
+          let msg = match target {
+            present::StationTarget::AutoWhitelist | present::StationTarget::Unrestricted =>
+            self.choose_mar_fast_preset_problem(auto_pool, binds_model).unwrap_or(i18n::tr(lang, pk))
+            _ => i18n::tr(lang, pk)
+          }
+          set("problem", base_codec::json_str(msg))
+        }
       }
       preset_fields()
       return base_codec::json_obj(view)
@@ -878,15 +914,15 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   // What the preset binds the page to: its model control shows the preset's; its stations are those it names.
   let kept_rows : Array[base_codec::Json] = []
   let view_rows = present::cj_arr_of(base_codec::json_obj_get(view, "stations").unwrap_or(null))
-  if binds_stations is Some(named) {
+  if binds_restricted is Some(rt) {
     for row in view_rows {
-      if row_text(row, "station") == addr || present::ch_has(named, row_text(row, "id")) { kept_rows.push(row) }
+      if row_text(row, "station") == addr || target_allows_row(rt, row_text(row, "id"), row) { kept_rows.push(row) }
     }
     set("stations", base_codec::json_arr(kept_rows))
   }
   if binds_model is Some(pm) {
     let kept_m : Array[base_codec::Json] = []
-    let rows = if binds_stations.is_some() { kept_rows } else { view_rows }
+    let rows = if binds_restricted.is_some() { kept_rows } else { view_rows }
     self.prewarm_auto_model_overviews("", rows, check_ws=false)
     for row in rows {
       let st = row_text(row, "station")
@@ -929,17 +965,20 @@ fn ClientCore::choose_shown(self : ClientCore, scope_ws : String) -> Result[Stri
     Err(_) => return Err(i18n::tr(self.lang, "core-logic.choose.error.no_stations_yet"))
   }
   let picked = self.choose_picked_one(scope_ws)
-  let kept = self.choose_kept(scope_ws)
-  let pool = if choose_can_assign(kept, picked) { self.choose_auto_pool(online, choose_allowlisted(online)) } else { [] }
-  let auto = self.choose_is_auto_mode(scope_ws, online, picked, pool=pool, kept=kept)
+  let target = self.choose_effective_target(scope_ws, picked)
+  let (pool, auto) = self.choose_target_pool(scope_ws, target, online)
   let current = if auto {
     self.choose_pick_auto(pool, scope_ws, match picked { Some((p, _)) => present::preset_binds(p).0; None => None })
   } else {
-    match self.choose_held(scope_ws, kept=kept) { Some(h) => Some(h); None => if online.length() > 0 { Some(online[0]) } else { None } }
+    let held_id = match target {
+      present::StationTarget::Single(id) => id
+      _ => self.choose_kept(scope_ws)
+    }
+    match self.choose_held(scope_ws, kept=held_id) { Some(h) => Some(h); None => if online.length() > 0 { Some(online[0]) } else { None } }
   }
   match current {
     Some(c) => Ok(row_text(c, "id"))
-    None => Err(if auto { i18n::tr(self.lang, "core-logic.choose.error.auto_empty") } else { i18n::tr(self.lang, "core-logic.choose.error.none_online") })
+    None => Err(if auto { i18n::tr(self.lang, target_empty_error_key(target)) } else { i18n::tr(self.lang, "core-logic.choose.error.none_online") })
   }
 }
 

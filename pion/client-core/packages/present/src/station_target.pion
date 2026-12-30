@@ -1,0 +1,187 @@
+// Unified station target model shared by New Chat and Presets:
+//   - Unrestricted: preset-only, follows New Chat's current station target
+//   - All: all online chat stations in the workspace (ignores empty `acceptAutoChats` whitelist)
+//   - AutoWhitelist: legacy `autoStation: true` workspace whitelist (or enforced policy fallback)
+//   - Labels: dynamic AND match against `scheduling.station.labels` via `share_selector_matches`
+//   - Many: explicit subset of >= 2 station IDs (ignores `acceptAutoChats`)
+//   - Single: fixed single station ID (no auto-assign / no auto-handoff)
+//
+// Mutual-exclusion precedence (matches `views::record_of` and station-host `preset_records.pion`):
+//   stationLabels (non-empty) -> stations (1 => Single, >=2 => Many) -> station -> allStations -> autoStation
+
+import "base_codec"
+import "core_bus"
+import "views"
+
+pub enum StationTarget {
+  Unrestricted
+  All
+  AutoWhitelist
+  Labels(Array[(String, String)])
+  Many(Array[String])
+  Single(String)
+}
+
+/// Whether `t` selects a pool of stations (eligible for model union, ranking, and `/scheduling/place`).
+pub fn station_target_is_pool(t : StationTarget) -> Bool {
+  match t {
+    All | AutoWhitelist | Labels(_) | Many(_) => true
+    Unrestricted | Single(_) => false
+  }
+}
+
+/// Wire string for `NewChatView.stationMode`.
+pub fn station_target_mode(t : StationTarget) -> Option[String] {
+  match t {
+    All => Some("all")
+    AutoWhitelist => Some("auto")
+    Labels(_) => Some("labels")
+    Many(_) => Some("stations")
+    Single(_) => Some("station")
+    Unrestricted => None
+  }
+}
+
+/// Resolve a preset JSON record into its unified `StationTarget`.
+pub fn preset_station_target(p : base_codec::Json) -> StationTarget {
+  let labels = views::station_labels_from_json_opt(cj_at(p, "stationLabels"))
+  if labels.length() > 0 {
+    return StationTarget::Labels(labels)
+  }
+  let xs = ch_strings(cj_arr(p, "stations"), empty=false)
+  let ids : Array[String] = []
+  for x in xs {
+    let bare = choose_station_id(x)
+    if bare.length() > 0 && !ch_has(ids, bare) {
+      ids.push(bare)
+    }
+  }
+  if ids.length() == 1 {
+    return StationTarget::Single(ids[0])
+  }
+  if ids.length() >= 2 {
+    return StationTarget::Many(ids)
+  }
+  match cj_text(p, "station") {
+    Some(s) => {
+      let bare = choose_station_id(s)
+      if bare.length() > 0 {
+        return StationTarget::Single(bare)
+      }
+    }
+    None => ()
+  }
+  if cj_true(p, "allStations") {
+    return StationTarget::All
+  }
+  if cj_true(p, "autoStation") {
+    return StationTarget::AutoWhitelist
+  }
+  StationTarget::Unrestricted
+}
+
+/// Resolve the labels JSON object carried by a station row (`NewChatStation.labels` or `overview.scheduling.station.labels`).
+pub fn row_station_labels_json(row : base_codec::Json) -> base_codec::Json {
+  match cj_get(row, "labels") {
+    Some(base_codec::Json::Obj(fs)) if fs.length() > 0 => base_codec::Json::Obj(fs)
+    _ => station_labels_of(cj_at(row, "overview"))
+  }
+}
+
+/// Dynamic AND match between a label selector map and a station row, reusing `share_selector_matches`.
+pub fn station_labels_match_row(labels_want : Array[(String, String)], row : base_codec::Json) -> Bool {
+  if labels_want.length() == 0 {
+    return false
+  }
+  let sel = base_codec::json_obj([("matchLabels", views::station_labels_to_json(labels_want))])
+  share_selector_matches(sel, row_station_labels_json(row), "")
+}
+
+/// Format a label selector for compact summary/capsule text (`gpu`, `region=tokyo`, or `gpu +1`).
+pub fn station_labels_summary(labels : Array[(String, String)]) -> String {
+  let sorted = views::sort_station_labels(labels)
+  if sorted.length() == 0 {
+    return ""
+  }
+  let first = views::station_label_display(sorted[0].0, sorted[0].1)
+  if sorted.length() == 1 {
+    first
+  } else {
+    first + " +" + (sorted.length() - 1).to_string()
+  }
+}
+
+/// Convert a JSON `stationLabels` object into `Option[Fields[TypedStrEntry]]` for `TypedPresetOne`.
+pub fn typed_station_labels_of(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedStrEntry]] {
+  let ls = views::station_labels_from_json_opt(v)
+  if ls.length() == 0 {
+    return None
+  }
+  let out : Array[core_bus::TypedStrEntry] = []
+  for kv in ls {
+    out.push(core_bus::TypedStrEntry::{ key: kv.0, value: kv.1 })
+  }
+  Some(core_bus::Fields::of(out))
+}
+
+/// Canonical JSON text for a `preset-labels:<canonical>` control suffix.
+pub fn preset_labels_form_parse(form : String) -> Option[Array[(String, String)]] {
+  let prefix = "preset-labels:"
+  if !form.starts_with(prefix) {
+    return None
+  }
+  let raw = form.slice(prefix.length(), form.length())
+  if raw.length() == 0 {
+    return None
+  }
+  match base_codec::json_parse(raw) {
+    base_codec::JsonParseResult::Ok(j) => match views::parse_station_labels_json(j) {
+      Ok(Some(ls)) => Some(ls)
+      _ => None
+    }
+    base_codec::JsonParseResult::Err(_) => None
+  }
+}
+
+/// Build the persisted `ws:<scope>:stationTarget` JSON value for non-single/non-legacy targets.
+pub fn station_target_pref_json(t : StationTarget) -> Option[base_codec::Json] {
+  match t {
+    StationTarget::All => Some(base_codec::json_obj([("mode", base_codec::json_str("all"))]))
+    StationTarget::Labels(ls) if ls.length() > 0 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("labels")),
+      ("labels", views::station_labels_to_json(ls)),
+    ]))
+    StationTarget::Many(ids) if ids.length() >= 2 => Some(base_codec::json_obj([
+      ("mode", base_codec::json_str("stations")),
+      ("stations", ch_str_arr(ids)),
+    ]))
+    _ => None
+  }
+}
+
+/// Decode a persisted `ws:<scope>:stationTarget` JSON value.
+pub fn station_target_from_pref_json(v : base_codec::Json) -> Option[StationTarget] {
+  match cj_text(v, "mode") {
+    Some("all") => Some(StationTarget::All)
+    Some("labels") => {
+      let ls = views::station_labels_from_json_opt(cj_at(v, "labels"))
+      if ls.length() > 0 { Some(StationTarget::Labels(ls)) } else { None }
+    }
+    Some("stations") => {
+      let raw = ch_strings(cj_arr(v, "stations"), empty=false)
+      let ids : Array[String] = []
+      for x in raw {
+        let bare = choose_station_id(x)
+        if bare.length() > 0 && !ch_has(ids, bare) { ids.push(bare) }
+      }
+      if ids.length() >= 2 {
+        Some(StationTarget::Many(ids))
+      } else if ids.length() == 1 {
+        Some(StationTarget::Single(ids[0]))
+      } else {
+        None
+      }
+    }
+    _ => None
+  }
+}

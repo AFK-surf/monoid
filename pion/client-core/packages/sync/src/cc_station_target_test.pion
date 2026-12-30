@@ -1,0 +1,162 @@
+// Unit tests for unified Station target selection (`all`, `auto`, `labels`, `stations`, `station`)
+// across New Chat (`newChat.pick` / `newChat` / `newChat.create` / `newChat.place`) and Presets (`preset.add` / `preset.put`).
+
+import "base_codec"
+import "effect"
+import "present"
+import "store"
+import "views"
+
+test "station target: record_of validates stationLabels and normalizes mutual exclusion precedence" {
+  let base = fn(extra : String) -> base_codec::Json {
+    search_decode("{\"id\":\"pr-1\",\"owner\":\"u-1\",\"rev\":1,\"updatedAt\":10,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Pool\",\"instructions\":\"\",\"dirs\":[]" + extra + "}")
+  }
+  // stationLabels wins over stations, station, allStations, autoStation
+  let got = match views::record_of(base(",\"stationLabels\":{\"region\":\"tokyo\",\"gpu\":\"true\"},\"stations\":[\"st1\",\"st2\"],\"station\":\"st3\",\"allStations\":true,\"autoStation\":true")) {
+    Ok(r) => r
+    Err(e) => panic("expected valid labels preset: " + e)
+  }
+  ch_must(present::cj_text(got, "station").is_none() && !present::cj_true(got, "allStations") && !present::cj_true(got, "autoStation") && present::cj_arr(got, "stations").length() == 0, "labels mutually exclusive: " + base_codec::json_stringify(got))
+  ch_must(base_codec::json_stringify(present::cj_at(got, "stationLabels")) == "{\"gpu\":\"true\",\"region\":\"tokyo\"}", "labels sorted canonically")
+
+  // allStations preserved when alone
+  let all = match views::record_of(base(",\"allStations\":true")) {
+    Ok(r) => r
+    Err(e) => panic("expected valid allStations preset: " + e)
+  }
+  ch_must(present::cj_true(all, "allStations") && !present::cj_true(all, "autoStation"), "allStations kept: " + base_codec::json_stringify(all))
+
+  // Empty string value accepted (matching station_scheduling.pion), non-string rejected
+  let empty_ok = match views::record_of(base(",\"stationLabels\":{\"gpu\":\"\"}")) {
+    Ok(r) => r
+    Err(e) => panic("empty string label value should be allowed: " + e)
+  }
+  ch_must(base_codec::json_stringify(present::cj_at(empty_ok, "stationLabels")) == "{\"gpu\":\"\"}", "empty value preserved")
+  ch_must(views::station_label_display("gpu", "") == "gpu", "empty value displayed as bare key")
+  ch_must(views::record_of(base(",\"stationLabels\":{\"gpu\":true}")).is_err(), "bool label value refused")
+
+  // > 64 entries rejected
+  let many : Array[String] = []
+  for i in 0..<65 {
+    many.push("\"k" + i.to_string() + "\":\"v\"")
+  }
+  ch_must(views::record_of(base(",\"stationLabels\":{" + present::mn_join(many, ",") + "}")).is_err(), "65 labels refused")
+}
+
+test "station target: newChat.pick supports allStations, stationLabels, multi-select stations, and 0-match empty state" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  // 3 online chat stations with NO acceptAutoChats allowlist, carrying distinct scheduling labels.
+  let ov_labels = fn(st : String, labels_json : String) {
+    let ov = "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":false},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}"
+    ch_overview(core, st, ov)
+  }
+  ov_labels("st1", "{\"gpu\":\"true\",\"region\":\"tokyo\"}")
+  ov_labels("st2", "{\"gpu\":\"true\",\"region\":\"shanghai\"}")
+  ov_labels("st3", "{\"build\":\"true\"}")
+
+  // 1) All stations works even when acceptAutoChats is false on every station!
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true}")
+  let v_all = ch_new_chat(core, 2)
+  ch_must(ch_s(v_all, "stationMode") == "all" && ch_s(v_all, "autoStation") == "true" && ch_s(v_all, "autoPoolCount") == "3", "all mode: " + base_codec::json_stringify(v_all))
+
+  // 2) Labels AND match: {gpu: true} matches 2 (st1, st2)
+  let _ = ch_ok(core, 3, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stationLabels\":{\"gpu\":\"true\"}}")
+  let v_gpu = ch_new_chat(core, 4)
+  ch_must(ch_s(v_gpu, "stationMode") == "labels" && ch_s(v_gpu, "autoPoolCount") == "2" && ch_text(v_gpu, ["stationLabels"]) == "{\"gpu\":\"true\"}", "gpu labels mode: " + base_codec::json_stringify(v_gpu))
+
+  // create asks /scheduling/place with require.labels, then sends BOTH stationLabels and matched stations snapshot to POST /sessions
+  let _ = ch_call(core, 5, "newChat.create", "{\"station\":\"" + ch_st("st1") + "\"}")
+  let _ = rt.run_ready()
+  let place_body = st1.body_of("POST", "/scheduling/place")
+  ch_must(place_body.contains("\"require\":{\"labels\":{\"gpu\":\"true\"}}"), "place wire sends require.labels: " + place_body)
+  st1.answer("POST", "/scheduling/place", 200, "{\"ok\":true,\"mode\":\"off\",\"epoch\":0,\"policyHash\":\"\"}")
+  let _ = rt.run_ready()
+  let body_lbl = st1.body_of("POST", "/sessions")
+  ch_must(body_lbl.contains("\"stationLabels\":{\"gpu\":\"true\"}") && body_lbl.contains("\"stations\":[\"st1\",\"st2\"]"), "create wire for labels: " + body_lbl)
+
+  // 3) Unmatched label sets clear blocked/problem empty state
+  let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stationLabels\":{\"nonexistent\":\"true\"}}")
+  let v_empty = ch_new_chat(core, 7)
+  ch_must(ch_s(v_empty, "blocked") == "labels_empty" && ch_s(v_empty, "autoPoolCount") == "0" && ch_s(v_empty, "problem").length() > 0, "empty labels blocked: " + base_codec::json_stringify(v_empty))
+
+  // 4) Manual multi-select keeps pool of selected ids (ignores acceptAutoChats)
+  let _ = ch_ok(core, 8, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stations\":[\"st1\",\"st3\"]}")
+  let v_many = ch_new_chat(core, 9)
+  ch_must(ch_s(v_many, "stationMode") == "stations" && ch_s(v_many, "autoPoolCount") == "2" && ch_text(v_many, ["selectedStations"]) == "[\"st1\",\"st3\"]", "stations mode: " + base_codec::json_stringify(v_many))
+
+  // 5) Picking a pool preset keeps the pool target instead of pinning a single station id
+  let records = "{\"records\":{\"p-gpu\":{\"id\":\"p-gpu\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+  let _ = ch_ok(core, 10, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"p-gpu\",\"presetStation\":\"" + ch_st("st1") + "\"}")
+  ch_must(core.choose_kept_station(CH_WS) == "", "pool preset must not pin a single station id")
+  let v_pr = ch_new_chat(core, 11)
+  ch_must(ch_s(v_pr, "stationMode") == "labels" && ch_s(v_pr, "autoPoolCount") == "2" && ch_s(v_pr, "presetStations") == "true", "preset labels pool active: " + base_codec::json_stringify(v_pr))
+}
+
+test "station target: push_place_target_fields sends require.labels and stations intersection" {
+  let lf : Array[(String, base_codec::Json)] = []
+  push_place_target_fields(lf, present::StationTarget::Labels([("gpu", "true"), ("region", "tokyo")]))
+  ch_must(base_codec::json_stringify(base_codec::json_obj(lf)) == "{\"require\":{\"labels\":{\"gpu\":\"true\",\"region\":\"tokyo\"}}}", "require.labels encoded")
+  let mf : Array[(String, base_codec::Json)] = []
+  push_place_target_fields(mf, present::StationTarget::Many(["st1", "st2"]))
+  ch_must(base_codec::json_stringify(base_codec::json_obj(mf)) == "{\"stations\":[\"st1\",\"st2\"]}", "stations encoded")
+  let af : Array[(String, base_codec::Json)] = []
+  push_place_target_fields(af, present::StationTarget::All)
+  ch_must(af.length() == 0, "all sends no extra filter")
+}
+
+test "station target regressions: model change keeps label pool, in-range preset single pick sticks, and legacy preset carry preserves targets" {
+  // 1) P1 #2: Allowlisted A/B (st1, st2), GPU-labeled C/D (st3, st4, not allowlisted). Pick gpu -> pick.save model/effort -> gpu pool kept!
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = ch_core(rt, st1)
+  let raw_ws = "{\"id\":\"" + CH_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Maple\"},{\"id\":\"st2\",\"name\":\"Elm\"},{\"id\":\"st3\",\"name\":\"Oak\"},{\"id\":\"st4\",\"name\":\"Pine\"}]}"
+  let _ = core.db.run(sql_workspace_put(), params=[base_codec::json_str(CH_WS), base_codec::json_str(raw_ws), base_codec::json_int64(1000L)])
+  let ov_make = fn(st : String, allow : Bool, labels_json : String) {
+    let ov = "{\"accountSubsets\":true,\"claudeTui\":true,\"counts\":{\"sessions\":1,\"running\":0,\"warm\":0},\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"enabled\":true,\"runtimes\":[\"claude\"],\"models\":[\"claude-opus-5-5\",\"claude-sonnet-4-5\"],\"access\":{\"kind\":\"subscription\"},\"check\":{\"state\":\"ok\"}}],\"autoChats\":{\"enabled\":" + (if allow { "true" } else { "false" }) + "},\"scheduling\":{\"station\":{\"labels\":" + labels_json + "}}}"
+    ch_overview(core, st, ov)
+  }
+  ov_make("st1", true, "{\"工作区白名单\":\"true\"}")
+  ov_make("st2", true, "{\"工作区白名单\":\"true\"}")
+  ov_make("st3", false, "{\"gpu\":\"true\"}")
+  ov_make("st4", false, "{\"gpu\":\"true\"}")
+
+  let _ = ch_ok(core, 1, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"stationLabels\":{\"gpu\":\"true\"}}")
+  ch_must(ch_s(ch_new_chat(core, 2), "stationMode") == "labels", "gpu labels active")
+  let _ = ch_ok(core, 3, "pick.save", "{\"station\":\"" + ch_st("st3") + "\",\"of\":\"new\",\"model\":\"claude-sonnet-4-5\",\"runtime\":\"claude\",\"effort\":\"high\"}")
+  let after_save = ch_new_chat(core, 4)
+  ch_must(ch_s(after_save, "stationMode") == "labels" && ch_text(after_save, ["stationLabels"]) == "{\"gpu\":\"true\"}", "model/effort save keeps gpu label pool: " + base_codec::json_stringify(after_save))
+
+  // 2) P1 #4: Restricted Many/Labels preset respects valid in-range single-station pick, refuses out-of-range
+  let records = "{\"records\":{\"p-gpu\":{\"id\":\"p-gpu\",\"owner\":\"u-alice\",\"rev\":1,\"updatedAt\":5,\"createdAt\":5,\"createdBy\":\"lin@example.com\",\"home\":\"st3\",\"name\":\"GPU\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}},\"before\":[]}"
+  let _ = store::put_workspace_pref(core.db, CH_WS, "presetRecords", records)
+  let _ = ch_ok(core, 5, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"p-gpu\",\"presetStation\":\"" + ch_st("st3") + "\"}")
+  // In-range single pick succeeds and sticks
+  let _ = ch_ok(core, 6, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st3\"}")
+  let v_in = ch_new_chat(core, 7)
+  ch_must(ch_s(v_in, "stationMode") == "station" && ch_s(v_in, "autoStation") == "false", "in-range single pick under labels preset respected: " + base_codec::json_stringify(v_in))
+  // Out-of-range pick refused
+  let out_err = ch_call(core, 8, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"station\":\"st1\"}")
+  ch_must(match out_err { Some(e) => base_codec::json_stringify(e).contains("error"); None => false }, "out-of-range single pick refused")
+
+  // 3) P1 #5: Legacy preset carry cannot strip allStations/stationLabels via tie-break or old-station rename
+  let full = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[],\"stationLabels\":{\"gpu\":\"true\"}}")
+  let stripped_same = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":2,\"updatedAt\":20,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Old\",\"instructions\":\"\",\"dirs\":[]}")
+  ch_must(views::preset_has_station_targets(views::newer_record_json(full, stripped_same)), "equal rev/updatedAt keeps intact targets")
+  ch_must(views::preset_has_station_targets(views::newer_record_json(stripped_same, full)), "equal rev/updatedAt keeps intact targets reversed")
+  let renamed_legacy = search_decode("{\"id\":\"p1\",\"owner\":\"u-1\",\"rev\":3,\"updatedAt\":30,\"createdAt\":10,\"createdBy\":\"lin@example.com\",\"home\":\"st1\",\"name\":\"Renamed\",\"instructions\":\"\",\"dirs\":[]}")
+  let kept_merged = views::preserve_stripped_station_targets(full, renamed_legacy)
+  ch_must(present::cj_text(kept_merged, "name") == Some("Renamed") && base_codec::json_stringify(present::cj_at(kept_merged, "stationLabels")) == "{\"gpu\":\"true\"}", "old-station rename preserves stationLabels: " + base_codec::json_stringify(kept_merged))
+
+  // 4) P1 #3: Frozen target in place_pending_snapshot is independent of subsequent pref changes
+  let _ = ch_ok(core, 9, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"\",\"presetStation\":\"\",\"stations\":[\"st1\",\"st2\"]}")
+  let snap = core.place_pending_snapshot(CH_WS, ch_st("st1"), "new", "ck-1", "hi", search_decode("{\"model\":\"claude-opus-5-5\"}"), base_codec::Json::Null)
+  let _ = ch_ok(core, 10, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"allStations\":true}")
+  let frozen = present::station_target_from_pref_json(present::cj_at(snap, "target"))
+  match frozen {
+    Some(present::StationTarget::Many(ids)) => ch_must(ids == ["st1", "st2"], "snapshot kept frozen Many target")
+    _ => panic("expected frozen Many target in snapshot: " + base_codec::json_stringify(snap))
+  }
+}
