@@ -94,3 +94,26 @@ pub struct TypedVaultGrantsView {
   pub offline_text : Option[String]
   pub items : Rows[TypedVaultGrantGroup]
 }
+
+fn vg_is_u32(n : Int64) -> Bool {
+  n >= 0L && n <= 4294967295L
+}
+
+/// Whether every `0:7` (`u32`) counter/timeout field in `v` stays within `0..=4294967295`.
+pub fn typed_vault_grants_valid(v : TypedVaultGrantsView) -> Bool {
+  if !vg_is_u32(v.count) { return false }
+  for gr in v.items.items {
+    if !vg_is_u32(gr.revocable) { return false }
+    for r in gr.grants.items {
+      if !vg_is_u32(r.uses) || !vg_is_u32(r.session_count) { return false }
+      match r.timeout {
+        Some(t) => if !vg_is_u32(t.seconds) { return false }
+        None => ()
+      }
+      for o in r.amend_options.items {
+        if !vg_is_u32(o.timeout.seconds) { return false }
+      }
+    }
+  }
+  true
+}

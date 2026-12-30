@@ -390,6 +390,9 @@ fn ClientCore::vault_grants_view(self : ClientCore, ws : String, vault_id : Stri
   }
   let names_said : Array[String] = []
   for s in offline { names_said.push(if s.name.length() > 0 { s.name } else { s.id }) }
+  let offline_text = if offline.length() > 0 {
+    Some(i18n::tr(lang, "core-views.vault.grants.offline", [("n", offline.length().to_string()), ("names", names_said.join(i18n::tr(lang, "core-views.list_separator", [])))]))
+  } else { None }
   core_bus::TypedVaultGrantsView::{
     workspace: ws,
     vault: if vault_id.length() > 0 { Some(vault_id) } else { None },
@@ -399,9 +402,7 @@ fn ClientCore::vault_grants_view(self : ClientCore, ws : String, vault_id : Stri
     count,
     count_text: if count > 0L { i18n::tr(lang, "core-views.vault.grants.count", [("n", count.to_string())]) } else { i18n::tr(lang, "core-views.vault.grants.none", []) },
     offline_stations: core_bus::Rows::of(offline),
-    offline_text: if offline.length() > 0 {
-      Some(i18n::tr(lang, "core-views.vault.grants.offline", [("n", offline.length().to_string()), ("names", names_said.join(i18n::tr(lang, "core-views.list_separator", [])))]))
-    } else { None },
+    offline_text,
     items: core_bus::Rows::of(grant_groups_sorted(items)),
   }
 }
@@ -461,7 +462,11 @@ fn ClientCore::evaluate_vault_grants_topic(self : ClientCore, id : Int64, topic 
   if !self.can_read_confirmed_key(ws, "workspace:" + ws) {
     return Some(protocol::CoreEvent::Waiting(id))
   }
-  Some(protocol::CoreEvent::View(id, core_bus::TypedView::VaultGrants(self.vault_grants_view(ws, topic_text(topic, "vault"), topic_text(topic, "item")))))
+  let view = self.vault_grants_view(ws, topic_text(topic, "vault"), topic_text(topic, "item"))
+  if !core_bus::typed_vault_grants_valid(view) {
+    return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "shape", message: "the value does not fit VaultGrantsView" }))
+  }
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::VaultGrants(view)))
 }
 
 /// `vault.revokeGrant` / `vault.amendGrant` (`changeGrant`): a grant held on a station taken back or given another

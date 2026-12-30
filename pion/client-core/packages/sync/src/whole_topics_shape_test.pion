@@ -875,17 +875,22 @@ test "vault grants as sent are VaultGrantsView: empty, offline station, multi-gr
     grants: core_bus::Rows::of([row_chat]),
   }
   let full = core_bus::TypedVaultGrantsView::{
-    workspace: "ws1", vault: Some("v1"), item: Some("it1"), loading: false, can_sign: false,
+    workspace: "ws1", vault: None, item: None, loading: false, can_sign: false,
     count: 2L, count_text: "2 active",
     offline_stations: core_bus::Rows::of([core_bus::TypedVaultStationName::{ id: "st9", name: "Offline Mini" }]),
     offline_text: Some("1 station offline"),
     items: core_bus::Rows::of([g1, g2]),
   }
   check_shape(full, "full with offline station, multi-group rows, timeout, amendOptions")
-  // Reject missing required fields (workspace, expiresAt, expiresAt.until).
+  // Reject missing required fields (workspace, expiresAt, expiresAt.until, items) and out-of-range u32 fields.
   if core_bus::view_read("vaultGrants", "{}") is Some(_) { panic("missing workspace accepted") }
-  let no_exp = core_bus::view_text(core_bus::TypedView::VaultGrants(full)).1.replace(",\"expiresAt\":" + base_codec::json_stringify(stamp_round), "")
-  if core_bus::view_read("vaultGrants", no_exp) is Some(_) { panic("missing expiresAt accepted") }
+  let full_wire = core_bus::view_text(core_bus::TypedView::VaultGrants(full)).1
+  let no_exp = full_wire.replace(",\"expiresAt\":" + base_codec::json_stringify(stamp_round), "")
+  if no_exp == full_wire || core_bus::view_read("vaultGrants", no_exp) is Some(_) { panic("missing expiresAt accepted") }
+  let no_until = full_wire.replace(",\"until\":\"" + stamp.until + "\"", "")
+  if no_until == full_wire || core_bus::view_read("vaultGrants", no_until) is Some(_) { panic("missing expiresAt.until accepted") }
   let no_items = "{\"workspace\":\"ws1\",\"loading\":false,\"canSign\":true,\"count\":0,\"offlineStations\":[]}"
   if core_bus::view_read("vaultGrants", no_items) is Some(_) { panic("missing items accepted") }
+  let neg_count = "{\"workspace\":\"ws1\",\"loading\":false,\"canSign\":true,\"count\":-1,\"offlineStations\":[],\"items\":[]}"
+  if core_bus::view_read("vaultGrants", neg_count) is Some(_) { panic("negative count accepted") }
 }

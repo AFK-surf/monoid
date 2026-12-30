@@ -1,5 +1,8 @@
 import "base_codec"
 import "core_bus"
+import "effect"
+import "protocol"
+import "sql"
 
 // Parity with client/core-ts/test/vault.test.ts's `vaultGrants` tests (cc_vault_grants.pion): the ends a grant may be
 // given within its item's lasts, the shared one's for the chat, one use never; the rows' order and words.
@@ -60,4 +63,94 @@ test "parity(vault-grants): an item's grants, the shared one first, then the soo
   let keys : Array[String] = []
   for r in sorted { keys.push(r.key) }
   if keys.join(",") != "st/p/pool,st/a,st/c,st/b" { panic("order: " + keys.join(",")) }
+}
+
+fn vg_seed_core(rt : effect::Runtime, raw_grants : Array[base_codec::Json]) -> ClientCore {
+  let sim_db = SimAccountDb::new(rt)
+  let core = ops_core(rt, sim_db, HeldStation::new())
+  match core.commit_cloud_me(mt_make_me("u-alice", "lin@example.com", [(OPS_WS, "Core", "owner")]), req_seq=1L) {
+    Ok(true) => ()
+    _ => panic("commit_cloud_me failed")
+  }
+  let wdoc = "{\"id\":\"" + OPS_WS + "\",\"name\":\"Core\",\"role\":\"owner\",\"stations\":[{\"id\":\"st1\",\"name\":\"Studio Mac\"},{\"id\":\"st2\",\"name\":\"Offline Mini\"}]}"
+  guard core.db.run(sql_workspace_put(), params=[base_codec::json_str(OPS_WS), base_codec::json_str(wdoc), base_codec::json_int64(1000L)]) is sql::SqlResult::Ok(_) else {
+    panic("seed workspace stations failed")
+  }
+  let by : Map[String, GrantsRead] = Map::new()
+  by.set("st1", GrantsRead::{ offline: false, grants: raw_grants })
+  by.set("st2", GrantsRead::{ offline: true, grants: [] })
+  core.vault.grants.set(OPS_WS, by)
+  core
+}
+
+fn vg_raw_grant(id : String, vault : String, item : String, uses : Int64, timeout_secs : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", base_codec::json_str(id)),
+    ("vault", base_codec::json_str(vault)),
+    ("vaultName", base_codec::json_str(if vault == "v1" { "Personal" } else { "Team" })),
+    ("vaultScope", base_codec::json_str("personal")),
+    ("item", base_codec::json_str(item)),
+    ("itemName", base_codec::json_str("Secret " + item)),
+    ("session", base_codec::json_str("s1")),
+    ("chatTitle", base_codec::json_str("Chat 1")),
+    ("mode", base_codec::json_str("proxy")),
+    ("hosts", base_codec::json_arr([base_codec::json_str("api.example.com")])),
+    ("scope", base_codec::json_str("hour")),
+    ("timeout", base_codec::json_obj([("kind", base_codec::json_str("idle")), ("seconds", base_codec::json_int64(timeout_secs))])),
+    ("expiresAt", base_codec::json_int64(10000000000L)),
+    ("uses", base_codec::json_int64(uses)),
+    ("canRevoke", base_codec::json_bool(true)),
+    ("canAmend", base_codec::json_bool(true)),
+  ])
+}
+
+test "vaultGrants topic: offlineText preserved, single-secret filter works, and u32 bounds fail closed" {
+  let rt = effect::Runtime::new()
+  let core = vg_seed_core(rt, [
+    vg_raw_grant("r1", "v1", "it1", 2L, 3600L),
+    vg_raw_grant("r2", "v2", "it2", 1L, 900L),
+  ])
+  let ws_topic = protocol::Topic::{ name: "vaultGrants", params: [("workspace", base_codec::json_str(OPS_WS))] }
+  match core.evaluate_vault_grants_topic(1L, ws_topic) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::VaultGrants(v))) => {
+      if v.offline_stations.length() != 1 || v.offline_stations.items[0].id != "st2" {
+        panic("expected offline station st2")
+      }
+      match v.offline_text {
+        Some(txt) => if !txt.contains("Offline Mini") || !txt.contains("1") {
+          panic("offlineText missing name or count: " + txt)
+        }
+        None => panic("offlineText must be Some when offline_stations is non-empty")
+      }
+      if v.count != 2L || v.items.length() != 2 || v.vault.is_some() || v.item.is_some() {
+        panic("workspace view mismatch")
+      }
+    }
+    _ => panic("expected TypedView::VaultGrants for workspace")
+  }
+  let one_topic = protocol::Topic::{
+    name: "vaultGrants",
+    params: [("workspace", base_codec::json_str(OPS_WS)), ("vault", base_codec::json_str("v1")), ("item", base_codec::json_str("it1"))],
+  }
+  match core.evaluate_vault_grants_topic(2L, one_topic) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::VaultGrants(v))) => {
+      if v.vault != Some("v1") || v.item != Some("it1") || v.count != 1L || v.items.length() != 1 || v.items.items[0].key != "v1/it1" {
+        panic("single-secret filter mismatch")
+      }
+    }
+    _ => panic("expected TypedView::VaultGrants for single secret")
+  }
+  let bad_uses = vg_seed_core(rt, [vg_raw_grant("r_bad", "v1", "it1", -1L, 3600L)])
+  match bad_uses.evaluate_vault_grants_topic(3L, ws_topic) {
+    Some(protocol::CoreEvent::Err(_, e)) => if e.code != "shape" { panic("expected shape error for uses=-1, got " + e.code) }
+    _ => panic("uses=-1 must return shape error")
+  }
+  let bad_timeout = vg_seed_core(rt, [vg_raw_grant("r_bad_t", "v1", "it1", 1L, 4294967296L)])
+  match bad_timeout.evaluate_vault_grants_topic(4L, ws_topic) {
+    Some(protocol::CoreEvent::Err(_, e)) => if e.code != "shape" { panic("expected shape error for timeout=2^32, got " + e.code) }
+    _ => panic("timeout=2^32 must return shape error")
+  }
+  if core_bus::view_read("vaultGrants", "{\"workspace\":\"" + OPS_WS + "\",\"loading\":false,\"canSign\":true,\"count\":-1,\"offlineStations\":[],\"items\":[]}").is_some() {
+    panic("view_read must reject count=-1")
+  }
 }

@@ -401,22 +401,22 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
         let g = vault_grants_of(core, ws, vault=vid, item=iid)
         let rows = fn() -> Array[core_bus::TypedVaultGrantRow] {
           match g() {
-            Some(v) if v.items.length() > 0 => v.items.items[0].grants.items.to_array()
-            _ => []
+            Some(v) => if v.items.length() > 0 { v.items.items[0].grants.items.to_array() } else { [] }
+            None => []
           }
         }
         // (as 当前授权 says them: stations offline in a line; this device unable to sign a change of what it may change)
         let offline = fn() { g() is Some(v) && v.offline_stations.length() > 0 }
         let needs_app = fn() {
           match g() {
-            Some(v) if !v.can_sign => {
+            Some(v) => if !v.can_sign {
               let mut hit = false
               for r in rows() {
                 if !r.plain && r.can_revoke { hit = true }
               }
               hit
-            }
-            _ => false
+            } else { false }
+            None => false
           }
         }
         sf::section_node(b, fn() { sf::t("web-pages.vault.grants.title") }, fn(s) {

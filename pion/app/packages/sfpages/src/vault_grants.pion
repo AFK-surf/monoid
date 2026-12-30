@@ -287,11 +287,23 @@ fn vault_grants_revoke_all(core : settings::Core, ws : String, group : Option[co
 }
 
 ///|
+/// The RPC params for `vault.amendGrant` naming grant `r` and chosen option `o`.
+fn vault_grant_amend_params(r : core_bus::TypedVaultGrantRow, o : core_bus::TypedVaultGrantEnd) -> Array[(String, codec::Json)] {
+  let kind = if r.is_pool { "pool" } else { "grant" }
+  let params = vault_grant_params(r, kind)
+  params.push(("scope", settings::str(o.grant_scope)))
+  params.push(("timeout", codec::Json::Object(collections::ordered_map_from_array([
+    ("kind", settings::str(o.timeout.kind)),
+    ("seconds", codec::Json::Number(o.timeout.seconds.to_double(), Option::None)),
+  ]))))
+  params
+}
+
+///|
 /// 调整期限: the ends grant `r` may be given now (the core's `amendOptions`, never longer than its item allows), a row
 /// each, the one it has marked; picked, given.
 fn vault_grant_amend_dialog(core : settings::Core, ws : String, r : core_bus::TypedVaultGrantRow) -> Unit {
   let options = r.amend_options.items
-  let kind = if r.is_pool { "pool" } else { "grant" }
   open_dialog_nodes(sf::t("web-pages.vault.grants.amend"), fn(v, shut) {
     sf::dialog_facts_card_node(v, [(sf::t("common.confirmFact.chat"), r.title), (sf::t("common.confirmFact.station"), r.station_name), (sf::t("web-pages.vault.grants.ruleFact"), r.rule_text)], loc=vg_loc)
     sf::words_node(v, fn() { sf::t("web-pages.vault.grants.amendNote") }, fn() { sf::pg_note }, loc=vg_loc) |> ignore
@@ -299,13 +311,7 @@ fn vault_grant_amend_dialog(core : settings::Core, ws : String, r : core_bus::Ty
       for o in options {
         sf::link_row_node(gr, fn() { o.label }, fn() {
           shut()
-          let params = vault_grant_params(r, kind)
-          params.push(("scope", settings::str(o.grant_scope)))
-          params.push(("timeout", codec::Json::Object(collections::ordered_map_from_array([
-            ("kind", settings::str(o.timeout.kind)),
-            ("seconds", codec::Json::Number(o.timeout.seconds.to_double(), Option::None)),
-          ]))))
-          settings::vault_act(core, ws, "amendGrant", params, sf::t("web-pages.vault.grants.amend"), done=sf::t("web-pages.vault.grants.amended"))
+          settings::vault_act(core, ws, "amendGrant", vault_grant_amend_params(r, o), sf::t("web-pages.vault.grants.amend"), done=sf::t("web-pages.vault.grants.amended"))
         }, value=fn() { if o.current == Some(true) { sf::t("web-pages.vault.grants.current") } else { "" } }, chevron=false, acts=true, loc=vg_loc)
       }
     }, loc=vg_loc)
