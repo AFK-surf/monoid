@@ -233,8 +233,8 @@ fn schedule_tell(jobs : station_jobs::JobManager, notices : InboxNotices, sessio
 }
 
 // A schedule's command ended `code` (`JobManager::take_once_exited`): its run `ok`, quiet (or its agent woken with its
-// prompt, the run handed to that turn), else `failed` with its output's end, its agent told unless its command said so
-// before (`job_report_at`).
+// prompt, the run handed to that turn), else `failed` with its output's end, its agent told. What the command said of a
+// failure meanwhile (job_checks.pion) is told in the same word, whatever its code.
 fn schedule_once_exited(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, ended : station_jobs::OnceRun, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Bool {
   schedule_finish_command(db, jobs, notices, ended.job_id, ended.code, ended.run_id, ended.prompt, ended.manual, log_err~)
 }
@@ -245,15 +245,29 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
     Ok(None) => return false
     Err(e) => { log_err("jobs: schedule finish job read failed: " + e.message); return true }
   }
+  let said = match job_runs::job_failed_said(db, job_id) {
+    Ok(s) => s.unwrap_or("")
+    Err(e) => { log_err("jobs: schedule finish report read failed: " + e.message); return true }
+  }
   let now = host_shim::wall_ms()
   // (a run stopped wakes nobody, whatever its command said as it ended)
   let stopped = row.state == "stopped"
   let was_running = row.state == "running"
+  let failed = code != 0 || said != ""
+  let tail = if failed { read_job_log_tail_ro(row.log, 8).unwrap_or("") } else { "" }
+  let words = if failed && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), said + "\n" + tail) } else { "" }
+  let told = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if !failed { return Ok(()) }
+    job_runs::job_failed_keep_in_tx(t, job_id, "")?
+    notices.ahead_in_tx(t, row.session_key, words, "", now)
+  }
+  let tell = fn() -> Unit { if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") } }
   if code == 0 && prompt.trim() != "" && !stopped {
-    let woke = match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { job_runs::schedule_run_waking_in_tx(t, run, now) }) {
+    let woke = match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { told(t)?; job_runs::schedule_run_waking_in_tx(t, run, now) }) {
       Ok(b) => b
-      Err(e) => { log_err("jobs: schedule wake mark failed: " + e.message); return true }
+      Err(e) => { notices.ahead = None; log_err("jobs: schedule wake mark failed: " + e.message); return true }
     }
+    tell()
     if !woke { return false }
     schedule_tell(jobs, notices, row.session_key, job_runs::schedule_wake_text(row.name, job_id, prompt, manual), run)
     let settled = if run != "" && !notices.holds_run(row.session_key, run) && !left_job_notice_holds_run(db, row.session_key, run) {
@@ -264,16 +278,12 @@ fn schedule_finish_command(db : sql_db::Db, jobs : station_jobs::JobManager, not
     if !settled { note_job_committed(jobs, job_id, prev_running=Some(was_running)) }
     return false
   }
-  let tail = if code == 0 { "" } else { match read_job_log_tail_ro(row.log, 8) { Ok(t) => t; Err(_) => "" } }
-  let words = if code != 0 && !stopped { job_runs::schedule_failed_text(row.name, job_id, code.to_int64(), tail) } else { "" }
-  match db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let implicit = job_runs::schedule_run_exited_in_tx(t, run, code.to_int64(), tail, now)?
     if implicit && !stopped { job_runs::clear_job_check_deadline(t, job_id)? }
-    if words == "" || !job_runs::job_run_failed_first_in_tx(t, job_id, run)? { return Ok(false) }
-    notices.ahead_in_tx(t, row.session_key, words, "", now)?
-    Ok(true)
+    told(t)
   }) {
-    Ok(tell) => { note_job_committed(jobs, job_id, prev_running=Some(was_running)); if tell { schedule_tell(jobs, notices, row.session_key, words, "") }; false }
+    Ok(_) => { note_job_committed(jobs, job_id, prev_running=Some(was_running)); tell(); false }
     Err(e) => { notices.ahead = None; log_err("jobs: schedule exit record failed: " + e.message); true }
   }
 }

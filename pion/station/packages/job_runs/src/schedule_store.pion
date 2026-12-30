@@ -255,7 +255,7 @@ fn schedule_fire_or_advance_in_tx(
   }
   let r = took[0]
   let fired = fired_of(r, "", false)
-  let run = job_run_open_in_tx(t, job_id, "schedule", now_ms, fired.prompt)?
+  let run = schedule_run_open_in_tx(t, job_id, "schedule", now_ms, fired.prompt)?
   let next_at = next.unwrap_or(now_ms)
   let deadline = (if next_at > now_ms { next_at } else { now_ms }) + CHECK_GRACE_MS
   let _ = t.run(
@@ -263,6 +263,12 @@ fn schedule_fire_or_advance_in_tx(
     [base_codec::json_str(job_id), sql_db::int64_to_json(deadline)],
   )?
   Ok(FireStep::Fired(ScheduleFired::{ ..fired, run_id: run }))
+}
+
+// A run of schedule `job_id` begun: a failure said from here on is told again (`job_failed_said`).
+fn schedule_run_open_in_tx(t : sql_db::Db, job_id : String, kind : String, now_ms : Int64, prompt : String) -> Result[String, sql_db::SqlError] {
+  let _ = t.run("UPDATE job_checks SET failed_said = NULL WHERE job_id = ?1 AND failed_said = ''", [base_codec::json_str(job_id)])?
+  job_run_open_in_tx(t, job_id, kind, now_ms, prompt)
 }
 
 /// Schedule `job_id`, due as of `due_at` (its `next_run_at` as read), fired for slot `slot` at `now_ms`: the slot taken
@@ -289,7 +295,7 @@ pub fn schedule_trigger_in_tx(t : sql_db::Db, job_id : String, now_ms : Int64) -
     return Ok(None)
   }
   let fired = fired_of(rows[0], "", true)
-  let run = job_run_open_in_tx(t, job_id, "manual", now_ms, fired.prompt)?
+  let run = schedule_run_open_in_tx(t, job_id, "manual", now_ms, fired.prompt)?
   Ok(Some(ScheduleFired::{ ..fired, run_id: run }))
 }
 
@@ -323,13 +329,26 @@ pub fn schedule_run_waking_in_tx(t : sql_db::Db, run_id : String, now_ms : Int64
   Ok(n > 0)
 }
 
-/// Whether nobody was told yet that run `run_id` of job `job_id` failed, marked as told in the caller's write: its command
-/// may say so itself, more than once, and end with a failing code too, before a restart or after one, and its agent hears
-/// of it once. The mark stays as long as the job: later runs push the run's row out while its command may still speak, and
-/// a mark is little beside the turn each telling makes. One of no run ("") has no mark: it is told each time.
-pub fn job_run_failed_first_in_tx(t : sql_db::Db, job_id : String, run_id : String) -> Result[Bool, sql_db::SqlError] {
-  if run_id == "" { return Ok(true) }
-  Ok(t.run("INSERT OR IGNORE INTO job_run_told (job_id, run_id) VALUES (?1, ?2)", [base_codec::json_str(job_id), base_codec::json_str(run_id)])? > 0)
+/// What schedule `id`'s command said of its failure: words its agent is still to be told, "" once it was told since the
+/// last run began, None where it said nothing.
+pub fn job_failed_said(db : sql_db::Db, id : String) -> Result[Option[String], sql_db::SqlError] {
+  Ok(match db.first("SELECT failed_said FROM job_checks WHERE job_id = ?1 AND failed_said IS NOT NULL", [base_codec::json_str(id)])? {
+    Some(r) => Some(ss_str(r, "failed_said"))
+    None => None
+  })
+}
+
+/// `said` kept as `job_failed_said` reads it.
+pub fn job_failed_keep_in_tx(t : sql_db::Db, id : String, said : String) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run("INSERT INTO job_checks(job_id, failed_said) VALUES(?1, ?2) ON CONFLICT(job_id) DO UPDATE SET failed_said=excluded.failed_said", [base_codec::json_str(id), base_codec::json_str(said)])?
+  Ok(())
+}
+
+/// The schedules, at most `most`, whose agents are still to be told what their commands said of a failure.
+pub fn jobs_failed_said(db : sql_db::Db, most : Int) -> Result[Array[String], sql_db::SqlError] {
+  let out : Array[String] = []
+  for r in db.all("SELECT job_id FROM job_checks INDEXED BY job_checks_failed WHERE failed_said <> '' LIMIT ?1", [base_codec::json_int(most)])? { out.push(ss_str(r, "job_id")) }
+  Ok(out)
 }
 
 /// Run `run_id` of a schedule's command not started (its last still running, or it could not be): ended at once,
@@ -379,8 +398,8 @@ pub fn schedule_wake_text(name : String, job_id : String, prompt : String, manua
   "Job \"" + name + "\" (" + job_id + ")" + (if manual { " was run by hand: " } else { " is due: " }) + prompt
 }
 
-/// What a schedule's agent is told as its command failed: `<job> failed (exit <code>): <its output's end>`, or where the
-/// command says so itself (`exit_code` 0): `<job> reported that it failed: <what it said>`.
+/// What a schedule's agent is told as its command failed, with what it said of it and its output's end (`tail`): `<job>
+/// failed (exit <code>): <tail>`, or where it said so itself and ended 0, `<job> reported that it failed: <tail>`.
 pub fn schedule_failed_text(name : String, job_id : String, exit_code : Int64, tail : String) -> String {
   let how = if exit_code == 0L { "reported that it failed" } else { "failed (exit " + exit_code.to_string() + ")" }
   "Job \"" + name + "\" (" + job_id + ") " + how + (if tail.trim() == "" { "." } else { ":\n" + tail.trim() })

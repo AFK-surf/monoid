@@ -1,7 +1,6 @@
 // Black-box HTTP parity tests (Batch 7A): agents-door.test.ts
 // (AgentsDoor HTTP /health, 404 unknown route, /mcp 401 auth & JSON-RPC initialize/tools/list/tools/call,
 // /jobs/notify unknown token 400, oversized body refusal, valid running job token 200 + SQLite notice,
-// /jobs/report of the run its address names,
 // and clean shutdown closing the listener) against `stillfail-station-pion`.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
@@ -172,34 +171,6 @@ test("blackbox HTTP: AgentsDoor serves /health, /mcp auth & JSON-RPC, /jobs/noti
       assert.deepEqual(notices.map((n) => n.text), ["built-ok"]);
     } finally {
       db3.close();
-    }
-
-    // A schedule's command says which run it is with the address it was given (`?run=`): its report settles that run.
-    const tool = async (name: string, args: object): Promise<void> => {
-      const res = await fetch(mcpUrl, {
-        method: "POST",
-        headers: { authorization: `Bearer ${sessionToken}`, "content-type": "application/json" },
-        body: JSON.stringify({ jsonrpc: "2.0", id: 4, method: "tools/call", params: { name, arguments: args } }),
-      });
-      const said: any = await res.json();
-      assert.ok(said.result && said.result.isError === undefined, JSON.stringify(said));
-    };
-    const dbR = new DatabaseSync(join(a.data, "stillfail.db"), { readOnly: true, timeout: 5000 });
-    try {
-      await tool("job_start", { name: "nightly", command: "sleep 30", schedule: "every 1h" });
-      const nightly = dbR.prepare("SELECT id, token FROM jobs WHERE name = 'nightly'").get() as { id: string; token: string };
-      await tool("job_manage", { id: nightly.id, action: "trigger" });
-      const run = dbR.prepare("SELECT id FROM job_runs WHERE job_id = ? AND outcome = 'running'").get(nightly.id) as { id: string };
-      const report = await fetch(`${base}/jobs/report?run=${run.id}`, {
-        method: "POST",
-        headers: { authorization: `Bearer ${nightly.token}`, "content-type": "application/json" },
-        body: JSON.stringify({ outcome: "failed", summary: "disk full" }),
-      });
-      assert.equal(report.status, 200);
-      const runs = dbR.prepare("SELECT id, outcome, summary FROM job_runs WHERE job_id = ?").all(nightly.id);
-      assert.deepEqual(runs.map((r) => ({ ...r })), [{ id: run.id, outcome: "failed", summary: "disk full" }]);
-    } finally {
-      dbR.close();
     }
 
     // Real local HTTP POST /mcp chat_create with `files`: verifies WaitPool copy, first message attachment, and target bytes.

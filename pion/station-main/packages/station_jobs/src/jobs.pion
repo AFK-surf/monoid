@@ -486,7 +486,7 @@ pub fn JobManager::run_once(self : JobManager, job : JobRecord, run_id : String,
   let opts = station_sys::SpawnOptions::{
     program: "/bin/sh",
     args: lasting_job_args_under(self.ensure_fence(), job.command, exit_p, job.log_path, said_as=(self.said_as)(), windows=is_win),
-    env: Some(self.build_env(job, run=run_id)),
+    env: Some(self.build_env(job)),
     cwd: job.cwd,
     new_pgid: true,
     strip_malloc_space_efficient: true,
@@ -510,14 +510,25 @@ pub fn JobManager::take_once_exited(self : JobManager) -> Array[OnceRun] {
   out
 }
 
-/// Whether job `id`'s command runs once now (`run_once`), or the group of its run before is still being made to end.
-pub fn JobManager::running_once(self : JobManager, id : String) -> Bool {
+/// Whether the end of job `id`'s command run once is still to be taken (`take_once_exited`): it runs, or ended since.
+pub fn JobManager::once_end_awaited(self : JobManager, id : String) -> Bool {
+  for r in self.once_exited { if r.job_id == id { return true } }
+  self.once_under_way(id)
+}
+
+fn JobManager::once_under_way(self : JobManager, id : String) -> Bool {
   for e in self.once_runs.keys() {
     match self.once_runs.get(e) { Some(r) if r.job_id == id => return true; _ => () }
   }
   for g in self.draining_once.keys() {
     match self.draining_once.get(g) { Some(d) if d.job_id == id => return true; _ => () }
   }
+  false
+}
+
+/// Whether job `id`'s command runs once now (`run_once`), or the group of its run before is still being made to end.
+pub fn JobManager::running_once(self : JobManager, id : String) -> Bool {
+  if self.once_under_way(id) { return true }
   let mut ending = false
   for g in self.once_ending.keys() {
     if !self.ending_groups.contains(g) {
@@ -854,9 +865,7 @@ fn JobManager::persist_job(self : JobManager, job : JobRecord, notify : Bool = t
   }
 }
 
-/// What job `job`'s command finds in its environment. Which run a schedule's is (`run`) stands in the address it speaks to
-/// (`?run=`), so whatever speaks for it says it too, however late; a station from before reads past it.
-pub fn JobManager::build_env(self : JobManager, job : JobRecord, run~ : String = "") -> Array[String] {
+pub fn JobManager::build_env(self : JobManager, job : JobRecord) -> Array[String] {
   let bin_dir = nodepath::join(self.fs.sep, [self.jobs_dir, "bin"])
   let is_win = self.fs.sep == "\\"
   let path_sep = if is_win { ";" } else { ":" }
@@ -906,7 +915,7 @@ pub fn JobManager::build_env(self : JobManager, job : JobRecord, run~ : String =
   }
   env.push("STILLFAIL_JOB_ID=" + job.id)
   env.push("STILLFAIL_JOB_TOKEN=" + job.token)
-  env.push("STILLFAIL_JOB_NOTIFY=" + self.notify_url + (if run == "" { "" } else { "?run=" + run }))
+  env.push("STILLFAIL_JOB_NOTIFY=" + self.notify_url)
   if self.notify_url.length() > 0 {
     let peer_url = if station_common::str_has_suffix(self.notify_url, "/jobs/notify") {
       station_common::slice_bytes_str(self.notify_url.to_bytes(), 0, self.notify_url.length() - 12) + "/peer"

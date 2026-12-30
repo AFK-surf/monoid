@@ -1996,21 +1996,6 @@ test "FB-188: relaunch discards stale pre-boot 143 exit files and relaunches non
   }
 }
 
-test "a schedule's command says which run it is with the address it speaks to, any other job's names none" {
-  let (backend, _, spawned, _) = make_test_backend(["PATH=/usr/bin:/bin", "STILLFAIL_JOB_TOKEN=stale"])
-  let jm = JobManager::new("/data", MemFs::new().to_port(), backend, "http://127.0.0.1:4750/jobs/notify", fn(_s : String, _t : String) -> Unit {}, fn(_j : JobRecord) -> Unit {})
-  let req = JobStartRequest::{ session: "chat:s1", name: "nightly", command: "true", cwd: "/work", port: None, watch: false, id: None, queued: false, screen: false, small: false, pipe_stdio: false }
-  let rec = match jm.start(req, 1L) { Ok(j) => j; Err(e) => panic(e) }
-  expect(jm.run_once(rec, "run-7", "", false).is_ok(), "run once")
-  expect(spawned.length() == 2, "both started: " + spawned.length().to_string())
-  for i, asks in ["", "?run=run-7"] {
-    let said : Array[String] = []
-    for e in spawned[i].env.unwrap_or([]) { if e.starts_with("STILLFAIL_JOB_") && !e.starts_with("STILLFAIL_JOB_ID=") { said.push(e) } }
-    let at = "http://127.0.0.1:4750/jobs/"
-    expect(said == ["STILLFAIL_JOB_TOKEN=" + rec.token, "STILLFAIL_JOB_NOTIFY=" + at + "notify" + asks, "STILLFAIL_JOB_SCREEN=" + at + "screen"], "it speaks with: " + said.join(" "))
-  }
-}
-
 test "build_env on Windows matches Path/port/stillfail_* case-insensitively without duplicating PATH" {
   let mfs = MemFs::new()
   let base_fs = mfs.to_port()

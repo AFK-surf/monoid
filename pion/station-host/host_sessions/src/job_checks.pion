@@ -2,10 +2,17 @@
 // `schedule_fire_in_tx`). The cloud is told the earliest of them with the next run due (`set_schedule_due`), so it can
 // tell a workspace's admins of a station that went silent. A result, a wake's end or a stop clears it. One that
 // passes here says nothing in a chat: a run that failed wakes its agent (job_schedules.pion).
+//
+// A command may say itself that it failed (`stillfail-job report`), while it runs or, left behind, after it ended. Its
+// agent is told that with its end, in one word with how it ended, or at once where no end of its is to come. Until then
+// what it said is kept (`job_checks.failed_said`), so no restart loses it.
 
 import "base_codec"
+import "host_shim"
 import "job_runs"
 import "sql_db"
+import "station_jobs"
+import "station_store"
 
 fn job_check_due_sql(indexed : Bool) -> String {
   if indexed {
@@ -76,5 +83,44 @@ fn next_job_check_due(db : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError
       Ok(if at > 0L { Some(at) } else { None })
     }
     None => Ok(None)
+  }
+}
+
+// Schedule `id`'s command says that it failed: `words`, kept after what it said before, till its agent is told. Of a run
+// its agent was told of, nothing more is.
+fn job_failure_said_in_tx(t : sql_db::Db, id : String, words : String) -> Result[Unit, sql_db::SqlError] {
+  match job_runs::job_failed_said(t, id)? {
+    Some("") => Ok(())
+    had => job_runs::job_failed_keep_in_tx(t, id, station_store::job_notice_text(had.unwrap_or("") + "\n" + words))
+  }
+}
+
+// What schedule `id`'s command said of a failure told its agent, where no end of its is to come that brings it. Of one
+// stopped, nothing is; of a chat on its way here, once it is here (`job_failures_told`).
+fn job_failure_told(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, id : String, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Unit {
+  if jobs.once_end_awaited(id) { return }
+  let tell = fn() -> Result[Unit, sql_db::SqlError] {
+    let said = job_runs::job_failed_said(db, id)?.unwrap_or("")
+    let row = match station_store::get_job(db, id)? { Some(r) if said != "" => r; _ => return Ok(()) }
+    if schedule_session_state(db, row.session_key)? is job_runs::ScheduleSessionState::Coming { return Ok(()) }
+    let words = if row.state == "stopped" { "" } else { job_runs::schedule_failed_text(row.name, id, 0L, said + "\n" + read_job_log_tail_ro(row.log, 8).unwrap_or("")) }
+    db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      job_runs::job_failed_keep_in_tx(t, id, "")?
+      notices.ahead_in_tx(t, row.session_key, words, "", host_shim::wall_ms())
+    })?
+    if words != "" { schedule_tell(jobs, notices, row.session_key, words, "") }
+    Ok(())
+  }
+  match tell() {
+    Ok(_) => ()
+    Err(e) => { notices.ahead = None; log_err("jobs: what a command said of its failure is not told yet: " + e.message) }
+  }
+}
+
+// As the station starts, and as chats come here: what commands said of a failure that nobody was told of.
+fn job_failures_told(db : sql_db::Db, jobs : station_jobs::JobManager, notices : InboxNotices, log_err~ : (String) -> Unit = fn(_ : String) -> Unit {}) -> Unit {
+  match job_runs::jobs_failed_said(db, SCHEDULE_STALE_BATCH) {
+    Ok(ids) => { for id in ids { job_failure_told(db, jobs, notices, id, log_err~) } }
+    Err(e) => log_err("jobs: what commands said of their failures is not read: " + e.message)
   }
 }

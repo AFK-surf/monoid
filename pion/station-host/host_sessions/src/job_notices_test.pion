@@ -312,12 +312,12 @@ test "job_manage reports and updates a job's runs and purpose; POST /jobs/report
   let up = job_manage(db,jobs,"j2",base_codec::json_obj([("action",base_codec::json_str("update")),("summary",base_codec::json_str("编译安装包"))]),12L)
   debug_assert(base_codec::json_stringify(up).contains("Updated."),"updated")
   match db.first("SELECT summary FROM jobs WHERE id='j2'",[]) { Ok(Some(r)) => debug_assert(text_column(r,"summary") == "编译安装包","its purpose"); _ => panic("no job") }
-  debug_assert(job_report_at(db,jobs,"Bearer tok-2","{\"outcome\":\"failed\",\"summary\":\"测试失败 3 项\"}",20L).status == 200,"a report by its token")
+  debug_assert(job_report_at(db,jobs,"Bearer tok-2","{\"outcome\":\"failed\",\"summary\":\"测试失败 3 项\"}",20L,notices=None).status == 200,"a report by its token")
   debug_assert(text_column(runs_of(db,"j2")[0],"outcome") == "failed" && text_column(runs_of(db,"j2")[0],"summary") == "测试失败 3 项","reported failed")
-  debug_assert(job_report_at(db,jobs,"Bearer tok-2","just words",30L).status == 200,"plain words a changed report")
+  debug_assert(job_report_at(db,jobs,"Bearer tok-2","just words",30L,notices=None).status == 200,"plain words a changed report")
   debug_assert(text_column(runs_of(db,"j2")[0],"outcome") == "changed" && text_column(runs_of(db,"j2")[0],"summary") == "just words","plain words")
-  debug_assert(job_report_at(db,jobs,"Bearer nobody","x",40L).status == 400,"an unknown token refused")
-  debug_assert(job_report_at(db,jobs,"Bearer tok-2","   ",40L).status == 400,"nothing said refused")
+  debug_assert(job_report_at(db,jobs,"Bearer nobody","x",40L,notices=None).status == 400,"an unknown token refused")
+  debug_assert(job_report_at(db,jobs,"Bearer tok-2","   ",40L,notices=None).status == 400,"nothing said refused")
   debug_assert(told.length() == 4,"each change told")
   db.close()
 }
@@ -564,9 +564,9 @@ test "rig mailbox accepts a job report only with its token" (w : World) {
   let requests = match box { Ok(v) => v; Err(e) => panic(e) }
   for token in ["tok-2", "nobody"] {
     let ch : Channel[host_http::Reply] = Channel::new(1)
-    debug_assert(requests.try_send(Request::Http(Command::JobReport("Bearer " + token, "", "build passed"), host_http::Pending::waiting(ch))), "queued")
+    debug_assert(requests.try_send(Request::Http(Command::JobReport("Bearer " + token, "build passed"), host_http::Pending::waiting(ch))), "queued")
     drain_rig_requests(requests, fn(_, _, _) { panic("unexpected notice") }, fn(_, _) {},
-      on_report=fn(auth, text, done) { let _ = done.send(job_report_at(db, jobs, auth, text, 20L)) },
+      on_report=fn(auth, text, done) { let _ = done.send(job_report_at(db, jobs, auth, text, 20L, notices=None)) },
     )
     match ch.try_recv() {
       Ok(Some(r)) => debug_assert(r.status == (if token == "tok-2" { 200 } else { 400 }), "report status")

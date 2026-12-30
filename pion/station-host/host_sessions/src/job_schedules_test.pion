@@ -225,8 +225,9 @@ test "review: named never by its prompt, 20 held with paused ones, a move by its
 }
 
 // Schedule `notifier`'s command `command` run for real: what it says taken in by the station's own door and answered as
-// the actor does, then its end. How its run stands, and what its agent was told.
-fn js_ran(w : World, command : String, prompt : String) -> (String, Array[String]) {
+// the actor does, its end, and what it says after that till it said `says` things. How its run stands, and what its agent
+// was told.
+fn js_ran(w : World, command : String, prompt : String, says~ : Int = 0) -> (String, Array[String]) {
   station_sys::set_world(w)
   host_shim::set_world(w)
   let cli = match station_sys::env_get("STILLFAIL_CLI") {
@@ -261,7 +262,8 @@ fn js_ran(w : World, command : String, prompt : String) -> (String, Array[String
     js_must(jobs.running_once(id), "its command runs")
     let deadline = host_shim::now_ms() + 10000L
     let mut ended = false
-    while !ended && host_shim::now_ms() < deadline {
+    let mut said = 0
+    while (!ended || said < says) && host_shim::now_ms() < deadline {
       match host_shim::wait(100L) {
         Some(host_shim::HostEvent::Sys(eid, payload)) => match station_sys::decode_sys_event(payload) {
           Some(ev) => { let _ = jobs.handle_sys_event(eid, ev, host_shim::wall_ms()) }
@@ -271,13 +273,13 @@ fn js_ran(w : World, command : String, prompt : String) -> (String, Array[String
       }
       match asked.receive() {
         Some(Http(JobNotify(auth, text), done)) => { let _ = done.send(job_notice_at(db, jobs, auth, text, host_shim::wall_ms(), notices=Some(notices))) }
-        Some(Http(JobReport(auth, run, text), done)) => { let _ = done.send(job_report_at(db, jobs, auth, text, host_shim::wall_ms(), run=run, notices=Some(notices))) }
+        Some(Http(JobReport(auth, text), done)) => { let _ = done.send(job_report_at(db, jobs, auth, text, host_shim::wall_ms(), notices=Some(notices))); said += 1 }
         Some(_) => panic("asked something else")
         None => ()
       }
       for e in jobs.take_once_exited() { let _ = schedule_once_exited(db, jobs, notices, e); ended = true }
     }
-    js_must(ended, "its command ended")
+    js_must(ended && said >= says, "its command ended, having said " + said.to_string() + " things")
     host_runtime::cancel(stop)
   })
   let run = match db.first("SELECT outcome, exit_code FROM job_runs WHERE id = ?1", [base_codec::json_str(f.run_id)]) {
@@ -300,15 +302,27 @@ test "a schedule's command's real stillfail-job notify reaches its agent by its 
   js_must(run == "ok 0", "its run ok, not " + run)
 }
 
-test "a failure a schedule's command reports for real is its run's, told once, though its script passes on no more than it always did" (w : World) {
+test "a schedule's command that says for real that it failed has its agent told once, however its script goes about it" (w : World) {
   if station_sys::os_name() == "win32" { return }
-  let alone = "env -i PATH=\"$PATH\" STILLFAIL_JOB_TOKEN=\"$STILLFAIL_JOB_TOKEN\" STILLFAIL_JOB_NOTIFY=\"$STILLFAIL_JOB_NOTIFY\" "
-  for c in [("", 1, ""), (alone, 1, ""), (alone, 0, ""), (alone, 0, "Say what changed.")] {
-    let (passed, code, prompt) = c
-    let command = passed + "stillfail-job report --outcome failed disk full; exit " + code.to_string()
-    let (run, told) = js_ran(w, command, prompt)
-    js_must(told == ["Job \"notifier\" (notifier) reported that it failed:\ndisk full"], command + ": told " + told.join("\n--\n"))
-    js_must(run.starts_with("failed "), command + ": its run is " + run)
+  let say = "stillfail-job report --outcome failed disk full"
+  // (its token and the station's address are all it needs, and that address may be made of the one it is given)
+  let alone = "env -i PATH=\"$PATH\" STILLFAIL_JOB_TOKEN=\"$STILLFAIL_JOB_TOKEN\" STILLFAIL_JOB_NOTIFY="
+  let itself = alone + "\"$STILLFAIL_JOB_NOTIFY\" " + say
+  let beside = alone + "\"${STILLFAIL_JOB_NOTIFY%/notify}/report\" " + say
+  let said = "Job \"notifier\" (notifier) reported that it failed:\ndisk full"
+  let left = "Job \"notifier\" (notifier) failed (exit 1):\ndisk full"
+  for c in [(say, "0", "", said), (say, "1", "", left), (itself, "1", "", left), (beside, "0", "", said), (beside, "0", "Say what changed.", said)] {
+    let (how, code, prompt, words) = c
+    let (run, told) = js_ran(w, how + "; exit " + code, prompt, says=1)
+    js_must(told == [words], how + ": told " + told.join("\n--\n"))
+    js_must(run.starts_with("failed "), how + ": its run is " + run)
+  }
+  // Left behind, it says so once its command is over: its shell's end is the end of what it reads.
+  let after = "mkfifo over; { trap '' TERM; read x; " + say + "; } < over & exec 3> over; exit "
+  for c in [("0", said, "ok 0"), ("1", "Job \"notifier\" (notifier) failed (exit 1).", "failed 1")] {
+    let (code, words, came) = c
+    let (run, told) = js_ran(w, after + code, "", says=1)
+    js_must(told == [words] && run == came, "left behind by exit " + code + ": its run is " + run + ", told " + told.join("\n--\n"))
   }
 }
 

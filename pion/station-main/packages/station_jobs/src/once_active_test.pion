@@ -2,7 +2,7 @@
 
 import "station_sys"
 
-test "has_active_once_runs reflects once_runs, draining_once, and active once_ending only" {
+test "has_active_once_runs reflects once_runs, draining_once, and active once_ending only; once_end_awaited all but the last" {
   let mem = MemFs::new(1000L)
   let (backend, _, _, _) = make_test_backend()
   let jm = JobManager::new("/data", mem.to_port(), backend, "", fn(_ : String, _ : String) -> Unit {}, fn(_ : JobRecord) -> Unit {})
@@ -15,6 +15,7 @@ test "has_active_once_runs reflects once_runs, draining_once, and active once_en
   // Matching ending_groups entry DOES keep awake.
   jm.ending_groups.set(4242, 999999L)
   debug_assert(jm.has_active_once_runs(), "active once_ending in ending_groups keeps awake")
+  debug_assert(jm.running_once("j-stale") && !jm.once_end_awaited("j-stale"), "its end was taken, its group is still being ended")
   let _ = jm.ending_groups.remove(4242)
   debug_assert(!jm.has_active_once_runs(), "inactive once ending_groups cleared")
 
@@ -47,6 +48,7 @@ test "has_active_once_runs reflects once_runs, draining_once, and active once_en
   }
   jm.once_runs.set(1L, run)
   debug_assert(jm.has_active_once_runs(), "once_runs keeps awake")
+  debug_assert(jm.once_end_awaited("j-once") && !jm.once_end_awaited("j-stale"), "its end is to come, no other's")
   let _ = jm.once_runs.remove(1L)
   debug_assert(!jm.has_active_once_runs(), "idle again after once_runs cleared")
 
@@ -63,12 +65,15 @@ test "has_active_once_runs reflects once_runs, draining_once, and active once_en
     },
   )
   debug_assert(jm.has_active_once_runs(), "draining_once keeps awake")
+  debug_assert(jm.once_end_awaited("j-once") && !jm.once_end_awaited("j-stale"), "its end is to come as it drains")
   let _ = jm.draining_once.remove(child.pid)
   debug_assert(!jm.has_active_once_runs(), "idle again after draining_once cleared")
 
   // Retained once_exited awaiting retry keeps awake until drained.
   jm.once_exited.push(run)
   debug_assert(jm.has_active_once_runs(), "once_exited retry queue keeps awake")
+  debug_assert(jm.once_end_awaited("j-once") && !jm.once_end_awaited("j-stale") && !jm.running_once("j-once"), "it runs no more, its end is still to be taken")
   jm.once_exited = []
   debug_assert(!jm.has_active_once_runs(), "idle again after once_exited drained")
+  debug_assert(!jm.once_end_awaited("j-once"), "its end was taken")
 }
