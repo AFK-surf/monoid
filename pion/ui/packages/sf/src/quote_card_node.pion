@@ -43,6 +43,13 @@ pub fn quote_card_node(parent : view::View, tips : TipLayer, author : () -> Stri
   if embedded {
     return parent.box(made_for=loc, fn(card) {
       style_node(card, fn() { quote_box_embedded() }, loc="src/controls/quote_card_node.pion@ui")
+      if on_card {
+        match parent.lent(panel_in_lent) {
+          Some(p) if !p.small =>
+            card.radius(.By(fn() { look_corner(dialog_row_corner) }), loc="src/controls/quote_card_node.pion@ui") |> ignore
+          _ => ()
+        }
+      }
       card.ground(.By(fn() { if comma_look() && !on_card { theme().p.raised } else if glass::is_dark() { embedded_ground_dark } else { embedded_ground_light } }), loc="src/controls/quote_card_node.pion@ui") |> ignore
       // (its words none of what is picked: what holds the list lends its picker to every words in pieces in it)
       card.lends(view::runs_picker, fn(_) { .Is((0, 0)) }) |> ignore

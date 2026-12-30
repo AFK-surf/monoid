@@ -327,11 +327,12 @@ fn verified_quote_excerpt(explicit_text : Option[String], msg_text : String, msg
       if trimmed == "" {
         return auto_fallback
       }
-      let needle = normalize_quote_ws(strip_quote_ellipsis(trimmed))
+      let stripped = strip_quote_ellipsis(trimmed)
+      let needle = normalize_quote_ws(stripped)
       let hay_src = if msg_text.trim() != "" { msg_text } else { quote_excerpt_from_attachments(msg_atts, 4096) }
       let hay = normalize_quote_ws(hay_src)
       if needle != "" && hay.contains(needle) {
-        truncate_utf8_chars(trimmed, AGENT_QUOTE_TEXT_MAX)
+        truncate_utf8_chars(stripped, AGENT_QUOTE_TEXT_MAX)
       } else {
         auto_fallback
       }

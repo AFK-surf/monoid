@@ -3,12 +3,15 @@ import "base_codec"
 import "host_connects"
 import "host_runtime"
 
-// Deterministic in-process E2E regression for PR #9933 P2:
-// When `decision.ask` is refused and `execute_post_with_refs` falls back to text `msg.post`
-// for chunk 0, a subsequent chunk failure emits `GroupRpcKind::LatePost` with the original
-// `card_raw` preserved (never dropped to `None`).
-fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> Result[Unit, String] {
-  let data = base + "/group-late-card"
+// Deterministic in-process E2E regression for PR #9933 P2 and R3 LatePost semantics:
+// - `mode == "fallback_2part_refuse"`: 2-part post where decision.ask is refused, fallback part 0 accepted (42),
+//   part 1 refused -> emits 1 LatePost with partial_meta (db_* cleared), preserving fallback text & card_raw.
+// - `mode == "all_delivered_cancel"`: 2-part post where both parts are accepted (42, 43) and cancelled becomes 1
+//   during part 1 -> emits ONLY 1 LatePost for accepted[0] preserving meta.db_text/db_card_raw/db_quotes_raw.
+// - `mode == "partial_3part_refuse"`: 3-part post where parts 0 (42, with card) & 1 (43, no card) are accepted and
+//   part 2 is refused -> emits 2 LatePosts with partial_meta (db_* cleared), keeping only each chunk's text & card.
+fn run_group_late_card_case(w : World, base : String, mode : String) -> Result[Unit, String] {
+  let data = base + "/group-late-" + mode
   let _ = fs_mkdir_p(w, data + "/mesh")
   let _ = fs_write(w, data + "/mesh/cloud.json", "{\"workspace\":\"ws-1\"}")
   let key_hex = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
@@ -24,8 +27,12 @@ fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> 
   let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(16)
   let stop = host_runtime::CancelToken::new()
   let sse_hold : Channel[Bool] = Channel::new(1)
+  let cancelled = AtomicInt::new(0)
   let card_raw_str = "{\"type\":\"options\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}"
-  let late_cards : Mutex[Array[(String, String, Option[String])]] = Mutex::new([])
+  let db_text_val = Some("Clean full body")
+  let db_card_val = Some("{\"type\":\"options\",\"title\":\"Clean card\",\"options\":[{\"label\":\"Yes\"},{\"label\":\"No\"}]}")
+  let db_quotes_val = Some("[{\"author\":\"Lin\",\"text\":\"Earlier\",\"ts\":\"10.1\",\"comment\":\"\"}]")
+  let late_posts : Mutex[Array[(String, String, Option[String], Option[String], Option[String], Option[String])]] = Mutex::new([])
   let mut post_err : Option[String] = None
 
   let _ = host_connects::with_connects(w, data, "", fn(handle : host_connects::ConnectsHandle) -> Unit {
@@ -98,15 +105,29 @@ fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> 
                     })
                   } else if head.contains("\"POST\"") && head.contains("\"/events\"") {
                     post_seq = post_seq + 1
-                    // 1st POST: decision.ask refused -> triggers fallback text msg.post
-                    // 2nd POST: fallback msg.post for part 0 accepted (aseq 42)
-                    // 3rd POST: msg.post for part 1 refused -> triggers LatePost with accepted part 0
-                    let body = if post_seq == 1 {
-                      "{\"results\":[{\"ok\":false,\"why\":\"unsupported\"}]}"
-                    } else if post_seq == 2 {
-                      "{\"results\":[{\"ok\":true,\"aseq\":42}]}"
+                    let body = if mode == "fallback_2part_refuse" {
+                      if post_seq == 1 {
+                        "{\"results\":[{\"ok\":false,\"why\":\"unsupported\"}]}"
+                      } else if post_seq == 2 {
+                        "{\"results\":[{\"ok\":true,\"aseq\":42}]}"
+                      } else {
+                        "{\"results\":[{\"ok\":false,\"why\":\"part2_refused\"}]}"
+                      }
+                    } else if mode == "all_delivered_cancel" {
+                      if post_seq == 1 {
+                        "{\"results\":[{\"ok\":true,\"aseq\":42}]}"
+                      } else {
+                        let _ = cancelled.store(1)
+                        "{\"results\":[{\"ok\":true,\"aseq\":43}]}"
+                      }
                     } else {
-                      "{\"results\":[{\"ok\":false,\"why\":\"part2_refused\"}]}"
+                      if post_seq == 1 {
+                        "{\"results\":[{\"ok\":true,\"aseq\":42}]}"
+                      } else if post_seq == 2 {
+                        "{\"results\":[{\"ok\":true,\"aseq\":43}]}"
+                      } else {
+                        "{\"results\":[{\"ok\":false,\"why\":\"part3_refused\"}]}"
+                      }
                     }
                     let wire = "{\"status\":200}\n" + body
                     let _ = req.reply.send(host_connects::GroupShellDone::{
@@ -138,8 +159,8 @@ fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> 
             None => break
             Some(rpc) => {
               match rpc.kind {
-                host_connects::GroupRpcKind::LatePost(_, _, _, _, _, ts, text, cr, _, _) => {
-                  late_cards.with_lock(fn(arr) { arr.push((ts, text, cr)) })
+                host_connects::GroupRpcKind::LatePost(_, _, _, _, _, ts, text, cr, meta, _) => {
+                  late_posts.with_lock(fn(arr) { arr.push((ts, text, cr, meta.db_text, meta.db_card_raw, meta.db_quotes_raw)) })
                 }
                 _ => ()
               }
@@ -171,28 +192,37 @@ fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> 
         sleep_ms(w, 10)
       }
       if !connected {
-        post_err = Some("group_late_card: worker did not connect")
+        post_err = Some("group_late_card(" + mode + "): worker did not connect")
       } else {
+        let n_chars = if mode == "partial_3part_refuse" { 20500 } else { 10500 }
         let sb = StringBuilder()
-        for _ in 0..<10500 { sb.write_string("x") }
-        let two_part_text = sb.to_string()
-        let meta = host_connects::GroupPostMeta::{ session: "s_1", identity: "bot", state: "need_human", db_text: None, db_card_raw: None, db_quotes_raw: None }
+        for _ in 0..<n_chars { sb.write_string("x") }
+        let multi_part_text = sb.to_string()
+        let meta = host_connects::GroupPostMeta::{
+          session: "s_1",
+          identity: "bot",
+          state: "need_human",
+          db_text: db_text_val,
+          db_card_raw: db_card_val,
+          db_quotes_raw: db_quotes_val,
+        }
         let files : ImmArray[host_connects::GroupOutFile] = ImmArray::from_array([])
-        let cancelled = AtomicInt::new(0)
         let reply : Channel[Result[String, String]] = Channel::new(1)
         let deadline = (clock_monotonic_us() / 1000L) + 15000L
         let sent = bridge.send_outbound(
           "g-late",
-          host_connects::GroupOutboundCmd::Post("ws-1", "s_1", "lobby", two_part_text, Some(card_raw_str), files, meta, deadline, cancelled, reply),
+          host_connects::GroupOutboundCmd::Post("ws-1", "s_1", "lobby", multi_part_text, Some(card_raw_str), files, meta, deadline, cancelled, reply),
         )
         if !sent {
-          post_err = Some("group_late_card: failed to enqueue Post")
+          post_err = Some("group_late_card(" + mode + "): failed to enqueue Post")
         } else {
-          match reply.recv() {
-            Some(Err(e)) if e.contains("part2_refused") => ()
-            Some(Err(e)) => post_err = Some("group_late_card: unexpected Err: " + e)
-            Some(Ok(ts)) => post_err = Some("group_late_card: expected Err on second chunk refusal, got Ok(" + ts + ")")
-            None => post_err = Some("group_late_card: reply channel closed unexpectedly")
+          match (mode, reply.recv()) {
+            ("fallback_2part_refuse", Some(Err(e))) if e.contains("part2_refused") => ()
+            ("all_delivered_cancel", Some(Ok(ts))) if ts == "42" => ()
+            ("partial_3part_refuse", Some(Err(e))) if e.contains("part3_refused") => ()
+            (_, Some(Err(e))) => post_err = Some("group_late_card(" + mode + "): unexpected Err: " + e)
+            (_, Some(Ok(ts))) => post_err = Some("group_late_card(" + mode + "): unexpected Ok(" + ts + ")")
+            (_, None) => post_err = Some("group_late_card(" + mode + "): reply channel closed unexpectedly")
           }
         }
       }
@@ -209,18 +239,30 @@ fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> 
     Some(e) => return Err(e)
     None => ()
   }
-  let (ok, detail) = late_cards.with_lock(fn(got) {
+  let (ok, detail) = late_posts.with_lock(fn(got) {
     let n = got.length()
-    let ok = n == 1 && got[0].0 == "42" && got[0].1.contains("1. Yes") && got[0].2 == Some(card_raw_str)
-    let detail = if n > 0 {
-      "ts=" + got[0].0 + " card_some=" + got[0].2.is_some().to_string()
+    let ok = if mode == "fallback_2part_refuse" {
+      n == 1 && got[0].0 == "42" && got[0].1.contains("1. Yes") && got[0].2 == Some(card_raw_str) &&
+      got[0].3 is None && got[0].4 is None && got[0].5 is None
+    } else if mode == "all_delivered_cancel" {
+      n == 1 && got[0].0 == "42" && got[0].2 == Some(card_raw_str) &&
+      got[0].3 == db_text_val && got[0].4 == db_card_val && got[0].5 == db_quotes_val
     } else {
-      "no LatePost received"
+      n == 2 &&
+      got[0].0 == "42" && got[0].2 == Some(card_raw_str) && got[0].3 is None && got[0].4 is None && got[0].5 is None &&
+      got[1].0 == "43" && got[1].2 is None && got[1].3 is None && got[1].4 is None && got[1].5 is None
     }
+    let detail = "n=" + n.to_string() + (if n > 0 { " first_ts=" + got[0].0 + " first_db_text=" + got[0].3.is_some().to_string() + " first_db_quotes=" + got[0].5.is_some().to_string() } else { "" })
     (ok, detail)
   })
   if !ok {
-    return Err("group_late_card: expected LatePost preserving card_raw, got: " + detail)
+    return Err("group_late_card(" + mode + "): unexpected LatePosts: " + detail)
   }
   Ok(())
+}
+
+fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> Result[Unit, String] {
+  run_group_late_card_case(w, base, "fallback_2part_refuse")?
+  run_group_late_card_case(w, base, "all_delivered_cancel")?
+  run_group_late_card_case(w, base, "partial_3part_refuse")
 }

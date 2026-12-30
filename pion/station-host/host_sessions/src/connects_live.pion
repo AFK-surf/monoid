@@ -1308,7 +1308,7 @@ fn persist_weixin_partial_outbound(
     Ok(wdb) => {
       let told : Array[base_codec::Json] = []
       let tx_res = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[Int64, sql_db::SqlError] {
-        let full_text_ok = outcome.all_text_delivered
+        let full_text_ok = outcome.delivered_text && outcome.all_text_delivered
         let kept_text = if full_text_ok {
           if is_questions_card_raw(job.card_raw) || job.quotes_raw.is_some() || has_card_context_raw(job.card_raw) { job.text } else { outcome.delivered_text_body }
         } else if outcome.delivered_text {

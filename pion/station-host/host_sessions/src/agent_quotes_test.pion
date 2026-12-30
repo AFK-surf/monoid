@@ -324,12 +324,12 @@ test "agent quotes R2: multi-round edit merge, explicit_text verification, agent
   }
   debug_assert(q_stale.text == "First edit body\nwith extra   spacing", "stale explicit_text replaced with latest excerpt, got " + q_stale.text)
 
-  // Valid substring with normalized whitespace & ellipsis is preserved.
+  // Valid substring with normalized whitespace & ellipsis is verified and returned cleanly stripped.
   let q_sub = match resolve_entry_quote_in_tx(db, 1L, "10.1", Some("...body with extra spacing…")) {
     Ok(q) => q
     Err(e) => panic("expected Ok verified substring: " + e)
   }
-  debug_assert(q_sub.text == "...body with extra spacing…", "valid normalized substring preserved, got " + q_sub.text)
+  debug_assert(q_sub.text == "body with extra spacing", "valid normalized substring returned stripped, got " + q_sub.text)
 
   // clear_relay_opening_for removes pending opening unconditionally.
   register_relay_opening(77L, "s-quote", "77.1", "Opening", "")
@@ -386,6 +386,10 @@ test "agent quotes R2: multi-round edit merge, explicit_text verification, agent
     rid: "wx-1",
     done: host_http::Pending::waiting(Channel::new(1)),
   }
+  debug_assert(
+    db.run("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('turn-wx','sess-wx',1,'input',1000)", []).is_ok(),
+    "insert active turn-wx",
+  )
   let partial_txt_outcome = host_connects::WeixinSendOutcome::{
     ..wx_session_failed_outcome("chunk 2 failed"),
     last_id: "wx-msg-chunk1",
@@ -419,7 +423,26 @@ test "agent quotes R2: multi-round edit merge, explicit_text verification, agent
     _ => panic("missing media fail entry")
   }
 
-  // Group outbound persists quotes_raw when non-edit.
+  // Empty text + attachment failure (delivered_text=false, all_text_delivered=true) drops card & quotes.
+  let no_text_media_fail = host_connects::WeixinSendOutcome::{
+    ..wx_session_failed_outcome("media failed"),
+    last_id: "wx-msg-notext",
+    delivered_text: false,
+    all_text_delivered: true,
+    delivered_text_body: "",
+    delivered_attachments_json: Some("[{\"name\":\"a.bin\",\"path\":\"/a.bin\"}]"),
+  }
+  debug_assert(persist_weixin_partial_outbound(w, wx_job, no_text_media_fail) > 0L, "persist no-text media fail")
+  match db.first("SELECT text, card, quotes FROM entries WHERE thread=1 AND ts='wx-msg-notext' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "text") == "", "no-text media fail stores empty text")
+      debug_assert(sql_db::row_val(r, "card") is Null, "no-text media fail drops card")
+      debug_assert(sql_db::row_val(r, "quotes") is Null, "no-text media fail drops quotes")
+    }
+    _ => panic("missing no-text media fail entry")
+  }
+
+  // Group outbound persists quotes_raw when non-edit; LatePost full vs partial mirrors group_live.pion.
   let g_meta = host_connects::GroupPostMeta::{
     session: "sess-g",
     identity: "{}",
@@ -432,6 +455,25 @@ test "agent quotes R2: multi-round edit merge, explicit_text verification, agent
   match db.first("SELECT quotes FROM entries WHERE thread=1 AND ts='g-msg-1' LIMIT 1", []) {
     Ok(Some(r)) => debug_assert(text_column(r, "quotes").contains("10.1"), "group outbound kept quotes"),
     _ => panic("missing group outbound entry")
+  }
+  let g_partial = host_connects::GroupPostMeta::{ ..g_meta, db_text: None, db_card_raw: None, db_quotes_raw: None }
+  debug_assert(persist_group_outbound_in_tx(db, 1L, "sess-g", "{}", "", Some("{\"type\":\"options\"}"), None, "g-part-1", "Chunk 1 only", 1700000009001L, quotes=g_partial.db_quotes_raw).is_ok(), "persist group partial chunk 1")
+  debug_assert(persist_group_outbound_in_tx(db, 1L, "sess-g", "{}", "", None, None, "g-part-2", "Chunk 2 only", 1700000009002L, quotes=g_partial.db_quotes_raw).is_ok(), "persist group partial chunk 2")
+  match db.first("SELECT text, card, quotes FROM entries WHERE thread=1 AND ts='g-part-1' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "text") == "Chunk 1 only", "partial chunk 1 keeps own text")
+      debug_assert(text_column(r, "card").contains("options"), "partial chunk 1 keeps card")
+      debug_assert(sql_db::row_val(r, "quotes") is Null, "partial chunk 1 drops quotes")
+    }
+    _ => panic("missing g-part-1")
+  }
+  match db.first("SELECT text, card, quotes FROM entries WHERE thread=1 AND ts='g-part-2' LIMIT 1", []) {
+    Ok(Some(r)) => {
+      debug_assert(text_column(r, "text") == "Chunk 2 only", "partial chunk 2 keeps own text")
+      debug_assert(sql_db::row_val(r, "card") is Null, "partial chunk 2 has no card")
+      debug_assert(sql_db::row_val(r, "quotes") is Null, "partial chunk 2 drops quotes")
+    }
+    _ => panic("missing g-part-2")
   }
 
   aq_end(dir, store, db)

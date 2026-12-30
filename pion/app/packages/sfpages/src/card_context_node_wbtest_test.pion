@@ -174,3 +174,69 @@ test "decision_card_header_node invokes on_before_jump and settled contextual te
   }
   ccn_must(events.length() == 2 && events[0] == "close" && events[1] == "jump:ts1", "on_before_jump fires before jump: " + events.join(","))
 }
+
+test "settled contextual text card opens decision_history panel and clicking quote closes panel and jumps" {
+  sf::presenters_reset()
+  rows_reset()
+  let settled_ctx_text = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([
+    ("seq", codec::Json::Number(14.0, Option::None)),
+    ("thread", codec::Json::Number(7.0, Option::None)),
+    ("ts", codec::Json::String("ts14")),
+    ("authorKind", codec::Json::String("agent")),
+    ("author", codec::Json::String("s-c1")),
+    ("text", codec::Json::String("Reply with target URL")),
+    ("attachments", codec::Json::Array([])),
+    ("quotes", codec::Json::Array([])),
+    ("createdAt", codec::Json::Number(14.0, Option::None)),
+    ("mine", codec::Json::False),
+    ("system", codec::Json::False),
+    ("by", codec::Json::Object(collections::ordered_map_from_array([
+      ("name", codec::Json::String("Claude")),
+      ("agent", codec::Json::String("s-c1")),
+      ("maker", codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("anthropic"))]))),
+      ("runtime", codec::Json::String("claude")),
+    ]))),
+    ("card", codec::Json::Object(collections::ordered_map_from_array([
+      ("type", codec::Json::String("text")),
+      ("title", codec::Json::String("Target URL")),
+      ("context", codec::Json::String("Staging only")),
+      ("quote", codec::Json::Object(collections::ordered_map_from_array([
+        ("ts", codec::Json::String("ts1")),
+        ("author", codec::Json::String("Lin")),
+        ("text", codec::Json::String("Which staging endpoint?")),
+        ("comment", codec::Json::String("")),
+      ]))),
+    ]))),
+    ("decision", codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("text", codec::Json::String("你已回复")),
+    ]))),
+    ("asked", codec::Json::False),
+  ])))
+  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let calls : Array[(String, codec::Json)] = []
+  let jumped : Array[String] = []
+  let src = dec_src(doing, calls)
+  let t = dec_new(390.0, fn() { dec_view() }, fn(v, base_here) {
+    let here = MessageNodeHere::{
+      ..base_here,
+      jump: Some(fn(ts, _) { jumped.push(ts) }),
+    }
+    decision_rooms_node(v, src, here, fn() { settled_ctx_text }, Option::None)
+  }, platform=2)
+  t.run_for(ui::move_most_ms)
+  match t.find("你已回复") {
+    Some(hit) => t.tap(hit.0, hit.1)
+    Option::None => panic("settled contextual text card trigger missing")
+  }
+  t.run_for(ui::move_most_ms)
+  ccn_must(t.find("Target URL") is Some(_), "history panel shows card title")
+  match t.find("Which staging endpoint?") {
+    Some(qhit) => t.tap(qhit.0, qhit.1)
+    Option::None => panic("history panel missing quote")
+  }
+  t.run_for(ui::move_most_ms)
+  ccn_must(jumped.length() == 1 && jumped[0] == "ts1", "quote click calls jump(ts1): " + jumped.join(","))
+  ccn_must(t.find("Target URL") is Option::None, "history panel closed after quote click")
+  t.dispose()
+}
