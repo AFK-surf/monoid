@@ -81,25 +81,77 @@ fn pool_egress_parse_upstream_proxy(raw : String) -> Option[UpstreamProxyTarget]
   Some(UpstreamProxyTarget::{ host, port, auth_header })
 }
 
+let POOL_EGRESS_LOG_HOST_MOST : Int = 128
+
+fn pool_egress_sanitize_log_host(raw : String) -> String {
+  let n = raw.length()
+  if n == 0 { return "<invalid>" }
+  for i in 0..<n {
+    let c = raw.code_unit_at(i)
+    if c < 33 || c > 126 { return "<invalid>" }
+  }
+  if n > POOL_EGRESS_LOG_HOST_MOST { raw.slice(0, POOL_EGRESS_LOG_HOST_MOST) } else { raw }
+}
+
+fn pool_egress_sanitize_log_reason(raw : String) -> String {
+  let n = raw.length()
+  if n == 0 { return "unknown" }
+  let out = StringBuilder()
+  let limit = if n > 128 { 128 } else { n }
+  for i in 0..<limit {
+    let c = raw.code_unit_at(i)
+    if c >= 32 && c <= 126 {
+      out.write_string(raw.slice(i, i + 1))
+    } else {
+      out.write_string("?")
+    }
+  }
+  out.to_string()
+}
+
+fn pool_egress_upstream_status_reason(raw_head : String) -> String {
+  let lines = raw_head.split("\r\n")
+  let parts = if lines.length() > 0 { lines[0].split(" ") } else { [] }
+  if parts.length() >= 2 && (parts[0] == "HTTP/1.1" || parts[0] == "HTTP/1.0") && parts[1].length() == 3 {
+    let code = parts[1]
+    if station_common::is_ascii_digit(code.code_unit_at(0)) &&
+    station_common::is_ascii_digit(code.code_unit_at(1)) &&
+    station_common::is_ascii_digit(code.code_unit_at(2)) {
+      return "status=" + code
+    }
+  }
+  "invalid_status"
+}
+
+fn pool_egress_format_upstream_fail_log(
+  up : UpstreamProxyTarget,
+  target_host : String,
+  target_port : Int,
+  reason : String,
+) -> String {
+  let safe_target = pool_egress_sanitize_log_host(target_host)
+  let safe_upstream = pool_egress_sanitize_log_host(up.host)
+  let safe_reason = pool_egress_sanitize_log_reason(reason)
+  "WARN pool_egress: upstream CONNECT failed target=" +
+  safe_target +
+  ":" +
+  target_port.to_string() +
+  " upstream=" +
+  safe_upstream +
+  ":" +
+  up.port.to_string() +
+  " reason=" +
+  safe_reason +
+  "\n"
+}
+
 fn pool_egress_log_upstream_fail(
   up : UpstreamProxyTarget,
   target_host : String,
   target_port : Int,
   reason : String,
 ) -> Unit {
-  host_runtime::log_out(
-    "WARN pool_egress: upstream CONNECT failed target=" +
-    target_host +
-    ":" +
-    target_port.to_string() +
-    " upstream=" +
-    up.host +
-    ":" +
-    up.port.to_string() +
-    " reason=" +
-    reason +
-    "\n",
-  )
+  host_runtime::log_out(pool_egress_format_upstream_fail_log(up, target_host, target_port, reason))
 }
 
 fn pool_egress_dial_upstream_connect_timeout(
@@ -109,6 +161,10 @@ fn pool_egress_dial_upstream_connect_timeout(
   wake : Int,
   timeout_ms : Int,
 ) -> Option[(Int, Bytes)] {
+  if timeout_ms <= 0 {
+    pool_egress_log_upstream_fail(up, target_host, target_port, "invalid_timeout")
+    return None
+  }
   let fd = unsafe { hc_tcp_dial_bound("".as_cstr(), up.host.as_cstr(), up.port, wake, timeout_ms) }
   if fd < 0 {
     pool_egress_log_upstream_fail(up, target_host, target_port, "dial_failed")
@@ -139,14 +195,8 @@ fn pool_egress_dial_upstream_connect_timeout(
       return None
     }
   }
-  let lines = raw_head.split("\r\n")
-  let parts = if lines.length() > 0 { lines[0].split(" ") } else { [] }
-  if parts.length() < 2 || (parts[0] != "HTTP/1.1" && parts[0] != "HTTP/1.0") || parts[1] != "200" {
-    let status_reason = if parts.length() >= 2 && (parts[0] == "HTTP/1.1" || parts[0] == "HTTP/1.0") && parts[1].length() > 0 && parts[1].length() <= 16 {
-      "status=" + parts[1]
-    } else {
-      "invalid_status"
-    }
+  let status_reason = pool_egress_upstream_status_reason(raw_head)
+  if status_reason != "status=200" {
     pool_egress_log_upstream_fail(up, target_host, target_port, status_reason)
     unsafe { hc_unix_close(fd) }
     return None
@@ -334,6 +384,10 @@ fn pool_egress_read_head_timeout(fd : Int, wake : Int, timeout_ms : Int) -> Resu
       return Err("408 Request Timeout")
     }
     let n = unsafe { hc_unix_read_wait(fd, wake, rem, tmp, 4096) }
+    if n == -3 {
+      unsafe { ptr_free(tmp) }
+      return Err("cancelled")
+    }
     if n == -2 { continue }
     if n <= 0 {
       unsafe { ptr_free(tmp) }
@@ -440,6 +494,7 @@ fn pool_egress_pipe_bridge_with_drain(
   let mut client_err = false
   while alive && !host_runtime::cancelled(conn_stop) {
     let n = unsafe { hc_unix_read_wait(client_fd, wake, 500, buf, 16384) }
+    if n == -3 { alive = false; break }
     if n == -2 { continue }
     if n == 0 { alive = false; break }
     if n < 0 { alive = false; client_err = true; break }
@@ -477,7 +532,11 @@ fn pool_egress_handle_client(
   let (raw_head, rest) = match pool_egress_read_head(client_fd, wake) {
     Ok(pair) => pair
     Err(status) => {
-      pool_egress_reply_close(client_fd, wake, status)
+      if status == "cancelled" {
+        unsafe { hc_unix_close(client_fd) }
+      } else {
+        pool_egress_reply_close(client_fd, wake, status)
+      }
       host_runtime::unsubscribe(w, stop, wake)
       return
     }
@@ -816,6 +875,7 @@ fn pool_egress_pipe_fds_with_drain(
     let mut err_abort = false
     while alive && !host_runtime::cancelled(conn_stop) {
       let n = unsafe { hc_unix_read_wait(upstream_fd, uwake, 500, ubuf, 16384) }
+      if n == -3 { alive = false; break }
       if n == -2 { continue }
       if n == 0 { alive = false; break }
       if n < 0 { alive = false; err_abort = true; break }
@@ -835,6 +895,7 @@ fn pool_egress_pipe_fds_with_drain(
   let mut client_err = false
   while alive && !host_runtime::cancelled(conn_stop) {
     let n = unsafe { hc_unix_read_wait(client_fd, wake, 500, cbuf, 16384) }
+    if n == -3 { alive = false; break }
     if n == -2 { continue }
     if n == 0 { alive = false; break }
     if n < 0 { alive = false; client_err = true; break }
@@ -894,7 +955,11 @@ fn pool_egress_tcp_handle_client(
   let (raw_head, rest) = match pool_egress_read_head(client_fd, wake) {
     Ok(pair) => pair
     Err(status) => {
-      pool_egress_reply_close(client_fd, wake, status)
+      if status == "cancelled" {
+        unsafe { hc_unix_close(client_fd) }
+      } else {
+        pool_egress_reply_close(client_fd, wake, status)
+      }
       host_runtime::unsubscribe(w, stop, wake)
       return
     }

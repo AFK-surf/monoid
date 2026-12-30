@@ -1545,7 +1545,7 @@ int hc_unix_read_wait(int fd, int wake_fd, int timeout_ms, char *buf, int cap) {
   int pr = poll(pfds, nfds, timeout_ms);
   if (pr == 0) return -2;
   if (pr < 0) return errno == EINTR ? -2 : -1;
-  if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLERR | POLLHUP))) return -2;
+  if (nfds == 2 && (pfds[1].revents & (POLLIN | POLLERR | POLLHUP))) return -3;
   ssize_t n = read(fd, buf, (size_t)cap);
   if (n < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -2 : -1;
   return (int)n;

@@ -3,11 +3,32 @@ import "host_runtime"
 import "station_sys"
 import "url"
 
-fn pepu_listen_fake_upstream(
+fn pepu_read_exact(fd : Int, want_len : Int, max_wait_ms : Int64) -> String {
+  let deadline = clock_monotonic_us() + max_wait_ms * 1000L
+  let mut out = Bytes::new(0)
+  let buf = unsafe { ptr_alloc(1024L) }
+  while out.length() < want_len {
+    let rem = ((deadline - clock_monotonic_us() + 999L) / 1000L).to_int()
+    if rem <= 0 { break }
+    let need = want_len - out.length()
+    let cap = if need < 1024 { need } else { 1024 }
+    let n = unsafe { hc_unix_read_wait(fd, -1, if rem < 200 { rem } else { 200 }, buf, cap) }
+    if n == -2 { continue }
+    if n <= 0 { break }
+    out = linux_x11_concat(out, unsafe { bytes_from_ptr(buf, n) })
+  }
+  unsafe { ptr_free(buf) }
+  out.to_string()
+}
+
+fn pepu_listen_fake_upstream_with_gate(
   sc : Scope,
   stop : host_runtime::CancelToken,
   mode : String,
   seen : Mutex[Array[String]],
+  on_req : Option[Channel[Bool]],
+  release : Option[Channel[Bool]],
+  echo_len : Int,
 ) -> (Int, Int, Int) {
   let pp = unsafe { ptr_alloc(4L) }
   unsafe { ptr_write_i32(pp, 0L, 0) }
@@ -21,37 +42,42 @@ fn pepu_listen_fake_upstream(
       if cfd < 0 { continue }
       let c_mode = mode
       let c_seen = seen
+      let c_on_req = on_req
+      let c_release = release
+      let c_echo_len = echo_len
       spawn(sc, fn() -> Unit {
         match pool_egress_read_head(cfd, -1) {
           Ok((head, _)) => {
             let _ = c_seen.with_lock(fn(xs) { xs.push(head); 0 })
+            if let Some(ch) = c_on_req {
+              let _ = ch.send(true)
+            }
             if c_mode == "407" {
               let _ = pool_egress_write_str(cfd, -1, "HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             } else if c_mode == "502" {
               let _ = pool_egress_write_str(cfd, -1, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             } else if c_mode == "drop" {
               ()
-            } else if c_mode == "slow_200" {
-              let delay : Channel[Bool] = Channel::new(1)
-              let _ = delay.recv_timeout(120L)
-              if pool_egress_write_str(cfd, -1, "HTTP/1.1 200 Connection Established\r\n\r\n") {
+            } else if c_mode == "hang" {
+              if let Some(gate) = c_release {
+                let _ = gate.recv_timeout(5000L)
+              }
+            } else {
+              let _ = pool_egress_write_str(cfd, -1, "HTTP/1.1 200 Connection Established\r\n\r\n")
+              if c_echo_len > 0 {
+                let got = pepu_read_exact(cfd, c_echo_len, 2000L)
+                if got.length() > 0 {
+                  let _ = pool_egress_write_str(cfd, -1, "UPSTREAM:" + got)
+                }
+              } else {
                 let buf = unsafe { ptr_alloc(1024L) }
                 let n = unsafe { hc_unix_read_wait(cfd, -1, 2000, buf, 1024) }
                 if n > 0 {
                   let got = unsafe { bytes_from_ptr(buf, n) }.to_string()
-                  let _ = pool_egress_write_str(cfd, -1, "SLOW:" + got)
+                  let _ = pool_egress_write_str(cfd, -1, "UPSTREAM:" + got)
                 }
                 unsafe { ptr_free(buf) }
               }
-            } else {
-              let _ = pool_egress_write_str(cfd, -1, "HTTP/1.1 200 Connection Established\r\n\r\n")
-              let buf = unsafe { ptr_alloc(1024L) }
-              let n = unsafe { hc_unix_read_wait(cfd, -1, 2000, buf, 1024) }
-              if n > 0 {
-                let got = unsafe { bytes_from_ptr(buf, n) }.to_string()
-                let _ = pool_egress_write_str(cfd, -1, "UPSTREAM:" + got)
-              }
-              unsafe { ptr_free(buf) }
             }
           }
           Err(_) => ()
@@ -62,6 +88,15 @@ fn pepu_listen_fake_upstream(
     unsafe { hc_unix_close(lfd) }
   })
   (lfd, port, -1)
+}
+
+fn pepu_listen_fake_upstream(
+  sc : Scope,
+  stop : host_runtime::CancelToken,
+  mode : String,
+  seen : Mutex[Array[String]],
+) -> (Int, Int, Int) {
+  pepu_listen_fake_upstream_with_gate(sc, stop, mode, seen, None, None, 0)
 }
 
 fn pepu_connect_tcp_proxy(port : Int, target : String, auth : String, payload : String) -> (String, String) {
@@ -156,40 +191,97 @@ test "PoolEgressTcpProxy upstream proxy_url mode: CONNECT passthrough, 403 priva
   })
 }
 
-test "pool_egress_dial_upstream_connect_timeout enforces upstream timeout and rejects non-200" (w : World) {
+test "pool_egress_dial_upstream_connect_timeout handles timeout, cancel, non-200, non-positive timeout, and tunnel relay" (w : World) {
   station_sys::set_world(w)
   debug_assert(POOL_EGRESS_HEADER_TIMEOUT_MS == 5000, "local header timeout remains 5000ms")
   debug_assert(POOL_EGRESS_UPSTREAM_CONNECT_TIMEOUT_MS == 15000, "upstream connect timeout is 15000ms")
   scope(w, fn(sc : Scope) -> Unit {
-    // 1. Slow upstream (~120ms): 50ms timeout fails, 1000ms timeout succeeds and relays data.
-    let stop_slow = host_runtime::CancelToken::new()
-    let seen_slow : Mutex[Array[String]] = Mutex::new([])
-    let (_, slow_port, _) = pepu_listen_fake_upstream(sc, stop_slow, "slow_200", seen_slow)
-    let up_slow = UpstreamProxyTarget::{
+    // 1. Timeout path: hanging upstream receives CONNECT, 50ms timeout returns None.
+    let stop_hang = host_runtime::CancelToken::new()
+    let seen_hang : Mutex[Array[String]] = Mutex::new([])
+    let release_hang : Channel[Bool] = Channel::new(1)
+    let (_, hang_port, _) = pepu_listen_fake_upstream_with_gate(sc, stop_hang, "hang", seen_hang, None, Some(release_hang), 0)
+    let up_hang = UpstreamProxyTarget::{
       host: "127.0.0.1",
-      port: slow_port,
+      port: hang_port,
       auth_header: Some("Basic " + base_codec::base64_encode("user:test-secret".to_bytes())),
     }
-    let timed_out = pool_egress_dial_upstream_connect_timeout(up_slow, "api.example.com", 443, -1, 50)
-    debug_assert(timed_out.is_none(), "expected None when upstream response exceeds 50ms timeout")
+    let timed_out = pool_egress_dial_upstream_connect_timeout(up_hang, "api.example.com", 443, -1, 50)
+    debug_assert(timed_out.is_none(), "expected None when hanging upstream exceeds 50ms timeout")
+    let hang_hits = seen_hang.with_lock(fn(xs) { xs.length() })
+    debug_assert(hang_hits == 1, "expected hanging upstream to have received CONNECT, got " + hang_hits.to_string())
+    let _ = release_hang.send(true)
+    host_runtime::cancel(stop_hang)
 
-    let (fd, trailing) = match pool_egress_dial_upstream_connect_timeout(up_slow, "api.example.com", 443, -1, 1000) {
+    // 2. Cancel path: hanging upstream + 15000ms timeout returns None immediately when wake fires.
+    let stop_cancel_srv = host_runtime::CancelToken::new()
+    let seen_cancel : Mutex[Array[String]] = Mutex::new([])
+    let on_req_cancel : Channel[Bool] = Channel::new(1)
+    let release_cancel : Channel[Bool] = Channel::new(1)
+    let (_, cancel_port, _) = pepu_listen_fake_upstream_with_gate(
+      sc,
+      stop_cancel_srv,
+      "hang",
+      seen_cancel,
+      Some(on_req_cancel),
+      Some(release_cancel),
+      0,
+    )
+    let up_cancel = UpstreamProxyTarget::{
+      host: "127.0.0.1",
+      port: cancel_port,
+      auth_header: Some("Basic " + base_codec::base64_encode("user:test-secret".to_bytes())),
+    }
+    let dial_stop = host_runtime::CancelToken::new()
+    let wake = host_runtime::subscribe(dial_stop)
+    debug_assert(wake >= 0, "subscribe cancel wake")
+    spawn(sc, fn() -> Unit {
+      let _ = on_req_cancel.recv_timeout(2000L)
+      host_runtime::cancel(dial_stop)
+    })
+    let t0_us = clock_monotonic_us()
+    let cancelled_res = pool_egress_dial_upstream_connect_timeout(up_cancel, "api.example.com", 443, wake, 15000)
+    let elapsed_ms = (clock_monotonic_us() - t0_us) / 1000L
+    host_runtime::unsubscribe(w, dial_stop, wake)
+    debug_assert(cancelled_res.is_none(), "expected None when dial is cancelled during upstream read")
+    debug_assert(elapsed_ms < 2000L, "expected immediate cancel exit (<2000ms), took " + elapsed_ms.to_string() + "ms")
+    let cancel_hits = seen_cancel.with_lock(fn(xs) { xs.length() })
+    debug_assert(cancel_hits == 1, "expected cancel upstream to have received CONNECT, got " + cancel_hits.to_string())
+    let _ = release_cancel.send(true)
+    host_runtime::cancel(stop_cancel_srv)
+
+    // 3. Normal path: immediate 200 establishes tunnel and relays full payload.
+    let stop_ok = host_runtime::CancelToken::new()
+    let seen_ok : Mutex[Array[String]] = Mutex::new([])
+    let payload = "ping-payload-12345"
+    let (_, ok_port, _) = pepu_listen_fake_upstream_with_gate(sc, stop_ok, "ok", seen_ok, None, None, payload.length())
+    let up_ok = UpstreamProxyTarget::{
+      host: "127.0.0.1",
+      port: ok_port,
+      auth_header: Some("Basic " + base_codec::base64_encode("user:test-secret".to_bytes())),
+    }
+    let (fd, trailing) = match pool_egress_dial_upstream_connect_timeout(up_ok, "api.example.com", 443, -1, 1000) {
       Some(pair) => pair
-      None => panic("expected Some when upstream response finishes within 1000ms timeout")
+      None => panic("expected Some when upstream responds 200 within 1000ms timeout")
     }
-    debug_assert(pool_egress_write_str(fd, -1, "ping"), "write payload through upstream tunnel")
-    let buf = unsafe { ptr_alloc(1024L) }
-    let n = unsafe { hc_unix_read_wait(fd, -1, 2000, buf, 1024) }
+    debug_assert(pool_egress_write_str(fd, -1, payload), "write payload through upstream tunnel")
+    let want = "UPSTREAM:" + payload
     let mut got = trailing.to_string()
-    if n > 0 {
-      got = got + unsafe { bytes_from_ptr(buf, n) }.to_string()
+    if got.length() < want.length() {
+      got = got + pepu_read_exact(fd, want.length() - got.length(), 2000L)
     }
-    unsafe { ptr_free(buf) }
     unsafe { hc_unix_close(fd) }
-    debug_assert(got == "SLOW:ping", "expected tunneled payload SLOW:ping, got: " + got)
-    host_runtime::cancel(stop_slow)
+    debug_assert(got == want, "expected tunneled payload " + want + ", got: " + got)
 
-    // 2. Upstream 502 Bad Gateway returns None.
+    // 4. Non-positive timeout (0 and -1) returns None without dialing upstream.
+    let hits_before_invalid = seen_ok.with_lock(fn(xs) { xs.length() })
+    debug_assert(pool_egress_dial_upstream_connect_timeout(up_ok, "api.example.com", 443, -1, 0).is_none(), "timeout 0 must return None")
+    debug_assert(pool_egress_dial_upstream_connect_timeout(up_ok, "api.example.com", 443, -1, -1).is_none(), "timeout -1 must return None")
+    let hits_after_invalid = seen_ok.with_lock(fn(xs) { xs.length() })
+    debug_assert(hits_after_invalid == hits_before_invalid, "non-positive timeout must not dial upstream")
+    host_runtime::cancel(stop_ok)
+
+    // 5. Upstream 502 Bad Gateway returns None after receiving CONNECT.
     let stop_502 = host_runtime::CancelToken::new()
     let seen_502 : Mutex[Array[String]] = Mutex::new([])
     let (_, port_502, _) = pepu_listen_fake_upstream(sc, stop_502, "502", seen_502)
@@ -200,8 +292,48 @@ test "pool_egress_dial_upstream_connect_timeout enforces upstream timeout and re
     }
     let res_502 = pool_egress_dial_upstream_connect_timeout(up_502, "api.example.com", 443, -1, 1000)
     debug_assert(res_502.is_none(), "expected None on upstream 502 Bad Gateway")
+    let hits_502 = seen_502.with_lock(fn(xs) { xs.length() })
+    debug_assert(hits_502 == 1, "expected 502 upstream to have received CONNECT, got " + hits_502.to_string())
     host_runtime::cancel(stop_502)
   })
+}
+
+test "pool_egress_format_upstream_fail_log redacts credentials, validates status codes, and enforces single-line safe hosts" {
+  let secret = "Basic dXNlcjpzdXBlci1zZWNyZXQtdG9rZW4="
+  let up = UpstreamProxyTarget::{ host: "127.0.0.1", port: 12360, auth_header: Some(secret) }
+
+  // Valid 3-digit status codes preserved; invalid/control/short-secret degraded to invalid_status.
+  debug_assert(pool_egress_upstream_status_reason("HTTP/1.1 502 Bad Gateway\r\nX: 1") == "status=502", "valid 502 status")
+  debug_assert(pool_egress_upstream_status_reason("HTTP/1.0 407 Proxy Auth") == "status=407", "valid HTTP/1.0 407 status")
+  debug_assert(pool_egress_upstream_status_reason("HTTP/1.1 502\nInjected") == "invalid_status", "bare LF in status rejected")
+  debug_assert(pool_egress_upstream_status_reason("HTTP/1.1 5020 Extra") == "invalid_status", "4-digit status rejected")
+  debug_assert(pool_egress_upstream_status_reason("HTTP/1.1 50 Short") == "invalid_status", "2-digit status rejected")
+  debug_assert(pool_egress_upstream_status_reason("HTTP/1.1 sec SecretEcho") == "invalid_status", "non-digit 3-char token rejected")
+  debug_assert(pool_egress_upstream_status_reason("GARBAGE") == "invalid_status", "malformed status line rejected")
+
+  // Formatted log is single-line and never contains auth_header.
+  let line_ok = pool_egress_format_upstream_fail_log(up, "api.example.com", 443, "status=502")
+  debug_assert(line_ok.ends_with("\n"), "log ends with newline")
+  let body_ok = line_ok.slice(0, line_ok.length() - 1)
+  debug_assert(!body_ok.contains("\n") && !body_ok.contains("\r"), "log body is single line")
+  debug_assert(!line_ok.contains(secret) && !line_ok.contains("super-secret-token"), "log must never include credentials")
+  debug_assert(line_ok.contains("target=api.example.com:443"), "target host/port logged")
+  debug_assert(line_ok.contains("upstream=127.0.0.1:12360"), "upstream host/port logged")
+  debug_assert(line_ok.contains("reason=status=502"), "reason logged")
+
+  // Malicious hostnames with CR/LF/spaces are sanitized to <invalid>; long hostnames truncated to 128 chars.
+  let bad_up = UpstreamProxyTarget::{ host: "bad\r\nhost", port: 8080, auth_header: Some(secret) }
+  let line_bad = pool_egress_format_upstream_fail_log(bad_up, "evil\nhost", 443, "read_failed: bad\r\nline")
+  let body_bad = line_bad.slice(0, line_bad.length() - 1)
+  debug_assert(!body_bad.contains("\n") && !body_bad.contains("\r"), "sanitized log body has no CR/LF")
+  debug_assert(line_bad.contains("target=<invalid>:443"), "invalid target host replaced")
+  debug_assert(line_bad.contains("upstream=<invalid>:8080"), "invalid upstream host replaced")
+  debug_assert(!line_bad.contains(secret), "credentials never leaked on bad host")
+
+  let mut long_host = ""
+  for _ in 0..<150 { long_host = long_host + "a" }
+  let line_long = pool_egress_format_upstream_fail_log(up, long_host, 443, "dial_failed")
+  debug_assert(line_long.contains("target=" + long_host.slice(0, 128) + ":443"), "overlong host truncated to 128")
 }
 
 test "pool_browser_egress_refusal enforces egress_strict when neither egress_proxy_url nor egress_source_ip is set" {
