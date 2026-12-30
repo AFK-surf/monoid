@@ -1345,8 +1345,9 @@ export class CoreDirectory extends DurableObject<Env> {
     expectedPin: FencePin | null,
     expectedRoot: string | null,
     nowMs: number,
+    reconciled = false,
   ) {
-    return this.#replica.prepareFencePublish(tokenHash, domain, key, source, size, sha256, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs);
+    return this.#replica.prepareFencePublish(tokenHash, domain, key, source, size, sha256, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs, reconciled);
   }
 
   replicaCommitFencePublish(
@@ -1373,11 +1374,12 @@ export class CoreDirectory extends DurableObject<Env> {
   replicaReconcileFence(
     workspace: string,
     key: string,
-    lockOpId: string | null,
+    expectedLockOpId: string | null,
+    expectedCurEtag: string | null,
     snapshot: ReplicaFenceHeadSnapshot | null,
     nowMs: number,
   ) {
-    return this.#replica.reconcileFence(workspace, key, lockOpId, snapshot, nowMs);
+    return this.#replica.reconcileFence(workspace, key, expectedLockOpId, expectedCurEtag, snapshot, nowMs);
   }
 
   replicaBeginGcDelete(
@@ -1389,8 +1391,13 @@ export class CoreDirectory extends DurableObject<Env> {
     expectedPin: FencePin,
     expectedRoot: string | null,
     nowMs: number,
+    reconciled = false,
   ) {
-    return this.#replica.beginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, expectedPin, expectedRoot, nowMs);
+    return this.#replica.beginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, expectedPin, expectedRoot, nowMs, reconciled);
+  }
+
+  replicaRenewGcLock(workspace: string, fenceKey: string, opId: string, nowMs: number) {
+    return this.#replica.renewGcLock(workspace, fenceKey, opId, nowMs);
   }
 
   replicaFinishGcDelete(
@@ -1420,16 +1427,24 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#replica.expiredPresignsDue(nowSec, limit);
   }
 
-  replicaConfirmPresign(workspace: string, key: string, generation: number, actualSize: number, etag: string | null, nowSec: number) {
-    return this.#replica.confirmPresign(workspace, key, generation, actualSize, etag, nowSec);
+  replicaConfirmPresign(workspace: string, key: string, generation: number, expectedExpiresAt: number, actualSize: number, etag: string | null, nowSec: number) {
+    return this.#replica.confirmPresign(workspace, key, generation, expectedExpiresAt, actualSize, etag, nowSec);
   }
 
-  replicaExpirePresign(workspace: string, key: string, generation: number) {
-    return this.#replica.expirePresign(workspace, key, generation);
+  replicaExpirePresign(workspace: string, key: string, generation: number, expectedExpiresAt: number) {
+    return this.#replica.expirePresign(workspace, key, generation, expectedExpiresAt);
   }
 
-  replicaStaleInflightDue(cutoffSec: number, limit = 20) {
-    return this.#replica.staleInflightDue(cutoffSec, limit);
+  replicaRetryExpiredPresign(workspace: string, key: string, generation: number, expectedExpiresAt: number, nextCheckAt: number) {
+    return this.#replica.retryExpiredPresign(workspace, key, generation, expectedExpiresAt, nextCheckAt);
+  }
+
+  replicaStaleInflightDue(cutoffSec: number, nowSec: number, limit = 20) {
+    return this.#replica.staleInflightDue(cutoffSec, nowSec, limit);
+  }
+
+  replicaRetryStaleInflight(id: string, nextCheckAt: number) {
+    return this.#replica.retryStaleInflight(id, nextCheckAt);
   }
 
   replicaPruneMonthlyUsage(beforeMonth: string) {

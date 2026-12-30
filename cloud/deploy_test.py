@@ -567,6 +567,8 @@ class ReplicaR2Secret(unittest.TestCase):
                     json.dumps({**valid, "endpoint": "https://[::1"}),
                     json.dumps({**valid, "endpoint": "https://[::1]tail"}),
                     json.dumps({**valid, "endpoint": "https://r2.invalid.123"}),
+                    json.dumps({**valid, "endpoint": "https://r2.0x1"}),
+                    json.dumps({**valid, "endpoint": "https://r2.0Xdeadbeef"}),
                     json.dumps({**valid, "endpoint": "https://a|b.test"}),
                     json.dumps({**valid, "endpoint": "https://r2.test%"}),
                     json.dumps({**valid, "endpoint": "https://a..b.test"}),
@@ -609,6 +611,12 @@ class ReplicaR2Secret(unittest.TestCase):
                     with self.subTest(invalid=invalid), self.assertRaises(SystemExit):
                         path.write_text(invalid)
                         deploy.replica_r2()
+                for outer_ws in ("\u0085", "\u001c", "\ufeff"):
+                    with self.subTest(outer_ws=repr(outer_ws)), self.assertRaises(SystemExit):
+                        path.write_text(outer_ws + json.dumps(valid))
+                        deploy.replica_r2()
+                path.write_text(" \t\r\n" + json.dumps(valid) + " \r\n")
+                self.assertIn("REPLICA_R2_JSON", deploy.replica_r2())
 
     def test_dry_run_validates_present_replica_r2_file_and_check_prints_status(self):
         with tempfile.TemporaryDirectory() as root:

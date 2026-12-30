@@ -63,9 +63,9 @@ function createFakeR2(bucketName = R2_CFG.bucket, endpoint = R2_CFG.endpoint) {
   let putOverride: ((key: string, req: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } | null) | null = null;
   let getOverride: ((key: string, req: OutboundRequest) => { status: number; body?: string; headers?: Record<string, string> } | null) | null = null;
   let deleteKeyError: ((fullKey: string) => { code: string; message: string } | null) | null = null;
-  let deleteBatchOverride: ((keys: string[]) => { status: number; body?: string; headers?: Record<string, string> } | null) | null = null;
+  let deleteBatchOverride: ((keys: string[]) => Promise<{ status: number; body?: string; headers?: Record<string, string> } | null> | { status: number; body?: string; headers?: Record<string, string> } | null) | null = null;
 
-  const respond = (req: OutboundRequest): { status: number; body?: string; headers?: Record<string, string> } => {
+  const respond = async (req: OutboundRequest): Promise<{ status: number; body?: string; headers?: Record<string, string> }> => {
     requests.push(req);
     const url = new URL(req.url);
     assert.equal(url.origin, endpoint, "R2 origin matches configured endpoint");
@@ -115,7 +115,7 @@ function createFakeR2(bucketName = R2_CFG.bucket, endpoint = R2_CFG.endpoint) {
       const bodyText = new TextDecoder().decode(req.body);
       const reqKeys = [...bodyText.matchAll(/<Key>([\s\S]*?)<\/Key>/g)].map((m) => unescXml(m[1]!));
       deleteBatchCalls.push(reqKeys);
-      const override = deleteBatchOverride?.(reqKeys);
+      const override = await deleteBatchOverride?.(reqKeys);
       if (override) return override;
       const deletedXml: string[] = [];
       const errorXml: string[] = [];
@@ -329,6 +329,8 @@ test("parseReplicaR2 validates endpoints, buckets, credentials, and region ident
     JSON.stringify({ ...valid, endpoint: "https://[::1" }),
     JSON.stringify({ ...valid, endpoint: "https://[::1]tail" }),
     JSON.stringify({ ...valid, endpoint: "https://r2.invalid.123" }),
+    JSON.stringify({ ...valid, endpoint: "https://r2.0x1" }),
+    JSON.stringify({ ...valid, endpoint: "https://r2.0Xdeadbeef" }),
     JSON.stringify({ ...valid, endpoint: "https://a|b.test" }),
     JSON.stringify({ ...valid, endpoint: "https://r2.test%" }),
     JSON.stringify({ ...valid, endpoint: "https://a..b.test" }),
@@ -370,6 +372,10 @@ test("parseReplicaR2 validates endpoints, buckets, credentials, and region ident
   for (const invalid of invalids) {
     assert.equal(parseReplicaR2({ REPLICA_R2_JSON: invalid }), null, `expected invalid: ${invalid}`);
   }
+  for (const outerWs of ["\u0085", "\u001c", "\ufeff"]) {
+    assert.equal(parseReplicaR2({ REPLICA_R2_JSON: `${outerWs}${JSON.stringify(valid)}` }), null, `expected outer ws rejected: ${JSON.stringify(outerWs)}`);
+  }
+  assert.ok(parseReplicaR2({ REPLICA_R2_JSON: ` \t\r\n${JSON.stringify(valid)} \r\n` }) !== null);
   assert.equal(isCleanRelKey("backup..2026/archive/x"), false, "P2-2 rejects .. substring anywhere");
   assert.equal(isCleanRelKey("backup-2026/archive/x"), true);
 });
@@ -512,6 +518,12 @@ test("presign-put key conflict 409, idempotency, SigV4 check, and expired presig
     });
     assert.equal(g1.status, 200);
     const grant = (await g1.json()) as any;
+    assert.deepEqual(Object.keys(grant).sort(), ["expiresAtMs", "headers", "issuedAtMs", "key", "maxBytes", "method", "sha256", "url"]);
+    assert.equal(grant.method, "PUT");
+    assert.equal(grant.key, key);
+    assert.equal(grant.sha256, sha);
+    assert.equal(grant.maxBytes, payload.byteLength);
+    assert.equal(grant.expiresAtMs - grant.issuedAtMs, 60_000);
     assert.deepEqual(grant.headers, { "if-none-match": "*", "x-amz-checksum-sha256": sha256Base64(sha) });
 
     // Deterministic SigV4 verification.
@@ -562,8 +574,8 @@ test("presign-put key conflict 409, idempotency, SigV4 check, and expired presig
     await directory.sqlRun("INSERT INTO replica_monthly_usage (scope, month, puts) VALUES (?, '2020-01', 99)", `ws:${ws}`);
     await runCron(h);
 
-    const landedRow = (await directory.sqlRows("SELECT state, size, etag FROM replica_objects WHERE workspace = ? AND key = ?", ws, landedKey))[0]!;
-    assert.deepEqual(landedRow, { state: "committed", size: 40, etag: '"landed-etag"' });
+    const landedRow = (await directory.sqlRows("SELECT state, size, etag, expires_at FROM replica_objects WHERE workspace = ? AND key = ?", ws, landedKey))[0]!;
+    assert.deepEqual(landedRow, { state: "committed", size: 40, etag: '"landed-etag"', expires_at: NOW_SEC - 60 });
     assert.equal((await directory.sqlRows("SELECT 1 FROM replica_objects WHERE workspace = ? AND key = ?", ws, ghostKey)).length, 0);
     assert.equal(((await (await bob("GET", `/v1/workspaces/${ws}/replica`)).json()) as any).used_bytes, payload.byteLength + 40);
     assert.equal((await directory.sqlRows("SELECT 1 FROM replica_monthly_usage WHERE month = '2020-01'")).length, 0);
@@ -670,17 +682,17 @@ test("workspace deletion keeps acct monthly PUTs, holds pending_bytes until R2 c
     assert.equal(stB.used_bytes, data.byteLength, "pending_bytes still held against account quota until R2 cleanup finishes");
 
     // Partial R2 delete failure keeps cleanup row & held bytes, bumps next_at.
-    await directory.sqlRun("UPDATE replica_r2_cleanup SET next_at = ? WHERE workspace = ?", NOW_SEC - 1, wsA);
+    await directory.sqlRun("UPDATE replica_cleanup SET next_at = ? WHERE workspace = ?", NOW_SEC - 1, wsA);
     r2.setDeleteKeyError((k) => (k.endsWith("/a1") ? { code: "InternalError", message: "retry" } : null));
     await runCron(h);
-    assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_r2_cleanup WHERE workspace = ?", wsA))[0]!.n, 1);
+    assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_cleanup WHERE workspace = ?", wsA))[0]!.n, 1);
     assert.equal(((await (await bob("GET", `/v1/workspaces/${wsB}/replica`)).json()) as any).used_bytes, data.byteLength);
 
     // Clearing failure lets next cron run finish cleanup and release pending_bytes.
     r2.setDeleteKeyError(null);
-    await directory.sqlRun("UPDATE replica_r2_cleanup SET next_at = ? WHERE workspace = ?", NOW_SEC - 1, wsA);
+    await directory.sqlRun("UPDATE replica_cleanup SET next_at = ? WHERE workspace = ?", NOW_SEC - 1, wsA);
     await runCron(h);
-    assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_r2_cleanup WHERE workspace = ?", wsA))[0]!.n, 0);
+    assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_cleanup WHERE workspace = ?", wsA))[0]!.n, 0);
     assert.equal(r2.objects.has(`${wsA}/${BASE_A}/a1`), false);
     assert.equal(((await (await bob("GET", `/v1/workspaces/${wsB}/replica`)).json()) as any).used_bytes, 0);
   } finally {
@@ -718,6 +730,7 @@ test("fence lock mutual exclusion, R2 HEAD self-healing, MOVE_SKIPPED recovery, 
       body: f1,
     });
     assert.equal(pub1.status, 200);
+    assert.equal(pub1.headers.get("x-sf-fence-hash"), f1Sha);
     const etag1 = pub1.headers.get("etag")!;
 
     // GET/HEAD object must NEVER leak internal x-amz-meta-* headers.
@@ -865,7 +878,7 @@ test("GC batch DeleteObjects (1005 keys + dedup + partial errors + body field gu
     await grantReplicaLimits(admin, ws, 5, 100);
     const { token } = await issueBrokerToken(bob, ws);
 
-    // Seed data for suffix Range & continuation-token list pagination.
+    // Seed data for suffix/closed Range, If-Match, foreign/truncated XML, and control PUTs.
     r2.putRaw(`${ws}/${BASE_A}/p1`, "0123456789abcdef", '"p1"');
     r2.putRaw(`${ws}/${BASE_A}/p2`, "fedcba9876543210", '"p2"');
     const page1 = await h.fetch(`/v1/replica/list?domain=${ws}&prefix=${encodeURIComponent(`${BASE_A}/`)}&list-type=2&max-keys=1`, {
@@ -879,12 +892,71 @@ test("GC batch DeleteObjects (1005 keys + dedup + partial errors + body field gu
     });
     assert.match(await page2.text(), new RegExp(`<Key>${BASE_A}/p2</Key>`));
 
+    // Foreign key leak & truncated list XML both fail closed with 502.
+    r2.setListOverride(() => ({
+      status: 200,
+      body: `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>other-ws/${BASE_A}/secret</Key></Contents></ListBucketResult>`,
+      headers: { "content-type": "application/xml" },
+    }));
+    assert.equal((await h.fetch(`/v1/replica/list?domain=${ws}&prefix=`, { headers: { authorization: `Bearer ${token}` } })).status, 502);
+    r2.setListOverride(() => ({
+      status: 200,
+      body: `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${ws}/${BASE_A}/p1</Key>`,
+      headers: { "content-type": "application/xml" },
+    }));
+    assert.equal((await h.fetch(`/v1/replica/list?domain=${ws}&prefix=`, { headers: { authorization: `Bearer ${token}` } })).status, 502);
+    r2.setListOverride(null);
+
+    const closedRange = await h.fetch(`/v1/replica/object?domain=${ws}&key=${encodeURIComponent(`${BASE_A}/p1`)}`, {
+      headers: { authorization: `Bearer ${token}`, range: "bytes=0-3", "if-match": '"p1"' },
+    });
+    assert.equal(closedRange.status, 206);
+    assert.equal(closedRange.headers.get("content-range"), "bytes 0-3/16");
+    assert.ok(
+      closedRange.headers.get("content-encoding") === null || closedRange.headers.get("content-encoding") === "identity",
+      `unexpected GET content-encoding: ${closedRange.headers.get("content-encoding")}`,
+    );
+    assert.equal(await closedRange.text(), "0123");
+
+    const mismatchIfMatch = await h.fetch(`/v1/replica/object?domain=${ws}&key=${encodeURIComponent(`${BASE_A}/p1`)}`, {
+      headers: { authorization: `Bearer ${token}`, "if-match": '"wrong-etag"' },
+    });
+    assert.equal(mismatchIfMatch.status, 412);
+
     const suffixRes = await h.fetch(`/v1/replica/object?domain=${ws}&key=${encodeURIComponent(`${BASE_A}/p1`)}`, {
       headers: { authorization: `Bearer ${token}`, range: "bytes=-4" },
     });
     assert.equal(suffixRes.status, 206);
     assert.equal(suffixRes.headers.get("content-range"), "bytes 12-15/16");
     assert.equal(await suffixRes.text(), "cdef");
+
+    // Immutable tombstone & origin control PUTs allow If-None-Match: * and reject If-Match.
+    const tombBody = enc("tombstone-page");
+    assert.equal(
+      (await h.fetch(`/v1/replica/fence/tombstone?domain=${ws}&key=${encodeURIComponent(`${BASE_A}/tombstones.enc`)}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "if-match": '"x"', "x-sf-body-sha256": sha256Hex(tombBody) },
+        body: tombBody,
+      })).status,
+      400,
+    );
+    assert.equal(
+      (await h.fetch(`/v1/replica/fence/tombstone?domain=${ws}&key=${encodeURIComponent(`${BASE_A}/tombstones.enc`)}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "if-none-match": "*", "x-sf-body-sha256": sha256Hex(tombBody) },
+        body: tombBody,
+      })).status,
+      200,
+    );
+    const originBody = enc("origin-hint");
+    assert.equal(
+      (await h.fetch(`/v1/replica/fence/origin?domain=${ws}&key=${encodeURIComponent(`${BASE_A}/origin.enc`)}`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "if-none-match": "*", "x-sf-body-sha256": sha256Hex(originBody) },
+        body: originBody,
+      })).status,
+      200,
+    );
 
     // Publish fence for GC.
     const f1 = enc("batch-fence");
@@ -1086,6 +1158,426 @@ test("token lifecycle, PUT/storage hard caps with inflight reservation, and late
     await directory.replicaCommitFencePublish(ws, "op-late", "inf-late", FENCE_KEY_A, SOURCE_A, 10, pin.hash, null, pin, null, '"late-etag"', NOW_MS);
     assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_fences WHERE workspace = ?", ws))[0]!.n, 0);
     assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_objects WHERE workspace = ?", ws))[0]!.n, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("R2 P1-1/P1-2: guarded reconcileFence, monotonicity, idempotent commitFencePublish, empty-fence 412, and no 503 retry", async () => {
+  const r2 = createFakeR2();
+  const h = await harness({ replicaR2: R2_JSON, push: (req) => r2.respond(req) });
+  try {
+    const admin = h.as(await h.login("alice"), "admin");
+    const bob = h.as(await h.login("bob"));
+    const ws = await createWorkspace(bob, "BobR2Fence");
+    await grantReplicaLimits(admin, ws, 5, 100);
+    const { token } = await issueBrokerToken(bob, ws);
+    const directory = await h.object("DIRECTORY", "primary");
+
+    // 1. Empty fence (R2 HEAD 404) -> If-Match publish and GC return 412, NEVER 503.
+    const f1 = enc("fence-r2-v1");
+    const f1Sha = sha256Hex(f1);
+    const pin1: FencePin = { owner: OWNER_1, epoch: 1, revision: 1, hash: f1Sha, ledger: LEDGER_1 };
+    const f2 = enc("fence-r2-v2");
+    const f2Sha = sha256Hex(f2);
+    const pin2: FencePin = { owner: OWNER_2, epoch: 2, revision: 2, hash: f2Sha, ledger: LEDGER_1 };
+
+    const emptyPub = await h.fetch("/v1/replica/fence/publish", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-sf-domain": ws,
+        "x-sf-source": SOURCE_A,
+        "x-sf-base": BASE_A,
+        "x-sf-key": FENCE_KEY_A,
+        "x-sf-body-sha256": f2Sha,
+        "x-sf-expected-pin": formatFencePinHeader(pin1),
+        "x-sf-expected-root": ROOT_1,
+        "x-sf-next-pin": formatFencePinHeader(pin2),
+        "x-sf-next-root": ROOT_2,
+        "if-match": '"missing-etag"',
+      },
+      body: f2,
+    });
+    assert.equal(emptyPub.status, 412);
+
+    const emptyGc = await h.fetch("/v1/replica/gc/delete", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+        "x-sf-domain": ws,
+        "x-sf-source": SOURCE_A,
+        "x-sf-base": BASE_A,
+        "if-match": '"missing-etag"',
+        "x-sf-pin": formatFencePinHeader(pin1),
+        "x-sf-root": ROOT_1,
+      },
+      body: JSON.stringify({ domain: ws, keys: [`${BASE_A}/x`] }),
+    });
+    assert.equal(emptyGc.status, 412);
+
+    // 2. Publish v1 normally.
+    const pub1 = await h.fetch("/v1/replica/fence/publish", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-sf-domain": ws,
+        "x-sf-source": SOURCE_A,
+        "x-sf-base": BASE_A,
+        "x-sf-key": FENCE_KEY_A,
+        "x-sf-body-sha256": f1Sha,
+        "x-sf-next-pin": formatFencePinHeader(pin1),
+        "x-sf-next-root": ROOT_1,
+        "if-none-match": "*",
+      },
+      body: f1,
+    });
+    assert.equal(pub1.status, 200);
+    const etag1 = pub1.headers.get("etag")!;
+
+    // 3. R2 PUT returning 503 is sent EXACTLY ONCE (aws4fetch retries=0) and retains lock + inflight.
+    let put503Count = 0;
+    r2.setPutOverride((k) => {
+      if (k.endsWith("/fence.enc")) {
+        put503Count += 1;
+        return { status: 503, body: "unavailable" };
+      }
+      return null;
+    });
+    const res503 = await h.fetch("/v1/replica/fence/publish", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-sf-domain": ws,
+        "x-sf-source": SOURCE_A,
+        "x-sf-base": BASE_A,
+        "x-sf-key": FENCE_KEY_A,
+        "x-sf-body-sha256": f2Sha,
+        "x-sf-expected-pin": formatFencePinHeader(pin1),
+        "x-sf-expected-root": ROOT_1,
+        "x-sf-next-pin": formatFencePinHeader(pin2),
+        "x-sf-next-root": ROOT_2,
+        "if-match": etag1,
+      },
+      body: f2,
+    });
+    assert.equal(res503.status, 503);
+    assert.equal(put503Count, 1, "aws4fetch must NOT retry conditional PUT on 503");
+    assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_fence_locks WHERE workspace = ?", ws))[0]!.n, 1);
+    r2.setPutOverride(null);
+    await directory.sqlRun("DELETE FROM replica_fence_locks WHERE workspace = ?", ws);
+    await directory.sqlRun("DELETE FROM replica_inflight_puts WHERE workspace = ?", ws);
+    await directory.sqlRun("UPDATE replica_workspace_totals SET reserved_bytes = 0 WHERE workspace = ?", ws);
+
+    // 4. prepareFencePublish + concurrent reconcile writes F2 -> original commitFencePublish succeeds idempotently (no 412).
+    const prep = await directory.replicaPrepareFencePublish(
+      sha256Hex(token), ws, FENCE_KEY_A, SOURCE_A, f2.byteLength, f2Sha, null, etag1, pin1, ROOT_1, NOW_MS,
+    );
+    assert.equal(prep.needsReconcile, false);
+    if (!prep.needsReconcile) {
+      await directory.replicaReconcileFence(
+        ws, FENCE_KEY_A, prep.opId, etag1,
+        { etag: '"etag-2-rec"', source: SOURCE_A, pin: pin2, root: ROOT_2, size: f2.byteLength, sha256: f2Sha },
+        NOW_MS,
+      );
+      await directory.replicaCommitFencePublish(
+        ws, prep.opId, prep.inflightId, FENCE_KEY_A, SOURCE_A, f2.byteLength, f2Sha, prep.old, pin2, ROOT_2, '"etag-2-rec"', NOW_MS,
+      );
+      assert.equal((await directory.sqlRows("SELECT etag FROM replica_fences WHERE workspace = ?", ws))[0]!.etag, '"etag-2-rec"');
+      assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_inflight_puts WHERE id = ?", prep.inflightId))[0]!.n, 0);
+    }
+
+    // 5. Late reconcileFence with stale expectedCurEtag or older (epoch, revision) is a NO-OP and never rolls back F2.
+    await directory.replicaReconcileFence(
+      ws, FENCE_KEY_A, null, etag1,
+      { etag: etag1, source: SOURCE_A, pin: pin1, root: ROOT_1, size: f1.byteLength, sha256: f1Sha },
+      NOW_MS,
+    );
+    await directory.replicaReconcileFence(
+      ws, FENCE_KEY_A, null, '"etag-2-rec"',
+      { etag: '"etag-old-rev"', source: SOURCE_A, pin: pin1, root: ROOT_1, size: f1.byteLength, sha256: f1Sha },
+      NOW_MS,
+    );
+    assert.equal((await directory.sqlRows("SELECT etag, pin_revision FROM replica_fences WHERE workspace = ?", ws))[0]!.etag, '"etag-2-rec"');
+    assert.equal((await directory.sqlRows("SELECT etag, pin_revision FROM replica_fences WHERE workspace = ?", ws))[0]!.pin_revision, 2);
+
+    // 6. commitFencePublish with lock removed while cur still equals expectedOld commits F2 directly (prevents R2=F2/DO=F1 split-brain).
+    const f3 = enc("fence-r2-v3");
+    const f3Sha = sha256Hex(f3);
+    const pin3: FencePin = { owner: OWNER_2, epoch: 2, revision: 3, hash: f3Sha, ledger: LEDGER_1 };
+    const prep3 = await directory.replicaPrepareFencePublish(
+      sha256Hex(token), ws, FENCE_KEY_A, SOURCE_A, f3.byteLength, f3Sha, null, '"etag-2-rec"', pin2, ROOT_2, NOW_MS,
+    );
+    assert.equal(prep3.needsReconcile, false);
+    if (!prep3.needsReconcile) {
+      await directory.sqlRun("DELETE FROM replica_fence_locks WHERE workspace = ? AND op_id = ?", ws, prep3.opId);
+      await directory.replicaCommitFencePublish(
+        ws, prep3.opId, prep3.inflightId, FENCE_KEY_A, SOURCE_A, f3.byteLength, f3Sha, prep3.old, pin3, ROOT_2, '"etag-3-split"', NOW_MS,
+      );
+      assert.equal((await directory.sqlRows("SELECT etag, pin_revision FROM replica_fences WHERE workspace = ?", ws))[0]!.etag, '"etag-3-split"');
+      assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_inflight_puts WHERE id = ?", prep3.inflightId))[0]!.n, 0);
+    }
+  } finally {
+    await h.close();
+  }
+});
+
+test("R2 P1-3/P1-4/P1-5/P2-2/P2-3: GC batch lease loss, presign block, gen CAS + grace, control lock/opId, NoSuchKey, body.pin, backoff", async () => {
+  const r2 = createFakeR2();
+  const h = await harness({ replicaR2: R2_JSON, push: (req) => r2.respond(req) });
+  try {
+    const admin = h.as(await h.login("alice"), "admin");
+    const bob = h.as(await h.login("bob"));
+    const ws = await createWorkspace(bob, "BobR2Gc");
+    await grantReplicaLimits(admin, ws, 5, 200);
+    const { token } = await issueBrokerToken(bob, ws);
+    const directory = await h.object("DIRECTORY", "primary");
+
+    const f1 = enc("gc-fence-r2");
+    const f1Sha = sha256Hex(f1);
+    const pin1: FencePin = { owner: OWNER_1, epoch: 1, revision: 1, hash: f1Sha, ledger: LEDGER_1 };
+    const pub = await h.fetch("/v1/replica/fence/publish", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "x-sf-domain": ws,
+        "x-sf-source": SOURCE_A,
+        "x-sf-base": BASE_A,
+        "x-sf-key": FENCE_KEY_A,
+        "x-sf-body-sha256": f1Sha,
+        "x-sf-next-pin": formatFencePinHeader(pin1),
+        "x-sf-next-root": ROOT_1,
+        "if-none-match": "*",
+      },
+      body: f1,
+    });
+    const etag1 = pub.headers.get("etag")!;
+
+    // P2-2: body.pin mismatch rejected with 412.
+    const badBodyPin = await h.fetch("/v1/replica/gc/delete", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`, "content-type": "application/json",
+        "x-sf-domain": ws, "x-sf-source": SOURCE_A, "x-sf-base": BASE_A,
+        "if-match": etag1, "x-sf-pin": formatFencePinHeader(pin1), "x-sf-root": ROOT_1,
+      },
+      body: JSON.stringify({ domain: ws, pin: { ...pin1, revision: 99 }, keys: [] }),
+    });
+    assert.equal(badBodyPin.status, 412);
+
+    // P2-2: NoSuchKey in DeleteObjects XML treated as deleted.
+    r2.setDeleteKeyError((k) => (k.endsWith("/gone") ? { code: "NoSuchKey", message: "missing" } : null));
+    const nskRes = await h.fetch("/v1/replica/gc/delete", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`, "content-type": "application/json",
+        "x-sf-domain": ws, "x-sf-source": SOURCE_A, "x-sf-base": BASE_A,
+        "if-match": etag1, "x-sf-pin": formatFencePinHeader(pin1), "x-sf-root": ROOT_1,
+      },
+      body: JSON.stringify({ domain: ws, pin: pin1, keys: [`${BASE_A}/gone`] }),
+    });
+    const nskJson = (await nskRes.json()) as { deleted: string[]; errors: unknown[] };
+    assert.deepEqual(nskJson, { deleted: [`${BASE_A}/gone`], errors: [] });
+    r2.setDeleteKeyError(null);
+
+    // P1-3: Active GC lock blocks presign under same base (503) while allowing another base (200).
+    await directory.sqlRun(
+      "INSERT INTO replica_fence_locks (workspace, key, kind, op_id, inflight_id, source, expires_at) VALUES (?, ?, 'gc', 'gc-live', NULL, ?, ?)",
+      ws, FENCE_KEY_A, SOURCE_A, NOW_SEC + 60,
+    );
+    const sameBasePre = await h.fetch("/v1/replica/presign-put", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ domain: ws, key: `${BASE_A}/seg/1`, sha256: sha256Hex("s1"), contentLength: 10, ttlSec: 60 }),
+    });
+    assert.equal(sameBasePre.status, 503);
+    const otherBasePre = await h.fetch("/v1/replica/presign-put", {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({ domain: ws, key: `v1/${"b".repeat(64)}/seg/1`, sha256: sha256Hex("s1"), contentLength: 10, ttlSec: 60 }),
+    });
+    assert.equal(otherBasePre.status, 200);
+    await directory.sqlRun("DELETE FROM replica_fence_locks WHERE workspace = ?", ws);
+
+    // P1-3: GC stops before batch 2 if its lock is lost after batch 1.
+    const batchKeys = Array.from({ length: 1005 }, (_, i) => `${BASE_A}/lost/${i}`);
+    const origRespond = r2.deleteBatchCalls.length;
+    let wiped = false;
+    r2.setDeleteBatchOverride(async () => {
+      if (!wiped) {
+        wiped = true;
+        await directory.sqlRun("DELETE FROM replica_fence_locks WHERE workspace = ? AND kind = 'gc'", ws);
+      }
+      return null;
+    });
+    const gcLostRes = await h.fetch("/v1/replica/gc/delete", {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`, "content-type": "application/json",
+        "x-sf-domain": ws, "x-sf-source": SOURCE_A, "x-sf-base": BASE_A,
+        "if-match": etag1, "x-sf-pin": formatFencePinHeader(pin1), "x-sf-root": ROOT_1,
+      },
+      body: JSON.stringify({ domain: ws, keys: batchKeys }),
+    });
+    const gcLostJson = (await gcLostRes.json()) as { deleted: string[]; errors: { key: string; code: string }[] };
+    assert.equal(r2.deleteBatchCalls.length - origRespond, 1, "must NOT send batch 2 after losing GC lock");
+    assert.equal(gcLostJson.deleted.length, 1000);
+    assert.equal(gcLostJson.errors.length, 5);
+    assert.ok(gcLostJson.errors.every((e) => e.code === "LockLost"));
+    r2.setDeleteBatchOverride(null);
+
+    // P1-4: Re-presigning committed row advances gen & expires_at; GC within grace downgrades to presigned and retains bytes.
+    const reKey = `${BASE_A}/represign.enc`;
+    const reBody = enc("re-presign-data");
+    const reSha = sha256Hex(reBody);
+    await seedObject(directory, ws, reKey, reBody.byteLength, reSha, '"re-1"', { gen: 10, state: "committed", expiresAt: NOW_SEC - 50 });
+    const oldRow = (await directory.sqlRows("SELECT generation, expires_at FROM replica_objects WHERE workspace = ? AND key = ?", ws, reKey))[0]!;
+    assert.equal(
+      (await h.fetch("/v1/replica/presign-put", {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify({ domain: ws, key: reKey, sha256: reSha, contentLength: reBody.byteLength, ttlSec: 120 }),
+      })).status,
+      200,
+    );
+    const newRow = (await directory.sqlRows("SELECT generation, expires_at FROM replica_objects WHERE workspace = ? AND key = ?", ws, reKey))[0]!;
+    assert.ok((newRow.generation as number) > (oldRow.generation as number));
+    assert.ok((newRow.expires_at as number) >= NOW_SEC + 120);
+
+    // Stale expirePresign with old gen/expires_at is a NO-OP.
+    await directory.replicaExpirePresign(ws, reKey, oldRow.generation as number, oldRow.expires_at as number);
+    assert.equal((await directory.sqlRows("SELECT 1 FROM replica_objects WHERE workspace = ? AND key = ?", ws, reKey)).length, 1);
+
+    // GC finishing while committed re-presign is still inside grace window downgrades to 'presigned' (retaining bytes).
+    const gcSnap = await directory.replicaBeginGcDelete(sha256Hex(token), ws, FENCE_KEY_A, SOURCE_A, etag1, pin1, ROOT_1, NOW_MS);
+    assert.equal(gcSnap.needsReconcile, false);
+    if (!gcSnap.needsReconcile) {
+      await directory.replicaFinishGcDelete(ws, FENCE_KEY_A, gcSnap.opId, [reKey], gcSnap.snapshotGen, NOW_MS);
+      const afterGc = (await directory.sqlRows("SELECT state, etag, size FROM replica_objects WHERE workspace = ? AND key = ?", ws, reKey))[0]!;
+      assert.deepEqual(afterGc, { state: "presigned", etag: null, size: reBody.byteLength });
+    }
+
+    // P1-5: Concurrent control PUT on same key returns 503; late commitObjectPut with missing opId is NO-OP; null sha256 preserves digest.
+    const cKey = "ctrl.probe";
+    const cSha = sha256Hex("ctrl-body-99");
+    const c1 = await directory.replicaBeginObjectPut(sha256Hex(token), ws, cKey, cSha, 99, NOW_MS);
+    const otherProbe = enc("x");
+    const busyCtrl = await h.fetch(`/v1/replica/probe?domain=${ws}&key=${cKey}`, {
+      method: "PUT",
+      headers: { authorization: `Bearer ${token}`, "if-none-match": "*", "x-sf-body-sha256": sha256Hex(otherProbe) },
+      body: otherProbe,
+    });
+    assert.equal(busyCtrl.status, 503);
+    assert.deepEqual(await busyCtrl.json(), { error: "fence_busy" });
+    await directory.replicaCommitObjectPut(ws, c1.opId, cKey, cSha, 99, '"c99"', NOW_MS);
+    // Late stale opId cannot overwrite 99 B back to 1 B.
+    await directory.replicaCommitObjectPut(ws, "missing-op-id", cKey, sha256Hex("x"), 1, '"c1"', NOW_MS);
+    const cRow = (await directory.sqlRows("SELECT size, sha256 FROM replica_objects WHERE workspace = ? AND key = ?", ws, cKey))[0]!;
+    assert.deepEqual(cRow, { size: 99, sha256: cSha });
+    // Committing with sha256=null preserves existing sha256.
+    const c2 = await directory.replicaBeginObjectPut(sha256Hex(token), ws, cKey, cSha, 99, NOW_MS);
+    await directory.replicaCommitObjectPut(ws, c2.opId, cKey, null, 99, '"c99-b"', NOW_MS);
+    assert.equal((await directory.sqlRows("SELECT sha256 FROM replica_objects WHERE workspace = ? AND key = ?", ws, cKey))[0]!.sha256, cSha);
+
+    // P2-3: Failing HEAD 500 during reconcileReplicaState backs off next_check_at by 300s.
+    const flakyKey = `${BASE_A}/flaky-pre.enc`;
+    await seedObject(directory, ws, flakyKey, 50, sha256Hex("flaky"), null, { gen: 999, state: "presigned", expiresAt: NOW_SEC - 60 });
+    r2.setGetOverride((k) => (k.endsWith("flaky-pre.enc") ? { status: 500, body: "err" } : null));
+    await runCron(h);
+    const flakyRow = (await directory.sqlRows("SELECT next_check_at FROM replica_objects WHERE workspace = ? AND key = ?", ws, flakyKey))[0]!;
+    assert.equal(flakyRow.next_check_at, NOW_SEC + 300);
+    r2.setGetOverride(null);
+  } finally {
+    await h.close();
+  }
+});
+
+test("R2 P1-6/P1-7: cleanup delays on inflight & committed re-presign, truncated XML + confirm list, and DO moveExport/moveImport", async () => {
+  const r2 = createFakeR2();
+  const h = await harness({ replicaR2: R2_JSON, push: (req) => r2.respond(req) });
+  try {
+    const admin = h.as(await h.login("alice"), "admin");
+    const bob = h.as(await h.login("bob"));
+    const ws = await createWorkspace(bob, "BobR2Move");
+    await grantReplicaLimits(admin, ws, 2, 100);
+    const { token } = await issueBrokerToken(bob, ws);
+    const directory = await h.object("DIRECTORY", "primary");
+
+    const f1 = enc("move-fence");
+    const f1Sha = sha256Hex(f1);
+    const pin1: FencePin = { owner: OWNER_1, epoch: 1, revision: 1, hash: f1Sha, ledger: LEDGER_1 };
+    assert.equal(
+      (await h.fetch("/v1/replica/fence/publish", {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${token}`,
+          "x-sf-domain": ws, "x-sf-source": SOURCE_A, "x-sf-base": BASE_A, "x-sf-key": FENCE_KEY_A,
+          "x-sf-body-sha256": f1Sha, "x-sf-next-pin": formatFencePinHeader(pin1), "x-sf-next-root": ROOT_1,
+          "if-none-match": "*",
+        },
+        body: f1,
+      })).status,
+      200,
+    );
+    await seedObject(directory, ws, `${BASE_A}/m1`, 123, sha256Hex("m1"), '"m1"', { gen: 77, state: "committed", expiresAt: NOW_SEC + 150 });
+    await directory.sqlRun(
+      "INSERT INTO replica_cleanup (workspace, created_by, explicit_storage, pending_bytes, created_at, next_at, attempts) VALUES ('ws-old-clean', 'u1', 0, 50, ?, ?, 0)",
+      NOW_SEC, NOW_SEC + 10,
+    );
+    await directory.sqlRun(
+      "INSERT INTO replica_inflight_puts (id, workspace, key, delta_bytes, created_at) VALUES ('skip-inf', ?, 'k', 1, ?)",
+      ws, NOW_SEC,
+    );
+
+    // Real moveExport -> moveImport preserves persistent tables and skips tokens/inflight/locks.
+    const exported = await directory.moveExport();
+    for (const kept of ["replica_fences", "replica_objects", "replica_monthly_usage", "replica_workspace_totals", "replica_seq", "replica_cleanup"]) {
+      assert.ok(kept in exported, `expected ${kept} in moveExport`);
+    }
+    for (const skipped of ["replica_tokens", "replica_inflight_puts", "replica_fence_locks"]) {
+      assert.ok(!(skipped in exported), `expected ${skipped} skipped in moveExport`);
+    }
+    const target = await h.object("DIRECTORY", "moved-target");
+    await target.moveImport(exported);
+    assert.equal((await target.sqlRows("SELECT COUNT(*) AS n FROM replica_fences WHERE workspace = ?", ws))[0]!.n, 1);
+    assert.equal((await target.sqlRows("SELECT COUNT(*) AS n FROM replica_objects WHERE workspace = ?", ws))[0]!.n, 2);
+    assert.equal((await target.sqlRows("SELECT COUNT(*) AS n FROM replica_cleanup WHERE workspace = 'ws-old-clean'"))[0]!.n, 1);
+    assert.equal((await target.sqlRows("SELECT COUNT(*) AS n FROM replica_tokens WHERE workspace = ?", ws))[0]!.n, 0);
+    assert.equal((await target.sqlRows("SELECT COUNT(*) AS n FROM replica_inflight_puts WHERE workspace = ?", ws))[0]!.n, 0);
+
+    // removeWorkspaceTx delays cleanup for both committed expires_at (+30s) and inflight writes (+210s).
+    await bob("DELETE", `/v1/workspaces/${ws}`);
+    const cleanRow = (await directory.sqlRows("SELECT next_at FROM replica_cleanup WHERE workspace = ?", ws))[0]!;
+    assert.ok((cleanRow.next_at as number) >= NOW_SEC + 210, "cleanup must wait for in-flight write + stale margin");
+
+    // Truncated list XML during cleanup refuses to mark done.
+    await directory.sqlRun("UPDATE replica_cleanup SET next_at = ? WHERE workspace = ?", NOW_SEC - 1, ws);
+    r2.setListOverride((p) => (p === `${ws}/` ? { status: 200, body: `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${ws}/x</Key>`, headers: { "content-type": "application/xml" } } : null));
+    await runCron(h);
+    assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_cleanup WHERE workspace = ?", ws))[0]!.n, 1);
+
+    // Confirmation ListObjectsV2 (max-keys=1) non-empty after deleting refuses to mark done.
+    let listCalls = 0;
+    r2.setListOverride((p) => {
+      if (p !== `${ws}/`) return null;
+      listCalls += 1;
+      if (listCalls === 1) return null; // real list + delete
+      return {
+        status: 200,
+        body: `<ListBucketResult><IsTruncated>false</IsTruncated><Contents><Key>${ws}/late-arrival</Key></Contents></ListBucketResult>`,
+        headers: { "content-type": "application/xml" },
+      };
+    });
+    await directory.sqlRun("UPDATE replica_cleanup SET next_at = ? WHERE workspace = ?", NOW_SEC - 1, ws);
+    await runCron(h);
+    assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_cleanup WHERE workspace = ?", ws))[0]!.n, 1);
+
+    // Clean empty confirmation finishes cleanup.
+    r2.setListOverride(null);
+    await directory.sqlRun("UPDATE replica_cleanup SET next_at = ? WHERE workspace = ?", NOW_SEC - 1, ws);
+    await runCron(h);
+    assert.equal((await directory.sqlRows("SELECT COUNT(*) AS n FROM replica_cleanup WHERE workspace = ?", ws))[0]!.n, 0);
   } finally {
     await h.close();
   }

@@ -16,9 +16,11 @@ export const PRESIGN_TTL_MIN_SEC = 60;
 export const PRESIGN_TTL_MAX_SEC = 300;
 export const PRESIGN_TTL_DEFAULT_SEC = 180;
 export const PRESIGN_GRACE_SEC = 30;
-export const FENCE_PUBLISH_LOCK_SEC = 30;
+export const FENCE_PUBLISH_LOCK_SEC = 120;
 export const FENCE_GC_LOCK_SEC = 60;
-export const INFLIGHT_STALE_SEC = 120;
+export const INFLIGHT_STALE_SEC = 180;
+export const CONTROL_PUT_TIMEOUT_MS = 60_000;
+export const RECONCILE_RETRY_BACKOFF_SEC = 300;
 export const CLEANUP_RETRY_BACKOFF_SEC = 60;
 const GIB_BYTES = 1024 * 1024 * 1024;
 const MAX_SAFE_INT = 9007199254740991;
@@ -85,11 +87,11 @@ export interface ReplicaIssuedToken {
 }
 
 export type PrepareFenceResult =
-  | { needsReconcile: true; workspace: string; lockOpId: string | null }
+  | { needsReconcile: true; workspace: string; expectedLockOpId: string | null; expectedCurEtag: string | null }
   | { needsReconcile: false; workspace: string; opId: string; inflightId: string; old: ReplicaFenceSnapshot | null };
 
 export type BeginGcResult =
-  | { needsReconcile: true; workspace: string; lockOpId: string | null }
+  | { needsReconcile: true; workspace: string; expectedLockOpId: string | null; expectedCurEtag: string | null }
   | { needsReconcile: false; workspace: string; opId: string; snapshotGen: number };
 
 export interface ExpiredPresignRow {
@@ -97,6 +99,7 @@ export interface ExpiredPresignRow {
   key: string;
   generation: number;
   size: number;
+  expires_at: number;
 }
 
 export interface StaleInflightRow {
@@ -104,9 +107,12 @@ export interface StaleInflightRow {
   workspace: string;
   key: string;
   delta_bytes: number;
+  target_size: number | null;
+  target_sha256: string | null;
   lock_key: string | null;
   lock_op_id: string | null;
   lock_kind: string | null;
+  lock_cur_etag: string | null;
 }
 
 interface QuotaScope {
@@ -138,12 +144,13 @@ function isValidStrictHost(host: string, isIpv6: boolean): boolean {
   if (host.length > 253 || host.startsWith(".") || host.endsWith(".")) return false;
   const labels = host.split(".");
   if (!labels.every((label) => DNS_LABEL_RE.test(label))) return false;
-  return !/^\d+$/.test(labels[labels.length - 1]!);
+  const last = labels[labels.length - 1]!;
+  return !/^\d+$/.test(last) && !/^0[xX][0-9a-fA-F]+$/.test(last);
 }
 
 /** Parses `REPLICA_R2_JSON` strictly; matches `cloud/deploy.py` and fails closed with null. */
 export function parseReplicaR2(env: Pick<Env, "REPLICA_R2_JSON">): ReplicaR2Config | null {
-  const raw = env.REPLICA_R2_JSON?.trim();
+  const raw = env.REPLICA_R2_JSON?.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
   if (!raw) return null;
   let parsed: unknown;
   try {
@@ -390,6 +397,10 @@ function rowToFence(row: Row): ReplicaFenceRow {
   };
 }
 
+function isNewerPin(candidate: FencePin, current: FencePin): boolean {
+  return candidate.epoch > current.epoch || (candidate.epoch === current.epoch && candidate.revision > current.revision);
+}
+
 function sameSnapshot(existing: ReplicaFenceRow | null, expected: ReplicaFenceSnapshot | null): boolean {
   if (existing === null && expected === null) return true;
   if (existing === null || expected === null) return false;
@@ -499,7 +510,7 @@ export class DirectoryReplica {
       total += (row?.n as number | undefined) ?? 0;
     }
     const pending = this.#db.one(
-      "SELECT COALESCE(SUM(pending_bytes), 0) AS n FROM replica_r2_cleanup WHERE created_by = ? AND explicit_storage = 0",
+      "SELECT COALESCE(SUM(pending_bytes), 0) AS n FROM replica_cleanup WHERE created_by = ? AND explicit_storage = 0",
       createdBy,
     );
     total += (pending?.n as number | undefined) ?? 0;
@@ -536,14 +547,16 @@ export class DirectoryReplica {
     this.#addTotals(workspace, 0, -(row.delta_bytes as number));
   }
 
-  #insertInflight(workspace: string, key: string, deltaBytes: number, nowSec: number): string {
+  #insertInflight(workspace: string, key: string, deltaBytes: number, nowSec: number, targetSize: number | null, targetSha256: string | null): string {
     const opId = crypto.randomUUID();
     this.#db.run(
-      "INSERT INTO replica_inflight_puts (id, workspace, key, delta_bytes, created_at) VALUES (?, ?, ?, ?, ?)",
+      "INSERT INTO replica_inflight_puts (id, workspace, key, delta_bytes, target_size, target_sha256, created_at, next_check_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0)",
       opId,
       workspace,
       key,
       deltaBytes,
+      targetSize,
+      targetSha256,
       nowSec,
     );
     this.#addTotals(workspace, 0, deltaBytes);
@@ -555,16 +568,17 @@ export class DirectoryReplica {
     const oldSize = existing ? (existing.size as number) : 0;
     const gen = this.#nextGen();
     this.#db.run(
-      `INSERT INTO replica_objects (workspace, key, size, sha256, etag, created_at, generation, state, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', NULL)
+      `INSERT INTO replica_objects (workspace, key, size, sha256, etag, created_at, generation, state, expires_at, next_check_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'committed', NULL, 0)
        ON CONFLICT (workspace, key) DO UPDATE SET
          size = excluded.size,
-         sha256 = excluded.sha256,
+         sha256 = COALESCE(excluded.sha256, replica_objects.sha256),
          etag = excluded.etag,
          created_at = excluded.created_at,
          generation = excluded.generation,
          state = 'committed',
-         expires_at = NULL`,
+         expires_at = replica_objects.expires_at,
+         next_check_at = 0`,
       workspace,
       key,
       size,
@@ -665,17 +679,24 @@ export class DirectoryReplica {
       Boolean(this.#db.one("SELECT 1 AS x FROM replica_inflight_puts WHERE workspace = ? LIMIT 1", workspace)) ||
       Boolean(this.#db.one("SELECT 1 AS x FROM replica_fence_locks WHERE workspace = ? LIMIT 1", workspace));
     if (hasAny) {
-      const maxExpRow = this.#db.one("SELECT MAX(expires_at) AS m FROM replica_objects WHERE workspace = ? AND state = 'presigned'", workspace);
+      const maxExpRow = this.#db.one("SELECT MAX(expires_at) AS m FROM replica_objects WHERE workspace = ?", workspace);
       const maxExp = (maxExpRow?.m as number | null | undefined) ?? null;
-      const nextAt = maxExp ? Math.max(nowSec, maxExp + 15) : nowSec;
+      const hasInflight =
+        Boolean(this.#db.one("SELECT 1 AS x FROM replica_inflight_puts WHERE workspace = ? LIMIT 1", workspace)) ||
+        Boolean(this.#db.one("SELECT 1 AS x FROM replica_fence_locks WHERE workspace = ? LIMIT 1", workspace));
+      const nextAt = Math.max(
+        nowSec,
+        maxExp ? maxExp + PRESIGN_GRACE_SEC : 0,
+        hasInflight ? nowSec + INFLIGHT_STALE_SEC + 30 : 0,
+      );
       this.#db.run(
-        `INSERT INTO replica_r2_cleanup (workspace, created_by, explicit_storage, pending_bytes, created_at, next_at, attempts)
+        `INSERT INTO replica_cleanup (workspace, created_by, explicit_storage, pending_bytes, created_at, next_at, attempts)
          VALUES (?, ?, ?, ?, ?, ?, 0)
          ON CONFLICT (workspace) DO UPDATE SET
            created_by = excluded.created_by,
            explicit_storage = excluded.explicit_storage,
-           pending_bytes = replica_r2_cleanup.pending_bytes + excluded.pending_bytes,
-           next_at = MAX(replica_r2_cleanup.next_at, excluded.next_at)`,
+           pending_bytes = replica_cleanup.pending_bytes + excluded.pending_bytes,
+           next_at = MAX(replica_cleanup.next_at, excluded.next_at)`,
         workspace,
         createdBy,
         explicitStorageFlag,
@@ -703,6 +724,19 @@ export class DirectoryReplica {
       const month = utcMonth(nowMs);
       const { limitBytes } = this.#checkPutCap(workspace, scope, month);
       const nowSec = Math.floor(nowMs / 1000);
+      // Block presigns targeting any key under an active GC lock's `${base}/` prefix.
+      const activeGcLocks = this.#db.rows(
+        "SELECT key FROM replica_fence_locks WHERE workspace = ? AND kind = 'gc' AND expires_at > ?",
+        workspace,
+        nowSec,
+      );
+      for (const lockRow of activeGcLocks) {
+        const fkey = lockRow.key as string;
+        if (fkey.endsWith("/fence.enc")) {
+          const basePrefix = fkey.slice(0, -"fence.enc".length);
+          if (key.startsWith(basePrefix)) fail(503, "fence_busy");
+        }
+      }
       const newExpiresAt = nowSec + ttlSec;
       const existing = this.#db.one("SELECT size, sha256, state, expires_at FROM replica_objects WHERE workspace = ? AND key = ?", workspace, key);
       if (existing) {
@@ -710,15 +744,16 @@ export class DirectoryReplica {
           fail(409, "key_conflict");
         }
         this.#incrementPuts(scope, month);
-        if (existing.state === "presigned") {
-          const curExp = (existing.expires_at as number | null) ?? 0;
-          this.#db.run(
-            "UPDATE replica_objects SET expires_at = ? WHERE workspace = ? AND key = ?",
-            Math.max(curExp, newExpiresAt),
-            workspace,
-            key,
-          );
-        }
+        const gen = this.#nextGen();
+        const curExp = (existing.expires_at as number | null) ?? 0;
+        const nextExp = Math.max(curExp, newExpiresAt);
+        this.#db.run(
+          "UPDATE replica_objects SET generation = ?, expires_at = ? WHERE workspace = ? AND key = ?",
+          gen,
+          nextExp,
+          workspace,
+          key,
+        );
         return { workspace };
       }
       const usedBytes = this.#usedBytes(workspace, scope);
@@ -726,8 +761,8 @@ export class DirectoryReplica {
       this.#incrementPuts(scope, month);
       const gen = this.#nextGen();
       this.#db.run(
-        `INSERT INTO replica_objects (workspace, key, size, sha256, etag, created_at, generation, state, expires_at)
-         VALUES (?, ?, ?, ?, NULL, ?, ?, 'presigned', ?)`,
+        `INSERT INTO replica_objects (workspace, key, size, sha256, etag, created_at, generation, state, expires_at, next_check_at)
+         VALUES (?, ?, ?, ?, NULL, ?, ?, 'presigned', ?, 0)`,
         workspace,
         key,
         contentLength,
@@ -750,6 +785,9 @@ export class DirectoryReplica {
     return this.#db.ctx.storage.transactionSync(() => {
       const workspace = this.#resolveWorkspace(tokenHash, domain);
       this.#db.enterprise.checkWorkspaceWritable(workspace);
+      if (this.#db.one("SELECT 1 AS x FROM replica_inflight_puts WHERE workspace = ? AND key = ?", workspace, key)) {
+        fail(503, "fence_busy");
+      }
       const scope = this.#quotaScope(workspace);
       const month = utcMonth(nowMs);
       const { limitBytes } = this.#checkPutCap(workspace, scope, month);
@@ -758,15 +796,17 @@ export class DirectoryReplica {
       const usedBytes = this.#usedBytes(workspace, scope);
       if (usedBytes + deltaBytes > limitBytes) fail(429, "replica_storage_limit");
       this.#incrementPuts(scope, month);
-      const opId = this.#insertInflight(workspace, key, deltaBytes, Math.floor(nowMs / 1000));
+      const opId = this.#insertInflight(workspace, key, deltaBytes, Math.floor(nowMs / 1000), size, sha256);
       return { workspace, opId };
     });
   }
 
-  /** Finalizes an in-flight control PUT if the workspace still exists (never leaves orphan rows after deletion). */
+  /** Finalizes an in-flight control PUT only if the workspace and `opId` reservation still exist. */
   commitObjectPut(workspace: string, opId: string, key: string, sha256: string | null, size: number, etag: string, nowMs: number): void {
     this.#db.ctx.storage.transactionSync(() => {
       if (!this.#workspaceExists(workspace)) return;
+      const inflight = this.#db.one("SELECT delta_bytes FROM replica_inflight_puts WHERE id = ? AND workspace = ?", opId, workspace);
+      if (!inflight) return;
       this.#releaseInflight(workspace, opId);
       this.#upsertCommittedObject(workspace, key, size, sha256, etag, Math.floor(nowMs / 1000));
     });
@@ -792,25 +832,32 @@ export class DirectoryReplica {
     expectedPin: FencePin | null,
     expectedRoot: string | null,
     nowMs: number,
+    reconciled = false,
   ): PrepareFenceResult {
     return this.#db.ctx.storage.transactionSync(() => {
       const workspace = this.#resolveWorkspace(tokenHash, domain);
       this.#db.enterprise.checkWorkspaceWritable(workspace);
       const nowSec = Math.floor(nowMs / 1000);
+      const oldRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, key);
+      const old = oldRow ? rowToFence(oldRow) : null;
       const lock = this.#db.one("SELECT kind, op_id, expires_at FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, key);
       if (lock) {
         if (lock.kind === "gc") {
           if ((lock.expires_at as number) > nowSec) fail(503, "fence_busy");
           this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, key);
         } else {
-          return { needsReconcile: true, workspace, lockOpId: lock.op_id as string };
+          return {
+            needsReconcile: true,
+            workspace,
+            expectedLockOpId: lock.op_id as string,
+            expectedCurEtag: old?.etag ?? null,
+          };
         }
       }
-      const oldRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, key);
-      const old = oldRow ? rowToFence(oldRow) : null;
       if (old === null) {
         if (ifMatch !== null) {
-          return { needsReconcile: true, workspace, lockOpId: null };
+          if (reconciled) fail(412, "fence_conflict");
+          return { needsReconcile: true, workspace, expectedLockOpId: null, expectedCurEtag: null };
         }
         if (ifNoneMatch !== "*" || expectedPin !== null) fail(412, "fence_conflict");
       } else {
@@ -832,7 +879,7 @@ export class DirectoryReplica {
       const usedBytes = this.#usedBytes(workspace, scope);
       if (usedBytes + deltaBytes > limitBytes) fail(429, "replica_storage_limit");
       this.#incrementPuts(scope, month);
-      const inflightId = this.#insertInflight(workspace, key, deltaBytes, nowSec);
+      const inflightId = this.#insertInflight(workspace, key, deltaBytes, nowSec, size, sha256);
       const opId = crypto.randomUUID();
       this.#db.run(
         `INSERT INTO replica_fence_locks (workspace, key, kind, op_id, inflight_id, source, expires_at)
@@ -854,7 +901,11 @@ export class DirectoryReplica {
     });
   }
 
-  /** Atomically commits a published fence if workspace, publish lock, and prior snapshot still match. */
+  /**
+   * Atomically commits a published fence. Supports idempotent settlement if a concurrent reconcile
+   * already wrote the exact published state, and commits directly if `cur` still matches `expectedOld`
+   * (R2 conditional write already succeeded, avoiding R2=F2 / DO=F1 split-brain).
+   */
   commitFencePublish(
     workspace: string,
     opId: string,
@@ -872,13 +923,28 @@ export class DirectoryReplica {
     this.#db.ctx.storage.transactionSync(() => {
       if (!this.#workspaceExists(workspace)) return;
       const lock = this.#db.one("SELECT kind, op_id FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, key);
-      if (!lock || lock.kind !== "publish" || lock.op_id !== opId) fail(412, "fence_conflict");
       const curRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, key);
       const cur = curRow ? rowToFence(curRow) : null;
+      const isOwnLock = Boolean(lock && lock.kind === "publish" && lock.op_id === opId);
+      if (
+        cur !== null &&
+        cur.etag === newEtag &&
+        cur.source === source &&
+        sameFencePin(cur.pin, nextPin) &&
+        cur.root === nextRoot
+      ) {
+        this.#releaseInflight(workspace, inflightId);
+        if (isOwnLock) {
+          this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ? AND op_id = ?", workspace, key, opId);
+        }
+        return;
+      }
       if (!sameSnapshot(cur, expectedOld)) fail(412, "fence_conflict");
       const nowSec = Math.floor(nowMs / 1000);
       this.#releaseInflight(workspace, inflightId);
-      this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ? AND op_id = ?", workspace, key, opId);
+      if (isOwnLock) {
+        this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ? AND op_id = ?", workspace, key, opId);
+      }
       this.#db.run(
         `INSERT INTO replica_fences (workspace, key, source, pin_owner, pin_epoch, pin_revision, pin_hash, pin_ledger, root, etag, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -920,12 +986,14 @@ export class DirectoryReplica {
 
   /**
    * Reconciles `replica_fences` and any crashed/leftover `publish` lock from an authoritative R2 HEAD result.
-   * Refuses to clobber an active unexpired `publish` lock unless R2 already holds a newer fence object.
+   * Guarded by `(expectedLockOpId, expectedCurEtag)` and strict `(epoch, revision)` monotonicity so a late
+   * HEAD can never roll back an advanced fence or delete a newer lock.
    */
   reconcileFence(
     workspace: string,
     key: string,
-    lockOpId: string | null,
+    expectedLockOpId: string | null,
+    expectedCurEtag: string | null,
     snapshot: ReplicaFenceHeadSnapshot | null,
     nowMs: number,
   ): void {
@@ -935,19 +1003,21 @@ export class DirectoryReplica {
       const lock = this.#db.one("SELECT kind, op_id, inflight_id, expires_at FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, key);
       const curRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, key);
       const cur = curRow ? rowToFence(curRow) : null;
+      const curLockOpId = (lock?.op_id as string | undefined) ?? null;
+      const curEtag = cur?.etag ?? null;
+      if (curLockOpId !== expectedLockOpId || curEtag !== expectedCurEtag) return;
+      const r2IsNewer = snapshot !== null && (cur === null || (snapshot.etag !== cur.etag && isNewerPin(snapshot.pin, cur.pin)));
       if (lock) {
         if (lock.kind === "gc") {
           if ((lock.expires_at as number) > nowSec) fail(503, "fence_busy");
         } else {
-          if (lockOpId !== null && lock.op_id !== lockOpId) fail(503, "fence_busy");
           const unexpired = (lock.expires_at as number) > nowSec;
-          const r2IsNewer = snapshot !== null && (cur === null || cur.etag !== snapshot.etag);
           if (unexpired && !r2IsNewer) fail(503, "fence_busy");
           this.#releaseInflight(workspace, (lock.inflight_id as string | null) ?? null);
         }
         this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ? AND op_id = ?", workspace, key, lock.op_id as string);
       }
-      if (snapshot !== null) {
+      if (snapshot !== null && (cur === null || isNewerPin(snapshot.pin, cur.pin))) {
         this.#db.run(
           `INSERT INTO replica_fences (workspace, key, source, pin_owner, pin_epoch, pin_revision, pin_hash, pin_ledger, root, etag, updated_at)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -988,22 +1058,31 @@ export class DirectoryReplica {
     expectedPin: FencePin,
     expectedRoot: string | null,
     nowMs: number,
+    reconciled = false,
   ): BeginGcResult {
     return this.#db.ctx.storage.transactionSync(() => {
       const workspace = this.#resolveWorkspace(tokenHash, domain);
       this.#db.enterprise.checkWorkspaceWritable(workspace);
       const nowSec = Math.floor(nowMs / 1000);
+      const curRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, fenceKey);
+      const cur = curRow ? rowToFence(curRow) : null;
       const lock = this.#db.one("SELECT kind, op_id, expires_at FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, fenceKey);
       if (lock) {
         if (lock.kind === "publish") {
-          return { needsReconcile: true, workspace, lockOpId: lock.op_id as string };
+          return {
+            needsReconcile: true,
+            workspace,
+            expectedLockOpId: lock.op_id as string,
+            expectedCurEtag: cur?.etag ?? null,
+          };
         }
         if ((lock.expires_at as number) > nowSec) fail(503, "fence_busy");
         this.#db.run("DELETE FROM replica_fence_locks WHERE workspace = ? AND key = ?", workspace, fenceKey);
       }
-      const curRow = this.#db.one("SELECT * FROM replica_fences WHERE workspace = ? AND key = ?", workspace, fenceKey);
-      const cur = curRow ? rowToFence(curRow) : null;
-      if (!cur) return { needsReconcile: true, workspace, lockOpId: null };
+      if (!cur) {
+        if (reconciled) fail(412, "stale_fence");
+        return { needsReconcile: true, workspace, expectedLockOpId: null, expectedCurEtag: null };
+      }
       if (
         cur.source !== source ||
         cur.etag !== ifMatch ||
@@ -1027,9 +1106,33 @@ export class DirectoryReplica {
     });
   }
 
+  /** Renews an active GC lock before sending subsequent delete batches; fails closed if the lock was lost or expired. */
+  renewGcLock(workspace: string, fenceKey: string, opId: string, nowMs: number): { ok: boolean } {
+    return this.#db.ctx.storage.transactionSync(() => {
+      const nowSec = Math.floor(nowMs / 1000);
+      const lock = this.#db.one(
+        "SELECT 1 AS x FROM replica_fence_locks WHERE workspace = ? AND key = ? AND kind = 'gc' AND op_id = ? AND expires_at > ?",
+        workspace,
+        fenceKey,
+        opId,
+        nowSec,
+      );
+      if (!lock) return { ok: false };
+      this.#db.run(
+        "UPDATE replica_fence_locks SET expires_at = ? WHERE workspace = ? AND key = ? AND kind = 'gc' AND op_id = ?",
+        nowSec + FENCE_GC_LOCK_SEC,
+        workspace,
+        fenceKey,
+        opId,
+      );
+      return { ok: true };
+    });
+  }
+
   /**
-   * Releases the GC lock and removes deleted object rows only when they predate the GC snapshot
-   * and are not unexpired presigns (prevents deleting bytes for newer uploads or late presigned PUTs).
+   * Releases the GC lock and removes deleted object rows only when they predate the GC snapshot.
+   * Rows still within `expires_at + PRESIGN_GRACE_SEC` are downgraded to `'presigned'` (retaining quota)
+   * so cron HEAD reconciles them after expiry + grace.
    */
   finishGcDelete(
     workspace: string,
@@ -1046,17 +1149,24 @@ export class DirectoryReplica {
       let reclaimed = 0;
       for (const key of deletedKeys) {
         const row = this.#db.one(
-          `SELECT size FROM replica_objects
-           WHERE workspace = ? AND key = ?
-             AND generation <= ?
-             AND (state = 'committed' OR expires_at <= ?)`,
+          "SELECT size, generation, expires_at FROM replica_objects WHERE workspace = ? AND key = ? AND generation <= ?",
           workspace,
           key,
           snapshotGen,
-          nowSec,
         );
         if (!row) continue;
-        this.#db.run("DELETE FROM replica_objects WHERE workspace = ? AND key = ?", workspace, key);
+        const exp = row.expires_at as number | null;
+        const gen = row.generation as number;
+        if (exp !== null && exp + PRESIGN_GRACE_SEC > nowSec) {
+          this.#db.run(
+            "UPDATE replica_objects SET state = 'presigned', etag = NULL, next_check_at = 0 WHERE workspace = ? AND key = ? AND generation = ?",
+            workspace,
+            key,
+            gen,
+          );
+          continue;
+        }
+        this.#db.run("DELETE FROM replica_objects WHERE workspace = ? AND key = ? AND generation = ?", workspace, key, gen);
         reclaimed += row.size as number;
       }
       if (reclaimed > 0) this.#addTotals(workspace, -reclaimed, 0);
@@ -1065,7 +1175,7 @@ export class DirectoryReplica {
 
   cleanupDue(nowSec: number, limit = 10): string[] {
     return this.#db.rows(
-      "SELECT workspace FROM replica_r2_cleanup WHERE next_at <= ? ORDER BY next_at LIMIT ?",
+      "SELECT workspace FROM replica_cleanup WHERE next_at <= ? ORDER BY next_at LIMIT ?",
       nowSec,
       limit,
     ).map((r) => r.workspace as string);
@@ -1073,81 +1183,104 @@ export class DirectoryReplica {
 
   cleanupRetry(workspace: string, nextAt: number): void {
     this.#db.run(
-      "UPDATE replica_r2_cleanup SET next_at = ?, attempts = attempts + 1 WHERE workspace = ?",
+      "UPDATE replica_cleanup SET next_at = ?, attempts = attempts + 1 WHERE workspace = ?",
       nextAt,
       workspace,
     );
   }
 
   cleanupDone(workspace: string): void {
-    this.#db.run("DELETE FROM replica_r2_cleanup WHERE workspace = ?", workspace);
+    this.#db.run("DELETE FROM replica_cleanup WHERE workspace = ?", workspace);
   }
 
   expiredPresignsDue(nowSec: number, limit = 20): ExpiredPresignRow[] {
     return this.#db.rows(
-      `SELECT workspace, key, generation, size FROM replica_objects
-       WHERE state = 'presigned' AND expires_at IS NOT NULL AND expires_at + ? <= ?
-       ORDER BY expires_at LIMIT ?`,
+      `SELECT workspace, key, generation, size, expires_at FROM replica_objects
+       WHERE state = 'presigned' AND expires_at IS NOT NULL AND expires_at + ? <= ? AND next_check_at <= ?
+       ORDER BY next_check_at, expires_at LIMIT ?`,
       PRESIGN_GRACE_SEC,
+      nowSec,
       nowSec,
       limit,
     ) as unknown as ExpiredPresignRow[];
   }
 
-  confirmPresign(workspace: string, key: string, generation: number, actualSize: number, etag: string | null, nowSec: number): void {
+  confirmPresign(workspace: string, key: string, generation: number, expectedExpiresAt: number, actualSize: number, etag: string | null, nowSec: number): void {
     this.#db.ctx.storage.transactionSync(() => {
       if (!this.#workspaceExists(workspace)) return;
       const row = this.#db.one(
-        "SELECT size FROM replica_objects WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ?",
+        "SELECT size FROM replica_objects WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ? AND expires_at = ?",
         workspace,
         key,
         generation,
+        expectedExpiresAt,
       );
       if (!row) return;
       this.#db.run(
-        "UPDATE replica_objects SET state = 'committed', size = ?, etag = ?, expires_at = NULL, created_at = ? WHERE workspace = ? AND key = ? AND generation = ?",
+        "UPDATE replica_objects SET state = 'committed', size = ?, etag = ?, created_at = ?, next_check_at = 0 WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ? AND expires_at = ?",
         actualSize,
         etag,
         nowSec,
         workspace,
         key,
         generation,
+        expectedExpiresAt,
       );
       const delta = actualSize - (row.size as number);
       if (delta !== 0) this.#addTotals(workspace, delta, 0);
     });
   }
 
-  expirePresign(workspace: string, key: string, generation: number): void {
+  expirePresign(workspace: string, key: string, generation: number, expectedExpiresAt: number): void {
     this.#db.ctx.storage.transactionSync(() => {
       if (!this.#workspaceExists(workspace)) return;
       const row = this.#db.one(
-        "SELECT size FROM replica_objects WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ?",
+        "SELECT size FROM replica_objects WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ? AND expires_at = ?",
         workspace,
         key,
         generation,
+        expectedExpiresAt,
       );
       if (!row) return;
       this.#db.run(
-        "DELETE FROM replica_objects WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ?",
+        "DELETE FROM replica_objects WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ? AND expires_at = ?",
         workspace,
         key,
         generation,
+        expectedExpiresAt,
       );
       this.#addTotals(workspace, -(row.size as number), 0);
     });
   }
 
-  staleInflightDue(cutoffSec: number, limit = 20): StaleInflightRow[] {
+  retryExpiredPresign(workspace: string, key: string, generation: number, expectedExpiresAt: number, nextCheckAt: number): void {
+    this.#db.run(
+      "UPDATE replica_objects SET next_check_at = ? WHERE workspace = ? AND key = ? AND state = 'presigned' AND generation = ? AND expires_at = ?",
+      nextCheckAt,
+      workspace,
+      key,
+      generation,
+      expectedExpiresAt,
+    );
+  }
+
+  staleInflightDue(cutoffSec: number, nowSec: number, limit = 20): StaleInflightRow[] {
     return this.#db.rows(
-      `SELECT p.id, p.workspace, p.key, p.delta_bytes, l.key AS lock_key, l.op_id AS lock_op_id, l.kind AS lock_kind
+      `SELECT p.id, p.workspace, p.key, p.delta_bytes, p.target_size, p.target_sha256,
+              l.key AS lock_key, l.op_id AS lock_op_id, l.kind AS lock_kind, f.etag AS lock_cur_etag
        FROM replica_inflight_puts p
        LEFT JOIN replica_fence_locks l ON l.inflight_id = p.id
-       WHERE p.created_at <= ?
-       ORDER BY p.created_at LIMIT ?`,
+       LEFT JOIN replica_fences f ON f.workspace = l.workspace AND f.key = l.key
+       WHERE p.created_at <= ? AND p.next_check_at <= ?
+       ORDER BY p.next_check_at, p.created_at LIMIT ?`,
       cutoffSec,
+      nowSec,
       limit,
     ) as unknown as StaleInflightRow[];
+  }
+
+  retryStaleInflight(id: string, nextCheckAt: number): void {
+    this.#db.run("UPDATE replica_inflight_puts SET next_check_at = ? WHERE id = ?", nextCheckAt, id);
   }
 
   pruneMonthlyUsage(beforeMonth: string): void {

@@ -6,6 +6,7 @@ import { bearerToken, clock, reply } from "./auth";
 import type { Directory } from "./directory";
 import {
   CLEANUP_RETRY_BACKOFF_SEC,
+  CONTROL_PUT_TIMEOUT_MS,
   encodeS3Path,
   formatFencePinHeader,
   INFLIGHT_STALE_SEC,
@@ -24,7 +25,9 @@ import {
   PRESIGN_TTL_DEFAULT_SEC,
   PRESIGN_TTL_MAX_SEC,
   PRESIGN_TTL_MIN_SEC,
+  RECONCILE_RETRY_BACKOFF_SEC,
   REPLICA_TOKEN_PREFIX,
+  sameFencePin,
   sha256Hex,
   strongTag,
   trimTrailingSlash,
@@ -89,12 +92,13 @@ function replicaError(error: unknown): Response {
   throw error;
 }
 
-function r2Client(cfg: ReplicaR2Config): AwsClient {
+function r2Client(cfg: ReplicaR2Config, retries = 0): AwsClient {
   return new AwsClient({
     accessKeyId: cfg.access_key_id,
     secretAccessKey: cfg.secret_access_key,
     service: "s3",
     region: cfg.region,
+    retries,
   });
 }
 
@@ -257,9 +261,16 @@ function escapeXml(value: string): string {
     .replaceAll("'", "&apos;");
 }
 
-/** Strips the tenant `${workspace}/` prefix from ListObjectsV2 XML and fails closed on any foreign key. */
+function hasCompleteListXml(xml: string): boolean {
+  if (!/<\/ListBucketResult>/i.test(xml)) return false;
+  const opens = (xml.match(/<Key>/g) ?? []).length;
+  const closes = (xml.match(/<\/Key>/g) ?? []).length;
+  return opens === closes;
+}
+
+/** Strips the tenant `${workspace}/` prefix from ListObjectsV2 XML and fails closed on any foreign key or truncated XML. */
 function rewriteListXml(xml: string, workspace: string): string | null {
-  if (!/<IsTruncated>(?:true|false)<\/IsTruncated>/i.test(xml)) return null;
+  if (!hasCompleteListXml(xml) || !/<IsTruncated>(?:true|false)<\/IsTruncated>/i.test(xml)) return null;
   const tenantPrefix = `${workspace}/`;
   let leaked = false;
 
@@ -304,6 +315,7 @@ function rewriteListXml(xml: string, workspace: string): string | null {
 }
 
 function parseListPage(xml: string, workspace: string): { keys: string[]; isTruncated: boolean; nextToken: string | null } | null {
+  if (!hasCompleteListXml(xml)) return null;
   const truncMatch = /<IsTruncated>(true|false)<\/IsTruncated>/i.exec(xml);
   if (!truncMatch) return null;
   const isTruncated = truncMatch[1]!.toLowerCase() === "true";
@@ -355,7 +367,8 @@ async function reconcileFenceFromR2(
   dir: DurableObjectStub<Directory>,
   workspace: string,
   fenceKey: string,
-  lockOpId: string | null,
+  expectedLockOpId: string | null,
+  expectedCurEtag: string | null,
   nowMs: number,
 ): Promise<Response | null> {
   const client = r2Client(r2);
@@ -376,7 +389,7 @@ async function reconcileFenceFromR2(
     return reply({ error: "fence_busy" }, 503);
   }
   try {
-    await dir.replicaReconcileFence(workspace, fenceKey, lockOpId, snapshot, nowMs);
+    await dir.replicaReconcileFence(workspace, fenceKey, expectedLockOpId, expectedCurEtag, snapshot, nowMs);
   } catch (error) {
     return replicaError(error);
   }
@@ -453,11 +466,16 @@ async function deleteObjectsBatch(
     const rel = raw.slice(tenantPrefix.length);
     if (allowed.has(rel) && !seen.has(rel)) {
       seen.add(rel);
-      errors.push({
-        key: rel,
-        code: cm ? unescapeXml(cm[1]!) : "DeleteError",
-        message: mm ? unescapeXml(mm[1]!) : "R2 failed to delete object",
-      });
+      const code = cm ? unescapeXml(cm[1]!) : "DeleteError";
+      if (code === "NoSuchKey") {
+        deleted.push(rel);
+      } else {
+        errors.push({
+          key: rel,
+          code,
+          message: mm ? unescapeXml(mm[1]!) : "R2 failed to delete object",
+        });
+      }
     }
   }
 
@@ -490,6 +508,12 @@ async function handlePresignPut(request: Request, dir: DurableObjectStub<Directo
   const ttlSec = body.ttlSec === undefined ? PRESIGN_TTL_DEFAULT_SEC : body.ttlSec;
   if (typeof ttlSec !== "number" || !Number.isSafeInteger(ttlSec) || ttlSec < PRESIGN_TTL_MIN_SEC || ttlSec > PRESIGN_TTL_MAX_SEC) {
     return reply({ error: "invalid_ttl" }, 400);
+  }
+
+  try {
+    new URL(r2ObjectUrl(r2, domain, key));
+  } catch {
+    return reply({ error: "invalid_key" }, 400);
   }
 
   const nowMs = clock.now();
@@ -695,9 +719,10 @@ async function handleControlPut(
         [condHeader[0]]: condHeader[1],
       },
       body,
+      signal: AbortSignal.timeout(CONTROL_PUT_TIMEOUT_MS),
     });
   } catch (error) {
-    // Outcome unknown on network error: keep inflight reservation for cron HEAD reconciliation.
+    // Outcome unknown on network error or timeout: keep inflight reservation for cron HEAD reconciliation.
     throw error;
   }
 
@@ -769,10 +794,10 @@ async function handleFencePublish(request: Request, dir: DurableObjectStub<Direc
     return replicaError(error);
   }
   if (prep.needsReconcile) {
-    const errRes = await reconcileFenceFromR2(r2, dir, prep.workspace, key, prep.lockOpId, nowMs);
+    const errRes = await reconcileFenceFromR2(r2, dir, prep.workspace, key, prep.expectedLockOpId, prep.expectedCurEtag, nowMs);
     if (errRes) return errRes;
     try {
-      prep = await dir.replicaPrepareFencePublish(tokenHash, domain, key, source, body.byteLength, bodySha, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs);
+      prep = await dir.replicaPrepareFencePublish(tokenHash, domain, key, source, body.byteLength, bodySha, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs, true);
     } catch (error) {
       return replicaError(error);
     }
@@ -794,6 +819,7 @@ async function handleFencePublish(request: Request, dir: DurableObjectStub<Direc
         ...(ifNoneMatch ? { "if-none-match": ifNoneMatch } : { "if-match": ifMatch! }),
       },
       body,
+      signal: AbortSignal.timeout(CONTROL_PUT_TIMEOUT_MS),
     });
   } catch (error) {
     // Outcome unknown: retain publish lock & inflight reservation for R2 HEAD reconciliation.
@@ -853,6 +879,22 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
       return reply({ error: "stale_fence" }, 412);
     }
   }
+  if (body.pin !== undefined) {
+    if (!body.pin || typeof body.pin !== "object" || Array.isArray(body.pin)) {
+      return reply({ error: "stale_fence" }, 412);
+    }
+    const bp = body.pin as Record<string, unknown>;
+    const bodyLedger = bp.ledger === null ? null : bp.ledger;
+    if (
+      bp.owner !== pin.owner ||
+      bp.epoch !== pin.epoch ||
+      bp.revision !== pin.revision ||
+      bp.hash !== pin.hash ||
+      bodyLedger !== pin.ledger
+    ) {
+      return reply({ error: "stale_fence" }, 412);
+    }
+  }
 
   if (!Array.isArray(body.keys) || body.keys.length > MAX_REPLICA_GC_KEYS || !body.keys.every((k) => typeof k === "string")) {
     return reply({ error: "invalid_request" }, 400);
@@ -876,10 +918,10 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
     return replicaError(error);
   }
   if (lock.needsReconcile) {
-    const errRes = await reconcileFenceFromR2(r2, dir, lock.workspace, fenceKey, lock.lockOpId, nowMs);
+    const errRes = await reconcileFenceFromR2(r2, dir, lock.workspace, fenceKey, lock.expectedLockOpId, lock.expectedCurEtag, nowMs);
     if (errRes) return errRes;
     try {
-      lock = await dir.replicaBeginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, pin, root.value, nowMs);
+      lock = await dir.replicaBeginGcDelete(tokenHash, domain, fenceKey, source, ifMatch, pin, root.value, nowMs, true);
     } catch (error) {
       return replicaError(error);
     }
@@ -893,6 +935,15 @@ async function handleGcDelete(request: Request, dir: DurableObjectStub<Directory
     if (uniqueKeys.length > 0) {
       const client = r2Client(r2);
       for (let i = 0; i < uniqueKeys.length; i += S3_DELETE_BATCH_SIZE) {
+        if (i > 0) {
+          const renewed = await dir.replicaRenewGcLock(workspace, fenceKey, opId, clock.now());
+          if (!renewed.ok) {
+            for (const rem of uniqueKeys.slice(i)) {
+              errors.push({ key: rem, code: "LockLost", message: "GC lock lost before batch delete" });
+            }
+            break;
+          }
+        }
         const batch = uniqueKeys.slice(i, i + S3_DELETE_BATCH_SIZE);
         const res = await deleteObjectsBatch(client, r2, workspace, batch);
         deleted.push(...res.deleted);
@@ -955,6 +1006,7 @@ export async function reapReplicaCleanup(env: Env, limit = 10): Promise<void> {
     try {
       let continuation: string | null = null;
       let complete = false;
+      let deletedAny = false;
       for (;;) {
         const target = new URL(`${r2.endpoint}/${r2.bucket}`);
         target.searchParams.set("list-type", "2");
@@ -973,8 +1025,24 @@ export async function reapReplicaCleanup(env: Env, limit = 10): Promise<void> {
           if (del.errors.length > 0) {
             throw new Error(`batch delete had ${del.errors.length} error(s)`);
           }
+          deletedAny = true;
         }
         if (!page.isTruncated) {
+          if (deletedAny) {
+            const confirmUrl = new URL(`${r2.endpoint}/${r2.bucket}`);
+            confirmUrl.searchParams.set("list-type", "2");
+            confirmUrl.searchParams.set("prefix", `${workspace}/`);
+            confirmUrl.searchParams.set("max-keys", "1");
+            const confirmRes = await client.fetch(confirmUrl.href, { method: "GET" });
+            if (!confirmRes.ok) {
+              await confirmRes.body?.cancel().catch(() => {});
+              throw new Error(`confirm list failed with ${confirmRes.status}`);
+            }
+            const confirmPage = parseListPage(await confirmRes.text(), workspace);
+            if (!confirmPage || confirmPage.keys.length > 0 || confirmPage.isTruncated) {
+              throw new Error("prefix not empty on confirmation list");
+            }
+          }
           complete = true;
           break;
         }
@@ -992,7 +1060,8 @@ export async function reapReplicaCleanup(env: Env, limit = 10): Promise<void> {
 
 /**
  * Cron task: reconciles expired presigned objects (HEAD 200 commits actual size, 404 releases bytes),
- * stale in-flight control/fence writes (>120s), and prunes monthly PUT rows older than 3 months.
+ * stale in-flight control/fence writes (>180s), backs off failing items to avoid head-of-line blocking,
+ * and prunes monthly PUT rows older than 3 months.
  */
 export async function reconcileReplicaState(env: Env, limit = 20): Promise<void> {
   const r2 = parseReplicaR2(env);
@@ -1008,23 +1077,28 @@ export async function reconcileReplicaState(env: Env, limit = 20): Promise<void>
       const head = await client.fetch(r2ObjectUrl(r2, row.workspace, row.key), { method: "HEAD" });
       await head.body?.cancel().catch(() => {});
       if (head.status === 404) {
-        await dir.replicaExpirePresign(row.workspace, row.key, row.generation);
+        await dir.replicaExpirePresign(row.workspace, row.key, row.generation, row.expires_at);
       } else if (head.ok) {
         const lenRaw = head.headers.get("content-length")?.trim() ?? "";
         const actualSize = /^\d+$/.test(lenRaw) ? Number(lenRaw) : row.size;
         const etag = strongTag(head.headers.get("etag")?.trim());
-        await dir.replicaConfirmPresign(row.workspace, row.key, row.generation, actualSize, etag, nowSec);
+        await dir.replicaConfirmPresign(row.workspace, row.key, row.generation, row.expires_at, actualSize, etag, nowSec);
+      } else {
+        await dir.replicaRetryExpiredPresign(row.workspace, row.key, row.generation, row.expires_at, nowSec + RECONCILE_RETRY_BACKOFF_SEC);
       }
     } catch {
-      // Retry on the next cron tick.
+      await dir.replicaRetryExpiredPresign(row.workspace, row.key, row.generation, row.expires_at, nowSec + RECONCILE_RETRY_BACKOFF_SEC).catch(() => {});
     }
   }
 
-  const inflights = await dir.replicaStaleInflightDue(nowSec - INFLIGHT_STALE_SEC, limit);
+  const inflights = await dir.replicaStaleInflightDue(nowSec - INFLIGHT_STALE_SEC, nowSec, limit);
   for (const row of inflights) {
     try {
       if (row.lock_kind === "publish" && row.lock_key) {
-        await reconcileFenceFromR2(r2, dir, row.workspace, row.lock_key, row.lock_op_id, nowMs);
+        const errRes = await reconcileFenceFromR2(r2, dir, row.workspace, row.lock_key, row.lock_op_id, row.lock_cur_etag, nowMs);
+        if (errRes) {
+          await dir.replicaRetryStaleInflight(row.id, nowSec + RECONCILE_RETRY_BACKOFF_SEC).catch(() => {});
+        }
         continue;
       }
       const head = await client.fetch(r2ObjectUrl(r2, row.workspace, row.key), { method: "HEAD" });
@@ -1036,10 +1110,14 @@ export async function reconcileReplicaState(env: Env, limit = 20): Promise<void>
         const etag = strongTag(head.headers.get("etag")?.trim());
         if (/^\d+$/.test(lenRaw) && etag) {
           await dir.replicaCommitObjectPut(row.workspace, row.id, row.key, null, Number(lenRaw), etag, nowMs);
+        } else {
+          await dir.replicaRetryStaleInflight(row.id, nowSec + RECONCILE_RETRY_BACKOFF_SEC);
         }
+      } else {
+        await dir.replicaRetryStaleInflight(row.id, nowSec + RECONCILE_RETRY_BACKOFF_SEC);
       }
     } catch {
-      // Retry on the next cron tick.
+      await dir.replicaRetryStaleInflight(row.id, nowSec + RECONCILE_RETRY_BACKOFF_SEC).catch(() => {});
     }
   }
 
