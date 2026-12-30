@@ -10,31 +10,33 @@ pub enum DbSettle {
 pub struct DbGuard {
   tables : Array[String]
   require_trusted : Bool
+  allow_read_only : Bool
   mut db_id : Int
   mut losses : Int64
   gens : Array[Int64]
   mut valid : Bool
 }
 
-pub fn DbGuard::new(tables : Array[String], require_trusted~ : Bool = true) -> DbGuard {
+pub fn DbGuard::new(tables : Array[String], require_trusted~ : Bool = true, allow_read_only~ : Bool = false) -> DbGuard {
   let names : Array[String] = []
   let gens : Array[Int64] = []
   for name in tables {
     names.push(name)
     gens.push(0L)
   }
-  DbGuard::{ tables: names, require_trusted, db_id: -1, losses: 0L, gens, valid: false }
+  DbGuard::{ tables: names, require_trusted, allow_read_only, db_id: -1, losses: 0L, gens, valid: false }
 }
 
-/// Project this guard onto a single tracked table by index, preserving `require_trusted`,
+/// Project this guard onto a single tracked table by index, preserving `require_trusted`, `allow_read_only`,
 /// `db_id`, `losses`, `gens[index]`, and `valid` (returns an invalid empty guard if out of range).
 pub fn DbGuard::for_table(self : DbGuard, index : Int) -> DbGuard {
   if index < 0 || index >= self.tables.length() || index >= self.gens.length() {
-    return DbGuard::{ tables: [], require_trusted: self.require_trusted, db_id: -1, losses: 0L, gens: [], valid: false }
+    return DbGuard::{ tables: [], require_trusted: self.require_trusted, allow_read_only: self.allow_read_only, db_id: -1, losses: 0L, gens: [], valid: false }
   }
   DbGuard::{
     tables: [self.tables[index]],
     require_trusted: self.require_trusted,
+    allow_read_only: self.allow_read_only,
     db_id: self.db_id,
     losses: self.losses,
     gens: [self.gens[index]],
@@ -51,7 +53,7 @@ pub fn DbGuard::is_valid(self : DbGuard) -> Bool {
 }
 
 pub fn DbGuard::usable(self : DbGuard, db : sql::Sql) -> Bool {
-  !db.is_closed() && (if self.require_trusted { row_cache_trusted(db) } else { !db.is_read_only() })
+  !db.is_closed() && (if self.require_trusted { row_cache_trusted(db) } else if self.allow_read_only { true } else { !db.is_read_only() })
 }
 
 pub fn DbGuard::same_db(self : DbGuard, db : sql::Sql) -> Bool {
@@ -83,6 +85,7 @@ pub fn DbGuard::copy(self : DbGuard) -> DbGuard {
   DbGuard::{
     tables: self.tables.copy(),
     require_trusted: self.require_trusted,
+    allow_read_only: self.allow_read_only,
     db_id: self.db_id,
     losses: self.losses,
     gens: self.gens.copy(),

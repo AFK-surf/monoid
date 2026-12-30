@@ -399,3 +399,64 @@ test "keyed cache: DbGuard::is_current_at checks bounds, writes, rollback, read-
   untrusted.close()
   m1.dispose()
 }
+
+test "keyed cache: DbGuard allow_read_only is opt-in, preserved by copy/for_table, and invalidated cleanly" {
+  let m1 = RowCacheMockDb::new()
+  let db = rc_open(m1, trusted=false)
+  let g_default = DbGuard::new(["workspace", "draft"], require_trusted=false)
+  let g_trusted = DbGuard::new(["workspace", "draft"], require_trusted=true, allow_read_only=true)
+  let g_ro = DbGuard::new(["workspace", "draft"], require_trusted=false, allow_read_only=true)
+
+  db.set_read_only(true)
+  rc_must(!g_default.allow_read_only && g_default.settle(db) is DbSettle::Unusable && !g_default.is_current(db), "default rejects read-only")
+  rc_must(g_trusted.allow_read_only && g_trusted.settle(db) is DbSettle::Unusable && !g_trusted.is_current(db), "require_trusted still rejects read-only")
+  rc_must(g_ro.allow_read_only && g_ro.settle(db) is DbSettle::Reset && g_ro.is_current(db), "opt-in accepts unclosed read-only")
+
+  let g_copy = g_ro.copy()
+  let g_proj = g_ro.for_table(1)
+  let g_oob = g_ro.for_table(9)
+  rc_must(g_copy.allow_read_only && g_copy.is_current(db), "copy preserves allow_read_only")
+  rc_must(g_proj.allow_read_only && g_proj.is_current(db) && g_oob.allow_read_only && !g_oob.is_valid(), "for_table preserves allow_read_only")
+
+  // invalidate_caches bumps any_table_gen and invalidates read-only guards.
+  db.invalidate_caches()
+  rc_must(!g_ro.is_current(db) && !g_copy.is_current(db) && !g_proj.is_current(db), "invalidate_caches invalidates read-only guard")
+  rc_must(g_ro.settle(db) is DbSettle::Reset && g_ro.is_current(db), "resettle on read-only after invalidate")
+
+  // set_read_only toggle invalidates even without a write.
+  db.set_read_only(false)
+  rc_must(!g_ro.is_current(db), "ro->rw invalidates")
+  let _ = unwrap_s(db.run("UPDATE workspace SET id = id WHERE 0", []))
+  db.set_read_only(true)
+  rc_must(!g_ro.is_current(db), "ro->rw->write->ro invalidates")
+
+  // Write invalidates while writable.
+  db.set_read_only(false)
+  rc_must(g_ro.settle(db) is DbSettle::Reset && g_ro.is_current(db), "settle writable")
+  let _ = unwrap_s(db.run("UPDATE draft SET id = id WHERE 0", []))
+  rc_must(!g_ro.is_current(db), "write invalidates")
+
+  // Deferred rollback invalidates.
+  rc_must(g_ro.settle(db) is DbSettle::Reset && g_ro.is_current(db), "resettle before rollback")
+  let _ = db.in_soon_tx(fn(_ : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }, fn(b : sql::Burst) -> sql::SqlResult[Int] {
+    b.run("UPDATE workspace SET id = id WHERE 0", [])
+  })
+  db.rollback_soon()
+  rc_must(!g_ro.is_current(db), "rollback invalidates")
+
+  // Closing invalidates even with allow_read_only=true.
+  db.set_read_only(true)
+  rc_must(g_ro.settle(db) is DbSettle::Reset && g_ro.is_current(db), "resettle ro before close")
+  db.close()
+  rc_must(!g_ro.is_current(db) && g_ro.settle(db) is DbSettle::Unusable, "close invalidates")
+
+  // On a trusted handle, require_trusted=true + allow_read_only=true succeeds while writable and rejects read-only.
+  let db_t = rc_open(m1, trusted=true)
+  let g_t_ro = DbGuard::new(["workspace", "draft"], require_trusted=true, allow_read_only=true)
+  rc_must(g_t_ro.settle(db_t) is DbSettle::Reset && g_t_ro.is_current(db_t), "trusted allow_read_only settles while writable")
+  db_t.set_read_only(true)
+  rc_must(!g_t_ro.is_current(db_t) && g_t_ro.settle(db_t) is DbSettle::Unusable, "trusted allow_read_only rejects read-only")
+  db_t.close()
+
+  m1.dispose()
+}

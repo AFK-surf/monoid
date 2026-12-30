@@ -409,7 +409,6 @@ const R23_TABLE_GEN_MOST = {
   "packages/sync/src/cc_chat_opened.pion": 9,
   "packages/sync/src/cc_chat_opened_pack.pion": 8,
   "packages/sync/src/cc_station_hooks.pion": 1,
-  "packages/sync/src/station_chat_hot.pion": 19,
   "packages/sync/src/station_chat_slice.pion": 2,
   "packages/sync/src/station_events_burst.pion": 7,
   "packages/sync/src/station_events_sse.pion": 2,
