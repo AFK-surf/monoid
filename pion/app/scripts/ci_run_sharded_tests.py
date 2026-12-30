@@ -1125,6 +1125,20 @@ def _main_impl() -> int:
             if args.write_reach_dir:
                 wr = os.path.join(tmp_dir, f"reach-raw-{variant_reach_name(key)}")
                 raw_reach_paths[key] = wr
+            elif aff is None and not args.reuse_testbin:
+                # Populate ssa/*.reach in the shared CAS whenever a run can write back
+                # to main's cache (build-only on push:main, schedule/workflow_dispatch, or
+                # push:main fallback without --write-reach-dir) so ci_core_reach.py
+                # heal-manifests does not evict reach-less multi-chunk manifests later.
+                # Discarded with tmp_dir and never added to raw_reach_paths. Skip on PRs
+                # and local runs because those never save pion-ui-cas-* (+0.46s warm,
+                # +5.41s cold on sfapp_realsize).
+                saves_main_cas = (
+                    os.environ.get("GITHUB_REF") == "refs/heads/main"
+                    and os.environ.get("GITHUB_EVENT_NAME") in ("push", "schedule", "workflow_dispatch")
+                )
+                if args.build_only or saves_main_cas:
+                    wr = os.path.join(tmp_dir, f"reach-warm-{variant_reach_name(key)}")
             return aff, wr
 
         def record_variant(

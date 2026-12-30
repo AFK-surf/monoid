@@ -555,6 +555,8 @@ def main() -> int:
             "head, rest = args[:4], args[4:]",
             "while rest[:1] == ['-D']:",
             "    defines.append(rest[1]); rest = rest[2:]",
+            "if rest[:1] == ['--write-reach'] and len(rest) >= 2 and os.path.basename(rest[1]).startswith('reach-warm-'):",
+            "    rest = rest[2:]",
             "if head != ['test', '--release', '--no-run', '--json'] or rest[:1] != ['-o'] or len(rest) != 3:",
             "    print(f'unexpected pionc args {args}', file=sys.stderr); sys.exit(9)",
             "if 'INVAR_TEST_MOTION' in os.environ or 'INVAR_TEST_FPS' in os.environ:",
@@ -1211,6 +1213,122 @@ class ShardedRunnerSignalTests(unittest.TestCase):
 
     def test_build_sigterm_cleans_pionc_process_group(self) -> None:
         self._run_cancel_scenario(stage="build", sig=signal.SIGTERM, expected_rc=143)
+
+    def _run_with_reach_stub(self, extra_args: list[str], env_override: dict[str, str] | None = None) -> tuple[subprocess.CompletedProcess[str], list[list[str]], str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = os.path.join(tmp, "pkg_warm")
+            os.makedirs(os.path.join(pkg, "src"))
+            Path(os.path.join(pkg, "pion.toml")).write_text('[package]\nname = "pkg_warm"\nversion = "0.1.0"\n')
+            Path(os.path.join(pkg, "src", "alpha_test.pion")).write_text("test alpha { }\n")
+            log_path = os.path.join(tmp, "invocations.jsonl")
+            stub = os.path.join(tmp, "stub_pionc.py")
+            stub_src = "\n".join([
+                "#!/usr/bin/env python3",
+                "import json, os, pathlib, sys",
+                "args = sys.argv[1:]",
+                "with open(os.environ['STUB_LOG'], 'a', encoding='utf-8') as lf:",
+                "    lf.write(json.dumps(args) + chr(10))",
+                "out = args[args.index('-o') + 1]",
+                "defines = [args[i + 1] for i in range(len(args)) if args[i] == '-D']",
+                "baked = ','.join(defines)",
+                "bin_lines = [",
+                "    '#!/usr/bin/env python3',",
+                "    'import sys',",
+                "    '# built with: ' + baked,",
+                "    'if \"--list\" in sys.argv:',",
+                "    '    print(\"alpha\")',",
+                "    'else:',",
+                "    '    tok = sys.argv[2]',",
+                "    '    print(tok)',",
+                "    '    for _ in sys.argv[3:]:',",
+                "    '        print(tok)',",
+                "]",
+                "pathlib.Path(out).write_text(chr(10).join(bin_lines) + chr(10), encoding='utf-8')",
+                "os.chmod(out, 0o755)",
+                "if '--write-reach' in args:",
+                "    wr = args[args.index('--write-reach') + 1]",
+                "    snap = {",
+                "        'format': 'reach-snap-v1',",
+                "        'hash_mode': 'ast-v1',",
+                "        'verified': False,",
+                "        'defines': defines,",
+                "        'packages': [{'package': 'pkg_warm', 'env_fp': '0' * 64, 'tests': [{'name': 'alpha', 'fp': '1' * 64}]}],",
+                "    }",
+                "    pathlib.Path(wr).write_text(json.dumps(snap), encoding='utf-8')",
+                "entry = {'package': 'pkg_warm', 'binary': out, 'env': {'PION_TEST_PKG_DIR': '/stub/pkg'}, 'tests': ['alpha'], 'files': ['src/alpha_test.pion'], 'selected': [0]}",
+                "print(json.dumps({'ok': True, 'no_run': True, 'binaries': [entry]}))",
+            ]) + "\n"
+            Path(stub).write_text(stub_src, encoding="utf-8")
+            os.chmod(stub, 0o755)
+            # Clear GitHub event env so tests are deterministic regardless of host env.
+            env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_REF", "GITHUB_EVENT_NAME")}
+            env.update({"PIONC": stub, "STUB_LOG": log_path})
+            if env_override:
+                env.update(env_override)
+            proc = run_runner([pkg, "--shard", "1/1", *extra_args], env)
+            calls = [json.loads(ln) for ln in Path(log_path).read_text(encoding="utf-8").splitlines()] if os.path.exists(log_path) else []
+            return proc, calls, tmp
+
+    def test_build_only_warms_distinct_temp_reach_per_variant(self) -> None:
+        proc, calls, _ = self._run_with_reach_stub(["--build-only", "--motion-fps", "60,120"])
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertEqual(len(calls), 3, msg=calls)
+        wr_paths: list[str] = []
+        for argv in calls:
+            self.assertIn("--write-reach", argv, msg=argv)
+            wr = argv[argv.index("--write-reach") + 1]
+            self.assertTrue(os.path.basename(wr).startswith("reach-warm-"), msg=wr)
+            self.assertFalse(os.path.exists(wr), msg=f"temp reach file leaked: {wr}")
+            self.assertFalse(os.path.exists(os.path.dirname(wr)), msg=f"temp dir leaked: {os.path.dirname(wr)}")
+            wr_paths.append(wr)
+        self.assertEqual(len(set(wr_paths)), 3, msg=wr_paths)
+
+    def test_build_only_with_known_fail_file_is_allowed_and_warms_reach(self) -> None:
+        with tempfile.TemporaryDirectory() as ktmp:
+            kf = os.path.join(ktmp, "kf.json")
+            Path(kf).write_text(json.dumps({"tests": {"alpha": {"expected_lines": ["x"]}}}))
+            proc, calls, _ = self._run_with_reach_stub(["--build-only", "--known-fail-file", kf])
+        self.assertEqual(proc.returncode, 0, msg=proc.stdout + proc.stderr)
+        self.assertEqual(len(calls), 1, msg=calls)
+        self.assertIn("--write-reach", calls[0])
+        self.assertTrue(os.path.basename(calls[0][calls[0].index("--write-reach") + 1]).startswith("reach-warm-"))
+
+    def test_main_cas_saving_events_warm_reach_while_pr_does_not(self) -> None:
+        for ev in ("push", "schedule", "workflow_dispatch"):
+            proc, calls, _ = self._run_with_reach_stub([], {"GITHUB_REF": "refs/heads/main", "GITHUB_EVENT_NAME": ev})
+            self.assertEqual(proc.returncode, 0, msg=f"{ev}: {proc.stdout}{proc.stderr}")
+            self.assertEqual(len(calls), 1, msg=ev)
+            self.assertIn("--write-reach", calls[0], msg=ev)
+            wr = calls[0][calls[0].index("--write-reach") + 1]
+            self.assertTrue(os.path.basename(wr).startswith("reach-warm-"), msg=wr)
+            self.assertFalse(os.path.exists(wr), msg=wr)
+        # PRs never save pion-ui-cas-*, so they must not pay extra --write-reach cost.
+        proc_pr, calls_pr, _ = self._run_with_reach_stub([], {"GITHUB_REF": "refs/pull/1/merge", "GITHUB_EVENT_NAME": "pull_request"})
+        self.assertEqual(proc_pr.returncode, 0, msg=proc_pr.stdout + proc_pr.stderr)
+        self.assertEqual(len(calls_pr), 1)
+        self.assertNotIn("--write-reach", calls_pr[0])
+
+    def test_affected_from_valid_skips_temp_reach_while_missing_falls_back(self) -> None:
+        with tempfile.TemporaryDirectory() as atmp:
+            snap = {
+                "format": "reach-snap-v1",
+                "hash_mode": "ast-v1",
+                "verified": True,
+                "packages": [{"package": "pkg_warm", "env_fp": "0" * 64, "tests": [{"name": "alpha", "fp": "1" * 64}]}],
+            }
+            Path(os.path.join(atmp, "default.json")).write_text(json.dumps(snap))
+            proc_hit, calls_hit, _ = self._run_with_reach_stub(["--build-only", "--affected-from-dir", atmp])
+            self.assertEqual(proc_hit.returncode, 0, msg=proc_hit.stdout + proc_hit.stderr)
+            self.assertEqual(len(calls_hit), 1)
+            self.assertIn("--affected-from", calls_hit[0])
+            self.assertNotIn("--write-reach", calls_hit[0])
+        with tempfile.TemporaryDirectory() as etmp:
+            proc_miss, calls_miss, _ = self._run_with_reach_stub(["--build-only", "--affected-from-dir", etmp])
+            self.assertEqual(proc_miss.returncode, 0, msg=proc_miss.stdout + proc_miss.stderr)
+            self.assertEqual(len(calls_miss), 1)
+            self.assertNotIn("--affected-from", calls_miss[0])
+            self.assertIn("--write-reach", calls_miss[0])
+            self.assertTrue(os.path.basename(calls_miss[0][calls_miss[0].index("--write-reach") + 1]).startswith("reach-warm-"))
 
     def test_parallel_build_sigterm_cleans_pionc_process_group(self) -> None:
         self._run_cancel_scenario(stage="build_parallel", sig=signal.SIGTERM, expected_rc=143)
