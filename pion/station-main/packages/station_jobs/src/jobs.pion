@@ -587,6 +587,20 @@ pub fn JobManager::owns_local_job(self : JobManager, id : String) -> Bool {
   self.active_by_job.contains(id) || self.draining_jobs.contains(id) || self.followed_jobs.contains(id)
 }
 
+/// Whether any scheduled command run is currently executing, draining/ending its process group,
+/// or retained in `once_exited` awaiting completion retry.
+pub fn JobManager::has_active_once_runs(self : JobManager) -> Bool {
+  if !self.once_runs.is_empty() || !self.draining_once.is_empty() || !self.once_exited.is_empty() {
+    return true
+  }
+  for g in self.once_ending.keys() {
+    if self.ending_groups.contains(g) {
+      return true
+    }
+  }
+  false
+}
+
 /// Active schedule job IDs (`once_runs`, `draining_once`, `once_ending`) whose logs must not be evicted.
 pub fn JobManager::active_once_job_ids(self : JobManager) -> Array[String] {
   let out : Array[String] = []

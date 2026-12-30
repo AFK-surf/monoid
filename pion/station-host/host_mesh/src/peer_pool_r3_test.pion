@@ -212,17 +212,17 @@ test "R4 P1: direct-shell recv drain tracker cleans on EOF and resets on timeout
   let p = Plane::{ ..stream_test_plane(root, PP_PEER, true), front: None }
   debug_assert(p.front.is_none(), "direct shell mode")
   // 1. Timeout case: stalled drain resets stream at deadline and removes tracker entry.
-  p.net.pool.draining_reads.set(-9001L, DrainRead::{ sid: 5001L, deadline: 1000L + DRAIN_FIN_MS, reads: 1 })
+  p.net.pool.draining_reads.set(-9001L, DrainRead::{ sid: 5001L, deadline: 1000L + DRAIN_FIN_MS, reads: 1, background: false })
   p.pool_tick(1000L + DRAIN_FIN_MS - 1L)
   debug_assert(p.net.pool.draining_reads.length() == 1, "still draining before deadline")
   p.pool_tick(1000L + DRAIN_FIN_MS)
   debug_assert(p.net.pool.draining_reads.length() == 0, "timed-out drain cleaned on tick")
   // 2. Clean EOF case: completion with None bytes removes tracker without re-arming.
-  p.net.pool.draining_reads.set(-9002L, DrainRead::{ sid: 5002L, deadline: 9000L, reads: 1 })
+  p.net.pool.draining_reads.set(-9002L, DrainRead::{ sid: 5002L, deadline: 9000L, reads: 1, background: false })
   debug_assert(p.pool_drain_completed(host_shim::ShellDone::{ id: -9002L, error: "", json: "{\"end\":true}", bytes: None }, 2000L), "eof handled")
   debug_assert(p.net.pool.draining_reads.length() == 0, "eof clears draining_reads")
   // 3. Flood cap case: non-empty bytes at DRAIN_MAX_READS resets and clears tracker.
-  p.net.pool.draining_reads.set(-9003L, DrainRead::{ sid: 5003L, deadline: 9000L, reads: DRAIN_MAX_READS })
+  p.net.pool.draining_reads.set(-9003L, DrainRead::{ sid: 5003L, deadline: 9000L, reads: DRAIN_MAX_READS, background: false })
   debug_assert(p.pool_drain_completed(host_shim::ShellDone::{ id: -9003L, error: "", json: "{}", bytes: Some("xxxx".to_bytes()) }, 2000L), "flood handled")
   debug_assert(p.net.pool.draining_reads.length() == 0, "flood cap clears draining_reads")
 }

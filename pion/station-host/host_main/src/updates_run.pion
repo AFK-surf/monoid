@@ -119,7 +119,7 @@ fn Updates::new(w : World, data : String, app : String, door : host_upkeep::Upda
     remove_own_node_links(station_sys::env_homedir(), data, station_sys::os_name())
   }
   let u = Updates::{
-    data: data, app: app, station_only: station_only, door: door, stop: stop, works: works.unwrap_or(Works::{ done: Mutex::new([]) }), trusted: trusted_keys(w), release: release, installed: installed,
+    data: data, app: app, station_only: station_only, door: door, stop: stop, busy: None, works: works.unwrap_or(Works::{ done: Mutex::new([]) }), trusted: trusted_keys(w), release: release, installed: installed,
     override_meta: read_override(w, app), items: items, known, held_asks: [], kinds: kinds, checked_at: None, last_check: None, unread: false, read_retry: 0L, checking: false, checking_runtimes: false, startup_shell_keep: true, again: false, again_runtimes: false, station_check_due: false,
     waiters: [], waiters_again: [], planning: None, latest_release: None, latest_included: None, tried: None, backoff: read_update_backoff(w, data), retry_due: None,
     retried: None, retry_at: -1L, retry_wait: 120000L, next_look: 0L, following: None, following_run: None, native_fallback: None, follow_at: -1L, rights_tried: false, rights_due: None, done_until: -1L, until_at: -1L, last_setting: "", running: 0,
@@ -160,6 +160,7 @@ fn station_common_channel(cfg : base_codec::Json) -> Option[String] {
 
 fn run_updates(w : World, s : Scope, data : String, app : String, door : host_upkeep::UpdatesDoor, stop : host_runtime::CancelToken, logins : host_upkeep::MachineLogins, works~ : Option[Works] = None, node_lock~ : Option[Mutex[Int]] = None, reads_ch~ : Option[Channel[UpdatesReadJob]] = None, station_only~ : Bool = false, busy~ : Option[host_mesh::PlaneInbox] = None) -> Unit {
   let u = Updates::new(w, data, app, door, stop, logins, works=works, node_lock=node_lock, reads_ch=reads_ch, station_only=station_only)
+  u.busy = busy
   u.last_setting = u.setting(w)
   if !station_only { u.drop_codex_repairs_left(w, s) }
   // (an update that restarted the station taken up first: shown at once as still going on, never as over in between)
