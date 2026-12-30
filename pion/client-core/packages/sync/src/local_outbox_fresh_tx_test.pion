@@ -1142,3 +1142,74 @@ test "outbox fresh_tx [19]: retry_inline_as_upload holds lane across flush_soon 
   let _ = sh
   ob.db.close()
 }
+
+test "outbox fresh_tx [20]: flush_pending_queue re-checks context each iteration after synchronous uploads_k switch_db" {
+  let rt = effect::Runtime::new()
+  let (ob, db_a, db_b, tr) = loft_open_pair(rt, "loft-fpq-sw-a", "loft-fpq-sw-b")
+  ob.set_online(false)
+  loft_must(ob.create_pending_chat(rt, "new:fpq", "FPQ", 10L, station=Some("st1")) is sql::SqlResult::Ok(_), "create fpq pending")
+  let ups = base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("u-fpq")), ("name", base_codec::json_str("a.png"))])])
+  let m1 = base_codec::json_obj([("idem", base_codec::json_str("fpq-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("first")), ("uploads", ups)])
+  let m2 = base_codec::json_obj([("idem", base_codec::json_str("fpq-2")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("second"))])
+  loft_must(ob.pending_queue("new:fpq", m1, 11L) is Ok(Some(_)), "queue fpq-1")
+  loft_must(ob.pending_queue("new:fpq", m2, 12L) is Ok(Some(_)), "queue fpq-2")
+  let op = match ob.pending_of("new:fpq") {
+    Some(o) => o
+    None => panic("missing fpq pending")
+  }
+  op.made = Some(("s-fpq", 42))
+  let uploads_called = [0]
+  ob.uploads_k = fn(_st : String, _due : Array[(String, String)], _k : (Result[Array[base_codec::Json], protocol::CoreError]) -> Unit) -> Unit {
+    uploads_called[0] += 1
+    ob.switch_db(db_b)
+    ob.set_online(false)
+  }
+  ob.set_online(true)
+  ob.flush_pending_queue(rt, op)
+  let _ = rt.run_ready()
+  loft_must(uploads_called[0] == 1, "first message triggered uploads_k synchronously")
+  loft_must(loft_outbox_items(db_b, "st1", 42).length() == 0, "db_b must receive 0 outbox rows from fpq-2")
+  loft_must(ob.outbox_entry("st1", 42, "fpq-2").is_none(), "fpq-2 must not be queued after switch_db")
+  loft_must(tr.count("POST", "/threads/42/messages") == 0, "no message POST sent")
+  db_a.close()
+  db_b.close()
+}
+
+test "outbox fresh_tx [21]: pending_queue and pending_discard stage copies so clear_station leaves no key count drift" {
+  // (a) pending_queue
+  let rt = effect::Runtime::new()
+  let (ob, sh, _, _) = loft_real_outbox(rt, "loft-pq-clr")
+  ob.set_online(false)
+  loft_must(ob.create_pending_chat(rt, "new:pq-clr", "PQ", 10L, station=Some("st1")) is sql::SqlResult::Ok(_), "create pq pending")
+  loft_must(ob.db.run_soon("INSERT INTO meta VALUES ('pqc_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pqc")
+  ob.db.on_soon_before_commit("clr-pq", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob.clear_station("st1")
+    sql::SqlResult::Ok(())
+  })
+  let m = base_codec::json_obj([("idem", base_codec::json_str("pq-msg-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("hi"))])
+  loft_must(ob.pending_queue("new:pq-clr", m, 11L) is Err(_), "pending_queue must fail on clear_station")
+  loft_must(!ob.message_key_used("pq-msg-1") && ob.message_keys.get("pq-msg-1").is_none(), "pq-msg-1 must have no key count drift")
+  let _ = sh
+  ob.db.close()
+
+  // (b) pending_discard (non-empty kept branch)
+  let rt2 = effect::Runtime::new()
+  let (ob2, sh2, _, _) = loft_real_outbox(rt2, "loft-pd-clr")
+  ob2.set_online(false)
+  loft_must(ob2.create_pending_chat(rt2, "new:pd-clr", "PD", 10L, station=Some("st1")) is sql::SqlResult::Ok(_), "create pd pending")
+  let pm1 = base_codec::json_obj([("idem", base_codec::json_str("pd-msg-1")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("one"))])
+  let pm2 = base_codec::json_obj([("idem", base_codec::json_str("pd-msg-2")), ("author", base_codec::json_str("me")), ("text", base_codec::json_str("two"))])
+  loft_must(ob2.pending_queue("new:pd-clr", pm1, 11L) is Ok(Some(_)), "queue pd-msg-1")
+  loft_must(ob2.pending_queue("new:pd-clr", pm2, 12L) is Ok(Some(_)), "queue pd-msg-2")
+  loft_must(ob2.message_key_used("pd-msg-1") && ob2.message_key_used("pd-msg-2"), "both keys counted before discard")
+  loft_must(ob2.db.run_soon("INSERT INTO meta VALUES ('pdc_1', '1')", [], loft_sched()) is sql::SqlResult::Ok(_), "seed soon pdc")
+  ob2.db.on_soon_before_commit("clr-pd", fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    ob2.clear_station("st1")
+    sql::SqlResult::Ok(())
+  })
+  loft_must(ob2.pending_discard("new:pd-clr", "pd-msg-1") is Err(_), "pending_discard must fail on clear_station")
+  loft_must(!ob2.message_key_used("pd-msg-1") && ob2.message_keys.get("pd-msg-1").is_none(), "pd-msg-1 must have no key count drift")
+  loft_must(!ob2.message_key_used("pd-msg-2") && ob2.message_keys.get("pd-msg-2").is_none(), "pd-msg-2 must have no key count drift")
+  let _ = sh2
+  ob2.db.close()
+}

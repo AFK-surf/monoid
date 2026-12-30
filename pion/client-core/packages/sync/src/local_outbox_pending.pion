@@ -1114,22 +1114,17 @@ pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : ba
   fields.push(("after", base_codec::json_int(0)))
   fields.push(("createdAt", base_codec::json_int64(now)))
   let entry = base_codec::json_obj(fields)
-  let (was_failed, was_code, was_making, was_unsent, was_queue) = (op.failed, op.failed_code, op.making, op.unsent, op.queue)
   let asked_again = match again {
     Some(_) => op.failed.is_some()
     None => false
   }
-  if asked_again {
+  let staged = if asked_again {
     let all : Array[base_codec::Json] = []
     for q in op.queue {
       all.push(q)
     }
     all.push(entry)
-    op.failed = None
-    op.failed_code = None
-    op.making = true
-    op.unsent = false
-    op.queue = queue_marked(all, "sending", None, false)
+    PendingChatOp::{ ..op, failed: None, failed_code: None, making: true, unsent: false, queue: queue_marked(all, "sending", None, false) }
   } else {
     let marked = match op.failed {
       Some(f) => queue_marked([entry], "failed", Some(f), op.unsent, code=op.failed_code)
@@ -1140,19 +1135,17 @@ pub fn LocalOutbox::pending_queue(self : LocalOutbox, key : String, message : ba
       all.push(q)
     }
     all.push(marked[0])
-    op.queue = all
+    PendingChatOp::{ ..op, queue: all }
   }
-  match self.keep_pending(op) {
-    sql::SqlResult::Err(e) => {
-      op.failed = was_failed
-      op.failed_code = was_code
-      op.making = was_making
-      op.unsent = was_unsent
-      op.queue = was_queue
-      return Err(e)
-    }
+  match self.keep_pending(staged) {
+    sql::SqlResult::Err(e) => return Err(e)
     sql::SqlResult::Ok(_) => ()
   }
+  op.failed = staged.failed
+  op.failed_code = staged.failed_code
+  op.making = staged.making
+  op.unsent = staged.unsent
+  op.queue = staged.queue
   self.count_key(id, 1)
   self.pending_activity(op)
   self.outbox.tell(CoreEvent::OverlayApplied(op.station, op.client_key, "pending_queue"))
@@ -1209,14 +1202,11 @@ pub fn LocalOutbox::pending_discard(self : LocalOutbox, key : String, id : Strin
     }
     op.queue = kept
   } else {
-    let was_queue = op.queue
-    op.queue = kept
-    match self.keep_pending(op) {
-      sql::SqlResult::Err(e) => {
-        op.queue = was_queue
-        return Err(e)
-      }
+    let staged = PendingChatOp::{ ..op, queue: kept }
+    match self.keep_pending(staged) {
+      sql::SqlResult::Err(e) => return Err(e)
       sql::SqlResult::Ok(_) => {
+        op.queue = kept
         self.count_queue(dropped, -1)
         self.pending_activity(op)
       }
@@ -1244,6 +1234,7 @@ fn LocalOutbox::flush_pending_queue(self : LocalOutbox, rt : effect::Runtime, op
   self.pending_trace_target(op.station, op.client_key, Some((session, th)))
   let queue = op.queue
   for i in 0..<queue.length() {
+    if !self.same_outbox_ctx(db0, op.station, ep0) { return }
     let m = queue[i]
     let ck = j_str(m, "idem", fallback=j_str(m, "id"))
     if ck.length() == 0 || self.outbox_entry(op.station, th, ck).is_some() {
