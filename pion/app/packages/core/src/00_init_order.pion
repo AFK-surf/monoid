@@ -101,10 +101,10 @@ let typed_by_mark : Map[String, Int] = Map::new()
 /// O(1) index from arrival `seq` to its current `typed_heads` slot.
 let typed_seq_to_slot : Map[Int, Int] = Map::new()
 
-/// Binary min-heap of unheld arrival `seq` values (FIFO eviction by smallest `seq`, 1:1 with `typed_loose_pos`).
-let typed_loose_heap : Array[Int] = []
+/// Flat O(1) indexed set of unheld arrival `seq` values on the fast path (1:1 with `typed_loose_pos`).
+let typed_loose_seqs : Array[Int] = []
 
-/// O(1) index from unheld arrival `seq` to its position in `typed_loose_heap`.
+/// O(1) index from unheld arrival `seq` to its position in `typed_loose_seqs`.
 let typed_loose_pos : Map[Int, Int] = Map::new()
 
 /// Exact count of unheld entries in `typed_heads` on the fast path (`typed_other.is_empty()`).
