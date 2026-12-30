@@ -244,3 +244,23 @@ test "chat_subchats_of reads native mark, last_said, and wire JSON (minimal defa
   if chat_subchats_of(Some(tt_codec("{}"))) is Some(_) { panic("missing items accepted") }
   if chat_subchats_of(Option::None) is Some(_) || chat_subchats_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "vault_grants_view_of reads native mark, last_said, and wire JSON" {
+  let raw = "{\"workspace\":\"ws1\",\"vault\":\"v1\",\"item\":\"it1\",\"loading\":false,\"canSign\":true,\"count\":1,\"countText\":\"1 active\",\"offlineStations\":[{\"id\":\"st9\",\"name\":\"Mini\"}],\"offlineText\":\"1 offline\",\"items\":[{\"key\":\"v1/it1\",\"vault\":\"v1\",\"item\":\"it1\",\"itemName\":\"Token\",\"vaultName\":\"Personal\",\"vaultScope\":\"personal\",\"showVault\":false,\"revocable\":1,\"countText\":\"1\",\"grants\":[{\"key\":\"st1/r1\",\"id\":\"r1\",\"station\":\"st1\",\"stationName\":\"Alpha\",\"isPool\":false,\"session\":\"s1\",\"title\":\"Chat\",\"mode\":\"proxy\",\"hosts\":[\"api.example.com\"],\"howText\":\"proxy\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"ruleText\":\"idle 1h\",\"expiresAt\":{\"at\":0,\"ago\":\"\",\"full\":\"\",\"until\":\"5m\",\"past\":true},\"uses\":2,\"usesText\":\"2\",\"plain\":false,\"canRevoke\":true,\"canAmend\":true,\"amendOptions\":[{\"id\":\"h1\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"label\":\"1h\",\"current\":true}],\"sessionCount\":1,\"lineText\":\"Alpha · proxy · 2\",\"endsSoon\":true}]}]}"
+  guard vault_grants_view_of(Some(tt_codec(raw))) is Some(a) else { panic("wire vaultGrants not decoded") }
+  if a.workspace != "ws1" || a.vault != Some("v1") || a.item != Some("it1") || a.count != 1L || !a.can_sign || a.loading { panic("top fields") }
+  if a.offline_stations.length() != 1 || a.offline_text != Some("1 offline") || a.items.length() != 1 { panic("offline/items") }
+  let r = a.items.items[0].grants.items[0]
+  if r.grant_scope != "hour" || r.expires_at.until != "5m" || !r.ends_soon || r.amend_options.length() != 1 { panic("row fields") }
+  let mark = codec::Json::String("vaultGrants mark 1")
+  guard core_bus::view_read("vaultGrants", raw) is Some(view) else { panic("vaultGrants view_read") }
+  guard dl_marked(mark, view, fn() { vault_grants_view_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "vaultGrants", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = vault_grants_view_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  if vault_grants_view_of(Some(tt_codec("{}"))) is Some(_) { panic("missing workspace accepted") }
+  if vault_grants_view_of(Option::None) is Some(_) || vault_grants_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

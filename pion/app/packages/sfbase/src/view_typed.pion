@@ -265,6 +265,11 @@ pub fn vault_uses_of(v : Option[codec::Json]) -> Option[ImmArray[core_bus::Typed
   match view_said("vaultUses", v) { Some(core_bus::TypedView::VaultUses(x)) => Some(x.uses.items); _ => Option::None }
 }
 
+/// The grants a workspace's stations hold now (`vaultGrants`), none while not answered.
+pub fn vault_grants_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedVaultGrantsView] {
+  match view_said("vaultGrants", v) { Some(core_bus::TypedView::VaultGrants(x)) => Some(x); _ => Option::None }
+}
+
 /// A job's output (`jobLog`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
 pub fn job_log_of(v : Option[codec::Json]) -> Option[core_bus::TypedJobLogView] {
   match view_said("jobLog", v) { Some(core_bus::TypedView::JobLog(x)) => Some(x); _ => Option::None }

@@ -19,6 +19,7 @@ pub enum TypedView {
   PluginChats(TypedPluginChatsView)
   ChatListPluginData(TypedChatListPluginDataView)
   VaultItems(TypedVaultItemsView)
+  VaultGrants(TypedVaultGrantsView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
   UsageRecap(TypedUsageRecapView)
@@ -539,6 +540,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::PluginChats(x), TypedView::PluginChats(y)) => x == y
     (TypedView::ChatListPluginData(x), TypedView::ChatListPluginData(y)) => x == y
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => x == y
+    (TypedView::VaultGrants(x), TypedView::VaultGrants(y)) => x == y
     (TypedView::Drive(x), TypedView::Drive(y)) => x == y
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y
     (TypedView::UsageRecap(x), TypedView::UsageRecap(y)) => x == y

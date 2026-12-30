@@ -399,25 +399,34 @@ fn item_block_node(b : view::View, core : settings::Core, ws : () -> String, ins
       let iid = signals::untracked(rv).id
       if vid != "" && iid != "" {
         let g = vault_grants_of(core, ws, vault=vid, item=iid)
-        let rows = fn() {
-          match collections::arr_get(settings::items(g(), "items"), 0) {
-            Some(x) => settings::items(Some(x), "grants")
+        let rows = fn() -> Array[core_bus::TypedVaultGrantRow] {
+          match g() {
+            Some(v) => if v.items.length() > 0 { v.items.items[0].grants.items.to_array() } else { [] }
             None => []
           }
         }
         // (as 当前授权 says them: stations offline in a line; this device unable to sign a change of what it may change)
-        let offline = fn() { settings::items(g(), "offlineStations").length() > 0 }
+        let offline = fn() { g() is Some(v) && v.offline_stations.length() > 0 }
         let needs_app = fn() {
-          !settings::flag(g(), "canSign") && collections::arr_iter(rows()).any(fn(r) { !settings::flag(Some(r), "plain") && settings::flag(Some(r), "canRevoke") })
+          match g() {
+            Some(v) => if !v.can_sign {
+              let mut hit = false
+              for r in rows() {
+                if !r.plain && r.can_revoke { hit = true }
+              }
+              hit
+            } else { false }
+            None => false
+          }
         }
         sf::section_node(b, fn() { sf::t("web-pages.vault.grants.title") }, fn(s) {
           s.show(offline, fn(o) { vault_grants_offline_node(o, g) }, loc="src/sfpages/vault_item.pion@stillfail")
           s.show(needs_app, fn(o) { sf::page_note_node(o, fn() { sf::t("web-pages.vault.grants.needsApp") }, loc="src/sfpages/vault_item.pion@stillfail") }, loc="src/sfpages/vault_item.pion@stillfail")
           s.pick(fn() { rows().is_empty() }, fn(p, none) {
             if none {
-              sf::narrow_card_node(p, fn(k) { sf::words_node(k, fn() { settings::text(g(), "countText") }, fn() { sf::card_muted }, loc="src/sfpages/vault_item.pion@stillfail") |> ignore }, loc="src/sfpages/vault_item.pion@stillfail")
+              sf::narrow_card_node(p, fn(k) { sf::words_node(k, fn() { match g() { Some(v) => v.count_text; Option::None => "" } }, fn() { sf::card_muted }, loc="src/sfpages/vault_item.pion@stillfail") |> ignore }, loc="src/sfpages/vault_item.pion@stillfail")
             } else {
-              vault_grant_rows_node(p, core, ws, rows, fn() { settings::flag(g(), "canSign") })
+              vault_grant_rows_node(p, core, ws, rows, fn() { g() is Some(v) && v.can_sign })
             }
           }, loc="src/sfpages/vault_item.pion@stillfail")
         }, loc="src/sfpages/vault_item.pion@stillfail")

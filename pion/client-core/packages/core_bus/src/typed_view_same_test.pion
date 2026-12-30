@@ -145,3 +145,27 @@ test "chatSubchats typed view flattens TypedOpenedChat, supports foundText/found
   }
   if view_read("chatSubchats", "{}") is Some(_) { panic("missing items accepted") }
 }
+
+test "vaultGrants typed_view_same detects field changes and rejects missing required fields" {
+  let row = "{\"key\":\"st1/r1\",\"id\":\"r1\",\"station\":\"st1\",\"stationName\":\"Alpha\",\"isPool\":false,\"session\":\"s1\",\"title\":\"Chat\",\"mode\":\"proxy\",\"hosts\":[\"api.example.com\"],\"howText\":\"proxy\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"ruleText\":\"idle 1h\",\"expiresAt\":{\"at\":1000.0,\"ago\":\"now\",\"full\":\"2026-12-30\",\"until\":\"5m\",\"past\":false},\"uses\":2,\"usesText\":\"2\",\"plain\":false,\"canRevoke\":true,\"canAmend\":true,\"amendOptions\":[{\"id\":\"h1\",\"scope\":\"hour\",\"timeout\":{\"kind\":\"idle\",\"seconds\":3600},\"label\":\"1h\",\"current\":true}],\"sessionCount\":1,\"lineText\":\"Alpha · proxy · 2\",\"endsSoon\":true}"
+  let group = "{\"key\":\"v1/i1\",\"vault\":\"v1\",\"item\":\"i1\",\"itemName\":\"Token\",\"vaultName\":\"Personal\",\"vaultScope\":\"personal\",\"showVault\":false,\"revocable\":1,\"countText\":\"1\",\"grants\":[" + row + "]}"
+  let raw = "{\"workspace\":\"ws1\",\"loading\":false,\"canSign\":true,\"count\":1,\"countText\":\"1\",\"offlineStations\":[],\"items\":[" + group + "]}"
+  let _ = tv_whole("vaultGrants", raw, [
+    ("\"workspace\":\"ws1\"", "\"workspace\":\"ws2\""),
+    ("\"loading\":false", "\"loading\":true"),
+    ("\"canSign\":true", "\"canSign\":false"),
+    ("\"count\":1", "\"count\":2"),
+    ("\"isPool\":false", "\"isPool\":true"),
+    ("\"scope\":\"hour\"", "\"scope\":\"chat\""),
+    ("\"seconds\":3600", "\"seconds\":900"),
+    ("\"until\":\"5m\"", "\"until\":\"10m\""),
+    ("\"endsSoon\":true", "\"endsSoon\":false"),
+    ("\"uses\":2", "\"uses\":3"),
+    ("\"current\":true", "\"current\":false"),
+  ], [
+    ("\"workspace\":\"ws1\",", ""),
+    ("\"offlineStations\":[],", ""),
+    ("\"items\":[" + group + "]", "\"items\":[{\"key\":\"v1/i1\"}]"),
+  ])
+  if view_read("vaultGrants", "{}") is Some(_) { panic("missing workspace accepted") }
+}
