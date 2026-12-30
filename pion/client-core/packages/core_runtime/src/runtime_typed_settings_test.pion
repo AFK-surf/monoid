@@ -1,0 +1,68 @@
+// Real `ClientCore` native typed bus E2E regression for `settings` (`TypedView::Settings`).
+
+import "core_bus"
+
+fn rts_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("check failed: " + msg)
+  }
+}
+
+test "runtime: settings goes whole and typed on the native bus, updates on change, and stays quiet when unchanged" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let _ = core_bus::enable(typed=true)
+  let take_settings = fn(id : Int64) -> (Array[core_bus::TypedSettingsView], String) {
+    let views : Array[core_bus::TypedSettingsView] = []
+    let other = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Settings(v)) => views.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+        _ => other.write_string("?")
+      }
+    }
+    (views, other.to_string())
+  }
+  // 1) Initial subscribe delivers 1 native TypedView::Settings (never Value/Delta/Ok/raw JSON).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":97,\"subscribe\":{\"topic\":\"settings\",\"scope\":\"" + IT_WS1 + "\"}}")
+  let _ = drain_and_emit(sess)
+  rts_must(emitted("{\"id\":97") == 0, "initial settings emitted raw JSON: " + emitted_text())
+  let (init_v, init_o) = take_settings(97L)
+  rts_must(init_v.length() == 1 && init_o == "", "initial settings must be one Typed frame: " + init_o)
+  let v0 = init_v[0]
+  rts_must(v0.progress_minutes == 10L && v0.progress_strength == "require" && !v0.progress_during_turn && v0.reply_suggest == Some(false), "initial settings fields mismatch")
+  // 2) Refresh with no state change emits 0 frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "settings")
+  let _ = drain_and_emit(sess)
+  rts_must(emitted("{\"id\":97") == 0, "unchanged settings emitted raw JSON: " + emitted_text())
+  let (same_v, same_o) = take_settings(97L)
+  rts_must(same_v.length() == 0 && same_o == "", "unchanged settings must not re-push: " + same_o)
+  // 3) Modifying settings emits 1 TypedView::Settings with updated values (RPC receipt id 98 stays separate).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":98,\"call\":\"progress.set\",\"params\":{\"workspace\":\"" + IT_WS1 + "\",\"minutes\":20,\"strength\":\"remind\",\"duringTurn\":true}}")
+  let _ = drain_and_emit(sess)
+  rts_must(emitted("{\"id\":97") == 0, "updated settings emitted raw JSON: " + emitted_text())
+  let (upd_v, upd_o) = take_settings(97L)
+  rts_must(upd_v.length() == 1 && upd_o == "", "updated settings must emit one Typed frame: " + upd_o)
+  let v1 = upd_v[0]
+  rts_must(v1.progress_minutes == 20L && v1.progress_strength == "remind" && v1.progress_during_turn && v1.progress_seq == v0.progress_seq + 1L, "updated settings fields mismatch")
+  // 4) Subsequent refresh with no further change emits 0 frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "settings")
+  let _ = drain_and_emit(sess)
+  rts_must(emitted("{\"id\":97") == 0, "unchanged settings after update emitted raw JSON: " + emitted_text())
+  let (same2_v, same2_o) = take_settings(97L)
+  rts_must(same2_v.length() == 0 && same2_o == "", "unchanged settings after update must stay quiet: " + same2_o)
+  core_bus::disable()
+}

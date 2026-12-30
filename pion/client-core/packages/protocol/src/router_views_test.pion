@@ -1598,3 +1598,131 @@ test "router views: fonts normalizes keyed and unkeyed to Value without view tag
     _ => rv_must(false, "native bus must receive TypedView::Fonts")
   }
 }
+
+test "router views: settings normalizes unkeyed and keyed to Value+Delta without view tag and stays TypedView on native bus" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let base = core_bus::TypedView::Settings(core_bus::TypedSettingsView::{
+    progress_minutes: 10L,
+    progress_strength: "require",
+    progress_during_turn: false,
+    progress_seq: 1L,
+    reply_suggest: Some(false),
+    reply_suggest_ask: true,
+    reply_suggest_seq: 1L,
+    garden_suggests: None,
+    git_personal: Some(core_bus::TypedGitPersonalShown::{
+      git_name: "",
+      git_email: "",
+      outdated: core_bus::Rows::of([]),
+      suggest_name: None,
+      suggest_email: None,
+    }),
+  })
+  let updated = core_bus::TypedView::Settings(core_bus::TypedSettingsView::{
+    progress_minutes: 30L,
+    progress_strength: "remind",
+    progress_during_turn: true,
+    progress_seq: 2L,
+    reply_suggest: Some(true),
+    reply_suggest_ask: false,
+    reply_suggest_seq: 2L,
+    garden_suggests: Some(core_bus::TypedGardenSuggests::{
+      origin: "https://monoid.garden",
+      tenant: "spark-lab",
+      on: true,
+    }),
+    git_personal: Some(core_bus::TypedGitPersonalShown::{
+      git_name: "Lin",
+      git_email: "lin@example.com",
+      outdated: core_bus::Rows::of(["Elm"]),
+      suggest_name: None,
+      suggest_email: None,
+    }),
+  })
+  let want0 = rv_parse_json("{\"progressMinutes\":10,\"progressStrength\":\"require\",\"progressDuringTurn\":false,\"progressSeq\":1,\"replySuggest\":false,\"replySuggestAsk\":true,\"replySuggestSeq\":1,\"gitPersonal\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[]}}")
+  let want1 = rv_parse_json("{\"progressMinutes\":30,\"progressStrength\":\"remind\",\"progressDuringTurn\":true,\"progressSeq\":2,\"replySuggest\":true,\"replySuggestAsk\":false,\"replySuggestSeq\":2,\"gardenSuggests\":{\"origin\":\"https://monoid.garden\",\"tenant\":\"spark-lab\",\"on\":true},\"gitPersonal\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Elm\"]}}")
+  let cur = [base]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "settings", params: [("scope", base_codec::json_str("ws1"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "settings" }, fn(_) { () })
+  rv_must(wire_delta_view("settings", false) && wire_delta_view("settings", true), "wire_delta_view must cover settings keyed=false and keyed=true")
+  // 1. Off-bus unkeyed (`keyed=false`)
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first settings mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed settings frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for settings")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical settings refresh must stay silent")
+  cur[0] = updated
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want1), "unkeyed settings delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on unkeyed settings update")
+  }
+  // 2. Off-bus keyed (`keyed=true`): small update emits Delta, full-object rewrite may fall back to Value.
+  let small_update = core_bus::TypedView::Settings(core_bus::TypedSettingsView::{
+    progress_minutes: 30L,
+    progress_strength: "require",
+    progress_during_turn: false,
+    progress_seq: 2L,
+    reply_suggest: Some(false),
+    reply_suggest_ask: true,
+    reply_suggest_seq: 1L,
+    garden_suggests: None,
+    git_personal: Some(core_bus::TypedGitPersonalShown::{
+      git_name: "",
+      git_email: "",
+      outdated: core_bus::Rows::of([]),
+      suggest_name: None,
+      suggest_email: None,
+    }),
+  })
+  let want_small = rv_parse_json("{\"progressMinutes\":30,\"progressStrength\":\"require\",\"progressDuringTurn\":false,\"progressSeq\":2,\"replySuggest\":false,\"replySuggestAsk\":true,\"replySuggestSeq\":1,\"gitPersonal\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[]}}")
+  cur[0] = base
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first settings mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed settings frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for settings")
+  }
+  cur[0] = small_update
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply(want0, ops)
+      rv_must(json_equal(replayed, want_small), "keyed settings delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Delta on keyed settings small update")
+  }
+  cur[0] = updated
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want1), "keyed settings full value fallback mismatch: " + base_codec::json_stringify(v))
+    }
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply(want_small, ops)
+      rv_must(json_equal(replayed, want1), "keyed settings full delta replay mismatch: " + base_codec::json_stringify(replayed))
+    }
+    _ => rv_must(false, "expected Value or Delta on keyed settings full update")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::Settings.
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Settings(v))) => rv_must(v.progress_minutes == 30L && v.progress_during_turn && v.reply_suggest == Some(true), "native first TypedView::Settings")
+    _ => rv_must(false, "expected native TypedView::Settings first")
+  }
+  cur[0] = base
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Settings(v))) => rv_must(v.progress_minutes == 10L && v.garden_suggests is None && v.reply_suggest == Some(false), "native update stays TypedView::Settings")
+    _ => rv_must(false, "expected native TypedView::Settings update")
+  }
+}

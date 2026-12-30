@@ -94,7 +94,7 @@ test "OptimisticChoice: persistent sub, scope switch A->B isolation, stale snaps
           num if (num == 0.0) => 10.0
           n => n
         }
-      }, fn(v) { opt_seq(v, "progressSeq") })
+      }, sfbase::settings_progress_seq)
       helper.v = Some(h)
       host.box(fn(b) { b.words(.By(fn() { h.get().to_int().to_string() }), loc="src/sfpages/optimistic_choice_wbtest.mbt:108:24-108:74@stillfail") |> ignore }, loc="src/sfpages/optimistic_choice_wbtest.mbt:108:7-108:87@stillfail") |> ignore
     }, loc="src/sfpages/optimistic_choice_wbtest.mbt:92:5-109:7@stillfail")
@@ -269,7 +269,7 @@ test "OptimisticChoice: in-place core restart (a) idle takeover and (b) click du
               num if (num == 0.0) => 10.0
               n => n
             }
-          }, fn(v) { opt_seq(v, "progressSeq") })
+          }, sfbase::settings_progress_seq)
           helper.v = Some(h)
         }, loc="src/sfpages/optimistic_choice_wbtest.mbt:275:9-291:11@stillfail")
         |> ignore
@@ -844,7 +844,7 @@ test "OptimisticChoice: versioned -> unversioned downgrade during core restart w
           num if (num == 0.0) => 10.0
           n => n
         }
-      }, fn(v) { opt_seq(v, "progressSeq") })
+      }, sfbase::settings_progress_seq)
       helper.v = Some(h)
       host.box(fn(b) { b.words(.By(fn() { h.get().to_int().to_string() }), loc="src/sfpages/optimistic_choice_wbtest.mbt:887:24-887:74@stillfail") |> ignore }, loc="src/sfpages/optimistic_choice_wbtest.mbt:887:7-887:87@stillfail") |> ignore
     }, loc="src/sfpages/optimistic_choice_wbtest.mbt:871:5-888:7@stillfail")
@@ -971,7 +971,7 @@ test "versioned: acknowledgements during restart stop queue growth before first 
           num if (num == 0.0) => 10.0
           n => n
         }
-      }, fn(v) { opt_seq(v, "progressSeq") })
+      }, sfbase::settings_progress_seq)
       helper.v = Some(h)
       host.box(fn(b) { b.words(.By(fn() { h.get().to_int().to_string() }), loc="src/sfpages/optimistic_choice_wbtest.mbt:1033:24-1033:74@stillfail") |> ignore }, loc="src/sfpages/optimistic_choice_wbtest.mbt:1033:7-1033:87@stillfail") |> ignore
     }, loc="src/sfpages/optimistic_choice_wbtest.mbt:1017:5-1034:7@stillfail")
@@ -1300,7 +1300,7 @@ test "completed two-click bursts returning to baseline retain bounded legacy his
           num if (num == 0.0) => 10.0
           n => n
         }
-      }, fn(v) { opt_seq(v, "progressSeq") })
+      }, sfbase::settings_progress_seq)
       helper.v = Some(h)
       host.box(fn(b) { b.words(.By(fn() { h.get().to_int().to_string() }), loc="src/sfpages/optimistic_choice_wbtest.mbt:1425:24-1425:74@stillfail") |> ignore }, loc="src/sfpages/optimistic_choice_wbtest.mbt:1425:7-1425:87@stillfail") |> ignore
     }, loc="src/sfpages/optimistic_choice_wbtest.mbt:1409:5-1426:7@stillfail")
@@ -1434,4 +1434,49 @@ test "legacy: delayed first FIFO echo when 33 writes have been submitted" {
   t.assert_idle()
   let final_30 = t.get(.Radio, label="30").check == Some(view::Check::On)
   if !(!rolled_back && sent == before + 1 && final_30) { panic("assertion failed at optimistic_choice_wbtest.mbt:1578: rolled back to first echo=\{rolled_back}, RPCs=\{sent}, expected=\{before + 1}, final 30=\{final_30}") }
+}
+
+///|
+test "Real progress_node: explicit progressSeq 0 and -1 are rejected as stale after 104 while missing key takes unversioned path" {
+  let topics : collections::OrderedMap[String, signals::Signal[settings::Read]] = collections::ordered_map_new()
+  let gens : collections::OrderedMap[String, signals::Ref[(Int, Bool)]] = collections::ordered_map_new()
+  let calls : Array[(String, codec::Json, (Result[codec::Json, codec::Json]) -> Unit)] = []
+  let ver = signals::ref_new(1)
+  let push = fn(mins : Double, strength : String, seq : Option[Int64]) {
+    gens.set("settings:ws1", signals::ref_new((1, true)))
+    ver.v += 1
+    let rd : settings::Read = settings::Read::{ value: Some(settings_json(mins, strength, seq)), error: Option::None, version: ver.v }
+    match collections::ordered_map_get_mapkey(topics, "settings:ws1") {
+      Some(s) => s.set(rd)
+      Option::None => topics.set("settings:ws1", signals::signal(rd))
+    }
+  }
+  push(60.0, "remind", Some(104L))
+  let core = make_opt_test_core(topics, gens, calls)
+  let show_page = signals::signal(true)
+  let here_val : settings::Here = settings::Here::{ workspace: "ws1", name: "WS", sub: "u1", email: "u@e", person: "U", picture: "" }
+  let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::presented_nodes(root, loc="src/sfpages/optimistic_choice_wbtest_test.pion@stillfail")
+  }, w=390.0, h=700.0, platform=0, pointing=.Mouse, native=.Mouse, loc="src/sfpages/optimistic_choice_wbtest_test.pion@stillfail")
+  sf::set_words(sfbase::fill)
+  ui::set_view_app(fn(root) {
+    root.show(fn() { show_page.get() }, at_once=true, fn(host) {
+      progress_node(host, core, fn() { here_val }, on_back=fn() { () }, frame=fn() { sf::PageFrame::{ back: Option::None, top: 0.0, foot: 0.0, named: false } }, width=fn() { 390.0 })
+    }, loc="src/sfpages/optimistic_choice_wbtest_test.pion@stillfail")
+  }, theme=sf::ui_theme_now)
+  t.draw()
+  if !(t.get(.Radio, label="60").check == Some(view::Check::On)) { panic("expected initial 60 at seq 104") }
+  // Explicit 0 is strictly older than 104 and must be ignored.
+  push(10.0, "require", Some(0L))
+  t.draw()
+  if !(t.get(.Radio, label="60").check == Some(view::Check::On)) { panic("explicit progressSeq 0 must not overwrite seq 104") }
+  // Explicit -1 is strictly older than 104 and must be ignored.
+  push(10.0, "require", Some(-1L))
+  t.draw()
+  if !(t.get(.Radio, label="60").check == Some(view::Check::On)) { panic("explicit progressSeq -1 must not overwrite seq 104") }
+  // Omitted progressSeq takes the unversioned path and updates to 20.
+  push(20.0, "require", Option::None)
+  t.draw()
+  if !(t.get(.Radio, label="20").check == Some(view::Check::On)) { panic("missing progressSeq must take unversioned path and update to 20") }
 }

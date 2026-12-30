@@ -440,3 +440,36 @@ pub fn drive_place_view(v : Option[codec::Json]) -> Option[core_bus::TypedDriveP
 pub fn fonts_view(v : Option[codec::Json]) -> Option[core_bus::TypedFontsView] {
   match view_said("fonts", v) { Some(core_bus::TypedView::Fonts(x)) => Some(x); _ => Option::None }
 }
+
+/// Workspace-wide settings (`settings`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn settings_view(v : Option[codec::Json]) -> Option[core_bus::TypedSettingsView] {
+  match view_said("settings", v) { Some(core_bus::TypedView::Settings(x)) => Some(x); _ => Option::None }
+}
+
+fn settings_seq_of(v : Option[codec::Json], key : String, get : (core_bus::TypedSettingsView) -> Int64) -> Option[Int64] {
+  guard v is Some(value) else { return Option::None }
+  if view_typed_existing(v) is Some(core_bus::TypedView::Settings(s)) {
+    return Some(get(s))
+  }
+  guard settings_view(v) is Some(s) else { return Option::None }
+  match value {
+    codec::Json::Object(fields) =>
+    match collections::ordered_map_get_mapkey(fields, key) {
+      Some(codec::Json::Number(_, _)) => Some(get(s))
+      _ => Option::None
+    }
+    _ => Option::None
+  }
+}
+
+/// `settings`' `progressSeq`: present on native typed views (including `0L` and negatives); on JSON values, present only
+/// when the raw object contains a numeric `progressSeq` key after `settings_view` validation.
+pub fn settings_progress_seq(v : Option[codec::Json]) -> Option[Int64] {
+  settings_seq_of(v, "progressSeq", fn(s) { s.progress_seq })
+}
+
+/// `settings`' `replySuggestSeq`: present on native typed views (including `0L` and negatives); on JSON values, present
+/// only when the raw object contains a numeric `replySuggestSeq` key after `settings_view` validation.
+pub fn settings_reply_suggest_seq(v : Option[codec::Json]) -> Option[Int64] {
+  settings_seq_of(v, "replySuggestSeq", fn(s) { s.reply_suggest_seq })
+}

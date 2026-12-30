@@ -3,6 +3,7 @@ import "collections"
 import "core_bus"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "ui"
 import "utf16"
@@ -122,19 +123,6 @@ fn git_identity_noted(base : String, outdated : Array[String]) -> String {
 }
 
 ///|
-/// The stations a Git identity as the core says it (`shown`) names as too old to use it.
-fn git_identity_outdated(shown : Option[codec::Json]) -> Array[String] {
-  let out : Array[String] = []
-  for item in settings::items(shown, "outdated") {
-    match item {
-      codec::Json::String(s) if s != "" => out.push(s)
-      _ => ()
-    }
-  }
-  out
-}
-
-///|
 /// The workspace's page's row "我的 Git 提交署名": 跟随个人 with what the person uses everywhere, or this workspace's own
 /// (a word it lacks still the person's). Under it the stations too old to be told, and what kept one from being told
 /// with 重试.
@@ -216,16 +204,29 @@ fn workspace_git_identity_node(b : view::View, core : settings::Core, ws : () ->
 /// view. Setting it the first time begins from the workspace's own set last (`suggestName`).
 fn git_personal_node(b : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
   let ws = fn() { here().workspace }
-  let shown = fn() -> Option[codec::Json] { settings::field((core.topic)("settings", collections::ordered_map_from_array([("scope", codec::Json::String(ws()))])).get().value, "gitPersonal") }
-  let name = fn() { settings::text(shown(), "gitName") }
-  let email = fn() { settings::text(shown(), "gitEmail") }
+  let shown = fn() -> Option[core_bus::TypedGitPersonalShown] {
+    match sfbase::settings_view((core.topic)("settings", collections::ordered_map_from_array([("scope", codec::Json::String(ws()))])).get().value) {
+      Some(s) => s.git_personal
+      None => Option::None
+    }
+  }
+  let name = fn() { match shown() { Some(g) => g.git_name; None => "" } }
+  let email = fn() { match shown() { Some(g) => g.git_email; None => "" } }
   let is_set = fn() { name() != "" || email() != "" }
+  let outdated_of = fn(g : core_bus::TypedGitPersonalShown) -> Array[String] {
+    let out : Array[String] = []
+    for s in g.outdated.items {
+      if s != "" { out.push(s) }
+    }
+    out
+  }
   let note = fn() {
-    let words = git_identity_words(name(), email())
-    if shown() is None {
-      sf::t("common.reading")
-    } else {
-      git_identity_noted(if words == "" { sf::t("web-pages.settings.account.git.unset") } else { words }, git_identity_outdated(shown()))
+    match shown() {
+      None => sf::t("common.reading")
+      Some(g) => {
+        let words = git_identity_words(g.git_name, g.git_email)
+        git_identity_noted(if words == "" { sf::t("web-pages.settings.account.git.unset") } else { words }, outdated_of(g))
+      }
     }
   }
   let clear_now = fn(ws_id : String) {
@@ -233,14 +234,13 @@ fn git_personal_node(b : view::View, core : settings::Core, here : () -> setting
   }
   let open_edit = fn() {
     let ws_id = signals::untracked(ws)
-    let now = signals::untracked(shown)
-    guard ws_id != "" && now is Some(_) else { return }
+    guard signals::untracked(shown) is Some(now) && ws_id != "" else { return }
     let had = signals::untracked(is_set)
     open_git_identity_dialog(core, GitIdentityDialog::{
       title: sf::t("web-pages.workspace.gitIdentityEdit"),
       hint: sf::t("web-pages.settings.account.git.hint"),
-      name: settings::text(now, if had { "gitName" } else { "suggestName" }),
-      email: settings::text(now, if had { "gitEmail" } else { "suggestEmail" }),
+      name: if had { now.git_name } else { now.suggest_name.unwrap_or("") },
+      email: if had { now.git_email } else { now.suggest_email.unwrap_or("") },
       name_sample: sf::t("web-pages.workspace.gitIdentityNamePh"),
       email_sample: sf::t("web-pages.workspace.gitIdentityEmailPh"),
       workspace: ws_id,

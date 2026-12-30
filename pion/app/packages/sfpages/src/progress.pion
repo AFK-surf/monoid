@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "settings"
 import "sf"
+import "sfbase"
 import "signals"
 import "view"
 
@@ -16,18 +17,24 @@ pub fn progress_node(v : view::View, core : settings::Core, here : () -> setting
   let scope_ = fn() { here().workspace }
   let params_of = fn(ws : String) -> collections::OrderedMap[String, codec::Json] { ({ let pairs : Array[(String, codec::Json)] = [("scope", settings::str(ws))]; collections::ordered_map_from_array(pairs) }) }
   let read_minutes = fn(v : Option[codec::Json]) -> Double {
-    match settings::number(v, "progressMinutes") {
-      num if (num == 0.0) => 10.0
-      n => n
+    match sfbase::settings_view(v) {
+      Some(s) => if s.progress_minutes != 0L { s.progress_minutes.to_double() } else { 10.0 }
+      None => 10.0
     }
   }
   let read_strength = fn(v : Option[codec::Json]) -> String {
-    if settings::text(v, "progressStrength") == "remind" { "remind" } else { "require" }
+    match sfbase::settings_view(v) {
+      Some(s) => if s.progress_strength == "remind" { "remind" } else { "require" }
+      None => "require"
+    }
   }
   let read_during_turn = fn(v : Option[codec::Json]) -> Bool {
-    settings::flag(v, "progressDuringTurn")
+    match sfbase::settings_view(v) {
+      Some(s) => s.progress_during_turn
+      None => false
+    }
   }
-  let read_seq = fn(v : Option[codec::Json]) -> Option[Int64] { opt_seq(v, "progressSeq") }
+  let read_seq = sfbase::settings_progress_seq
   let minutes_opt = OptimisticChoice::new(v, core, scope_, "settings", params_of, read_minutes, read_seq)
   let strength_opt = OptimisticChoice::new(v, core, scope_, "settings", params_of, read_strength, read_seq)
   let during_turn_opt = OptimisticChoice::new(v, core, scope_, "settings", params_of, read_during_turn, read_seq)
