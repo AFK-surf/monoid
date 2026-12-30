@@ -115,6 +115,55 @@ fn sp_card_is_system_or_login(card : core_bus::TypedMessageCard) -> Bool {
   views::is_shown_system_card(card) || card.login.is_some()
 }
 
+fn sp_opt_str_ok(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Str(_)) => true
+    Some(_) => false
+  }
+}
+
+fn sp_opt_bool_ok(j : base_codec::Json, k : String) -> Bool {
+  match base_codec::json_get(j, k) {
+    None | Some(base_codec::Json::Null) | Some(base_codec::Json::Bool(_)) => true
+    Some(_) => false
+  }
+}
+
+fn sp_decision_option_ok(o : base_codec::Json) -> Bool {
+  match o {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  match base_codec::json_get(o, "label") {
+    Some(base_codec::Json::Str(_)) => ()
+    _ => return false
+  }
+  sp_opt_str_ok(o, "detail") && sp_opt_bool_ok(o, "recommended") && sp_opt_bool_ok(o, "closes")
+}
+
+fn sp_decision_options_ok(xs : Array[base_codec::Json]) -> Bool {
+  for o in xs {
+    if !sp_decision_option_ok(o) { return false }
+  }
+  true
+}
+
+fn sp_decision_question_ok(q : base_codec::Json) -> Bool {
+  match q {
+    base_codec::Json::Obj(_) => ()
+    _ => return false
+  }
+  match base_codec::json_get(q, "question") {
+    Some(base_codec::Json::Str(_)) => ()
+    _ => return false
+  }
+  if !sp_opt_bool_ok(q, "multiple") { return false }
+  match base_codec::json_get(q, "options") {
+    Some(base_codec::Json::Arr(xs)) => sp_decision_options_ok(xs)
+    _ => false
+  }
+}
+
 fn sp_raw_card_is_system_or_login(inner : base_codec::Json) -> Bool {
   match base_codec::json_get(inner, "type") {
     Some(base_codec::Json::Str(t)) => if t == "login" { return true }
@@ -126,11 +175,23 @@ fn sp_raw_card_is_system_or_login(inner : base_codec::Json) -> Bool {
       Some(_) => return true
     }
   }
-  for k in ["options", "questions"] {
-    match base_codec::json_get(inner, k) {
-      None | Some(base_codec::Json::Null) | Some(base_codec::Json::Arr(_)) => ()
-      Some(_) => return true
+  for k in ["assignee", "assigneeText", "placeholder", "station"] {
+    if !sp_opt_str_ok(inner, k) { return true }
+  }
+  if !sp_opt_bool_ok(inner, "multiple") { return true }
+  match base_codec::json_get(inner, "options") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => if !sp_decision_options_ok(xs) { return true }
+    Some(_) => return true
+  }
+  match base_codec::json_get(inner, "questions") {
+    None | Some(base_codec::Json::Null) => ()
+    Some(base_codec::Json::Arr(xs)) => {
+      for q in xs {
+        if !sp_decision_question_ok(q) { return true }
+      }
     }
+    Some(_) => return true
   }
   false
 }

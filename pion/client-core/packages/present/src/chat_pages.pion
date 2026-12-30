@@ -511,11 +511,18 @@ pub fn page_shown(message : base_codec::Json, agents : Array[base_codec::Json], 
   m
 }
 
+fn cp_non_empty(s : Option[String]) -> Option[String] {
+  match s {
+    Some(v) => if v != "" { Some(v) } else { None }
+    None => None
+  }
+}
+
 pub fn attachment_owner_typed(agents : ImmArray[core_bus::TypedChatAgent]) -> (Option[String], Option[String]) -> Option[String] {
   let agent_keys = fn() -> Array[String] {
     let keys : Array[String] = []
     for a in agents {
-      keys.push(a.session.key)
+      if a.session.key != "" { keys.push(a.session.key) }
     }
     keys
   }
@@ -526,9 +533,9 @@ pub fn attachment_owner_typed(agents : ImmArray[core_bus::TypedChatAgent]) -> (O
       Some(pth) => {
         if upload_owner(pth) is Some(k) { return Some(k) }
         for a in agents {
-          let ws = a.session.workspace.unwrap_or("\u{0}")
+          let ws = cp_non_empty(a.session.workspace).unwrap_or("\u{0}")
           if pth.starts_with(ws + "/") || pth.starts_with(ws + "\\") {
-            return Some(a.session.key)
+            return if a.session.key != "" { Some(a.session.key) } else { None }
           }
         }
         if room_owner(pth, author) is Some(k) { return Some(k) }
@@ -537,7 +544,7 @@ pub fn attachment_owner_typed(agents : ImmArray[core_bus::TypedChatAgent]) -> (O
     }
     match author {
       Some(a) => Some(a)
-      None => if agents.length() > 0 { Some(agents[0].session.key) } else { None }
+      None => if agents.length() > 0 && agents[0].session.key != "" { Some(agents[0].session.key) } else { None }
     }
   }
 }
