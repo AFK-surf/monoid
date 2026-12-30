@@ -27,7 +27,7 @@ fn ca_round_thread_gone(rig : CaRig, tid : Int64) -> Bool {
 
 /// `n` conversations (`s1`.. with threads 1..) archived at 1000 and sealed a round before they are due.
 fn ca_round_sealed(n : Int) -> (CaRig, Array[String]) {
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let transcripts : Array[String] = []
   for i in 1..=n {
     let (tr, _, _) = rig.add_archived("s" + i.to_string(), i.to_int64(), 1000L, "rt-" + i.to_string())

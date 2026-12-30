@@ -18,7 +18,7 @@ import "host_shim"
 
 test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while unrelated anchor answered immediately, touched_at aborts stale evict, and recover single-flight" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let (tr_x, _, _) = rig.add_archived("sX", 1L, 1000L, "rt-x")
   let _ = rig.add_archived("sY", 2L, 1000L, "rt-y")
   rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS
@@ -89,7 +89,7 @@ test "parity(cloud-archive): P1-1 mid-eviction same-anchor ask deferred while un
 
 test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted notifies changes, and real transcript discovery and a streamed multipart upload" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let ws_dir = rig.root + "/sessions/thread/s-codex/workspace"
   debug_assert(station_sys::mkdir_p(ws_dir + "/uploads"), "mkdir uploads")
   let codex_dir = rig.home_dir + "/sessions/2026/12/08"
@@ -185,7 +185,7 @@ test "parity(cloud-archive): CancelToken aborts upkeep immediately, on_evicted n
 
 test "parity(cloud-archive): a truncated, corrupt, or changed chat is refused with no rows written" (w : World) {
   host_shim::set_world(w)
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let (tr, _, _) = rig.add_archived("s1", 1L, 1000L, "rt-x1")
   let cloud = rig.cloud()
   rig.now_ref[0] = 1000L + 16L * CLOUD_DAY_MS

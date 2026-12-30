@@ -27,11 +27,12 @@ fn LpuRig::parts(self : LpuRig, what : String, n : Int, small : Bool = false) ->
   for i in 0..<n {
     let name = what + " " + i.to_string() + " "
     let text = StringBuilder::new()
-    for _ in 0..<(if small { 1 } else { 614400 / name.length() + 1 }) { text.write_string(name) }
+    // Exact `bundle_item_max` (524288 B) keeps non-small fixtures unbundled without extra hashing/IO.
+    for _ in 0..<(if small { 1 } else { 524288 / name.length() + 1 }) { text.write_string(name) }
     let bytes = text.to_bytes()
     let hash = crypto::sha256_hex(bytes)
     let path = self.root + "/" + hash
-    debug_assert(station_sys::write_file_atomic(path, bytes), "write part")
+    debug_assert(station_sys::write_file_atomic(path, bytes, sync=false), "write part")
     self.paths.set(hash, path)
     files.set(hash, bytes.length().to_int64())
   }

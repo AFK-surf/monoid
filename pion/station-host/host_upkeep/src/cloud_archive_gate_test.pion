@@ -115,7 +115,7 @@ test "wave10m1: live_publish releases gate on commit and reports pre_mod retry d
 test "wave10m1: drain_cloud_asks stays ungated and pending kick is preserved while deferred" (w : World) {
   station_sys::set_world(w)
   cloud_archive_gate_reset_for_test()
-  let rig = CaRig::new()
+  let rig = CaRig::new_disk()
   let stop = host_runtime::CancelToken::new()
   let archive = worker_archive(w, rig.root, CA_ORIGIN, stop, fn(_) {}, false)
   CLOUD_ARCHIVE_KICKS.with_lock(fn(ks) { ks.clear(); ks.push(12345L) })

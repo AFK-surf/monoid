@@ -1156,7 +1156,7 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
       bpw_http_send(w, method_name, url, hdrs, body)
     }
 
-    let rig = CaRig::new()
+    let rig = CaRig::new_disk()
     let (tr, up, _) = rig.add_archived("s1", 1L, 1000L, "rt-brk-1")
     let orig_tr = bpw_read_file(tr, "read orig transcript")
     let orig_up = bpw_read_file(up, "read orig upload")
@@ -1374,7 +1374,7 @@ test "production(broker): live backup sync, incremental append, restore, retire_
   scope(w, fn(s : Scope) -> Unit {
     let broker = bpw_spawn_broker(w, s, bpw_domain, bpw_token, bpw_enc_key, now_ms, use_wall_clock=true)
     let broker_ep = broker.endpoint()
-    let rig = CaRig::new()
+    let rig = CaRig::new_disk()
     let target = station_replica::NormalizedS3Target::{
       ws: "ws", legacy: true,
       include_attachments: true,
@@ -1777,7 +1777,7 @@ test "production(broker): bidirectional BYO S3 <-> Cloud Broker raw ciphertext m
     }
 
     // Direction 1: Seal & evict on BYO S3, copy raw SFB1 ciphertext to Broker, restore via Broker.
-    let rig1 = CaRig::new()
+    let rig1 = CaRig::new_disk()
     let (tr1, up1, _) = rig1.add_archived("s1", 1L, 1000L, "rt-mig-1")
     let orig_tr1 = bpw_read_file(tr1, "orig tr1")
     let orig_up1 = bpw_read_file(up1, "orig up1")
@@ -1819,7 +1819,7 @@ test "production(broker): bidirectional BYO S3 <-> Cloud Broker raw ciphertext m
     let prefix2 = "stillfail-mig2"
     let t_brk2 = bpw_broker_target("mig2", brk_ep, bpw_domain, bpw_token, prefix=prefix2)
     let t_s3_2 = bpw_s3_target("mig2", s3_ep, bpw_domain, prefix=prefix2)
-    let rig2 = CaRig::new()
+    let rig2 = CaRig::new_disk()
     let (tr2, up2, _) = rig2.add_archived("s2", 2L, 1000L, "rt-mig-2")
     let orig_tr2 = bpw_read_file(tr2, "orig tr2")
     let orig_up2 = bpw_read_file(up2, "orig up2")
@@ -2077,7 +2077,7 @@ test "production(broker): live backup restores 20 MiB raw and 16 MiB SFB1-bounda
   scope(w, fn(s : Scope) -> Unit {
     let broker = bpw_spawn_broker(w, s, bpw_domain, bpw_token, bpw_enc_key, now_ms, use_wall_clock=true)
     let broker_ep = broker.endpoint()
-    let rig = CaRig::new()
+    let rig = CaRig::new_disk()
     let target = station_replica::NormalizedS3Target::{
       ws: "ws", legacy: true,
       include_attachments: true,
