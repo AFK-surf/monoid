@@ -315,6 +315,12 @@ function ConnectComma() {
         },
         (err) => {
           const msg = (err as { message?: unknown })?.message;
+          setOverviews((prev) => {
+            if (!(station in prev)) return prev;
+            const next = { ...prev };
+            delete next[station];
+            return next;
+          });
           setOverviewErrors((prev) => ({ ...prev, [station]: typeof msg === "string" && msg ? msg : String(err) }));
         },
         () => {
@@ -511,7 +517,7 @@ function ConnectComma() {
     try {
       await core().call("connect.delete", { station: pendingConnect.station, id: pendingConnect.connectId });
     } catch (err) {
-      if (!isConnectNotFoundError(err)) {
+      if (!isConnectNotFoundError(err, pendingConnect.connectId)) {
         const msg = err instanceof Error ? err.message : String(err);
         setCleanError(t("web-pages.cloud.connectComma.errStation", { error: msg }));
         setPhase("stuck");

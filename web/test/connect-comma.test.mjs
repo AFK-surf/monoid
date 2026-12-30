@@ -179,7 +179,9 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
           } else if (topic.topic === "stations") {
             receive(fixtures.stations[topic.scope] || []);
           } else if (topic.topic === "overview") {
-            const ov = fixtures.overviews[topic.station];
+            window.overviewSubCount = window.overviewSubCount || {};
+            window.overviewSubCount[topic.station] = (window.overviewSubCount[topic.station] || 0) + 1;
+            const ov = window.dynamicOverviews?.[topic.station] ?? fixtures.overviews[topic.station];
             if (ov === "__ERROR__") onError?.(new Error("overview read failed"));
             else if (ov) receive(ov);
           }
@@ -484,14 +486,14 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
     }
   });
 
-  await t.test("P1-4 9th+ selected station subscribes to overview and recovers from overview error via retry", async () => {
+  await t.test("P1-4 & P1-B 9th+ station subscribes, clears stale overview on error, and recovers via Retry button click", async () => {
     const { context, page } = await createPage();
     try {
       const tenStations = Array.from({ length: 10 }, (_, i) => ({
         station: `ws1/st${i + 1}`, id: `st${i + 1}`, name: `box-${i + 1}`, online: true, reconnecting: false, stateText: "Online", summary: "",
       }));
       const tenOverviews = Object.fromEntries(tenStations.map((s) => [s.station, { comma: true, profiles: [], connects: [] }]));
-      tenOverviews["ws1/st9"] = "__ERROR__";
+      tenOverviews["ws1/st9"] = { comma: true, profiles: singleFixtures.overviews["ws1/st1"].profiles, connects: [] };
       await mountComma(page, {
         fixtures: {
           accounts: singleFixtures.accounts,
@@ -501,14 +503,22 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
         },
       });
       await page.locator('input[name="station"][value="ws1/st9"]').check();
-      await page.getByRole("alert").waitFor();
-      assert.match(await page.getByRole("alert").innerText(), /overview read failed/);
-
-      // Fix 9th station overview and click retry
-      await page.evaluate((p) => {
-        window.pushTopic("overview:ws1/st9", { comma: true, profiles: p, connects: [] });
-      }, singleFixtures.overviews["ws1/st1"].profiles);
       await page.getByText("Team Gemini").waitFor();
+      assert.equal(await page.getByRole("button", { name: "连接" }).isDisabled(), false);
+
+      // Overview errors after having loaded: must clear cached overview, disable submit, and show ErrorLine + Retry button
+      await page.evaluate(() => window.failTopic("overview:ws1/st9", "overview lost"));
+      await page.getByRole("alert").waitFor();
+      assert.match(await page.getByRole("alert").innerText(), /overview lost/);
+      assert.equal(await page.getByRole("button", { name: "连接" }).isDisabled(), true);
+
+      // Click the Retry button to trigger a real re-subscription (overviewRetryGen + 1) and recover
+      const subsBefore = await page.evaluate(() => window.overviewSubCount["ws1/st9"] || 0);
+      await page.getByRole("button", { name: "再试一次" }).click();
+      await page.getByText("Team Gemini").waitFor();
+      const subsAfter = await page.evaluate(() => window.overviewSubCount["ws1/st9"] || 0);
+      assert.ok(subsAfter > subsBefore, `expected re-subscription (${subsBefore} -> ${subsAfter})`);
+      assert.equal(await page.getByRole("button", { name: "连接" }).isDisabled(), false);
     } finally {
       await context.close();
     }
@@ -558,6 +568,41 @@ test("connect/comma full state machine, handshake, zero-plaintext, and screensho
       const failedMsg = await page.evaluate(() => window.postedToOpener.find((p) => p.msg.type === "failed"));
       assert.deepEqual(failedMsg?.msg, { channel: "monoid.connectComma.v1", type: "failed", device_id: "dev_1", reason: "timeout" });
       assert.equal(await page.evaluate(() => window.postedToOpener.some((p) => p.msg.type === "connected")), false);
+    } finally {
+      await context.close();
+    }
+  });
+
+  await t.test("P1-A M10 retry treats station 400 unknown connect <id> as already deleted", async () => {
+    const { context, page } = await createPage();
+    try {
+      await page.clock.install();
+      await mountComma(page, { fixtures: singleFixtures });
+      await page.getByText("Team Gemini").waitFor();
+      await page.getByRole("button", { name: "连接" }).click();
+      await page.waitForFunction(() => window.coreCalls.some(([n]) => n === "comma.createConnect"));
+      await page.clock.runFor(100);
+      await page.clock.fastForward(46_000);
+      await page.getByRole("button", { name: "再试一次" }).waitFor();
+
+      // First delete drops reply (network error), second retry gets station's 400 `unknown connect comma`
+      await page.evaluate(() => {
+        let attempt = 0;
+        window.onConnectDelete = () => {
+          attempt++;
+          if (attempt === 1) return Promise.reject(new Error("connection dropped"));
+          return Promise.reject(Object.assign(new Error("unknown connect comma"), { code: "http_400" }));
+        };
+      });
+      await page.getByRole("button", { name: "再试一次" }).click();
+      await page.getByRole("alert").waitFor();
+      assert.match(await page.getByRole("alert").innerText(), /connection dropped/);
+
+      // Second retry sees `unknown connect comma` -> emits failed(timeout) and returns to M6 form
+      await page.getByRole("button", { name: "再试一次" }).click();
+      await page.getByRole("button", { name: "连接" }).waitFor();
+      const failedMsg = await page.evaluate(() => window.postedToOpener.find((p) => p.msg.type === "failed"));
+      assert.deepEqual(failedMsg?.msg, { channel: "monoid.connectComma.v1", type: "failed", device_id: "dev_1", reason: "timeout" });
     } finally {
       await context.close();
     }

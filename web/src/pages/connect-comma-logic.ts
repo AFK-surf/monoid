@@ -425,20 +425,26 @@ export function overviewSubscriptionTargets(
   stations: StationItem[] | null,
   extras: (string | null | undefined)[],
 ): string[] {
-  if (!stations) return [];
-  const targets = stations.filter((s) => s.online && !s.blocked).slice(0, MAX_EAGER_OVERVIEWS).map((s) => s.station);
+  const targets = stations
+    ? stations.filter((s) => s.online && !s.blocked).slice(0, MAX_EAGER_OVERVIEWS).map((s) => s.station)
+    : [];
   for (const addr of extras) {
     if (addr && !targets.includes(addr)) targets.push(addr);
   }
   return targets;
 }
 
-/** Returns true when a `connect.delete` failure means the connect is already gone. */
-export function isConnectNotFoundError(err: unknown): boolean {
+/** Returns true when a `connect.delete` failure means the connect is already gone (404 or station's 400 `unknown connect <id>`). */
+export function isConnectNotFoundError(err: unknown, connectId?: string): boolean {
   const rec = err as { code?: unknown; status?: unknown; message?: unknown } | null | undefined;
   if (rec?.code === "not_found" || rec?.code === "http_404" || rec?.status === 404) return true;
   const msg = typeof rec?.message === "string" ? rec.message : String(err ?? "");
-  return /\bnot[_ ]?found\b|\b404\b/i.test(msg);
+  if (/\bnot[_ ]?found\b|\b404\b/i.test(msg)) return true;
+  if (connectId) {
+    const escaped = connectId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`\\bunknown connect\\s+${escaped}(?:$|[^A-Za-z0-9_-])`, "i").test(msg);
+  }
+  return /\bunknown connect\b/i.test(msg);
 }
 
 /** Builds the `bind` payload for `comma.createConnect`. */

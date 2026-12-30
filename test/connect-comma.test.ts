@@ -160,16 +160,21 @@ test("classifyAccounts enforces all eligibility rules, splits multi-runtime prof
   assert.equal(runtimeLabel("dsh"), "DeepSeek Harness");
   assert.equal(runtimeLabel("mar"), "Monoid Agent Runtime");
 
-  // 9th+ selected station is always included in overview subscription targets
+  // 9th+ selected station is always included in overview subscription targets (including when stations is null)
   const tenStations = parseStations(Array.from({ length: 10 }, (_, i) => ({
     station: `w1/s${i + 1}`, id: `s${i + 1}`, name: `box-${i + 1}`, online: true, reconnecting: false, stateText: "Online", summary: "",
   })));
   const targets = overviewSubscriptionTargets(tenStations, ["w1/s9"]);
   assert.equal(targets.length, 9);
   assert.ok(targets.includes("w1/s9"));
+  assert.deepEqual(overviewSubscriptionTargets(null, ["w1/s9", null, "w1/s9"]), ["w1/s9"]);
 
-  // connect.delete not-found classification
-  assert.equal(isConnectNotFoundError({ code: "not_found" }), true);
-  assert.equal(isConnectNotFoundError(new Error("connect 404 not found")), true);
-  assert.equal(isConnectNotFoundError(new Error("station offline")), false);
+  // connect.delete not-found classification (including station 400 `unknown connect <id>`)
+  assert.equal(isConnectNotFoundError({ code: "not_found" }, "comma"), true);
+  assert.equal(isConnectNotFoundError(new Error("connect 404 not found"), "comma"), true);
+  assert.equal(isConnectNotFoundError({ code: "http_400", message: "unknown connect comma" }, "comma"), true);
+  assert.equal(isConnectNotFoundError(new Error("unknown connect comma-2"), "comma"), false);
+  assert.equal(isConnectNotFoundError(new Error("unknown connect comma"), undefined), true);
+  assert.equal(isConnectNotFoundError(new Error("station offline"), "comma"), false);
+  assert.equal(isConnectNotFoundError(new Error("station busy deleting"), "comma"), false);
 });
