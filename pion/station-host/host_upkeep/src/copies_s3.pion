@@ -23,6 +23,7 @@ pub struct S3Backup {
   pending_unpins : Mutex[Array[String]]
   refresh_log_state : Mutex[Map[String, (Int64, Int)]]
   boot_mono_ms : Int64
+  boot_first_ms : Mutex[(Int64, Int64)]
 }
 
 let S3_LOCAL_CHANGE_REFRESH_LIMIT : Int = 3
@@ -51,8 +52,6 @@ struct S3Keeping {
   mut zero_progress_yields : Int
   mut step_window_start_mono_ms : Int64
   mut committed_since_boot : Bool
-  mut first_commit_since_boot_ms : Int64
-  mut first_ok_since_boot_ms : Int64
   mut hard_evicts_seen : Int
   landed_chunks : Map[String, Bool]
   mut landed_gen : String
@@ -71,7 +70,7 @@ fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runti
     pending: Mutex::new([]), running: Mutex::new([host_runtime::CancelToken::new()]),
     status: Mutex::new(Map::new()), plane: plane, wake: Channel::new(1), woken: AtomicInt::new(0), closed: AtomicInt::new(0), history: history,
     retry_gate: RetryGate::load(data, clock_now_ms(w)),
-    pending_unpins: Mutex::new([]), refresh_log_state: Mutex::new(Map::new()), boot_mono_ms: clock_monotonic_us() / 1000L,
+    pending_unpins: Mutex::new([]), refresh_log_state: Mutex::new(Map::new()), boot_mono_ms: clock_monotonic_us() / 1000L, boot_first_ms: Mutex::new((-1L, -1L)),
   }
   let real = real_data(data)
   // (the station's one backup worker: the cloud archive's uploads give way by the round trips it samples)
@@ -585,9 +584,9 @@ fn S3Backup::sync(
   let mut kept_step_pin = false
   let start_mono_ms = now_mono_ms()
   let step_stats = S3StepStats::new()
-  step_stats.first_commit_since_boot_ms = state.first_commit_since_boot_ms
+  step_stats.first_commit_since_boot_ms = s3_boot_first_commit_ms(self)
   step_stats.last_step_log_ms = start_mono_ms
-  let on_commit_ok = fn() -> Unit { s3_note_commit_ok(self, state, step_stats, now_mono_ms()) }
+  let on_commit_ok = fn() -> Unit { s3_note_commit_ok(self, log_err, target.id, step_stats, now_ms(), now_mono_ms()) }
   step_stats.on_progress = fn(ss) { let m = now_mono_ms(); s3_log_stepped(log_err, target.id, state.step_yields, m - start_mono_ms, stats=Some(ss), now_mono_ms=m, heartbeat_only=true) }
   if state.landed_gen != head.gen { state.landed_chunks.clear(); state.landed_gen = head.gen }
   let on_he = fn(total : Int) -> Unit { s3_note_hard_evicts(state, log_err, target.id, total, stats=Some(step_stats)) }
@@ -727,7 +726,9 @@ fn S3Backup::sync(
   s3_settle_sync_pin(exports, self.closed, self.pending_unpins, state, kept_step_pin, result, stop)
   s3_retained_logs_after_sync(real, head.workspace, target, head.origin, state, result)
   if host_runtime::cancelled(stop) {
-    s3_verified_packs_on_cancel(real, head.workspace, target, head.origin, now_ms(), now_mono_ms(), state, self.closed.load() == 2, result); return
+    let ca = now_ms(); let cm = now_mono_ms(); let hd = self.closed.load() == 2
+    s3_finish_cancel_ok(self, log_err, target.id, head.to, cm - start_mono_ms, step_stats, result, hd, ca, now_mono_ms=cm)
+    s3_verified_packs_on_cancel(real, head.workspace, target, head.origin, ca, cm, state, hd, result); return
   }
   let result = match result {
     Err(e) if e.reason == "refresh" && is_local_copy_change(e.why) => {
@@ -742,8 +743,8 @@ fn S3Backup::sync(
   }
   match result {
     Ok(missing) => {
-      let fm = now_mono_ms(); s3_finish_ok(self, state, log_err, target.id, head.to, fm - start_mono_ms, missing, step_stats, now_mono_ms=fm)
-      if !s3_step("record", fn() { self.history.record(head.workspace,now_ms(),"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) }) { log_err("copies: backup history not saved") }
+      let ok_at_ms = now_ms(); let fm = now_mono_ms(); s3_finish_ok(self, log_err, target.id, head.to, fm - start_mono_ms, missing, step_stats, ok_at_ms, now_mono_ms=fm)
+      if !s3_step("record", fn() { self.history.record(head.workspace,ok_at_ms,"sync","s3",target.id,if target.name != "" { target.name } else { station_replica::target_namespace(target) },true,(head.chats,head.messages,head.batches.length(),head.bytes),"",None) }) { log_err("copies: backup history not saved") }
       state.done = said; state.committed_since_boot = true; state.tries = 0; state.again = -1L; state.reason = ""
       state.local_change_head = ""; state.local_change_tries = 0; state.local_change_streak = 0
       s3_reset_step_state(state); state.retained_logs.clear()

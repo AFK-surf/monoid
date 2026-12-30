@@ -539,48 +539,58 @@ fn s3_log_stepped(
   }
 }
 
-fn s3_note_commit_ok(self : S3Backup, state : S3Keeping, stats : S3StepStats, now_mono_ms : Int64) -> Unit {
-  if state.first_commit_since_boot_ms < 0L {
-    state.first_commit_since_boot_ms = s3_clamp_ms(now_mono_ms - self.boot_mono_ms)
-  }
-  if stats.first_commit_since_boot_ms < 0L {
-    stats.first_commit_since_boot_ms = state.first_commit_since_boot_ms
+fn s3_boot_first_commit_ms(self : S3Backup) -> Int64 {
+  let (fc, _) = self.boot_first_ms.lock()
+  self.boot_first_ms.unlock()
+  fc
+}
+
+fn s3_note_commit_ok(self : S3Backup, log_err : (String) -> Unit, target_id : String, stats : S3StepStats, at_ms : Int64, now_mono_ms : Int64) -> Unit {
+  let fc = s3_clamp_ms(now_mono_ms - self.boot_mono_ms)
+  let (fc0, fo0) = self.boot_first_ms.lock()
+  let (kept, first) = if fc0 < 0L {
+    self.boot_first_ms.set((fc, fo0))
+    (fc, true)
+  } else { (fc0, false) }
+  self.boot_first_ms.unlock()
+  if stats.first_commit_since_boot_ms < 0L { stats.first_commit_since_boot_ms = kept }
+  if first {
+    log_err("copies: S3 target=" + s3_target_tag(target_id) + " first_commit at_ms=" + at_ms.to_string() + " sync=" + stats.sync_seq.to_string() + " boot_ms=" + kept.to_string() + " first_commit_ms=" + kept.to_string())
   }
 }
 
 fn s3_finish_ok(
-  self : S3Backup,
-  state : S3Keeping,
-  log_err : (String) -> Unit,
-  target_id : String,
-  head_to : Int64,
-  elapsed_ms : Int64,
-  missing : Int,
-  stats : S3StepStats,
-  now_mono_ms : Int64 = -1L,
+  self : S3Backup, log_err : (String) -> Unit, target_id : String, head_to : Int64, elapsed_ms : Int64, missing : Int, stats : S3StepStats,
+  at_ms : Int64, now_mono_ms : Int64 = -1L,
 ) -> Unit {
   if missing > 0 { log_err(s3_skipped_attachments_line(target_id, missing, stats)) }
   let now_m = if now_mono_ms >= 0L { now_mono_ms } else { clock_monotonic_us() / 1000L }
   let boot_ms = s3_clamp_ms(now_m - self.boot_mono_ms)
-  if state.first_ok_since_boot_ms < 0L { state.first_ok_since_boot_ms = boot_ms }
-  let fc = if state.first_commit_since_boot_ms >= 0L { state.first_commit_since_boot_ms } else { stats.first_commit_since_boot_ms }
+  let (fc0, fo0) = self.boot_first_ms.lock()
+  let first_ok = if fo0 < 0L {
+    self.boot_first_ms.set((fc0, boot_ms))
+    boot_ms
+  } else { fo0 }
+  self.boot_first_ms.unlock()
+  let fc = if fc0 >= 0L { fc0 } else { stats.first_commit_since_boot_ms }
   let fc_part = if fc >= 0L { " first_commit_ms=" + s3_clamp_ms(fc).to_string() } else { "" }
   log_err(
-    "copies: S3 target=" + s3_target_tag(target_id) +
-    " ok sync=" + stats.sync_seq.to_string() +
-    " head_to=" + head_to.to_string() +
-    " elapsed_ms=" + s3_clamp_ms(elapsed_ms).to_string() +
-    " skipped=" + missing.to_string() +
-    " missing=" + stats.skip_missing.to_string() +
-    " oversized=" + stats.skip_oversized.to_string() +
-    " read_err=" + stats.skip_read_err.to_string() +
-    " commits=" + stats.commit_count.to_string() +
-    " plan_ms=" + s3_clamp_ms(stats.plan_ms).to_string() +
-    " upload_ms=" + s3_clamp_ms(stats.upload_ms).to_string() +
-    " commit_ms=" + s3_clamp_ms(stats.commit_ms).to_string() +
-    " boot_ms=" + boot_ms.to_string() + fc_part +
-    " first_ok_ms=" + s3_clamp_ms(state.first_ok_since_boot_ms).to_string()
+    "copies: S3 target=" + s3_target_tag(target_id) + " ok at_ms=" + at_ms.to_string() + " sync=" + stats.sync_seq.to_string() +
+    " head_to=" + head_to.to_string() + " elapsed_ms=" + s3_clamp_ms(elapsed_ms).to_string() + " skipped=" + missing.to_string() +
+    " missing=" + stats.skip_missing.to_string() + " oversized=" + stats.skip_oversized.to_string() + " read_err=" + stats.skip_read_err.to_string() +
+    " commits=" + stats.commit_count.to_string() + " plan_ms=" + s3_clamp_ms(stats.plan_ms).to_string() +
+    " upload_ms=" + s3_clamp_ms(stats.upload_ms).to_string() + " commit_ms=" + s3_clamp_ms(stats.commit_ms).to_string() +
+    " boot_ms=" + boot_ms.to_string() + fc_part + " first_ok_ms=" + s3_clamp_ms(first_ok).to_string()
   )
+}
+
+fn s3_finish_cancel_ok(
+  self : S3Backup, log_err : (String) -> Unit, target_id : String, head_to : Int64, elapsed_ms : Int64,
+  stats : S3StepStats, result : Result[Int, S3Failure], handover : Bool, at_ms : Int64, now_mono_ms : Int64 = -1L,
+) -> Unit {
+  if !handover {
+    if let Ok(missing) = result { s3_finish_ok(self, log_err, target_id, head_to, elapsed_ms, missing, stats, at_ms, now_mono_ms=now_mono_ms) }
+  }
 }
 
 fn s3_finish_stepped(

@@ -1,5 +1,6 @@
 // Tests for S3 per-`ok` durable audit logging, boot-relative `first_commit_ms`/`first_ok_ms`,
 // and `seal_commit_pass` write-lock `forbid_remote_leaf_reads` guard.
+import "base_codec"
 import "host_runtime"
 import "station_replica"
 import "station_sys"
@@ -19,45 +20,108 @@ fn soa_make_backup(data : String, boot_mono_ms : Int64) -> S3Backup {
     pending_unpins: Mutex::new([]),
     refresh_log_state: Mutex::new(Map::new()),
     boot_mono_ms: boot_mono_ms,
+    boot_first_ms: Mutex::new((-1L, -1L)),
   }
 }
 
-test "s3_ok_audit: s3_finish_ok logs missing==0 and preserves skipped line when missing>0" (w : World) {
+fn soa_boot_pair(s3 : S3Backup) -> (Int64, Int64) {
+  let pair = s3.boot_first_ms.lock()
+  s3.boot_first_ms.unlock()
+  pair
+}
+
+fn soa_latest_history_at(data : String, ws : String) -> Int64 {
+  let raw = match station_sys::read_file_strict(history_file(data)) {
+    Ok(b) => b.to_string()
+    Err(_) => panic("missing history.json")
+  }
+  let j = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(e) => panic("bad history.json: " + e)
+  }
+  let workspaces = match base_codec::json_get(j, "workspaces") {
+    Some(v) => v
+    None => panic("missing workspaces in history.json")
+  }
+  match base_codec::json_get(workspaces, ws) {
+    Some(Arr(items)) if items.length() > 0 => num_at(items[0], "at").to_int64()
+    _ => panic("missing history record for ws=" + ws)
+  }
+}
+
+fn soa_custom_level(rig : W8hRig, send : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]) -> S3Level {
+  let client = station_replica::S3Client::new(rig.target, fn() { 1700000000000L }, send)
+  S3Level::{
+    client: client,
+    key: rig.level.key,
+    base: rig.level.base,
+    stop: rig.level.stop,
+    sink: None,
+  }
+}
+
+fn soa_open_client(client : station_replica::S3Client) -> Catalog {
+  let access = CatalogAccess::{
+    owner: ORIGIN,
+    formerly: false,
+    pin: None,
+    check: fn() { Ok(()) },
+    save: fn(_, _) { Ok(()) },
+    replay: empty_catalog_replay,
+  }
+  live_ok(Catalog::open(client, "w1", ORIGIN, Some(access)))
+}
+
+fn soa_count_prefix(lines : Array[String], needle : String) -> Array[String] {
+  let out : Array[String] = []
+  for l in lines {
+    if l.contains(needle) { out.push(l) }
+  }
+  out
+}
+
+test "s3_ok_audit: s3_finish_ok logs at_ms matching history.json across 30m boundary and preserves skipped line" (w : World) {
   station_sys::set_world(w)
   let rig = W8hRig::new("soa-ok-fmt")
   lpv_write_config(rig)
   let s3 = soa_make_backup(rig.root, 1000L)
-  let st0 = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-soa-0", 1700000000000L, 1000L)
   let ss0 = S3StepStats::new()
   ss0.commit_count = 1
   ss0.plan_ms = 12L
   ss0.upload_ms = 34L
   ss0.commit_ms = 56L
+  let at0 = 1700000000000L
   let lines0 : Array[String] = []
-  s3_finish_ok(s3, st0, fn(l) { lines0.push(l) }, rig.target.id, 42L, 123L, 0, ss0, now_mono_ms=1500L)
+  s3_finish_ok(s3, fn(l) { lines0.push(l) }, rig.target.id, 42L, 123L, 0, ss0, at0, now_mono_ms=1500L)
   let tag = s3_target_tag(rig.target.id)
   let want0 = "copies: S3 target=" + tag +
-  " ok sync=" + ss0.sync_seq.to_string() +
+  " ok at_ms=1700000000000 sync=" + ss0.sync_seq.to_string() +
   " head_to=42 elapsed_ms=123 skipped=0 missing=0 oversized=0 read_err=0 commits=1 plan_ms=12 upload_ms=34 commit_ms=56 boot_ms=500 first_ok_ms=500"
   debug_assert(lines0.length() == 1, "missing==0 must emit exactly one ok audit line, got: " + lines0.join(" | "))
   debug_assert(lines0[0] == want0, "unexpected ok audit line:\nwant: " + want0 + "\ngot:  " + lines0[0])
   debug_assert(!lines0[0].contains("/"), "ok audit line must not contain raw paths: " + lines0[0])
 
-  let st1 = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-soa-3", 1700000000000L, 1000L)
+  // Record history with same at0, then advance past 30m boundary and confirm ok audit keeps both lines
+  // while history.json holds the latest matching at timestamp.
+  debug_assert(s3.history.record("w1", at0, "sync", "s3", rig.target.id, "t", true, (1, 1, 1, 1L), "", None), "record at0")
+  debug_assert(soa_latest_history_at(rig.root, "w1") == at0, "history.json at matches at0")
+  let at1 = at0 + 1800001L
   let ss1 = S3StepStats::new()
   ss1.skip_missing = 1
   ss1.skip_oversized = 1
   ss1.skip_read_err = 1
   ss1.commit_count = 2
   let lines1 : Array[String] = []
-  s3_finish_ok(s3, st1, fn(l) { lines1.push(l) }, rig.target.id, 99L, 250L, 3, ss1, now_mono_ms=1800L)
+  s3_finish_ok(s3, fn(l) { lines1.push(l) }, rig.target.id, 99L, 250L, 3, ss1, at1, now_mono_ms=1801801L)
+  debug_assert(s3.history.record("w1", at1, "sync", "s3", rig.target.id, "t", true, (1, 1, 1, 1L), "", None), "record at1")
+  debug_assert(soa_latest_history_at(rig.root, "w1") == at1, "history.json at matches at1")
   debug_assert(lines1.length() == 2, "missing>0 must emit skipped + ok audit lines, got: " + lines1.join(" | "))
   debug_assert(lines1[0].contains("skipped 3 unavailable attachments") && lines1[0].contains("missing=1") && lines1[0].contains("oversized=1") && lines1[0].contains("read_err=1"),
     "must preserve legacy skipped attachments line: " + lines1[0])
-  debug_assert(lines1[1].contains("copies: S3 target=" + tag + " ok ") && lines1[1].contains("head_to=99") && lines1[1].contains("skipped=3") && lines1[1].contains("missing=1") && lines1[1].contains("oversized=1") && lines1[1].contains("read_err=1") && lines1[1].contains("boot_ms=800") && lines1[1].contains("first_ok_ms=800"),
+  debug_assert(lines1[1].contains("copies: S3 target=" + tag + " ok at_ms=" + at1.to_string() + " ") && lines1[1].contains("head_to=99") && lines1[1].contains("skipped=3") && lines1[1].contains("missing=1") && lines1[1].contains("oversized=1") && lines1[1].contains("read_err=1") && lines1[1].contains("boot_ms=1800801") && lines1[1].contains("first_ok_ms=500"),
     "unexpected missing>0 ok audit line: " + lines1[1])
 
-  // End-to-end S3Backup::sync with missing==0 emits the audit line and records first_commit_ms/first_ok_ms.
+  // End-to-end S3Backup::sync emits exactly one ok audit line matching history.json `at` and one first_commit line.
   let b0 = rig.write_batch(1L, 1L, "soa-b0", 128)
   let head = test_head(1L, [b0], Map::new())
   let stamp = rig.stamp()
@@ -75,99 +139,214 @@ test "s3_ok_audit: s3_finish_ok logs missing==0 and preserves skipped line when 
     exports.close()
   })
   debug_assert(e2e_state.done == head_said(head), "e2e sync committed")
-  debug_assert(e2e_state.first_commit_since_boot_ms > 0L && e2e_state.first_ok_since_boot_ms >= e2e_state.first_commit_since_boot_ms,
-    "e2e sync must populate boot-relative first_commit/first_ok")
-  let mut saw_ok = false
-  let want_fc = "first_commit_ms=" + e2e_state.first_commit_since_boot_ms.to_string()
-  let want_fo = "first_ok_ms=" + e2e_state.first_ok_since_boot_ms.to_string()
-  for l in e2e_logs {
-    if l.contains("copies: S3 target=" + tag + " ok ") && l.contains("head_to=1") && l.contains("skipped=0") && l.contains("boot_ms=") && l.contains(want_fc) && l.contains(want_fo) {
-      saw_ok = true
-    }
-  }
-  debug_assert(saw_ok, "expected end-to-end ok audit line in: " + e2e_logs.join(" | "))
+  let (e2e_fc, e2e_fo) = soa_boot_pair(e2e_s3)
+  debug_assert(e2e_fc > 0L && e2e_fo >= e2e_fc, "e2e sync must populate boot_first_ms")
+  let hist_at = soa_latest_history_at(rig.root, "w1")
+  let fc_lines = soa_count_prefix(e2e_logs, "copies: S3 target=" + tag + " first_commit ")
+  let ok_lines = soa_count_prefix(e2e_logs, "copies: S3 target=" + tag + " ok ")
+  debug_assert(fc_lines.length() == 1 && fc_lines[0].contains("boot_ms=" + e2e_fc.to_string() + " first_commit_ms=" + e2e_fc.to_string()),
+    "expected exactly 1 first_commit line, got: " + fc_lines.join(" | "))
+  debug_assert(ok_lines.length() == 1, "expected exactly 1 ok audit line, got: " + ok_lines.join(" | "))
+  debug_assert(ok_lines[0].contains(" ok at_ms=" + hist_at.to_string() + " ") && ok_lines[0].contains("head_to=1") && ok_lines[0].contains("skipped=0") && ok_lines[0].contains("first_commit_ms=" + e2e_fc.to_string()) && ok_lines[0].contains("first_ok_ms=" + e2e_fo.to_string()),
+    "e2e ok line mismatch vs history.json at=" + hist_at.to_string() + ": " + ok_lines[0])
   rig.close()
 }
 
-test "s3_ok_audit: first_commit_ms ignores failed/retried commits and both first_* never overwrite" (w : World) {
+test "s3_ok_audit: first_commit_ms ignores retries/failures/post-commit deletes and spans targets per worker" (w : World) {
   station_sys::set_world(w)
   let rig = W8hRig::new("soa-first-ms")
   lpv_write_config(rig)
   let s3 = soa_make_backup(rig.root, 1000L)
-  let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-soa-first", clock_now_ms(w), 1000L)
-  let mut fake_mono = 1100L
+  let tag_a = s3_target_tag(rig.target.id)
+  let tag_b = s3_target_tag("target-b")
   let ss1 = S3StepStats::new()
-  let on_ok = fn() -> Unit { s3_note_commit_ok(s3, state, ss1, fake_mono) }
+  let logs : Array[String] = []
+  let emit = fn(l : String) -> Unit { logs.push(l) }
 
-  // Stepped(false) must not invoke on_commit_ok or emit first_commit_ms=.
-  live_note_stepped_commit(false, Some(ss1), on_commit_ok=on_ok)
-  debug_assert(state.first_commit_since_boot_ms == -1L && ss1.first_commit_since_boot_ms == -1L,
-    "Stepped(false) must not set first_commit_since_boot_ms")
+  // Before first real commit, stepped log omits first_commit_ms.
   let step_before : Array[String] = []
   s3_log_stepped(fn(l) { step_before.push(l) }, rig.target.id, 1, 100L, stats=Some(ss1))
   debug_assert(step_before.length() == 1 && !step_before[0].contains("first_commit_ms="),
     "stepped log must omit first_commit_ms before first real commit: " + step_before[0])
 
-  // First Stepped(true) sets first_commit_since_boot_ms and appears in stepped log.
-  fake_mono = 1250L
-  live_note_stepped_commit(true, Some(ss1), on_commit_ok=on_ok)
-  debug_assert(state.first_commit_since_boot_ms == 250L && ss1.first_commit_since_boot_ms == 250L,
-    "first Stepped(true) must set first_commit_since_boot_ms=250")
+  // First real commit on target A sets boot_first_ms.0 and emits exactly one first_commit line.
+  s3_note_commit_ok(s3, emit, rig.target.id, ss1, 1700000001000L, 1250L)
+  debug_assert(soa_boot_pair(s3).0 == 250L && ss1.first_commit_since_boot_ms == 250L,
+    "first commit must set boot_first_ms.0=250")
   let step_after : Array[String] = []
   s3_log_stepped(fn(l) { step_after.push(l) }, rig.target.id, 1, 250L, stats=Some(ss1))
   debug_assert(step_after.length() == 1 && step_after[0].contains(" first_commit_ms=250"),
     "stepped log must include first_commit_ms=250: " + step_after[0])
 
-  // Subsequent Stepped(true) must not overwrite first_commit_since_boot_ms, and copies it into fresh stats.
-  fake_mono = 2000L
+  // Second commit on target B and recreated target A keeping reuse 250L and emit no extra first_commit line.
   let ss2 = S3StepStats::new()
-  s3_note_commit_ok(s3, state, ss2, fake_mono)
-  debug_assert(state.first_commit_since_boot_ms == 250L && ss2.first_commit_since_boot_ms == 250L,
-    "subsequent commit must not overwrite first_commit_since_boot_ms")
+  ss2.first_commit_since_boot_ms = s3_boot_first_commit_ms(s3)
+  s3_note_commit_ok(s3, emit, "target-b", ss2, 1700000002000L, 2000L)
+  debug_assert(soa_boot_pair(s3).0 == 250L && ss2.first_commit_since_boot_ms == 250L,
+    "subsequent commit across target B must not overwrite first_commit_ms")
+  let fc_lines = soa_count_prefix(logs, " first_commit ")
+  debug_assert(fc_lines.length() == 1 && fc_lines[0] == "copies: S3 target=" + tag_a + " first_commit at_ms=1700000001000 sync=" + ss1.sync_seq.to_string() + " boot_ms=250 first_commit_ms=250",
+    "unexpected first_commit line(s): " + fc_lines.join(" | "))
 
-  // First ok sets first_ok_since_boot_ms; second ok updates boot_ms but keeps first_ok_ms.
+  // first_ok_ms set on target A, reused on target B and recreated target A.
   let ok_logs : Array[String] = []
-  s3_finish_ok(s3, state, fn(l) { ok_logs.push(l) }, rig.target.id, 1L, 50L, 0, ss1, now_mono_ms=1500L)
-  s3_finish_ok(s3, state, fn(l) { ok_logs.push(l) }, rig.target.id, 2L, 60L, 0, ss2, now_mono_ms=3000L)
-  debug_assert(state.first_ok_since_boot_ms == 500L, "first_ok_since_boot_ms must stay at 500")
-  debug_assert(ok_logs[0].contains("boot_ms=500 first_commit_ms=250 first_ok_ms=500"),
-    "first ok log mismatch: " + ok_logs[0])
-  debug_assert(ok_logs[1].contains("boot_ms=2000 first_commit_ms=250 first_ok_ms=500"),
-    "second ok log mismatch: " + ok_logs[1])
+  s3_finish_ok(s3, fn(l) { ok_logs.push(l) }, rig.target.id, 1L, 50L, 0, ss1, 1700000001500L, now_mono_ms=1500L)
+  s3_finish_ok(s3, fn(l) { ok_logs.push(l) }, "target-b", 2L, 60L, 0, ss2, 1700000002500L, now_mono_ms=2500L)
+  let ss3 = S3StepStats::new()
+  ss3.first_commit_since_boot_ms = s3_boot_first_commit_ms(s3)
+  s3_finish_ok(s3, fn(l) { ok_logs.push(l) }, rig.target.id, 3L, 70L, 0, ss3, 1700000003000L, now_mono_ms=3000L)
+  debug_assert(soa_boot_pair(s3) == (250L, 500L), "boot_first_ms must remain (250, 500)")
+  debug_assert(ok_logs[0].contains("target=" + tag_a + " ok at_ms=1700000001500") && ok_logs[0].contains("boot_ms=500 first_commit_ms=250 first_ok_ms=500"),
+    "target A ok log mismatch: " + ok_logs[0])
+  debug_assert(ok_logs[1].contains("target=" + tag_b + " ok at_ms=1700000002500") && ok_logs[1].contains("boot_ms=1500 first_commit_ms=250 first_ok_ms=500"),
+    "target B ok log mismatch: " + ok_logs[1])
+  debug_assert(ok_logs[2].contains("target=" + tag_a + " ok at_ms=1700000003000") && ok_logs[2].contains("boot_ms=2000 first_commit_ms=250 first_ok_ms=500"),
+    "recreated target A ok log mismatch: " + ok_logs[2])
 
   // Negative clock skew clamps to 0.
-  let skew_state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-soa-skew", clock_now_ms(w), 1000L)
+  let skew_s3 = soa_make_backup(rig.root, 1000L)
   let skew_ss = S3StepStats::new()
-  s3_note_commit_ok(s3, skew_state, skew_ss, 500L)
   let skew_logs : Array[String] = []
-  s3_finish_ok(s3, skew_state, fn(l) { skew_logs.push(l) }, rig.target.id, 3L, -10L, 0, skew_ss, now_mono_ms=500L)
-  debug_assert(skew_state.first_commit_since_boot_ms == 0L && skew_state.first_ok_since_boot_ms == 0L,
-    "negative delta must clamp to 0")
-  debug_assert(skew_logs[0].contains("elapsed_ms=0") && skew_logs[0].contains("boot_ms=0 first_commit_ms=0 first_ok_ms=0"),
-    "skew log mismatch: " + skew_logs[0])
+  s3_note_commit_ok(skew_s3, fn(l) { skew_logs.push(l) }, rig.target.id, skew_ss, 1700000000500L, 500L)
+  s3_finish_ok(skew_s3, fn(l) { skew_logs.push(l) }, rig.target.id, 3L, -10L, 0, skew_ss, 1700000000500L, now_mono_ms=500L)
+  debug_assert(soa_boot_pair(skew_s3) == (0L, 0L), "negative delta must clamp to 0")
+  debug_assert(skew_logs[0].contains("boot_ms=0 first_commit_ms=0"), "skew first_commit mismatch: " + skew_logs[0])
+  debug_assert(skew_logs[1].contains("elapsed_ms=0") && skew_logs[1].contains("boot_ms=0 first_commit_ms=0 first_ok_ms=0"),
+    "skew ok log mismatch: " + skew_logs[1])
 
-  // live_publish retry (pre_mod before commit) must NOT fire on_commit_ok; real Committed fires it exactly once.
+  // P2 #1: inject catalog_note_mod in unlocked PUT hook; assert on_retry saw pre_mod while commit_ok_calls==0,
+  // then real Committed fires it exactly once.
   let b0 = rig.write_batch(1L, 1L, "soa-rt-b0", 128)
   let b1 = rig.write_batch(2L, 2L, "soa-rt-b1", 128)
   let stamp = rig.stamp()
   let mut bumped = false
   let mut commit_ok_calls = 0
-  let open_hook = fn() -> Result[Catalog, String] {
-    let c = rig.open()
-    if !bumped {
+  let retry_reasons : Array[String] = []
+  let retry_ok_counts : Array[Int] = []
+  rig.on_put = fn(clean, _) {
+    if !bumped && catalog_write_locks_held() == 0 && clean.contains("/objects/head/") {
       bumped = true
       catalog_note_mod(rig.target, "w1", ORIGIN)
     }
-    Ok(c)
   }
   let res = live_publish(
-    rig.level, rig.root, test_head(2L, [b0, b1], Map::new()), open_hook,
+    rig.level, rig.root, test_head(2L, [b0, b1], Map::new()), fn() { Ok(rig.open()) },
     fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, stamp, fn(_) {},
+    on_retry=fn(reason, _, _) {
+      retry_reasons.push(reason)
+      retry_ok_counts.push(commit_ok_calls)
+    },
     on_commit_ok=fn() { commit_ok_calls += 1 },
   )
+  rig.on_put = fn(_, _) {}
   debug_assert(res == Ok(0), "live_publish retry then commit must succeed")
-  debug_assert(bumped && commit_ok_calls == 1,
-    "on_commit_ok must fire exactly once on real Committed, not on Retry: calls=" + commit_ok_calls.to_string())
+  debug_assert(bumped && retry_reasons.length() == 1 && retry_reasons[0] == "pre_mod" && retry_ok_counts[0] == 0,
+    "expected pre_mod retry with 0 commit_ok calls, got reasons=" + retry_reasons.join(",") + " bumped=" + bumped.to_string())
+  debug_assert(commit_ok_calls == 1, "on_commit_ok must fire exactly once on real Committed, got " + commit_ok_calls.to_string())
+
+  // Commit failure (locked PUT returns 500) must never fire on_commit_ok.
+  let mut fail_ok_calls = 0
+  let mut fail_put_hit = false
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let fail_level = soa_custom_level(rig, fn(method, url, headers, body) {
+    if method == "PUT" && catalog_write_locks_held() > 0 {
+      fail_put_hit = true
+      return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "commit-boom".to_bytes() })
+    }
+    base_send(method, url, headers, body)
+  })
+  let b2 = rig.write_batch(3L, 3L, "soa-rt-b2", 128)
+  let fail_res = live_publish(
+    fail_level, rig.root, test_head(3L, [b0, b1, b2], Map::new()), fn() { Ok(soa_open_client(fail_level.client)) },
+    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, stamp, fn(_) {},
+    on_commit_ok=fn() { fail_ok_calls += 1 },
+  )
+  debug_assert(fail_put_hit && fail_res.is_err() && fail_ok_calls == 0,
+    "failed locked commit must not fire on_commit_ok, hit=" + fail_put_hit.to_string() + " calls=" + fail_ok_calls.to_string())
+
+  // P1 #3 + P1 #4: post-commit deferred delete advances fake clock +5000ms and fails ->
+  // first_commit_ms is sampled immediately after lock release (unaffected by +5000ms) and first_commit line is emitted.
+  let del_s3 = soa_make_backup(rig.root, 1000L)
+  let del_ss = S3StepStats::new()
+  let del_logs : Array[String] = []
+  let mut del_fake_mono = 1400L
+  let mut del_failed = false
+  let del_level = soa_custom_level(rig, fn(method, url, headers, body) {
+    if method == "DELETE" || (method == "POST" && url.contains("delete")) {
+      del_fake_mono += 5000L
+      del_failed = true
+      return Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "del-boom".to_bytes() })
+    }
+    base_send(method, url, headers, body)
+  })
+  let del_res = live_publish(
+    del_level, rig.root, test_head(3L, [b0, b1, b2], Map::new()), fn() { Ok(soa_open_client(del_level.client)) },
+    fn(_) { Ok(Map::new()) }, fn(_) {}, false, fn(_) {}, None, stamp, fn(_) {},
+    step_stats=Some(del_ss),
+    on_commit_ok=fn() { s3_note_commit_ok(del_s3, fn(l) { del_logs.push(l) }, rig.target.id, del_ss, 1700000001400L, del_fake_mono) },
+  )
+  debug_assert(del_failed && del_res.is_err(), "expected post-commit delete failure")
+  debug_assert(del_fake_mono >= 6400L, "fake clock advanced by +5000ms during delete")
+  let (del_fc, del_fo) = soa_boot_pair(del_s3)
+  debug_assert(del_fc == 400L && del_fo == -1L,
+    "first_commit_ms must exclude post-commit delete delay (expected 400, -1), got fc=" + del_fc.to_string() + " fo=" + del_fo.to_string())
+  let del_fc_lines = soa_count_prefix(del_logs, " first_commit ")
+  debug_assert(del_fc_lines.length() == 1 && del_fc_lines[0].contains("boot_ms=400 first_commit_ms=400"),
+    "expected single first_commit line before delete failure: " + del_fc_lines.join(" | "))
+  rig.close()
+}
+
+test "s3_ok_audit: cancelled sync with Ok(0) logs ok only when closed != 2 and never on failure" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("soa-cancel-ok")
+  lpv_write_config(rig)
+  let tag = s3_target_tag(rig.target.id)
+  let ss = S3StepStats::new()
+
+  // Case 1: config change cancel (closed == 0) with Ok(0) emits exactly 1 ok line and records boot_first_ms.1.
+  let s3_cfg = soa_make_backup(rig.root, 1000L)
+  let logs_cfg : Array[String] = []
+  s3_finish_cancel_ok(s3_cfg, fn(l) { logs_cfg.push(l) }, rig.target.id, 2L, 80L, ss, Ok(0), false, 1700000002000L, now_mono_ms=1450L)
+  let ok_cfg = soa_count_prefix(logs_cfg, "copies: S3 target=" + tag + " ok ")
+  debug_assert(ok_cfg.length() == 1 && ok_cfg[0].contains("at_ms=1700000002000") && ok_cfg[0].contains("head_to=2") && soa_boot_pair(s3_cfg).1 == 450L,
+    "closed==0 cancel after Ok(0) must emit 1 ok line, got: " + ok_cfg.join(" | "))
+
+  // Case 2: handover cancel (closed == 2) with Ok(0) emits 0 ok lines and leaves boot_first_ms.1 unset.
+  let s3_ho = soa_make_backup(rig.root, 1000L)
+  let logs_ho : Array[String] = []
+  s3_finish_cancel_ok(s3_ho, fn(l) { logs_ho.push(l) }, rig.target.id, 3L, 80L, ss, Ok(0), true, 1700000003000L, now_mono_ms=1550L)
+  debug_assert(logs_ho.length() == 0 && soa_boot_pair(s3_ho).1 == -1L,
+    "closed==2 handover cancel must emit 0 ok lines, got: " + logs_ho.join(" | "))
+
+  // Case 3: cancelled failure (closed == 0, Err) emits 0 ok lines (unit + end-to-end S3Backup::sync).
+  let s3_err_u = soa_make_backup(rig.root, 1000L)
+  let logs_err_u : Array[String] = []
+  s3_finish_cancel_ok(s3_err_u, fn(l) { logs_err_u.push(l) }, rig.target.id, 3L, 80L, ss, Err(s3_failed("boom")), false, 1700000003000L, now_mono_ms=1550L)
+  debug_assert(logs_err_u.length() == 0 && soa_boot_pair(s3_err_u).1 == -1L,
+    "cancelled Err must emit 0 ok lines")
+
+  let b0 = rig.write_batch(1L, 1L, "soa-c-b0", 128)
+  let s3_err = soa_make_backup(rig.root, 1000L)
+  let st_err = s3_keeping_new(s3_err.retry_gate, "w1", rig.target, "id-err", clock_now_ms(w), 1000L)
+  let stop_err = host_runtime::CancelToken::new()
+  let logs_err : Array[String] = []
+  let stamp = rig.stamp()
+  scope(w, fn(s) -> Unit {
+    let exports = lpv_make_exports(s, Map::new())
+    s3_err.sync(
+      Some(w), rig.root, exports, stop_err, test_head(1L, [b0], Map::new()),
+      rig.target, st_err, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp,
+      send=Some(fn(_, _, _, _) {
+        host_runtime::cancel(stop_err)
+        Ok(station_replica::S3HttpResponse::{ status: 500, headers: Map::new(), body: "boom".to_bytes() })
+      }),
+      on_log=Some(fn(l) { logs_err.push(l) }),
+    )
+    exports.close()
+  })
+  let ok_err = soa_count_prefix(logs_err, "copies: S3 target=" + tag + " ok ")
+  debug_assert(ok_err.length() == 0 && soa_boot_pair(s3_err).1 == -1L && st_err.done == "",
+    "cancelled failure must emit 0 ok lines, got: " + ok_err.join(" | "))
   rig.close()
 }
 

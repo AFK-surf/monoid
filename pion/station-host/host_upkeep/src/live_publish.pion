@@ -690,6 +690,7 @@ fn live_publish(
               },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           }
           if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_lock0; ss.lock_commit_ms += if dt > 0L { dt } else { 0L } }
+          if outcome is Ok(Committed(_)) || outcome is Ok(Stepped(true)) { on_commit_ok() }
           for f in post_commit { f() }
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
           let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
@@ -705,7 +706,7 @@ fn live_publish(
           }
           match ok_outcome {
             Committed(d) => {
-              if let Some(ss) = step_stats { ss.commit_count += 1 }; cloud_archive_note_live_commit(); on_commit_ok()
+              if let Some(ss) = step_stats { ss.commit_count += 1 }; cloud_archive_note_live_commit()
               retries = 0; z_defer_once = false
               carry.clear()
               if let Some(rl) = retained_logs { rl.clear() }
@@ -713,7 +714,7 @@ fn live_publish(
               Some(d)
             }
             Stepped(committed) => {
-              live_note_stepped_commit(committed, step_stats, on_commit_ok=on_commit_ok)
+              live_note_stepped_commit(committed, step_stats)
               retries = 0; z_defer_once = false
               let retained_complete = match retained_logs {
                 Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)

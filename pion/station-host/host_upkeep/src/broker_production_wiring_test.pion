@@ -1315,7 +1315,7 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
       local_change_head: "",
       local_change_tries: 0,
       local_change_streak: 0,
-      step_yields: 0, zero_progress_yields: 0, step_window_start_mono_ms: -1L, committed_since_boot: false, first_commit_since_boot_ms: -1L, first_ok_since_boot_ms: -1L, hard_evicts_seen: 0, landed_chunks: Map::new(), landed_gen: "", pin_ticket: S3PinTicket::NotSent,
+      step_yields: 0, zero_progress_yields: 0, step_window_start_mono_ms: -1L, committed_since_boot: false, hard_evicts_seen: 0, landed_chunks: Map::new(), landed_gen: "", pin_ticket: S3PinTicket::NotSent,
       retained_logs: Map::new(),
       retained_logs_needs_verify: false,
       verified_packs: LiveVerifiedPacks::new(),
@@ -1335,6 +1335,7 @@ test "production(broker): empty-S3-cred Broker target seals, evicts, restores, r
       pending_unpins: Mutex::new([]),
       refresh_log_state: Mutex::new(Map::new()),
       boot_mono_ms: 0L,
+      boot_first_ms: Mutex::new((-1L, -1L)),
     }
     let exports : host_runtime::BoundedChan[ExportAsk] = host_runtime::BoundedChan::new(1)
     s3_bk.sync(None, rig.root, exports, host_runtime::CancelToken::new(), head, target, s3_state, "slot", 0.0, UploadPace::new(), send=Some(poison_send))
@@ -1468,6 +1469,7 @@ test "production(broker): live backup sync, incremental append, restore, retire_
       pending_unpins: Mutex::new([]),
       refresh_log_state: Mutex::new(Map::new()),
       boot_mono_ms: 0L,
+      boot_first_ms: Mutex::new((-1L, -1L)),
     }
     let files_map : Map[String, Int64] = Map::new()
     files_map.set(att_hash, att_bytes.length().to_int64())
@@ -2191,6 +2193,7 @@ test "production(broker): live backup restores 20 MiB raw and 16 MiB SFB1-bounda
       pending_unpins: Mutex::new([]),
       refresh_log_state: Mutex::new(Map::new()),
       boot_mono_ms: 0L,
+      boot_first_ms: Mutex::new((-1L, -1L)),
     }
     let slot = ws + "\n" + target.id
     let state = s3_keeping_new(s3_bk.retry_gate, ws, target, "large-1", start_wall, clock_monotonic_us() / 1000L)
