@@ -185,11 +185,11 @@ fn ClientCore::profiles_making(self : ClientCore, stamp : String, held : Bool) -
   }
 }
 
-/// Snapshot the waiter state before a speculative `pw_profiles_whole` attempt so a non-yielding fallback leaves
-/// `w.stamp`, `w.held`, `w.restarts`, `w.said_stage`, and `profiles_yield_now` untouched.
-fn ClientCore::profiles_making_save(self : ClientCore) -> Option[(Int64, String, Bool, Int, String, Option[() -> Bool])] {
+/// Snapshot `r.advanced` and waiter state before a speculative `pw_profiles_whole` attempt so a non-yielding fallback
+/// leaves `r.advanced`, `w.stamp`, `w.held`, `w.restarts`, `w.said_stage`, and `profiles_yield_now` untouched.
+fn ClientCore::profiles_making_save(self : ClientCore) -> (Bool, Option[(Int64, String, Bool, Int, String, Option[() -> Bool])]) {
   let r = self.profiles_resume
-  match (self.profiles_yield_now, r.asking) {
+  let w = match (self.profiles_yield_now, r.asking) {
     (Some(_), Some((id, _, _))) =>
     match r.waiting.get(id) {
       Some(w) => Some((id, w.stamp, w.held, w.restarts, w.said_stage, self.profiles_yield_now))
@@ -197,10 +197,12 @@ fn ClientCore::profiles_making_save(self : ClientCore) -> Option[(Int64, String,
     }
     _ => None
   }
+  (r.advanced, w)
 }
 
-fn ClientCore::profiles_making_restore(self : ClientCore, saved : Option[(Int64, String, Bool, Int, String, Option[() -> Bool])]) -> Unit {
-  match saved {
+fn ClientCore::profiles_making_restore(self : ClientCore, saved : (Bool, Option[(Int64, String, Bool, Int, String, Option[() -> Bool])])) -> Unit {
+  self.profiles_resume.advanced = saved.0
+  match saved.1 {
     Some((id, stamp, held, restarts, said_stage, yield_now)) => {
       self.profiles_yield_now = yield_now
       match self.profiles_resume.waiting.get(id) {
@@ -273,7 +275,7 @@ fn pr_said_hit(said : Map[String, PrSaid], key : String, stamp : String, seq : I
     Some(s) =>
     if s.stamp == stamp && s.seq == seq && s.clock.offset_min == clock.offset_min && s.clock.lang == clock.lang && clock.now >= s.clock.now {
       let ok = if s.made_gen >= 0L {
-        s.made_gen == made_gen && views::floor_div(clock.now, 60000L) == views::floor_div(s.clock.now, 60000L)
+        s.made_gen == made_gen && (clock.now / 60000L) == (s.clock.now / 60000L)
       } else {
         clock.now < s.valid_before
       }
@@ -356,6 +358,7 @@ fn ClientCore::profiles_said_pair(
     if wait() is Some(w) { w.said_stage = name1 }
     return None
   }
+  self.made.minute_at(clock.now / 60000L)
   let made_gen = self.made.clear_gen
   let hit2 = if y { pr_said_hit(said, key2, stamp, seq, clock, made_gen=made_gen) } else { None }
   if y {

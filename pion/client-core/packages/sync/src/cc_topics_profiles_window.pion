@@ -428,9 +428,9 @@ fn ClientCore::pw_hold(self : ClientCore, ws : String, p : PwPartial) -> Unit {
 
 /// What a station offers (`pw_offers`) as the list says it (`StationMachineLogins`), its times said of the moment it was
 /// first made in this minute while what it offers is the same; none where none of it is a login.
-fn ClientCore::pw_offer_said(self : ClientCore, offer : (String, String, base_codec::Json)) -> Option[base_codec::Json] {
+fn ClientCore::pw_offer_said(self : ClientCore, offer : (String, String, base_codec::Json), clock : Option[present::PresentClock] = None) -> Option[base_codec::Json] {
   let (address, name, logins) = offer
-  let made = self.made_clock_json("offeredKept", address, logins)
+  let made = self.made_clock_json("offeredKept", address, logins, clock=clock)
   let said : Array[base_codec::Json] = []
   for login in present::cj_arr_of(logins) {
     let shaped = present::as_shaped("MachineLogin", present::present_times(login, made))
@@ -696,7 +696,7 @@ fn ClientCore::pw_profiles_whole(self : ClientCore, id : Int64, ws : String) -> 
       present::profile_clock_valid_before(present::cj_at(whole.items[i].1, "profile"), c, cap)
     }),
     offers.length(),
-    fn(i, _) { self.pw_offer_said(offers[i]) },
+    fn(i, c) { self.pw_offer_said(offers[i], clock=Some(c)) },
   ) {
     Some(pair) => pair
     None => return None

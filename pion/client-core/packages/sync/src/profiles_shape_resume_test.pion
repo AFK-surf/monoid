@@ -805,11 +805,129 @@ test "profiles shape resume: stage 2 honors made eviction and minute boundary" {
       if core3.profiles_resume.said.contains(login_key) { paused3_next = true; break }
     }
     pshr_must(paused3_next, tag + "/minute: re-entered stage 2")
-    pshr_must(match core3.profiles_resume.said.get(login_key) { Some(s) => s.next == 16 && s.clock.now == t3; None => false }, tag + "/minute: stage 2 rebuilt")
-    let got3 = pshr_finish(core3, 6)
+    pshr_must(match core3.profiles_resume.said.get(login_key) { Some(s) => s.next == 16 && s.clock.now == t3 && s.made_gen == core3.made.clear_gen; None => false }, tag + "/minute: stage 2 rebuilt")
+    pshr_must(match core3.profiles_resume.waiting.get(6L) { Some(w) => w.restarts == 1; None => false }, tag + "/minute: single restart")
+    let got3 = match pshr_turn(core3, 6, true) {
+      Some(t) => t
+      None => panic("profiles shape resume: " + tag + "/minute: did not finish on next turn")
+    }
     pshr_must(got3 == pshr_cold_answer(kept, 1, t3, "en", 0, 6, logins_n=17, login_checked=PSHR_BASE_NOW - 34000L), tag + "/minute: matches cold t3")
     core3.stop()
   }
+}
+
+test "profiles shape resume: stage 2 uses snapshot clock when wall jumps across minute" {
+  // PSHR_BASE_NOW = 1700000000000 (20s into minute), so +39999 -> +40000 crosses minute boundary.
+  // login_checked = BASE - 4500 gives 44499ms ("just now") at t_pre vs 44500ms ("1m ago") at t_post.
+  let t_pre = PSHR_BASE_NOW + 39999L
+  let t_post = PSHR_BASE_NOW + 40000L
+  let lc = PSHR_BASE_NOW - 4500L
+  for kept in [true, false] {
+    let tag = if kept { "kept" } else { "parts" }
+    let rt = effect::Runtime::new()
+    let reads = [0]
+    let (core, _) = pshr_open(rt, kept, count=1, now_cell=Some([t_pre]), logins_n=17, login_checked=lc)
+    let want = pshr_cold_answer(kept, 1, t_pre, "en", 0, 6, logins_n=17, login_checked=lc)
+    let want_post = pshr_cold_answer(kept, 1, t_post, "en", 0, 6, logins_n=17, login_checked=lc)
+    pshr_must(want != want_post, tag + ": t_pre and t_post differ")
+    // Read 1 is `minute_clock_made`; read 2 is the topic snapshot `station_clock()`.
+    // Any stage-2 re-read (read 3+) observes `t_post` across the minute boundary.
+    core.choose.wall_now.read = Some(fn() -> Int64 {
+      reads[0] += 1
+      if reads[0] <= 2 { t_pre } else { t_post }
+    })
+    let got = pshr_answer(core, 5, 6)
+    pshr_must(reads[0] == 2 && got == want, tag + ": all stations used snapshot t_pre")
+    core.stop()
+  }
+}
+
+test "profiles shape resume: made overwrite bumps clear_gen on offset roundtrip" {
+  let t1 = PSHR_BASE_NOW + 10200L
+  let t2 = PSHR_BASE_NOW + 10800L
+  let lc = PSHR_BASE_NOW - 34000L
+  let login_key = pshr_said_key(6, "profiles")
+  for kept in [true, false] {
+    let tag = if kept { "kept" } else { "parts" }
+    let cold_t2 = pshr_cold_answer(kept, 1, t2, "en", 0, 6, logins_n=17, login_checked=lc)
+    let rt = effect::Runtime::new()
+    let clock = [t1]
+    let (core, _) = pshr_open(rt, kept, count=1, now_cell=Some(clock), logins_n=17, login_checked=lc)
+    let warm_t1 = pshr_answer(core, 5, 6)
+    pshr_must(warm_t1 != cold_t2, tag + ": t1 and t2 differ")
+    let mut paused = false
+    for turn in 0..<10 {
+      pshr_must(pshr_turn(core, 6, turn > 0) is None, tag + ": paused")
+      if core.profiles_resume.said.contains(login_key) { paused = true; break }
+    }
+    pshr_must(paused, tag + ": reached stage 2")
+    clock[0] = t2
+    core.utc_offset_min = 60
+    let _ = pshr_answer(core, 7, 7)
+    core.utc_offset_min = 0
+    let _ = pshr_answer(core, 8, 8)
+    pshr_must(pshr_turn(core, 6, true) is None, tag + ": restarted after overwrite")
+    pshr_must(match core.profiles_resume.said.get(login_key) { Some(s) => s.next == 16 && s.made_gen == core.made.clear_gen; None => false }, tag + ": rebuilt stage 2")
+    let got = pshr_finish(core, 6)
+    pshr_must(got == cold_t2, tag + ": matches cold t2")
+    core.stop()
+  }
+}
+
+test "profiles shape resume: pw_offers failure restores advanced so parts progresses" {
+  let rt = effect::Runtime::new()
+  let (core, s) = pshr_open(rt, true, count=2, logins_n=17)
+  let _ = pcb_ok(core.db.run("ALTER TABLE pc_machine_login RENAME TO pc_machine_login_off", params=[]))
+  core.pc.forget_lists()
+  core.clear_profile_rows_memos()
+  let want = pshr_answer(core, 5, 6)
+  // Convert stations to slim (`station_profile` populated, `profile_item` and `profile_row` empty)
+  // while keeping the `pc_*` index fresh so `parts` enters `ProfilesYieldCursor` / `items_made`.
+  let _ = pcb_ok(core.db.run(
+    "INSERT OR REPLACE INTO station_profile(address, ord, json) SELECT s.address, CAST(j.key AS INTEGER), j.value FROM station s, json_each(s.json, '$.profiles') j WHERE s.kind = 'overview'",
+    params=[],
+  ))
+  let _ = pcb_ok(core.db.run("UPDATE station SET made = 2 WHERE kind = 'overview'", params=[]))
+  let _ = pcb_ok(core.db.run(
+    "UPDATE station_part_profiles SET profiles = NULL, profiled = json_set(COALESCE(profiled, '{}'), '$.profiles', (SELECT count(*) FROM station_profile sp WHERE sp.address = station_part_profiles.address)) WHERE EXISTS (SELECT 1 FROM station_profile sp WHERE sp.address = station_part_profiles.address)",
+    params=[],
+  ))
+  let _ = pcb_ok(core.db.run("DELETE FROM profile_row", params=[]))
+  let _ = pcb_ok(core.db.run("DELETE FROM profile_item", params=[]))
+  pshr_must(pcs_int(core, "SELECT count(*) FROM station_profile") > 0, "offers_err: station_profile populated")
+  pshr_must(pcs_int(core, "SELECT count(*) FROM profile_item") == 0, "offers_err: profile_item empty")
+  pshr_must(match core.pc_roster(OPS_WS) { Some(r) => core.pc_standing(OPS_WS, r) == "fresh"; None => false }, "offers_err: index still fresh")
+  core.pc.forget_lists()
+  core.clear_profile_rows_memos()
+  core.profile_parts.clear_cursor()
+  let err_seen = [false]
+  let from = [0]
+  let mut saw_cursor = false
+  let mut got : Option[String] = None
+  for turn in 0..<40 {
+    err_seen[0] = false
+    from[0] = s.ran.length()
+    core.set_profiles_yield(Some(fn() -> Bool {
+      if !err_seen[0] {
+        for i in from[0]..<s.ran.length() {
+          if s.ran[i].contains("FROM pc_machine_login") { err_seen[0] = true; break }
+        }
+        from[0] = s.ran.length()
+      }
+      err_seen[0]
+    }), resumed=turn > 0)
+    let r = core.handle_wire(pshr_msg(6))
+    core.set_profiles_yield(None)
+    let _ = core.take_profiles_yielded()
+    if turn == 0 && core.profile_parts.cursor is Some(_) { saw_cursor = true }
+    match r {
+      Some((t, _)) => { got = Some(t); break }
+      None => ()
+    }
+  }
+  pshr_must(saw_cursor, "offers_err: turn 0 yielded with ProfilesYieldCursor")
+  pshr_must(got == Some(want), "offers_err: finished without livelock and matched baseline")
+  core.stop()
 }
 
 test "profiles shape resume: 201 unread stations fallback never counts restarts" {
@@ -845,13 +963,16 @@ test "profiles shape resume: 201 unread stations fallback never counts restarts"
   pshr_must(match core.pc_roster(OPS_WS) { Some(r) => core.pc_standing(OPS_WS, r) == "fresh"; None => false }, "201: index fresh")
   pshr_must(core.pw_profiles_whole(0L, OPS_WS) is None, "201: whole returns None")
   pshr_must(pshr_turn(core, 6, false) is None, "201: paused after fallback")
-  pshr_must(match core.profiles_resume.waiting.get(6L) { Some(w) => w.restarts == 0; None => false }, "201: turn 0 restarts=0")
+  pshr_must(match core.profiles_resume.waiting.get(6L) { Some(w) => w.restarts == 0 && w.stamp.starts_with("parts\u{1}"); None => false }, "201: turn 0 restarts=0 on parts stamp")
+  pshr_must(core.pc.partial.length() == 0, "201: no pc.partial left")
   let mut got : Option[String] = None
   for turn in 1..<30 {
     got = pshr_turn(core, 6, true)
     if got is Some(_) { break }
-    pshr_must(match core.profiles_resume.waiting.get(6L) { Some(w) => w.restarts == 0; None => false }, "201: turn " + turn.to_string() + " restarts=0")
+    pshr_must(match core.profiles_resume.waiting.get(6L) { Some(w) => w.restarts == 0 && w.stamp.starts_with("parts\u{1}"); None => false }, "201: turn " + turn.to_string() + " restarts=0")
   }
-  pshr_must(got is Some(_) && core.profiles_resume.waiting.length() == 0 && core.profiles_resume.said.length() == 0, "201: finished cleanly")
+  let _ = core.handle_wire("{\"id\":6,\"unsubscribe\":true}")
+  let want = pshr_answer(core, 9, 6)
+  pshr_must(got == Some(want) && core.profiles_resume.waiting.length() == 0 && core.profiles_resume.said.length() == 0, "201: finished cleanly matching baseline")
   core.stop()
 }

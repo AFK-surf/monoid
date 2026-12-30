@@ -841,7 +841,7 @@ fn ClientCore::profile_rows_cached(
         } else {
           kept.stale = true
           kept.guard_.clear()
-          // An uncached read-only or invalidated entry cannot resume `profiles_said` on the next wake.
+          // An uncached read-only or invalidated entry cannot resume `profiles_said_pair` on the next wake.
           self.profiles_yield_now = None
         }
       }
@@ -916,7 +916,7 @@ fn ClientCore::profile_rows_cached(
     cache.set(ws, entry)
   } else {
     if !edits_empty && physical_equal(db0, self.db) { cache.remove(ws) }
-    // An uncached entry gets a fresh `seq` on the next wake, so `profiles_said` cannot resume it across wakes.
+    // An uncached entry gets a fresh `seq` on the next wake, so `profiles_said_pair` cannot resume it across wakes.
     if edits_empty { self.profiles_yield_now = None }
   }
   Ok(entry)
@@ -989,7 +989,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
   let valid1 = fn(wi : Int, c : present::PresentClock, cap : Int64) -> Int64 {
     present::profile_clock_valid_before(present::cj_at(all_items[wi], "profile"), c, cap)
   }
-  let say2 = fn(i : Int, _ : present::PresentClock) -> Option[base_codec::Json] { self.profile_station_logins(stations[i]) }
+  let say2 = fn(i : Int, c : present::PresentClock) -> Option[base_codec::Json] { self.profile_station_logins(stations[i], clock=Some(c)) }
   let (items, machine_logins) = match window {
     Some(_) => {
       let out : Array[base_codec::Json] = []
@@ -1034,7 +1034,7 @@ fn ClientCore::evaluate_profiles_topic(self : ClientCore, id : Int64, topic : pr
 
 /// The machine's own logins station `s` offers as profiles, as the list says them (`StationMachineLogins`): none where
 /// it is not up or offers none.
-fn ClientCore::profile_station_logins(self : ClientCore, s : present::ProfilesStation) -> Option[base_codec::Json] {
+fn ClientCore::profile_station_logins(self : ClientCore, s : present::ProfilesStation, clock : Option[present::PresentClock] = None) -> Option[base_codec::Json] {
   if !s.online {
     return None
   }
@@ -1072,7 +1072,7 @@ fn ClientCore::profile_station_logins(self : ClientCore, s : present::ProfilesSt
     self.note_overview_read(s.station)
     base_codec::json_arr(offered_raw)
   }
-  let made = self.made_clock_json("offered", s.station, of)
+  let made = self.made_clock_json("offered", s.station, of, clock=clock)
   let offered : Array[base_codec::Json] = []
   for login in offered_raw {
     let shaped = present::as_shaped("MachineLogin", present::present_times(login, made))

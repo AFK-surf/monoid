@@ -83,8 +83,11 @@ pub fn MadeKept::topic_gone(self : MadeKept, key : String) -> Unit {
 
 /// Keeps `e` as what was made under `at`, at most `MADE_MOST` in all (past it, all are let go first).
 fn MadeKept::keep(self : MadeKept, at : String, e : MadeEntry) -> Unit {
-  if self.entries.get(at).is_none() && self.entries.length() >= MADE_MOST {
+  let existed = self.entries.contains(at)
+  if !existed && self.entries.length() >= MADE_MOST {
     self.entries.clear()
+    self.clear_gen += 1L
+  } else if existed {
     self.clear_gen += 1L
   }
   self.entries.set(at, e)
@@ -148,8 +151,8 @@ pub fn ClientCore::made_clock(self : ClientCore, kind : String, key : String, of
 }
 
 /// Structural `Json` counterpart of `made_clock`.
-pub fn ClientCore::made_clock_json(self : ClientCore, kind : String, key : String, of : base_codec::Json) -> present::PresentClock {
-  let c = self.station_clock()
+pub fn ClientCore::made_clock_json(self : ClientCore, kind : String, key : String, of : base_codec::Json, clock : Option[present::PresentClock] = None) -> present::PresentClock {
+  let c = match clock { Some(v) => v; None => self.station_clock() }
   present::PresentClock::{ ..c, now: self.made_now_json(kind, key, of, c.now) }
 }
 
