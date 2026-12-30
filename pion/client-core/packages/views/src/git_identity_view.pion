@@ -6,6 +6,7 @@
 // errors and counts the changes (`seq`).
 
 import "base_codec"
+import "core_bus"
 import "regex"
 
 /// The record's key among the workspace's prefs (`TABLE`, `data.ts` `#recordAt`).
@@ -595,23 +596,23 @@ pub fn gi_first_show_wants(h : GiHeld, id : String, shown_before : Bool, failed 
 /// is confirmed; the names of the stations from before, once each, in the view's order; the first station's error;
 /// `seq`; what the person uses in every workspace (`personal`), the stations from before it (`old`) named with the others
 /// from before. `stations` the workspace's `(id, name)` as its view lists them, `error_of` a station's error by its id.
-pub fn gi_shown_json(h : Option[GiHeld], stations : Array[(String, String)], error_of : (String) -> String, seq : Int, personal : Option[(String, String)] = None, old : Array[String] = []) -> base_codec::Json {
-  let mut name = ""
-  let mut email = ""
-  let outdated : Array[base_codec::Json] = []
+pub fn gi_shown(h : Option[GiHeld], stations : Array[(String, String)], error_of : (String) -> String, seq : Int, personal : Option[(String, String)] = None, old : Array[String] = []) -> core_bus::TypedGitIdentityShown {
+  let mut git_name = ""
+  let mut git_email = ""
+  let outdated : Array[String] = []
   let mut error = ""
   match h {
     Some(held) => {
       match held.pending {
         Some(p) => if p.kind == "set" {
-          name = p.name
-          email = p.email
+          git_name = p.name
+          git_email = p.email
         }
         None =>
         match held.confirmed {
           Some(c) => {
-            name = c.name
-            email = c.email
+            git_name = c.name
+            git_email = c.email
           }
           None => ()
         }
@@ -620,7 +621,7 @@ pub fn gi_shown_json(h : Option[GiHeld], stations : Array[(String, String)], err
       for s in stations {
         if (held.outdated.contains(s.0) || old.contains(s.0)) && !seen.contains(s.1) {
           seen.push(s.1)
-          outdated.push(base_codec::json_str(s.1))
+          outdated.push(s.1)
         }
         if error.length() == 0 {
           error = error_of(s.0)
@@ -629,19 +630,17 @@ pub fn gi_shown_json(h : Option[GiHeld], stations : Array[(String, String)], err
     }
     None => ()
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("gitName", base_codec::json_str(name)),
-    ("gitEmail", base_codec::json_str(email)),
-    ("outdated", base_codec::json_arr(outdated)),
-    ("error", base_codec::json_str(error)),
-    ("seq", base_codec::json_int(seq)),
-  ]
-  match personal {
-    Some((n, e)) => {
-      fields.push(("personalName", base_codec::json_str(n)))
-      fields.push(("personalEmail", base_codec::json_str(e)))
-    }
-    None => ()
+  let (personal_name, personal_email) = match personal {
+    Some((n, e)) => (Some(n), Some(e))
+    None => (None, None)
   }
-  base_codec::json_obj(fields)
+  core_bus::TypedGitIdentityShown::{
+    git_name,
+    git_email,
+    outdated: core_bus::Rows::of(outdated),
+    error,
+    seq: seq.to_int64(),
+    personal_name,
+    personal_email,
+  }
 }

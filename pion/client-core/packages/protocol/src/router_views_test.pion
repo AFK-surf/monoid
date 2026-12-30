@@ -957,3 +957,77 @@ test "boardDrafts off-bus normalizes to Value + unkeyed Delta (no view tag) whil
     _ => rv_must(false, "native bus must receive TypedView::BoardDrafts")
   }
 }
+
+test "router views: workspaceWays goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_ww = fn(off : Int64, off_label : String, agy : Bool) -> core_bus::TypedView {
+    core_bus::TypedView::WorkspaceWays(core_bus::TypedWorkspaceWaysView::{
+      ways: core_bus::Rows::of([
+        core_bus::TypedWayRow::{ id: "https://tokyo.relay.example.com/", kind: "relay", name: "Tokyo", own: false, by: None, on: true },
+        core_bus::TypedWayRow::{ id: "https://own.example.net/", kind: "relay", name: "own.example.net", own: true, by: Some("Ash"), on: true },
+        core_bus::TypedWayRow::{ id: "lan", kind: "lan", name: "", own: false, by: None, on: off == 0L },
+      ]),
+      off,
+      off_label,
+      git_identity: Some(core_bus::TypedGitIdentityShown::{
+        git_name: "Lin",
+        git_email: "lin@example.com",
+        outdated: core_bus::Rows::of(["Oak"]),
+        error: "",
+        seq: 3L,
+        personal_name: None,
+        personal_email: None,
+      }),
+      agy_file_input: agy,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_ww(0L, "All on", false)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "workspaceWays" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"workspaceWays\",\"workspace\":\"ws1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let want_before = "{\"ways\":[{\"id\":\"https://tokyo.relay.example.com/\",\"kind\":\"relay\",\"name\":\"Tokyo\",\"own\":false,\"on\":true},{\"id\":\"https://own.example.net/\",\"kind\":\"relay\",\"name\":\"own.example.net\",\"own\":true,\"by\":\"Ash\",\"on\":true},{\"id\":\"lan\",\"kind\":\"lan\",\"name\":\"\",\"own\":false,\"on\":true}],\"off\":0,\"offLabel\":\"All on\",\"gitIdentity\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Oak\"],\"error\":\"\",\"seq\":3},\"agyFileInput\":false}"
+  let want_after = "{\"ways\":[{\"id\":\"https://tokyo.relay.example.com/\",\"kind\":\"relay\",\"name\":\"Tokyo\",\"own\":false,\"on\":true},{\"id\":\"https://own.example.net/\",\"kind\":\"relay\",\"name\":\"own.example.net\",\"own\":true,\"by\":\"Ash\",\"on\":true},{\"id\":\"lan\",\"kind\":\"lan\",\"name\":\"\",\"own\":false,\"on\":false}],\"off\":1,\"offLabel\":\"1 off\",\"gitIdentity\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Oak\"],\"error\":\"\",\"seq\":3},\"agyFileInput\":true}"
+  // keyed=false: first frame has no "view":"workspaceWays", update emits Delta matching fixed expectation.
+  let wire1 = sub_wire(1, false)
+  let frame1 = rv_parse_json(wire1)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false first frame must not include view tag: " + wire1)
+  rv_must(json_equal(frame1, rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "keyed=false first frame mismatch: " + wire1)
+  cur[0] = make_ww(1L, "1 off", true)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply_keyed(rv_parse_json(want_before), ops)
+      rv_must(json_equal(replayed, rv_parse_json(want_after)), "keyed=false delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed=true: non-keyed topic still uses standard Value (no view tag) + Delta replay.
+  cur[0] = make_ww(0L, "All on", false)
+  let wire2 = sub_wire(2, true)
+  let frame2 = rv_parse_json(wire2)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true first frame must not include view tag: " + wire2)
+  rv_must(json_equal(frame2, rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "keyed=true first frame mismatch: " + wire2)
+  cur[0] = make_ww(1L, "1 off", true)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply_keyed(rv_parse_json(want_before), ops)
+      rv_must(json_equal(replayed, rv_parse_json(want_after)), "keyed=true delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // Native bus (typed_whole) stays CoreEvent::View(_, TypedView::WorkspaceWays).
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "workspaceWays", params: [("workspace", base_codec::json_str("ws1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::WorkspaceWays(v))) => rv_must(v.off == 1L && v.agy_file_input, "native workspaceWays mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::WorkspaceWays")
+  }
+}

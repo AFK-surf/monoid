@@ -483,3 +483,49 @@ test "message_peek_view_of is live non-lasting, decodes wire JSON, reads native 
   }
   if message_peek_view_of(Option::None) is Some(_) || message_peek_view_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "workspace_ways_view reads native mark, last_said, and wire JSON, validates agyFileInput/off/seq, and rejects invalid shapes" {
+  let raw = "{\"ways\":[{\"id\":\"https://own.example.net/\",\"kind\":\"relay\",\"name\":\"own.example.net\",\"own\":true,\"by\":\"Ash\",\"on\":true},{\"id\":\"lan\",\"kind\":\"lan\",\"name\":\"\",\"own\":false,\"on\":false}],\"off\":1,\"offLabel\":\"1 off\",\"gitIdentity\":{\"gitName\":\"Lin\",\"gitEmail\":\"lin@example.com\",\"outdated\":[\"Oak\"],\"error\":\"\",\"seq\":3,\"personalName\":\"Lin P\"},\"agyFileInput\":true}"
+  guard workspace_ways_view(Some(tt_codec(raw))) is Some(w) else { panic("wire workspaceWays not decoded") }
+  if w.ways.length() != 2 || w.ways.items[0].by != Some("Ash") || w.ways.items[1].by is Some(_) || w.off != 1L || w.off_label != "1 off" || !w.agy_file_input {
+    panic("top fields mismatch")
+  }
+  guard w.git_identity is Some(gi) && gi.git_name == "Lin" && gi.git_email == "lin@example.com" && gi.seq == 3L && gi.personal_name == Some("Lin P") && gi.personal_email is None else {
+    panic("gitIdentity mismatch")
+  }
+  let mark = codec::Json::String("workspaceWays mark 1")
+  guard core_bus::view_read("workspaceWays", raw) is Some(view) else { panic("workspaceWays view_read") }
+  if core_bus::view_is_sensitive(view) { panic("workspaceWays must not be sensitive") }
+  guard dl_marked(mark, view, fn() { workspace_ways_view(Some(mark)) }) == Some(w) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "workspaceWays", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = workspace_ways_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(w) else { panic("last_said mismatch") }
+  let omitted = "{\"ways\":[],\"off\":0,\"offLabel\":\"All on\"}"
+  guard workspace_ways_view(Some(tt_codec(omitted))) is Some(wo) && wo.git_identity is None && !wo.agy_file_input else {
+    panic("omitted gitIdentity/agyFileInput rejected")
+  }
+  guard workspace_ways_view(Some(tt_codec("{\"ways\":[],\"off\":2147483648,\"offLabel\":\"x\"}"))) is Some(wu1) && wu1.off == 2147483648L else {
+    panic("2147483648 off rejected")
+  }
+  guard workspace_ways_view(Some(tt_codec("{\"ways\":[],\"off\":4294967295,\"offLabel\":\"x\"}"))) is Some(wu2) && wu2.off == 4294967295L else {
+    panic("4294967295 off rejected")
+  }
+  let bad = [
+    "{}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"agyFileInput\":null}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"agyFileInput\":1}",
+    "{\"ways\":[],\"off\":-1,\"offLabel\":\"x\"}",
+    "{\"ways\":[],\"off\":4294967296,\"offLabel\":\"x\"}",
+    "{\"ways\":[],\"off\":1.5,\"offLabel\":\"x\"}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":-1}}",
+    "{\"ways\":[],\"off\":0,\"offLabel\":\"x\",\"gitIdentity\":{\"gitName\":\"\",\"gitEmail\":\"\",\"outdated\":[],\"error\":\"\",\"seq\":4294967296}}",
+    "{\"ways\":[{\"id\":\"lan\",\"kind\":\"lan\",\"name\":\"\",\"own\":false,\"by\":5,\"on\":true}],\"off\":0,\"offLabel\":\"x\"}",
+  ]
+  for s in bad {
+    if workspace_ways_view(Some(tt_codec(s))) is Some(_) { panic("invalid workspaceWays accepted: " + s) }
+  }
+  if workspace_ways_view(Option::None) is Some(_) || workspace_ways_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}
