@@ -37,6 +37,7 @@ struct PcRegroupLeft {
   keys_seen : Map[String, Bool]
   mut keys_at : Int
   key_rows : Map[String, Int]
+  key_known : Map[String, Int]
   allowed : Map[String, Array[String]]
   heads : Map[String, PcStationHead]
 }
@@ -102,6 +103,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     keys_seen: t.keys_seen,
     keys_at: 0,
     key_rows: Map::new(),
+    key_known: Map::new(),
     allowed: t.allowed,
     heads: t.heads,
   }
@@ -173,10 +175,27 @@ fn ClientCore::pc_regroup_step(
     }
   }
   if left.shares_at >= left.shares.length() {
+    let rem_slots = PC_REGROUP_KEYS - shares.length()
+    if rem_slots > 0 && left.keys_at < left.keys.length() {
+      let end = if left.keys_at + rem_slots < left.keys.length() { left.keys_at + rem_slots } else { left.keys.length() }
+      let need : Array[String] = []
+      for i in left.keys_at..<end {
+        let k = left.keys[i]
+        if !left.key_known.contains(k) { need.push(k) }
+      }
+      if need.length() > 0 {
+        match store::pc_account_member_counts(self.db, ws, need) {
+          sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          sql::SqlResult::Ok(got) => { for k in need { left.key_known.set(k, got.get(k).unwrap_or(0)) } }
+        }
+      }
+    }
     let keys : Array[String] = []
     while left.keys_at < left.keys.length() && shares.length() + keys.length() < PC_REGROUP_KEYS {
       let k = left.keys[left.keys_at]
-      let w = left.key_rows.get(k).unwrap_or(1)
+      let existing = left.key_known.get(k).unwrap_or(0)
+      let touched = left.key_rows.get(k).unwrap_or(0)
+      let w = if existing > touched { existing } else { touched }
       let step_w = if w > 0 { w } else { 1 }
       if (shares.length() > 0 || keys.length() > 0) && used_rows + step_w > PC_REGROUP_ROWS { break }
       keys.push(k)

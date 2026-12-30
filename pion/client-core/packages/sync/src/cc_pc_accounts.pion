@@ -463,12 +463,12 @@ fn ClientCore::pc_online(self : ClientCore, address : String) -> Bool {
 }
 
 /// A roster's station as `present`'s accounts read it, its head (as kept) for its overview.
-fn ClientCore::pc_profiles_station(self : ClientCore, rs : PcRosterStation, head : base_codec::Json) -> present::ProfilesStation {
+fn ClientCore::pc_profiles_station(self : ClientCore, rs : PcRosterStation, head : base_codec::Json, online~ : Option[Bool] = None) -> present::ProfilesStation {
   present::ProfilesStation::{
     station: rs.address,
     id: rs.id,
     name: rs.name,
-    online: self.pc_online(rs.address),
+    online: match online { Some(v) => v; None => self.pc_online(rs.address) },
     joined: rs.joined,
     mode: rs.mode,
     unprotected: false,
@@ -813,7 +813,7 @@ fn ClientCore::pc_materialize(
   }
   // Save the head only after the comparison and any write. No account needs to read it back.
   match rs {
-    Some(x) => t.heads.set(address, PcStationHead::{ station: self.pc_profiles_station(x, flags), kept: true })
+    Some(x) => t.heads.set(address, PcStationHead::{ station: self.pc_profiles_station(x, flags, online=Some(online)), kept: true })
     None => ()
   }
   match self.pc_put_offered(b, ws, address, rs, ov, t, roster_rebuild) {
@@ -958,7 +958,11 @@ fn ClientCore::pc_head_made(self : ClientCore, rs : PcRosterStation, raw : Optio
     Some(h) => pc_parse(h)
     None => base_codec::Json::Null
   }
-  PcStationHead::{ station: self.pc_profiles_station(rs, flags), kept: raw.is_some() }
+  let head_online = match present::cj_get(flags, "online") {
+    Some(base_codec::Json::Bool(b)) => Some(b)
+    _ => None
+  }
+  PcStationHead::{ station: self.pc_profiles_station(rs, flags, online=head_online), kept: raw.is_some() }
 }
 
 /// The heads of the stations of the roster `addresses` name not read yet this making, read together into `heads`
@@ -995,9 +999,9 @@ fn ClientCore::pc_up_read(self : ClientCore, roster : PcRoster, id : String, see
     None => ()
   }
   let v = match roster.by_id.get(id) {
-    Some(i) => {
-      let rs = roster.list[i]
-      self.pc_online(rs.address) && (match self.pc_station_head(rs, heads) { Ok(h) => h.kept; Err(_) => false })
+    Some(i) => match self.pc_station_head(roster.list[i], heads) {
+      Ok(h) => h.kept && h.station.online
+      Err(_) => false
     }
     None => false
   }
