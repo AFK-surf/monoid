@@ -140,7 +140,7 @@ fn stop_lookback_case(w : World, s : Scope, case : StopLookbackCase) -> Unit {
   let went : Array[FakeTurn] = []
   let at_once = if updated || want < 4 { want } else { 4 }
   for _ in 0..<at_once { went.push(next.wait_turn()) }
-  rig_assert(next.try_wait_turn(timeout_ms=80L).is_none(), "no more at once than " + at_once.to_string())
+  next.assert_no_turn("no more at once than " + at_once.to_string())
   let mut i = 0
   while i < want {
     let t = went[i]
@@ -155,7 +155,7 @@ fn stop_lookback_case(w : World, s : Scope, case : StopLookbackCase) -> Unit {
     if went.length() < want { went.push(next.wait_turn()) }
     i += 1
   }
-  rig_assert(next.try_wait_turn(timeout_ms=80L).is_none(), "each once")
+  next.assert_no_turn("each once")
   let keys : Array[String] = []
   for t in went { keys.push(t.key) }
   rig_assert(keys.contains(gone.key) == gone_on, "the one the stop ended goes on after a stop alone, where nobody stopped it")

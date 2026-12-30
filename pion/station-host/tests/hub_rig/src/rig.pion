@@ -24,7 +24,7 @@ let HUB_RIG_DB_TEMPLATES : Mutex[Map[Int64, ImmBytes]] = Mutex::new(Map::new())
 fn hub_rig_write_template_db(dest : String, initial_wall_ms : Int64) -> Bool {
   let kept = HUB_RIG_DB_TEMPLATES.with_lock(fn(m) { m.get(initial_wall_ms) })
   match kept {
-    Some(b) => return station_sys::write_file_atomic(dest, b.to_bytes())
+    Some(b) => return station_sys::write_file_atomic(dest, b.to_bytes(), sync=false)
     None => ()
   }
   let tmp = station_sys::tmpdir() + "/sf-hub-rig-tpl-" + station_sys::random_hex(6).unwrap_or("0") + ".db"
@@ -49,7 +49,7 @@ fn hub_rig_write_template_db(dest : String, initial_wall_ms : Int64) -> Bool {
   let _ = station_sys::unlink(tmp)
   let _ = station_sys::unlink(tmp + "-wal")
   let _ = station_sys::unlink(tmp + "-shm")
-  let ok = station_sys::write_file_atomic(dest, bytes)
+  let ok = station_sys::write_file_atomic(dest, bytes, sync=false)
   let kept = bytes.to_imm()
   HUB_RIG_DB_TEMPLATES.with_lock(fn(m) { m.set(initial_wall_ms, kept) })
   ok
@@ -389,8 +389,9 @@ fn HubTestRig::start_in_dir(
                 inbox: launch.inbox,
               }
               turns_log.with_lock(fn(log) { log.push(ft) })
-              let _ = req.reply.send(Ok(()))
+              // Publish to turns_ch before acknowledging start_runner so assert_no_turn's barrier sees every launched turn.
               let _ = turns_ch.send(ft)
+              let _ = req.reply.send(Ok(()))
             }
           }
         }
@@ -510,12 +511,12 @@ fn HubTestRig::start(
     ("origin", base_codec::json_str("https://ember.test")),
     ("workspaces", base_codec::json_arr([base_codec::json_str("ws")])),
   ]))
-  rig_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", cloud_json.to_bytes()), "write rig cloud.json")
+  rig_assert(station_sys::write_file_atomic(data + "/mesh/cloud.json", cloud_json.to_bytes(), sync=false), "write rig cloud.json")
   let cfg = match config_json {
     Some(c) => c
     None => hub_rig_default_config(data)
   }
-  rig_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes()), "write rig config.json")
+  rig_assert(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), sync=false), "write rig config.json")
   rig_assert(hub_rig_write_template_db(data + "/stillfail.db", initial_wall_ms), "write rig db")
   HubTestRig::start_in_dir(
     w,
@@ -708,6 +709,14 @@ fn HubTestRig::try_wait_turn(self : HubTestRig, timeout_ms~ : Int64 = 150L) -> O
   }
 }
 
+fn HubTestRig::assert_no_turn(self : HubTestRig, msg : String) -> Unit {
+  self.list_barrier()
+  match self.turns_ch.try_recv() {
+    Ok(Some(t)) => rig_assert(false, msg + " (unexpected turn " + t.key + ")")
+    _ => ()
+  }
+}
+
 fn HubTestRig::advance_ms(self : HubTestRig, dt_ms : Int64) -> Unit {
   self.clock.advance(dt_ms)
   host_sessions::wake()
@@ -808,7 +817,7 @@ fn HubTestRig::turn_count(self : HubTestRig) -> Int {
 }
 
 fn HubTestRig::write_config(self : HubTestRig, cfg_json : String) -> Unit {
-  rig_assert(station_sys::write_file_atomic(self.data + "/config.json", cfg_json.to_bytes()), "write rig config.json")
+  rig_assert(station_sys::write_file_atomic(self.data + "/config.json", cfg_json.to_bytes(), sync=false), "write rig config.json")
 }
 
 fn HubTestRig::member_req(self : HubTestRig, method : String, path : String, body : String, ws~ : String = "ws", role~ : String = "admin", timeout_ms~ : Int64 = 5000L) -> (Int, String) {
