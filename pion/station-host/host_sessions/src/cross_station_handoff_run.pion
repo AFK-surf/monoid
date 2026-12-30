@@ -5,6 +5,7 @@ import "host_http"
 import "host_mesh"
 import "host_plugins"
 import "host_runtime"
+import "host_shim"
 import "sql_db"
 import "station_mesh"
 import "station_sys"
@@ -261,10 +262,7 @@ fn run_cross_station_handoff_job(w : World, job : CrossStationHandoffJob, sched_
         }
         CrossStationHandoffJob::{ ..job, connect_host: st, hub_connect_id: hub_id, described_json: base_codec::json_stringify(desc) }
       }
-      Err(err) if job.connect_host == "" => {
-        fail_probe(err)
-        return
-      }
+      Err(err) if job.connect_host == "" => { fail_probe(err); return }
       _ => job
     }
   } else {
@@ -316,13 +314,14 @@ fn run_cross_station_handoff_job(w : World, job : CrossStationHandoffJob, sched_
   if effective_job.box.send(Request::CrossStationHandoffDone(outcome)) { wake() }
 }
 
-/// Core 3-phase orchestration (testable with injected `ask_fn`, `route_fn`, `read_fn`, and optional `plugins`).
+/// Core 3-phase orchestration (testable with injected `ask_fn`, `route_fn`, `read_fn`, `wall` clock, and optional `plugins`).
 fn execute_cross_station_handoff_with(
   job : CrossStationHandoffJob,
   ask_fn : (String, base_codec::Json) -> Result[base_codec::Json, String],
   route_fn : (String, String, String, String, String) -> Result[Unit, String],
   plugins~ : Option[host_plugins::SchedPlugins] = None,
   read_fn~ : Option[(String, String) -> Result[String, String]] = None,
+  wall~ : () -> Int64 = fn() -> Int64 { host_shim::wall_ms() },
 ) -> CrossStationHandoffOutcome {
   let fail_why = fn(err : String, retain : Bool, why : String) -> CrossStationHandoffOutcome {
     CrossStationHandoffOutcome::{
@@ -622,6 +621,7 @@ fn execute_cross_station_handoff_with(
     ])
     let prep_req = if job.subscription_only { with_key(prep_req, "subscriptionOnly", base_codec::json_bool(true)) } else { prep_req }
     let prep_req = refused_said(prep_req, job.refused)
+    let asked_at = wall()
     let prepared = match handoff_let_go_there(job.data, job.ws, [job.key], to_id, ask_fn) { Ok(_) => ask_fn(to_id, prep_req); Err(e) => Err("the station could not be reached: " + e) }
     let prep_ans = match prepared {
       Ok(v) => v
@@ -648,9 +648,11 @@ fn execute_cross_station_handoff_with(
     let target_session = field(prep_ans, "session")
     let target_link = field(prep_ans, "link")
     if target_session == "" { return called_off("target station returned invalid session key", "", to_id) }
-    // Phase 2: Atomic route switch with Fence 2 CAS (`expectedStation: job.here`), once its record says so, and what its target was asked.
-    let routing = with_key(record("routing", target_session, target_link), "asks", prep_req)
+    // Phase 2: Atomic route switch with Fence 2 CAS (`expectedStation: job.here`), once its record says so, and while what its target staged is
+    // good: a station that slept since would send its threads to where the chat was let go of (`HANDOFF_SWITCHED_MS`).
+    let routing = record("routing", target_session, target_link)
     if !handoff_write_json(out_path, routing) { return called_off(not_kept, "", to_id) }
+    if wall() - asked_at >= HANDOFF_PREPARED_TTL_MS { return called_off("route switch failed: this station was held up", "", to_id) }
     let mut route_err = ""
     for t in job.threads {
       if let Err(e) = route_fn(t.connect, t.channel, t.thread_ts, to_id, job.here) { route_err = e; break }

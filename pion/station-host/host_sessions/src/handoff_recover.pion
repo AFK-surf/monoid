@@ -49,8 +49,6 @@ fn handoff_move_of(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json) -
   let (key, to, handoff_id) = (field(rec, "session"), field(rec, "to"), field(rec, "handoffId"))
   if field(rec, "kind") != "chat" {
     if handoff_is_abandoned(owner.data, handoff_id)? { return Ok(None) }
-    // (by then its target may not know any more that it began there: it is not to stage a chat anew that a person deleted since)
-    let rec = if owner.wall_ms_opt(None) - handoff_json_i64(rec, "startedAt", 0L) < HANDOFF_ID_STALE_MS { rec } else { without_key(rec, "asks") }
     // (it only goes forward, and its session was not let go of here yet)
     let here = field(rec, "state") == "activating" && match handoff_ws_of(db, key)? { Some(at) => !handoff_ws_is_inactive(at); None => false }
     return Ok(Some(if here { handoff_threads_go(db, owner, rec, owner.wall_ms_opt(None))? } else { rec }))
@@ -154,8 +152,7 @@ struct HandoffsRecovered {
 /// How the move of a platform's threads that `rec` says stands. Once one is the target's it only goes forward: its session is
 /// let go of here, which its record says then (`activating`), and the target is told. Where they went on from there meanwhile, what is owed
 /// goes after them (`handoff_taker_of`): it is over once a station took it, or its target and each that has one of them now say that
-/// nobody there is to have it. (What this station has to say of itself is for its sessions actor, as that settles it.) A target that let
-/// go of what it staged before its threads came, as this station was held up for minutes, is asked to stage it once more (`asks`).
+/// nobody there is to have it. (What this station has to say of itself is for its sessions actor, as that settles it.)
 fn handoff_recover_threads(
   here : String,
   rec : base_codec::Json,
@@ -178,15 +175,10 @@ fn handoff_recover_threads(
       }
     }
   }
-  let tell = fn(station : String, anew : Bool) -> Result[Unit, String] {
-    let ask = fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }
-    // (of one that began there it answers as it did, deleted since or not)
-    let key = if anew && !(prop(rec, "asks") is Null) { field(ask(prop(rec, "asks"))?, "session") } else { field(rec, "targetSession") }
-    handoff_threads_tell(with_key(rec, "targetSession", base_codec::json_str(key)), ask)
-  }
+  let tell = fn(station : String) -> Result[Unit, String] { handoff_threads_tell(rec, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_fn(field(rec, "workspace"), station, req) }) }
   let nobody = "unknown handoff session"
   // (the target is asked first: it may have taken it, though its answer did not come)
-  let not_there = match tell(to, false) {
+  let not_there = match tell(to) {
     Ok(_) => return HandoffFound::Completed
     // (the latter from a station from before)
     Err(e) => e.contains(nobody) || e.contains("handoff metadata mismatch")
@@ -196,7 +188,7 @@ fn handoff_recover_threads(
     let whose = fn() -> Result[String, String] { (routes.read)(field(th, "channel"), field(th, "threadTs")) }
     let at = match whose() { Ok(at) => at; Err(_) => return HandoffFound::Left }
     if told.contains(at) { continue }
-    match (if at == here { Ok(()) } else if at == "" || at == to && !not_there { Err(nobody) } else { tell(at, at == to) }) {
+    match (if at == here { Ok(()) } else if at == "" || at == to && !not_there { Err(nobody) } else { tell(at) }) {
       Ok(_) => ()
       // (said while the thread was that station's, so it did not just go on from there)
       Err(e) if not_there && e.contains(nobody) && whose() == Ok(at) => ()
