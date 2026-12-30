@@ -113,7 +113,7 @@ fn run_group_late_card_case(w : World, base : String, mode : String) -> Result[U
                       } else {
                         "{\"results\":[{\"ok\":false,\"why\":\"part2_refused\"}]}"
                       }
-                    } else if mode == "all_delivered_cancel" {
+                    } else if mode == "all_delivered_cancel" || mode == "all_delivered_cancel_plain" {
                       if post_seq == 1 {
                         "{\"results\":[{\"ok\":true,\"aseq\":42}]}"
                       } else {
@@ -197,21 +197,25 @@ fn run_group_late_card_case(w : World, base : String, mode : String) -> Result[U
         let n_chars = if mode == "partial_3part_refuse" { 20500 } else { 10500 }
         let sb = StringBuilder()
         for _ in 0..<n_chars { sb.write_string("x") }
+        if mode == "all_delivered_cancel_plain" {
+          sb.write_string("TAIL_MARKER_500")
+        }
         let multi_part_text = sb.to_string()
+        let is_plain = mode == "all_delivered_cancel_plain"
         let meta = host_connects::GroupPostMeta::{
           session: "s_1",
           identity: "bot",
           state: "need_human",
-          db_text: db_text_val,
-          db_card_raw: db_card_val,
-          db_quotes_raw: db_quotes_val,
+          db_text: if is_plain { None } else { db_text_val },
+          db_card_raw: if is_plain { None } else { db_card_val },
+          db_quotes_raw: if is_plain { None } else { db_quotes_val },
         }
         let files : ImmArray[host_connects::GroupOutFile] = ImmArray::from_array([])
         let reply : Channel[Result[String, String]] = Channel::new(1)
         let deadline = (clock_monotonic_us() / 1000L) + 15000L
         let sent = bridge.send_outbound(
           "g-late",
-          host_connects::GroupOutboundCmd::Post("ws-1", "s_1", "lobby", multi_part_text, Some(card_raw_str), files, meta, deadline, cancelled, reply),
+          host_connects::GroupOutboundCmd::Post("ws-1", "s_1", "lobby", multi_part_text, if is_plain { None } else { Some(card_raw_str) }, files, meta, deadline, cancelled, reply),
         )
         if !sent {
           post_err = Some("group_late_card(" + mode + "): failed to enqueue Post")
@@ -219,6 +223,7 @@ fn run_group_late_card_case(w : World, base : String, mode : String) -> Result[U
           match (mode, reply.recv()) {
             ("fallback_2part_refuse", Some(Err(e))) if e.contains("part2_refused") => ()
             ("all_delivered_cancel", Some(Ok(ts))) if ts == "42" => ()
+            ("all_delivered_cancel_plain", Some(Ok(ts))) if ts == "42" => ()
             ("partial_3part_refuse", Some(Err(e))) if e.contains("part3_refused") => ()
             (_, Some(Err(e))) => post_err = Some("group_late_card(" + mode + "): unexpected Err: " + e)
             (_, Some(Ok(ts))) => post_err = Some("group_late_card(" + mode + "): unexpected Ok(" + ts + ")")
@@ -247,6 +252,9 @@ fn run_group_late_card_case(w : World, base : String, mode : String) -> Result[U
     } else if mode == "all_delivered_cancel" {
       n == 1 && got[0].0 == "42" && got[0].2 == Some(card_raw_str) &&
       got[0].3 == db_text_val && got[0].4 == db_card_val && got[0].5 == db_quotes_val
+    } else if mode == "all_delivered_cancel_plain" {
+      n == 1 && got[0].0 == "42" && got[0].1.contains("TAIL_MARKER_500") && got[0].2 is None &&
+      got[0].3 is None && got[0].4 is None && got[0].5 is None
     } else {
       n == 2 &&
       got[0].0 == "42" && got[0].2 == Some(card_raw_str) && got[0].3 is None && got[0].4 is None && got[0].5 is None &&
@@ -264,5 +272,6 @@ fn run_group_late_card_case(w : World, base : String, mode : String) -> Result[U
 fn test_group_fallback_late_ack_preserves_card_raw(w : World, base : String) -> Result[Unit, String] {
   run_group_late_card_case(w, base, "fallback_2part_refuse")?
   run_group_late_card_case(w, base, "all_delivered_cancel")?
+  run_group_late_card_case(w, base, "all_delivered_cancel_plain")?
   run_group_late_card_case(w, base, "partial_3part_refuse")
 }

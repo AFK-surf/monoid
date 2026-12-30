@@ -505,7 +505,11 @@ fn decision_card_header_node(
       head
       .width_share(.Is(1.0), loc="src/sfpages/message_decision_node.pion@stillfail")
       .gap(.Is(6.0), loc="src/sfpages/message_decision_node.pion@stillfail")
-      .padding(.By(fn() { let x = pad_x(); (x, pad_top, x, if divider { 10.0 } else if history { 0.0 } else { 8.0 }) }), loc="src/sfpages/message_decision_node.pion@stillfail")
+      .padding(.By(fn() {
+        let x = pad_x()
+        let pb = if divider { 10.0 } else if history { if sf::in_small_panel_node(wrap) { x } else { 0.0 } } else { 8.0 }
+        (x, pad_top, x, pb)
+      }), loc="src/sfpages/message_decision_node.pion@stillfail")
       |> ignore
       head.show(fn() { title_of() != "" }, fn(t_box) {
         t_box

@@ -212,7 +212,8 @@ fn execute_post_with_refs(
     match loop_err {
       None => {
         let first = accepted[0]
-        let _ = bridge.call_rpc(st.connect_id, GroupRpcKind::LatePost(st.eff_ws, st.server, st.key_hex, space, topic, first.0, first.1, first.2, meta, false))
+        let full_text = if accepted.length() > 1 { text } else { first.1 }
+        let _ = bridge.call_rpc(st.connect_id, GroupRpcKind::LatePost(st.eff_ws, st.server, st.key_hex, space, topic, first.0, full_text, first.2, meta, false))
       }
       Some(_) => {
         let partial_meta = GroupPostMeta::{ ..meta, db_text: None, db_card_raw: None, db_quotes_raw: None }

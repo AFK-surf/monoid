@@ -213,30 +213,36 @@ test "settled contextual text card opens decision_history panel and clicking quo
     ]))),
     ("asked", codec::Json::False),
   ])))
-  let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
-  let calls : Array[(String, codec::Json)] = []
-  let jumped : Array[String] = []
-  let src = dec_src(doing, calls)
-  let t = dec_new(390.0, fn() { dec_view() }, fn(v, base_here) {
-    let here = MessageNodeHere::{
-      ..base_here,
-      jump: Some(fn(ts, _) { jumped.push(ts) }),
+  for item in [(390.0, 2, "mobile sheet"), (1280.0, 0, "desktop popover")] {
+    let (vw, plat, label) = item
+    sf::presenters_reset()
+    rows_reset()
+    let doing : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+    let calls : Array[(String, codec::Json)] = []
+    let jumped : Array[String] = []
+    let src = dec_src(doing, calls)
+    let t = dec_new(vw, fn() { dec_view() }, fn(v, base_here) {
+      let here = MessageNodeHere::{
+        ..base_here,
+        jump: Some(fn(ts, _) { jumped.push(ts) }),
+      }
+      decision_rooms_node(v, src, here, fn() { settled_ctx_text }, Option::None)
+    }, platform=plat)
+    t.run_for(ui::move_most_ms)
+    match t.find("你已回复") {
+      Some(hit) => t.tap(hit.0, hit.1)
+      Option::None => panic(label + ": settled contextual text card trigger missing")
     }
-    decision_rooms_node(v, src, here, fn() { settled_ctx_text }, Option::None)
-  }, platform=2)
-  t.run_for(ui::move_most_ms)
-  match t.find("你已回复") {
-    Some(hit) => t.tap(hit.0, hit.1)
-    Option::None => panic("settled contextual text card trigger missing")
+    t.run_for(ui::move_most_ms)
+    ccn_must(t.find("Target URL") is Some(_), label + ": history panel shows card title")
+    ccn_must(t.audit().is_empty(), label + ": history panel audit faults: " + t.audit().join(" | "))
+    match t.find("Which staging endpoint?") {
+      Some(qhit) => t.tap(qhit.0, qhit.1)
+      Option::None => panic(label + ": history panel missing quote")
+    }
+    t.run_for(ui::move_most_ms)
+    ccn_must(jumped.length() == 1 && jumped[0] == "ts1", label + ": quote click calls jump(ts1): " + jumped.join(","))
+    ccn_must(t.find("Target URL") is Option::None, label + ": history panel closed after quote click")
+    t.dispose()
   }
-  t.run_for(ui::move_most_ms)
-  ccn_must(t.find("Target URL") is Some(_), "history panel shows card title")
-  match t.find("Which staging endpoint?") {
-    Some(qhit) => t.tap(qhit.0, qhit.1)
-    Option::None => panic("history panel missing quote")
-  }
-  t.run_for(ui::move_most_ms)
-  ccn_must(jumped.length() == 1 && jumped[0] == "ts1", "quote click calls jump(ts1): " + jumped.join(","))
-  ccn_must(t.find("Target URL") is Option::None, "history panel closed after quote click")
-  t.dispose()
 }
