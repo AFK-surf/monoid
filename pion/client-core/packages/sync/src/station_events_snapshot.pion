@@ -729,6 +729,7 @@ fn StationEvents::write_chat_listing_in_burst(
   }
   // Even a row without a clientKey can confirm a pending chat by id. Keep
   // callbacks in wire order and stop skipping if one moves other chat rows.
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
   for i in 0..<chats.length() {
     let item = chats[i]
     let id = if skipped.length() > 0 && skipped[i] {
@@ -752,9 +753,9 @@ fn StationEvents::write_chat_listing_in_burst(
         }
       }
     }
-    let chat_gen = b.db.table_generation("chat")
+    let _ = chat_guard.settle(b.db)
     if (self.on_chat_client_key)(b, id, j_opt_str(item, "clientKey").unwrap_or("")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-    if b.db.table_generation("chat") != chat_gen {
+    if !chat_guard.is_current(b.db) {
       known.forget()
       skipped.clear()
     }
@@ -826,14 +827,15 @@ fn StationEvents::confirm_kept_listing_in_burst(
 ) -> sql::SqlResult[Int] {
   if moved { listing.unskip = true }
   let late : Array[base_codec::Json] = []
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
   for row in kept {
     if listing.unskip {
       if late.length() < room { late.push(row) } else { listing.carry.push(row) }
       continue
     }
-    let chat_gen = b.db.table_generation("chat")
+    let _ = chat_guard.settle(b.db)
     if (self.on_chat_client_key)(b, j_str(row, "id"), j_opt_str(row, "clientKey").unwrap_or("")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-    if b.db.table_generation("chat") != chat_gen { listing.unskip = true }
+    if !chat_guard.is_current(b.db) { listing.unskip = true }
   }
   if late.length() == 0 { return sql::SqlResult::Ok(kept.length()) }
   match self.apply_shared_delta_in_burst(b, late, [], viewer, affected, concurrent=Some(Map::new())) {
@@ -1151,9 +1153,10 @@ fn StationEvents::apply_shared_row_in_burst(
     affected.push(cid)
   }
   let cb = self.on_chat_client_key
-  let chat_gen = b.db.table_generation("chat")
+  let chat_guard = store::DbGuard::new(["chat"], require_trusted=false)
+  let _ = chat_guard.settle(b.db)
   if cb(b, put.id, j_opt_str(row, "clientKey").unwrap_or("")) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-  if b.db.table_generation("chat") != chat_gen {
+  if !chat_guard.is_current(b.db) {
     known.forget()
     if moved.length() > 0 { moved[0] = true }
   }
