@@ -2727,11 +2727,11 @@ test "sessions_remote: again backoff, push_out/check re-entry, closer rounds, an
   let used_path = ctx.used_path("s-close")
   fs.add_file(used_path, "{\"session\":\"s-close\",\"workspace\":\"ws1\",\"stations\":[\"st-down\"],\"closing\":true,\"closed\":[],\"since\":10000}")
   let mut close_attempts = 0
-  let rpc_close = fn(f : String, _args : Array[base_codec::Json]) -> base_codec::Json {
+  let rpc_close = fn(f : String, args : Array[base_codec::Json]) -> base_codec::Json {
     if f == "store.now" {
       return sessions_core::jnum(10000.0)
     }
-    if f == "node.ask" {
+    if f == "node.ask" && sessions_core::text_of(args[1], "method") != "peers" {
       close_attempts = close_attempts + 1
       return base_codec::json_null()
     }
@@ -2773,7 +2773,7 @@ test "sessions_remote: closer keeps a sleeping station's clean-up, never marks i
     if f == "store.now" {
       return Ok(sessions_core::jnum(10000.0))
     }
-    if f == "node.ask" {
+    if f == "node.ask" && sessions_core::text_of(args[1], "method") != "peers" {
       asks = asks + 1
       assert(sessions_core::text_of(args[1], "method") == "session.close")
       assert(sessions_core::field_of(args[1], "wake") is Null)
