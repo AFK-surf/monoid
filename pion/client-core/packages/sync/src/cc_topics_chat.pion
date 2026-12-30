@@ -437,13 +437,12 @@ fn ClientCore::answer_chat_view(
     Some(th) => self.open_chat_page(final_st, th, window.weighted, held=Some(held), window_rows=window.rows)
     None => ChatPage::new(window.weighted)
   }
-  let need_md = match page.entries {
-    Some(_) => page.tail_changed
-    None => true
-  }
+  let prev_len = match page.entries { Some(r) => r.length(); None => 0 }
+  let tail_bounded = page.entries.is_some() && page.tail_changed && (page.last.is_some() || page.has_gap)
+  let defer_md = page.entries.is_none() || tail_bounded
   let entries_from = self.spent_begin()
   let read = match eff_th {
-    Some(th) => Some(self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held), preload_md=false))
+    Some(th) => Some(self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held), preload_md=!defer_md))
     None => None
   }
   self.spent_end("chat.entries", entries_from)
@@ -452,18 +451,33 @@ fn ClientCore::answer_chat_view(
     (Some(th), Some(sql::SqlResult::Ok(_))) if projection.for_sub => self.chat_gap_mend(final_st, th, page, usable, held=Some(held))
     _ => ()
   }
-  let entries = match read {
+  let mut entries = match read {
     Some(sql::SqlResult::Ok(raw)) => Some(raw)
     Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
     None => None
   }
-  let edits_past = self.page_edits_past(page, final_st, eff_th, entries, preload_md=!need_md)
-  // Preload Markdown once after `edits_past` is folded so overridden pre-edit text never triggers `sql_md_many` misses.
-  if need_md {
-    match entries {
-      Some(raw) => { let _ = store::preload_chat_entries_markdown(self.md_store_for(final_st), raw, edits_past~) }
-      None => ()
+  let mut edits_past = self.page_edits_past(page, final_st, eff_th, entries, preload_md=!defer_md)
+  // Preload Markdown once after `edits_past` is folded; re-check deferred `at_window` guard after SQL.
+  if defer_md {
+    let md_t = self.spent_begin()
+    if entries is Some(raw) {
+      let from = if tail_bounded && raw.length() >= prev_len { prev_len } else { 0 }
+      let _ = store::preload_chat_entries_markdown(self.md_store_for(final_st), raw, built=Some(held.built_entries), edits_past~, from~)
     }
+    if held.at_window_check.length() > 0 {
+      let (hdb, g, first) = held.at_window_check[0]
+      held.at_window_check.clear()
+      if (!physical_equal(hdb, self.db) || !g.is_current(self.db) || page.entries.is_none() || page.first != Some(first)) && eff_th is Some(th) {
+        page.entries = None
+        page.edits_past = None
+        entries = match self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held), preload_md=true) {
+          sql::SqlResult::Ok(raw) => Some(raw)
+          sql::SqlResult::Err(e) => { self.spent_end("chat.entries", md_t); return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() })) }
+        }
+        edits_past = self.page_edits_past(page, final_st, eff_th, entries, preload_md=true)
+      }
+    }
+    self.spent_end("chat.entries", md_t)
   }
   let overview_from = self.spent_begin()
   let part = self.chat_overview(final_st)

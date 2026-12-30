@@ -1176,3 +1176,98 @@ test "w223 said_mine_step detects entry_last and entry_top mid-read mutation bef
   db.close()
   sm.dispose()
 }
+
+test "w223 answer_chat_topic weighted open reloads when entry mutates during deferred sql_md_many" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  seed_empty_account(s, "w223-act-paw-mid")
+  let md_mode = [""]
+  let fired = [false]
+  let ok_flag = [false]
+  let db_cell : Array[Option[sql::Sql]] = [None]
+  let core_cell : Array[Option[ClientCore]] = [None]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if md_mode[0] == "update" && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q == store::sql_md_many() {
+          md_mode[0] = ""
+          fired[0] = true
+          match (db_cell[0], core_cell[0]) {
+            (Some(d), Some(c)) =>
+            match d.run("UPDATE entry SET json = ? WHERE station = ? AND thread = ? AND n = 100", params=[
+              base_codec::json_str(w223_entry_json(100, "## updated-100")),
+              base_codec::json_str(W223_ST),
+              base_codec::json_int(40),
+            ]) {
+              sql::SqlResult::Ok(1) => {
+                c.chat_entry_changed(W223_ST, 40, 100)
+                ok_flag[0] = true
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+      }
+      res
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let remote = ChStation::new()
+  let core = w223_open_core(rt, sh, s, "w223-act-paw-mid", remote)
+  let db = core.db
+  db_cell[0] = Some(db)
+  core_cell[0] = Some(core)
+  match core.events.apply_snapshot(base_codec::json_arr([base_codec::json_obj([
+    ("id", base_codec::json_str("unread-40")), ("session", base_codec::json_str("unread-40")), ("thread", base_codec::json_int(40)),
+    ("title", base_codec::json_str("未读")), ("agents", base_codec::json_arr([co_agent("unread-40")])),
+  ])])) {
+    sql::SqlResult::Err(e) => panic("w223_r23_open_walk_guards_test: rows: " + e.to_string())
+    _ => ()
+  }
+  let t_json = base_codec::json_obj([
+    ("id", base_codec::json_int(40)),
+    ("surface", base_codec::json_str("ember")),
+    ("channel", base_codec::json_str("EMBER")),
+    ("threadTs", base_codec::json_str("40.0")),
+    ("title", base_codec::json_str("未读")),
+    ("createdAt", base_codec::json_int64(1_789_000_000_000L)),
+    ("last", base_codec::json_int(150)),
+    ("read", base_codec::json_int(100)),
+    ("unread", base_codec::json_int(50)),
+  ])
+  match sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] { put_thread_in_burst(b, W223_ST, t_json, None) }) {
+    sql::SqlResult::Err(e) => panic("w223_r23_open_walk_guards_test: thread: " + e.message)
+    _ => ()
+  }
+  w223_seed_entries(db, W223_ST, 40, 1, 150)
+  w223_must(w223_ok_int(db.run("UPDATE entry SET json = ? WHERE station = ? AND thread = ? AND n = 100", params=[
+    base_codec::json_str(w223_entry_json(100, "## initial-100")),
+    base_codec::json_str(W223_ST),
+    base_codec::json_int(40),
+  ]), "seed initial-100") == 1, "seeded initial-100")
+  let _ = db.flush_soon()
+  core.live = true
+  core.chat_sub_snapshots.set(1L, ChatSubSnapshot::{ station: W223_ST, thread: Some(40), session: None, rows: 30, weighted: true })
+  md_mode[0] = "update"
+  let out = match core.answer_chat_topic(1L, protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(W223_ST)), ("thread", base_codec::json_int(40))] }, core.own_topic_host()) {
+    Some(ev) => base_codec::json_stringify(st_ev_json(ev))
+    None => ""
+  }
+  w223_must(fired[0] && ok_flag[0], "deferred sql_md_many update fired")
+  match core.chat_pages.get(chat_page_key(W223_ST, 40)) {
+    Some(p) => w223_must(p.at == Some(101), "expected weighted open at unread 101, got " + p.at.unwrap_or(-1).to_string())
+    None => panic("w223_r23_open_walk_guards_test: missing chat page")
+  }
+  w223_must(out.contains("updated-100") && !out.contains("initial-100"), "answer_chat_topic emitted stale initial-100: " + out)
+  core_cell[0] = None
+  db_cell[0] = None
+  w223_drain_remote(rt, remote)
+  core.stop()
+  db.close()
+  s.dispose()
+}

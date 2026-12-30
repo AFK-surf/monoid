@@ -138,13 +138,14 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
   let ahead = self.chat_only_ahead(st, th)
   if p.only_ahead && !ahead { self.note_chat_entry_opened(st, th) }
   p.only_ahead = ahead
+  let built = match held { Some(h) => Some(h.built_entries); None => None }
   match p.entries {
     Some(raw) if !p.tail_changed => return sql::SqlResult::Ok(raw)
     Some(raw) if raw.length() > 0 => {
       // Read only the new contiguous tail after the writer commits. A gap remains
       // visible until its missing entry comes in, even if a later entry came first.
       let first = raw[raw.length() - 1].0 + 1
-      match store::chat_entry_range(self.md_store_for(st), th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }, preload_md~) {
+      match store::chat_entry_range(self.md_store_for(st), th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }, preload_md~, built~) {
         sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
         sql::SqlResult::Ok((tail, gap)) => {
           let joined = raw.copy()
@@ -161,7 +162,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
   if self.page_at_window(p, st, th, held, preload_md~) is Some(raw) { return sql::SqlResult::Ok(raw) }
   let md = self.md_store_for(st)
   let result = match p.first {
-    Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }, preload_md~) {
+    Some(first) => match store::chat_entry_range(md, th, first, p.last.unwrap_or(2147483647), known_max=match held { Some(h) => h.last_entry_max(self.db, st, th); None => None }, preload_md~, built~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok((raw, gap)) => {
         if raw.length() == 0 && gap && p.last.is_none() {
@@ -169,7 +170,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
           p.has_gap = false
           p.at = None
           p.at_offset = None
-          self.read_opened_entries(st, th, now, rows, p.weighted, preload_md~)
+          self.read_opened_entries(st, th, now, rows, p.weighted, preload_md~, built~)
         } else {
           p.has_gap = gap
           sql::SqlResult::Ok(raw)
@@ -178,7 +179,7 @@ fn ClientCore::page_entries(self : ClientCore, p : ChatPage, st : String, th : I
     }
     None => {
       p.has_gap = false
-      self.read_opened_entries(st, th, now, rows, p.weighted, preload_md~)
+      self.read_opened_entries(st, th, now, rows, p.weighted, preload_md~, built~)
     }
   }
   match result {

@@ -10,6 +10,7 @@ import "core_bus"
 import "crypto"
 import "effect"
 import "protocol"
+import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
@@ -220,25 +221,42 @@ fn cosb_assert_edits_past_warm(rt : effect::Runtime, s : sqlite_shell::SqliteShe
   let mut md_many = 0
   let mut md_prefixes = 0
   let mut md_one = 0
+  let mut edits_past_sql = 0
   for i in from..<to {
     let q = s.ran[i]
     if q == store::sql_md_many() { md_many += 1 }
     if q == store::sql_md_reading_prefixes() { md_prefixes += 1 }
     if q == store::sql_md_one() { md_one += 1 }
+    if q == store::SQL_EDITS_PAST { edits_past_sql += 1 }
   }
   let label = if weighted { "weighted" } else { "unweighted" }
+  if edits_past_sql < 1 {
+    panic(label + ": expected SQL_EDITS_PAST to run")
+  }
   if md_many != 1 || md_prefixes != 0 || md_one != 0 {
     panic(label + ": expected md_many=1 md_prefixes=0 md_one=0, got " + md_many.to_string() + "/" + md_prefixes.to_string() + "/" + md_one.to_string())
   }
+  let mut seen = 0
+  for target in 201..<211 {
+    let mut found = false
+    for m in view.messages.items {
+      if m.seq == target.to_int64() {
+        let want = "edited-after-page-" + target.to_string()
+        let stale = "pre-edit-" + target.to_string()
+        if !m.text.contains(want) || m.text.contains(stale) {
+          panic(label + ": bad folded text for seq=" + target.to_string() + ": " + m.text)
+        }
+        if m.md.is_none() {
+          panic(label + ": missing markdown AST for seq=" + target.to_string())
+        }
+        found = true
+        seen += 1
+      }
+    }
+    if !found { panic(label + ": missing seq=" + target.to_string()) }
+  }
+  if seen != 10 { panic(label + ": expected 10 edited messages, got " + seen.to_string()) }
   let text = core_bus::view_text(core_bus::TypedView::Chat(view)).1
-  if !text.contains("edited-after-page-201") {
-    panic(label + ": missing folded edit text")
-  }
-  let mut has_md = false
-  for m in view.messages.items {
-    if m.md.is_some() { has_md = true }
-  }
-  if !has_md { panic(label + ": expected rendered markdown") }
   crypto::sha256_hex(text.to_bytes()).slice(0, 16)
 }
 
@@ -271,5 +289,111 @@ test "chat open with edits_past and warm md_kept runs one sql_md_many and zero p
   let sha_u = cosb_assert_edits_past_warm(rt, s, name, false)
   let sha_w = cosb_assert_edits_past_warm(rt, s, name, true)
   if cosb_on() { cosb_say("COSB_EDITS_PAST unweighted_sha=" + sha_u + " weighted_sha=" + sha_w) }
+  s.dispose()
+}
+
+test "chat open hot tail append preloads only the new tail row without full page scan" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let name = "acct-chat-open-hot-tail"
+  let capture = [false]
+  let md_many_calls = [0]
+  let md_many_keys = [0]
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if capture[0] && (op == "sql.all" || op == "sql.query_each") {
+        let q = cj_string(args, "sql").unwrap_or("")
+        if q == store::sql_md_many() {
+          md_many_calls[0] += 1
+          match base_codec::json_get(args, "params") {
+            Some(base_codec::Json::Arr(ps)) if ps.length() > 0 =>
+            match ps[0] {
+              base_codec::Json::Str(raw_keys) =>
+              match base_codec::json_parse(raw_keys) {
+                base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => md_many_keys[0] += ks.length()
+                _ => ()
+              }
+              _ => ()
+            }
+            _ => ()
+          }
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let seed = co_open(rt, s, name, 1)
+  match seed.events.apply_snapshot(base_codec::json_arr([cosb_row(613)])) {
+    sql::SqlResult::Err(e) => panic("row: " + e.to_string())
+    _ => ()
+  }
+  cosb_thread(seed, 613, 200, Some(200))
+  let entries : Array[base_codec::Json] = []
+  for k in 1..<201 {
+    entries.push(cosb_md_entry(613, k, "## msg " + k.to_string() + " `base-" + k.to_string() + "`"))
+  }
+  let _ = seed.events.apply_thread_entries(613, base_codec::json_obj([("last", base_codec::json_int(200)), ("entries", base_codec::json_arr(entries))]))
+  let _ = cosb_open(seed, [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(613))])
+  seed.flush_all_md_stores()
+  let _ = seed.db.flush_soon()
+  let db = match store::open_account_db(sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("open: " + e.message)
+  }
+  let core = ClientCore::new(CO_WS, CO_ST, rt, db, ChStation::new().transport(), fn() -> Unit {})
+  core.set_viewer("lin@example.com", sub="u-lin", role="owner")
+  core.set_online(true)
+  core.live = true
+  core.chat_sub_snapshots.set(1L, ChatSubSnapshot::{ station: CO_ST, thread: Some(613), session: None, rows: 200, weighted: false })
+  let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(613))] }
+  let _ = core.answer_chat_topic(1L, topic, core.own_topic_host())
+  // Append 1 cold entry directly in SQLite (simulates row not yet warmed in md_store.trees()) on the hot unbounded page.
+  match db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[
+    base_codec::json_str(CO_ST),
+    base_codec::json_int(613),
+    base_codec::json_int(201),
+    base_codec::json_str(base_codec::json_stringify(cosb_md_entry(613, 201, "## tail msg 201 `tail-201`"))),
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("insert tail 201: " + e.message)
+  }
+  let page = match core.chat_pages.get(chat_page_key(CO_ST, 613)) {
+    Some(p) => p
+    None => panic("expected hot chat page")
+  }
+  if page.entries.is_none() || page.last.is_some() || page.has_gap {
+    panic("expected hot unbounded page before tail append")
+  }
+  page.tail_changed = true
+  let from = s.ran.length()
+  md_many_calls[0] = 0
+  md_many_keys[0] = 0
+  capture[0] = true
+  let view = match core.answer_chat_topic(1L, topic, core.own_topic_host()) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
+    _ => panic("expected chat view on tail append")
+  }
+  capture[0] = false
+  let to = s.ran.length()
+  let mut edits_past_sql = 0
+  let mut md_one = 0
+  for i in from..<to {
+    let q = s.ran[i]
+    if q == store::SQL_EDITS_PAST { edits_past_sql += 1 }
+    if q == store::sql_md_one() { md_one += 1 }
+  }
+  if edits_past_sql != 0 || md_one != 0 || md_many_calls[0] != 1 || md_many_keys[0] != 1 {
+    panic("hot tail expected edits_past=0 md_one=0 md_many=1 keys=1, got " + edits_past_sql.to_string() + "/" + md_one.to_string() + "/" + md_many_calls[0].to_string() + "/" + md_many_keys[0].to_string())
+  }
+  let mut saw_tail = false
+  for m in view.messages.items {
+    if m.seq == 201L && m.text.contains("tail-201") && m.md.is_some() { saw_tail = true }
+  }
+  if !saw_tail { panic("missing rendered tail message 201") }
+  core.stop()
+  db.close()
   s.dispose()
 }

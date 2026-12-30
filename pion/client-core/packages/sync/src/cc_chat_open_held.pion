@@ -18,10 +18,12 @@ struct ChatOpenHeld {
   parsed : Array[(store::ThreadRead, Option[base_codec::Json])]
   // (a weighted window at a place as its opening read it, by chat and `entry` guard: `cc_chat_open_at.pion`)
   at_window : Array[(String, Int, sql::Sql, store::DbGuard, store::WeightedAtWindow)]
+  at_window_check : Array[(sql::Sql, store::DbGuard, Int)]
+  built_entries : Array[store::Entry]
 }
 
 fn ChatOpenHeld::new() -> ChatOpenHeld {
-  ChatOpenHeld::{ entry_max: [], active: [], thread: [], chat: [], parsed: [], at_window: [] }
+  ChatOpenHeld::{ entry_max: [], active: [], thread: [], chat: [], parsed: [], at_window: [], at_window_check: [], built_entries: [] }
 }
 
 fn ChatOpenHeld::last_thread(self : ChatOpenHeld) -> Option[store::ThreadRead] {

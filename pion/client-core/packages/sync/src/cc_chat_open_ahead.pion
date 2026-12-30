@@ -43,8 +43,8 @@ fn ClientCore::note_chat_entry_opened(self : ClientCore, st : String, th : Int) 
 }
 
 /// Chat `th` of `st`'s last entries, the chat taken as opened with them (`note_chat_entry_opened`).
-fn ClientCore::read_opened_entries(self : ClientCore, st : String, th : Int, now : Int64, rows : Int, weighted : Bool, preload_md~ : Bool = true) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
-  store::read_chat_entries(self.md_store_for(st), th, now, rows~, weighted~, opened=!self.chat_only_ahead(st, th), preload_md~)
+fn ClientCore::read_opened_entries(self : ClientCore, st : String, th : Int, now : Int64, rows : Int, weighted : Bool, preload_md~ : Bool = true, built~ : Option[Array[store::Entry]] = None) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
+  store::read_chat_entries(self.md_store_for(st), th, now, rows~, weighted~, opened=!self.chat_only_ahead(st, th), preload_md~, built~)
 }
 
 /// `page` as chat `th` of `st` opens at a place. The one read ahead stands where it is the same window: its entries are

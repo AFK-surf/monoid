@@ -390,34 +390,26 @@ pub fn preload_chat_markdown(
   keys
 }
 
-/// Preload Markdown trees once for `raw` folded with `edits_past` (final post-edit words only).
-pub fn preload_chat_entries_markdown(
-  store : MdStore,
-  raw : Array[(Int, base_codec::Json)],
-  edits_past~ : Array[(Int, base_codec::Json)] = [],
-) -> Array[String] {
-  if raw.length() == 0 { return [] }
-  let all_raw = if edits_past.length() == 0 {
-    raw
-  } else {
-    let joined = raw.copy()
-    for e in edits_past { joined.push(e) }
-    joined
+/// Preload Markdown trees once for `raw[from..]` folded with `edits_past` (final post-edit words only), reusing `built`.
+pub fn preload_chat_entries_markdown(store : MdStore, raw : Array[(Int, base_codec::Json)], built~ : Option[Array[Entry]] = None, edits_past~ : Array[(Int, base_codec::Json)] = [], from~ : Int = 0) -> Array[String] {
+  if from >= raw.length() { return [] }
+  let sub = if from <= 0 { raw } else { let s : Array[(Int, base_codec::Json)] = []; for i in from..<raw.length() { s.push(raw[i]) }; s }
+  let base = match built {
+    Some(es) if es.length() == sub.length() => es
+    _ => { let es : Array[Entry] = []; for e in sub { es.push(Entry::of_json(e.0, e.1)) }; es }
   }
-  let entries : Array[Entry] = []
-  for e in all_raw { entries.push(Entry::of_json(e.0, e.1)) }
-  preload_chat_markdown(store, entries, all_raw)
+  if edits_past.length() == 0 { return preload_chat_markdown(store, base, sub) }
+  let (first, all_raw, all_entries) = (sub[0].0, sub.copy(), base.copy())
+  for e in edits_past {
+    if from <= 0 || (chat_target(e.1) is Some(t) && t >= first) { all_raw.push(e); all_entries.push(Entry::of_json(e.0, e.1)) }
+  }
+  preload_chat_markdown(store, all_entries, all_raw)
 }
 
 /// The edits held past the end of `raw` (a page's entries, unbroken) of what it shows, those of one entry ascending (as
 /// `entry_edit` keeps them), the Markdown of the words they leave read with them unless `preload_md` is false. `None`
 /// where `entry_edit` is not made yet: not looked for (a search without it reads the thread's log), so nothing a caller may keep.
-pub fn chat_edits_past(
-  store : MdStore,
-  thread : Int,
-  raw : Array[(Int, base_codec::Json)],
-  preload_md~ : Bool = true,
-) -> sql::SqlResult[Option[Array[(Int, base_codec::Json)]]] {
+pub fn chat_edits_past(store : MdStore, thread : Int, raw : Array[(Int, base_codec::Json)], preload_md~ : Bool = true) -> sql::SqlResult[Option[Array[(Int, base_codec::Json)]]] {
   let edits : Array[(Int, base_codec::Json)] = []
   if raw.length() == 0 { return sql::SqlResult::Ok(Some(edits)) }
   if store.db.indexes_later.contains("entry_edit") { return sql::SqlResult::Ok(None) }
@@ -473,14 +465,7 @@ fn RangeWalk::step(self : RangeWalk, r : sql::SqlRow) -> Bool {
 
 /// Read the consecutive entries from an explicit boundary. A missing entry ends the page.
 /// The flag says that an entry is held past the gap, up to `last`.
-pub fn chat_entry_range(
-  store : MdStore,
-  thread : Int,
-  first : Int,
-  last : Int,
-  known_max : Option[Int] = None,
-  preload_md~ : Bool = true,
-) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
+pub fn chat_entry_range(store : MdStore, thread : Int, first : Int, last : Int, known_max : Option[Int] = None, preload_md~ : Bool = true, built~ : Option[Array[Entry]] = None) -> sql::SqlResult[(Array[(Int, base_codec::Json)], Bool)] {
   let w = RangeWalk::{ first, raw: [], entries: [], past_gap: false }
   let raw = w.raw
   let mut lo = first
@@ -524,6 +509,7 @@ pub fn chat_entry_range(
     }
     lo = hi + 1
   }
+  if built is Some(out) { out.clear(); for e in w.entries { out.push(e) } }
   if preload_md { let _ = preload_chat_markdown(store, w.entries, raw) }
   sql::SqlResult::Ok((raw, gap))
 }
@@ -559,10 +545,12 @@ pub fn read_chat_entries(
   weighted : Bool = true,
   opened : Bool = true,
   preload_md~ : Bool = true,
+  built~ : Option[Array[Entry]] = None,
 ) -> sql::SqlResult[Array[(Int, base_codec::Json)]] {
   match chat_window(store, thread, rows, at, limit=if rows > 150 { rows } else { 150 }, weighted=weighted) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok((entries, raw)) => {
+      if built is Some(out) { out.clear(); for e in entries { out.push(e) } }
       if preload_md { let _ = preload_chat_markdown(store, entries, raw) }
       if opened { store.note_opened("entry", thread.to_string(), now) }
       sql::SqlResult::Ok(raw)

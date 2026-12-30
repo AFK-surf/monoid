@@ -77,6 +77,11 @@ fn ClientCore::page_at_window(self : ClientCore, p : ChatPage, st : String, th :
     if !physical_equal(hdb, self.db) || !entry_guard.is_current(self.db) || p.entries.is_some() || p.first != Some(w.raw[0].0) {
       return None
     }
+  } else {
+    h.at_window_check.clear()
+    h.at_window_check.push((hdb, entry_guard, w.raw[0].0))
+    h.built_entries.clear()
+    for e in w.entries { h.built_entries.push(e) }
   }
   p.has_gap = w.fwd_gap
   p.tail_changed = false
