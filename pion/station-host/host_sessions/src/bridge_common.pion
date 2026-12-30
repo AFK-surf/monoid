@@ -54,6 +54,11 @@ fn StderrTail::push(self : StderrTail, bytes : Bytes) -> Unit {
   }
 }
 
+fn StderrTail::reset(self : StderrTail) -> Unit {
+  self.buf = ""
+  self.truncated = false
+}
+
 fn StderrTail::format(self : StderrTail, base : String, redact : Array[String]) -> String {
   let clean_base = bridge_redact_str(base, redact)
   let tail = bridge_redact_str(self.buf.trim(), redact)
