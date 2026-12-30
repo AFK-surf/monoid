@@ -250,6 +250,46 @@ test "encode_uri_component encodes quotes and PlaneSaidLatch coalesces non-block
   debug_assert(!empty.release && empty.models.is_none(), "second take is empty")
 }
 
+test "closing PlaneSaidLatch wakes wait_timeout and stops catalog_watcher promptly without blocking" (w : World) {
+  station_sys::set_world(w)
+  let latch = host_mesh::PlaneSaidLatch::new()
+  let wake_done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let _ = latch.wait_timeout(5000L)
+      let _ = wake_done.send(true)
+    })
+    latch.close()
+    // Notifications arriving after close (e.g. from Presence::said_watchers) must stay non-blocking.
+    latch.notify_release()
+    latch.notify_models(Some("etag-after-close"))
+    match wake_done.recv_timeout(2000L) {
+      Ok(Some(true)) => ()
+      _ => panic("PlaneSaidLatch::close did not wake wait_timeout promptly")
+    }
+  })
+  let dir = station_sys::tmpdir() + "/sf-cat-stop-" + station_sys::random_hex(6).unwrap_or("0")
+  let _ = station_sys::mkdir_p(dir)
+  let on_change : host_runtime::BoundedChan[Bool] = host_runtime::BoundedChan::new(1)
+  let stop = host_runtime::CancelToken::new()
+  let cat_latch = host_mesh::PlaneSaidLatch::new()
+  let cat_done : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      run_catalog_and_feed_watcher(w, dir, on_change, stop, plane_said=Some(cat_latch))
+      let _ = cat_done.send(true)
+    })
+    // Match actor.pion shutdown order: cancel stop before closing plane_said so the watcher breaks on wake.
+    host_runtime::cancel(stop)
+    cat_latch.close()
+    match cat_done.recv_timeout(2000L) {
+      Ok(Some(true)) => ()
+      _ => panic("run_catalog_and_feed_watcher did not exit promptly after cancel + plane_said.close")
+    }
+  })
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
 test "P1-4: prepare_session_chat_scope uses canonical cc_index (21-thread legacy DB: thread 1 stays copy-dest #1, deleting 21 switches indexedSessionChat to 20)" (w : World) {
   station_sys::set_world(w)
   let data_dir = station_sys::tmpdir() + "/sf-sess-chat-" + host_shim::wall_ms().to_string()

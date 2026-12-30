@@ -2699,6 +2699,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       prep_ready.close()
       host_runtime::cancel(owner.runners_stop)
       host_runtime::cancel(stop)
+      // Wake `catalog_watcher` from `PlaneSaidLatch::wait_timeout` immediately on stop (matches `cards_roster.close()`).
+      match plane_said { Some(l) => l.close(); None => () }
       if !suppress_host_daemons { host_upkeep::agent_scope_prober_stop() }
       connect_inbound.close()
       owner.notices.bell.bell.close()
