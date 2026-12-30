@@ -559,3 +559,18 @@ test "single peek card transitions from untitled fallback to Found and Archived 
   if !pc_says(t, "归档真标题") || pc_says(t, "原链接标题") { panic("transition to Archived: " + pc_seen(t)) }
   if !(t.audit() == []) { panic("audit transition") }
 }
+
+///|
+test "messagePeek invalid payload renders gone and omitted time renders author alone" {
+  let href = "https://app.still.fail/o/ws1/st1/s-c2?message=2"
+  let t_bad = pc_new("ws1/st1", href, Option::None, (Some(codec::Json::Object(collections::ordered_map_new())), Option::None), true, true)
+  if !pc_says(t_bad, sf::t("web-main.chatRef.previewMessageGone")) { panic("invalid messagePeek did not show gone: " + pc_seen(t_bad)) }
+  if !(t_bad.audit() == []) { panic("audit t_bad") }
+
+  let no_time = fixture_message_obj()
+  no_time.remove("time")
+  let t_notime = pc_new("ws1/st1", href, Option::None, (Some(codec::Json::Object(no_time)), Option::None), true, true)
+  if !pc_says(t_notime, "林小满") || pc_says(t_notime, "林小满 ·") { panic("no-time header wrong: " + pc_seen(t_notime)) }
+  if !pc_says(t_notime, "列表按天分组做好了") { panic("no-time body wrong: " + pc_seen(t_notime)) }
+  if !(t_notime.audit() == []) { panic("audit t_notime") }
+}

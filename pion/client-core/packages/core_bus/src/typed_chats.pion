@@ -81,6 +81,7 @@ pub enum TypedView {
   ScreenCard(TypedScreenCardView)
   Connection(TypedConnectionView)
   BoardDrafts(TypedBoardDraftsView)
+  MessagePeek(TypedMessagePeekView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -610,6 +611,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::ScreenCard(x), TypedView::ScreenCard(y)) => x == y
     (TypedView::Connection(x), TypedView::Connection(y)) => x == y
     (TypedView::BoardDrafts(x), TypedView::BoardDrafts(y)) => x == y
+    (TypedView::MessagePeek(x), TypedView::MessagePeek(y)) => x == y
     _ => false
   }
 }

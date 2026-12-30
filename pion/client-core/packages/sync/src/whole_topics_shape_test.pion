@@ -1515,3 +1515,32 @@ test "boardDrafts as sent is BoardDraftsView: empty, files/encoding, evaluator, 
   if core_bus::view_read("boardDrafts", "{\"drafts\":[{\"id\":\"d1\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":1.5}]}") is Some(_) { panic("fractional encoding accepted") }
   if core_bus::view_read("boardDrafts", "{\"drafts\":[{\"id\":\"d1\",\"title\":\"t\",\"station\":\"s\",\"stationName\":\"n\",\"encoding\":9223372036854775808}]}") is Some(_) { panic("overflow encoding accepted") }
 }
+
+test "messagePeek as sent is MessagePeek: with time, without time, and boundary at values" {
+  let clock = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "zh", origin: "" }
+  let check = fn(ans : base_codec::Json, what : String, want_time : Bool) {
+    guard present::message_peek_typed(ans, clock) is Some(mv) else { panic("expected messagePeek for " + what) }
+    if mv.time.is_some() != want_time { panic("time presence mismatch for " + what) }
+    ans_is("MessagePeek", "messagePeek", core_bus::TypedView::MessagePeek(mv), what, full=true)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::MessagePeek(mv))
+    if tname != "messagePeek" { panic("bad topic name: " + tname) }
+    if wire.contains("\"time\"") != want_time { panic("wire time presence mismatch for " + what + ": " + wire) }
+  }
+  check(cst_parse("{\"entries\":[{\"kind\":\"message\",\"text\":\"**hi** there\",\"authorKind\":\"person\",\"author\":\"local\",\"at\":1791277100000}]}"), "with time", true)
+  check(cst_parse("{\"entries\":[{\"kind\":\"message\",\"text\":\"\",\"authorKind\":\"person\",\"author\":\"slack:c1:Lin\",\"authorName\":\"slack:c1:Lin\"}]}"), "without time", false)
+  let inf_ans = base_codec::json_obj([
+    ("entries", base_codec::json_arr([
+      base_codec::json_obj([
+        ("kind", base_codec::json_str("message")),
+        ("authorName", base_codec::json_str("Lin")),
+        ("text", base_codec::json_str("Hi")),
+        ("at", base_codec::Json::Num(1.0 / 0.0, "")),
+      ]),
+    ])),
+  ])
+  check(inf_ans, "inf at omitted", false)
+  if present::message_peek_typed(cst_parse("{\"entries\":[]}"), clock) is Some(_) { panic("empty entries must return None") }
+  for bad in ["{}", "{\"author\":\"Lin\"}", "{\"text\":\"Hi\"}", "{\"author\":\"Lin\",\"text\":\"Hi\",\"time\":[]}"] {
+    if core_bus::view_read("messagePeek", bad) is Some(_) { panic("invalid messagePeek accepted: " + bad) }
+  }
+}
