@@ -525,7 +525,7 @@ fn connect_v2_plugin() -> Plugin {
     resume: fn(_ctx, state, results) {
       match media_staged_result(results, 1L) {
         Some((st, handle, size, sha, ct)) =>
-        done(proto::obj([("state", proto::js(state)), ("status", proto::ji(st.to_int64())), ("handle", proto::js(handle)), ("size", proto::ji(size)), ("sha", proto::js(sha)), ("ct", proto::js(ct))]))
+        done(proto::obj([("state", proto::js(state)), ("status", proto::ji(st.to_int64())), ("mediaHandle", proto::js(handle)), ("size", proto::ji(size)), ("sha256", proto::js(sha)), ("contentType", proto::js(ct))]))
         None => done(proto::obj([("state", proto::js(state))]))
       }
     },
@@ -597,7 +597,7 @@ test "sdk: ConnectV2Plugin dispatches 0x0401..0x040C and effect helpers" {
   let staged = [proto::AsyncResult::MediaStaged(1L, 200, [], "mh-1", 55L, "abcd", "image/png")]
   match answer(p, proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json(dl_state, staged, 9L))) {
     proto::InvokeResult::Done(d) =>
-    ck(proto::jstr_or(d, "state", "") == "dl:2048" && proto::jstr_or(d, "handle", "") == "mh-1" && proto::jint_or(d, "size", 0L) == 55L, "media_staged_result helper preserves state")
+    ck(proto::jstr_or(d, "state", "") == "dl:2048" && proto::jstr_or(d, "mediaHandle", "") == "mh-1" && proto::jint_or(d, "size", 0L) == 55L && proto::jstr_or(d, "sha256", "") == "abcd" && proto::jstr_or(d, "contentType", "") == "image/png", "media_staged_result helper preserves state")
     _ => ck(false, "expected done")
   }
 
