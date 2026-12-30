@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "motion"
 import "settings"
@@ -318,7 +319,34 @@ test "the history's details on a phone: what it says of use starts where its fac
 ///|
 test "the history's tiles: a figure longer than six characters, on its smaller line, in a tile as high as a short one's beside it, the names level, at the default size of words and at 1.3" {
   // (a cost of nine characters, drawn smaller, beside a cache's of three)
-  let card : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("cost", codec::Json::String("$1,234.56")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("91%"))])))]))
+  let card : core_bus::TypedAgentCardView = core_bus::TypedAgentCardView::{
+    work: Option::None,
+    cost: Some("$1,234.56"),
+    tokens: Option::None,
+    cache: Some(core_bus::TypedAgentCardMeter::{
+      percent: 91.0,
+      text: "91%",
+      level: "ok",
+      unknown: Option::None,
+      compacted: Option::None,
+      compactions: Option::None,
+      compactions_recent: Option::None,
+      compaction_level: Option::None,
+      compaction_text: Option::None,
+      compaction_tip: Option::None,
+    }),
+    context: Option::None,
+    jobs: Option::None,
+    latest: core_bus::Rows::of([]),
+    attention: core_bus::Rows::of([]),
+    tasks: core_bus::Rows::of([]),
+    plan: core_bus::Rows::of([]),
+    plan_text: Option::None,
+    work_line: Option::None,
+    work_mark: Option::None,
+    work_mark_short: Option::None,
+    work_mark_count: Option::None,
+  }
   for scale in [1.0, words_large_scale] {
     new_run()
     sf::set_words(sfbase::fill)
@@ -774,7 +802,45 @@ test "its panel on a wide window by the keyboard: the mark with the focus, Enter
 
 ///|
 test "the history's tiles: 6-char numbers ($1,911, 430.5K) on a 360dp row shrink to fit cleanly with names level at 1.0x and 1.3x" {
-  let card : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("cost", codec::Json::String("$1,911")), ("cache", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("99%"))]))), ("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("430.5K")), ("unknown", codec::Json::True)])))]))
+  let card : core_bus::TypedAgentCardView = core_bus::TypedAgentCardView::{
+    work: Option::None,
+    cost: Some("$1,911"),
+    tokens: Option::None,
+    cache: Some(core_bus::TypedAgentCardMeter::{
+      percent: 99.0,
+      text: "99%",
+      level: "ok",
+      unknown: Option::None,
+      compacted: Option::None,
+      compactions: Option::None,
+      compactions_recent: Option::None,
+      compaction_level: Option::None,
+      compaction_text: Option::None,
+      compaction_tip: Option::None,
+    }),
+    context: Some(core_bus::TypedAgentCardMeter::{
+      percent: 0.0,
+      text: "430.5K",
+      level: "ok",
+      unknown: Some(true),
+      compacted: Option::None,
+      compactions: Option::None,
+      compactions_recent: Option::None,
+      compaction_level: Option::None,
+      compaction_text: Option::None,
+      compaction_tip: Option::None,
+    }),
+    jobs: Option::None,
+    latest: core_bus::Rows::of([]),
+    attention: core_bus::Rows::of([]),
+    tasks: core_bus::Rows::of([]),
+    plan: core_bus::Rows::of([]),
+    plan_text: Option::None,
+    work_line: Option::None,
+    work_mark: Option::None,
+    work_mark_short: Option::None,
+    work_mark_count: Option::None,
+  }
   for scale in [1.0, words_large_scale] {
     new_run()
     sf::set_words(sfbase::fill)

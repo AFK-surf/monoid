@@ -470,6 +470,7 @@ fn tr_value(core : ClientCore, topic : String, key : String) -> base_codec::Json
   let t = protocol::Topic::{ name: topic, params: [("station", base_codec::json_str(tr_st())), ("key", base_codec::json_str(key))] }
   match core.evaluate_view_topic(0L, t) {
     Some(protocol::CoreEvent::Value(_, v, _)) => v
+    Some(protocol::CoreEvent::View(_, v)) => cue_json(core_bus::view_text(v).1)
     _ => base_codec::Json::Null
   }
 }

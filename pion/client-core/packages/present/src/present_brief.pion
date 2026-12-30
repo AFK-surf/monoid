@@ -60,7 +60,7 @@ let BR_MINUTE : Double = 60000.0
 
 /// `workText`: how long the finished turns took together, as its summary says where it can, else added up of the
 /// turns its detail lists; none before a turn finishes or before its station kept the work.
-pub fn work_text(turns : base_codec::Json, session : base_codec::Json, lang : String) -> base_codec::Json {
+fn br_work_text_opt(turns : base_codec::Json, session : base_codec::Json, lang : String) -> Option[String] {
   let counted = br_num(session, "turns")
   let worked = br_num(session, "workMs")
   let mut n = 0.0
@@ -71,7 +71,7 @@ pub fn work_text(turns : base_codec::Json, session : base_codec::Json, lang : St
       n = c
       match worked {
         Some(w) => ms = w
-        None => return base_codec::Json::Null
+        None => return None
       }
     }
     _ => {
@@ -86,13 +86,20 @@ pub fn work_text(turns : base_codec::Json, session : base_codec::Json, lang : St
     }
   }
   if n == 0.0 || ms <= 0.0 {
-    return base_codec::Json::Null
+    return None
   }
   let minutes = ph_math_round(ms / BR_MINUTE)
   if minutes < 1.0 {
-    return base_codec::json_str(i18n::tr(lang, "core-views.agent.workUnderMinute"))
+    return Some(i18n::tr(lang, "core-views.agent.workUnderMinute"))
   }
-  base_codec::json_str(i18n::tr(lang, "core-views.agent.work", args=[("time", br_minutes_words(minutes, lang))]))
+  Some(i18n::tr(lang, "core-views.agent.work", args=[("time", br_minutes_words(minutes, lang))]))
+}
+
+pub fn work_text(turns : base_codec::Json, session : base_codec::Json, lang : String) -> base_codec::Json {
+  match br_work_text_opt(turns, session, lang) {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::Json::Null
+  }
 }
 
 /// `present.ts` `minutesWords`: a span of whole minutes in words, as an agent's work says it: 5 分钟, 2 小时 5 分.
@@ -138,7 +145,7 @@ fn br_is_watch(job : base_codec::Json) -> Bool {
 }
 
 /// `jobsText`: its jobs at work now, by what they are; none when none is.
-pub fn jobs_text(list : base_codec::Json, lang : String) -> base_codec::Json {
+fn br_jobs_text_opt(list : base_codec::Json, lang : String) -> Option[String] {
   let services : Array[String] = []
   let watching : Array[String] = []
   let mut running = 0
@@ -174,7 +181,14 @@ pub fn jobs_text(list : base_codec::Json, lang : String) -> base_codec::Json {
   if running > 0 {
     parts.push(i18n::tr(lang, "core-views.agent.running", args=[("n", running.to_string())]))
   }
-  if parts.length() > 0 { base_codec::json_str(br_join(parts, " · ")) } else { base_codec::Json::Null }
+  if parts.length() > 0 { Some(br_join(parts, " · ")) } else { None }
+}
+
+pub fn jobs_text(list : base_codec::Json, lang : String) -> base_codec::Json {
+  match br_jobs_text_opt(list, lang) {
+    Some(s) => base_codec::json_str(s)
+    None => base_codec::Json::Null
+  }
 }
 
 /// How many of the latest things it did its card says (`RECENT`).
@@ -186,6 +200,33 @@ fn br_line(key : String, text : String, now : Bool) -> base_codec::Json {
     out.push(("now", base_codec::json_bool(true)))
   }
   base_codec::json_obj(out)
+}
+
+fn br_line_typed(key : String, text : String, now : Bool) -> core_bus::TypedAgentCardLine {
+  core_bus::TypedAgentCardLine::{ key, text, now: if now { Some(true) } else { None } }
+}
+
+fn br_i54_of_json(v : Option[base_codec::Json]) -> Int64 {
+  match v {
+    Some(base_codec::Json::Num(n, repr)) => {
+      let parsed = if repr.length() > 0 {
+        core_bus::parse_exact_json_i64(repr)
+      } else if n.is_finite() && n == n.floor() && n >= -9007199254740991.0 && n <= 9007199254740991.0 {
+        Some(n.to_int64())
+      } else {
+        None
+      }
+      match parsed {
+        Some(i) if i >= -9007199254740991L && i <= 9007199254740991L => i
+        _ => 0L
+      }
+    }
+    _ => 0L
+  }
+}
+
+fn br_level_checked(s : String) -> String {
+  if s == "ok" || s == "amber" || s == "red" { s } else { "ok" }
 }
 
 fn br_recent_text(e : base_codec::Json, known : ActKnown, lang : String) -> String {
@@ -269,6 +310,51 @@ fn br_latest(agent : CardAgent, live : base_codec::Json, recent : Array[base_cod
     return recent
   }
   let out : Array[base_codec::Json] = []
+  for j in (recent.length() - BR_RECENT)..<recent.length() {
+    out.push(recent[j])
+  }
+  out
+}
+
+fn br_recent_typed(live : base_codec::Json, stations : Array[(String, String)], lang : String) -> Array[core_bus::TypedAgentCardLine] {
+  let found : Array[core_bus::TypedAgentCardLine] = []
+  let timeline = br_arr(br_get(live, "timeline"))
+  let known = brief_known(stations, task_names(timeline))
+  let base = match br_num(live, "first") { Some(f) => f; None => 0.0 }
+  let mut i = timeline.length() - 1
+  while i >= 0 && found.length() < BR_RECENT {
+    let e = timeline[i]
+    i -= 1
+    let line = br_recent_text(e, known, lang)
+    if line.length() > 0 {
+      found.push(br_line_typed(ch_num_text(base + (i + 1).to_double()), line, false))
+    }
+  }
+  let out : Array[core_bus::TypedAgentCardLine] = []
+  let mut j = found.length() - 1
+  while j >= 0 {
+    out.push(found[j])
+    j -= 1
+  }
+  out
+}
+
+fn br_latest_typed(agent : CardAgent, live : base_codec::Json, recent : Array[core_bus::TypedAgentCardLine]) -> Array[core_bus::TypedAgentCardLine] {
+  let status = agent.status
+  let now = br_str(br_get(br_get(live, "activity"), "now"), "text")
+  match now {
+    Some(t) => {
+      let last = if recent.length() > 0 { Some(recent[recent.length() - 1].text) } else { None }
+      if status == "running" && t.length() > 0 && last != Some(t) {
+        recent.push(br_line_typed("now", t, true))
+      }
+    }
+    None => ()
+  }
+  if recent.length() <= BR_RECENT {
+    return recent
+  }
+  let out : Array[core_bus::TypedAgentCardLine] = []
   for j in (recent.length() - BR_RECENT)..<recent.length() {
     out.push(recent[j])
   }
@@ -366,7 +452,7 @@ pub fn js_fixed2(v : Double) -> String {
 }
 
 /// `history.ts` `usageOf`'s context in percent and `brief.ts` `card`'s cost (`—` when all calls are unpriced).
-fn br_usage_of(u : base_codec::Json) -> (Option[Double], base_codec::Json) {
+fn br_usage_of_opt(u : base_codec::Json) -> (Option[Double], Option[String]) {
   let usage = br_usage_like(u)
   let n = fn(k : String) -> Double { if usage { match br_num(u, k) { Some(x) => x; None => 0.0 } } else { 0.0 } }
   let has = fn(k : String) -> Bool { usage && br_num(u, k).is_some() }
@@ -377,14 +463,19 @@ fn br_usage_of(u : base_codec::Json) -> (Option[Double], base_codec::Json) {
   }
   let cost = if has("cost") && n("modelCalls") > 0.0 {
     if n("unpricedCalls") >= n("modelCalls") {
-      base_codec::json_str("—")
+      Some("—")
     } else {
-      base_codec::json_str((if n("unpricedCalls") > 0.0 { "≥" } else { "" }) + money(n("cost")))
+      Some((if n("unpricedCalls") > 0.0 { "≥" } else { "" }) + money(n("cost")))
     }
   } else {
-    base_codec::Json::Null
+    None
   }
   (percent, cost)
+}
+
+fn br_usage_of(u : base_codec::Json) -> (Option[Double], base_codec::Json) {
+  let (percent, cost) = br_usage_of_opt(u)
+  (percent, match cost { Some(s) => base_codec::json_str(s); None => base_codec::Json::Null })
 }
 
 /// `cache-policy.ts` `coldWorth`.
@@ -754,6 +845,248 @@ fn br_card(agent : CardAgent, live : base_codec::Json, latest : Array[base_codec
   base_codec::json_obj(res)
 }
 
+fn br_background_typed(live : base_codec::Json, lang : String) -> Array[core_bus::TypedAgentCardTask] {
+  let out : Array[core_bus::TypedAgentCardTask] = []
+  for task in br_arr(br_get(live, "tasks")) {
+    let id = match br_str(task, "id") {
+      Some(i) => i
+      None => continue
+    }
+    let kind = if br_str(task, "kind") == Some("agent") { "agent" } else { "command" }
+    let kind_text = if kind == "agent" { i18n::tr(lang, "core-views.agent.task.agent") } else { i18n::tr(lang, "core-views.agent.task.command") }
+    let text = match br_str(task, "description") {
+      Some(d) => if js_trim(d).length() > 0 { js_first_line(d) } else { kind_text }
+      None => kind_text
+    }
+    let since = br_i54_of_json(base_codec::json_get(task, "since"))
+    out.push(core_bus::TypedAgentCardTask::{ id, kind, text, kind_text, since })
+  }
+  out
+}
+
+fn br_plan_typed(live : base_codec::Json) -> Array[core_bus::TypedAgentCardStep] {
+  let out : Array[core_bus::TypedAgentCardStep] = []
+  for item in br_arr(br_get(live, "plan")) {
+    match br_str(item, "text") {
+      Some(t) =>
+      if t.length() > 0 {
+        out.push(core_bus::TypedAgentCardStep::{ text: t, status: match br_str(item, "status") { Some(s) => s; None => "pending" } })
+      }
+      None => ()
+    }
+  }
+  out
+}
+
+fn br_meter_typed(percent : Double, text : String, level : String) -> core_bus::TypedAgentCardMeter {
+  core_bus::TypedAgentCardMeter::{
+    percent: if percent.is_finite() { percent } else { 0.0 },
+    text,
+    level: br_level_checked(level),
+    unknown: None,
+    compacted: None,
+    compactions: None,
+    compactions_recent: None,
+    compaction_level: None,
+    compaction_text: None,
+    compaction_tip: None,
+  }
+}
+
+/// The `agentCard` topic's value constructed directly as `TypedAgentCardView` (zero intermediate JSON).
+pub fn agent_card_typed(agent : CardAgent, live : base_codec::Json, stations : Array[(String, String)], lang : String, now : Double) -> core_bus::TypedAgentCardView {
+  br_card_typed(agent, live, br_latest_typed(agent, live, br_recent_typed(live, stations, lang)), lang, now=now)
+}
+
+fn br_card_typed(agent : CardAgent, live : base_codec::Json, latest : Array[core_bus::TypedAgentCardLine], lang : String, now : Double = 0.0) -> core_bus::TypedAgentCardView {
+  let session = agent.session.as_json()
+  let cm = views::compaction_metrics(session, now)
+  let work = br_work_text_opt(base_codec::json_arr(agent.turns), session, lang)
+  let jobs = br_jobs_text_opt(base_codec::json_arr(agent.jobs), lang)
+  let tasks = br_background_typed(live, lang)
+  let plan = br_plan_typed(live)
+  let parts : Array[String] = []
+  let n_tasks = tasks.length().to_string()
+  let mut done = 0
+  for p in plan {
+    if p.status == "completed" {
+      done += 1
+    }
+  }
+  let d = done.to_string()
+  let n_plan = plan.length().to_string()
+  if tasks.length() > 0 {
+    parts.push(i18n::tr(lang, "core-views.agent.going.tasks", args=[("n", n_tasks)]))
+  }
+  let mut plan_text : Option[String] = None
+  if plan.length() > 0 {
+    plan_text = Some(i18n::tr(lang, "core-views.agent.plan.done", args=[("done", d), ("n", n_plan)]))
+    let mut now_item : Option[String] = None
+    for p in plan {
+      if now_item.is_none() && p.status == "in_progress" {
+        now_item = Some(p.text)
+      }
+    }
+    if now_item.is_none() {
+      for p in plan {
+        if now_item.is_none() && p.status != "completed" {
+          now_item = Some(p.text)
+        }
+      }
+    }
+    let counted = i18n::tr(lang, "core-views.agent.going.plan", args=[("done", d), ("n", n_plan)])
+    parts.push(match now_item {
+      Some(t) => i18n::tr(lang, "core-views.agent.going.planNow", args=[("plan", counted), ("item", js_first_line(t))])
+      None => counted
+    })
+  }
+  let work_line = if parts.length() > 0 { Some(br_join(parts, " · ")) } else { None }
+  let mut work_mark : Option[String] = None
+  let mut work_mark_short : Option[String] = None
+  let mut work_mark_count : Option[String] = None
+  if plan.length() > 0 || tasks.length() > 0 {
+    work_mark = Some(if tasks.length() == 0 {
+      i18n::tr(lang, "core-views.agent.going.plan", args=[("done", d), ("n", n_plan)])
+    } else if plan.length() == 0 {
+      i18n::tr(lang, "core-views.agent.going.tasks", args=[("n", n_tasks)])
+    } else {
+      i18n::tr(lang, "core-views.agent.going.tasks", args=[("n", n_tasks)]) + " · " + d + "/" + n_plan
+    })
+    let short : Array[String] = []
+    if tasks.length() > 0 {
+      short.push(n_tasks)
+    }
+    if plan.length() > 0 {
+      short.push(d + "/" + n_plan)
+    }
+    work_mark_short = Some(br_join(short, " · "))
+    work_mark_count = Some(if tasks.length() > 0 { n_tasks } else { d + "/" + n_plan })
+  }
+  let mut cost : Option[String] = None
+  let mut tokens : Option[String] = None
+  let mut cache : Option[core_bus::TypedAgentCardMeter] = None
+  let mut context : Option[core_bus::TypedAgentCardMeter] = None
+  let u = usage_now(agent.session, live)
+  let n = fn(k : String) -> Double { match br_num(u, k) { Some(x) => x; None => 0.0 } }
+  if n("modelCalls") > 0.0 {
+    let (context_percent, cost_opt) = br_usage_of_opt(u)
+    cost = cost_opt
+    tokens = Some(i18n::tr(lang, "core-views.agent.tokens", args=[("input", compact_number(n("inputTokens"))), ("output", compact_number(n("outputTokens")))]))
+    if n("inputTokens") > 0.0 {
+      let percent = js_round(n("cachedTokens") / n("inputTokens") * 100.0)
+      cache = Some(br_meter_typed(percent, ch_num_text(percent) + "%", "ok"))
+    }
+    if br_num(u, "contextTokens").is_some() {
+      let used = compact_number(n("contextTokens"))
+      let base_meter = match context_percent {
+        Some(p) => {
+          let level = if p >= BR_CONTEXT_RED { "red" } else if p >= BR_CONTEXT_AMBER { "amber" } else { "ok" }
+          br_meter_typed(p, i18n::tr(lang, "core-views.agent.context", args=[("used", used), ("window", compact_number(n("contextWindow")))]), level)
+        }
+        None => br_meter_typed(0.0, used, "ok")
+      }
+      let unknown = if context_percent.is_none() { Some(true) } else { None }
+      let mut compacted : Option[String] = None
+      let mut compactions : Option[Int64] = None
+      let mut compactions_recent : Option[Int64] = None
+      let mut compaction_level : Option[String] = None
+      let mut compaction_text : Option[String] = None
+      let mut compaction_tip : Option[String] = None
+      if cm.total > 0 {
+        let total_s = cm.total.to_string()
+        compacted = Some(if cm.total == 1 {
+          i18n::tr(lang, "core-views.agent.compacted_one")
+        } else {
+          i18n::tr(lang, "core-views.agent.compacted", args=[("n", total_s)])
+        })
+        compactions = Some(cm.total.to_int64())
+        if cm.recent > 0 {
+          compactions_recent = Some(cm.recent.to_int64())
+        }
+        match cm.level {
+          Some(lvl) => compaction_level = Some(br_level_checked(lvl))
+          None => ()
+        }
+        compaction_text = Some(i18n::tr(lang, "core-views.agent.compactionShort", args=[("n", total_s)]))
+        compaction_tip = Some(match (cm.recent > 0, cm.avg_minutes) {
+          (true, Some(mins)) => i18n::tr(lang, "core-views.agent.compactionTipFull", args=[("n", total_s), ("recent", cm.recent.to_string()), ("interval", br_minutes_words(mins, lang))])
+          (true, None) => i18n::tr(lang, "core-views.agent.compactionTipRecent", args=[("n", total_s), ("recent", cm.recent.to_string())])
+          (false, Some(mins)) => i18n::tr(lang, "core-views.agent.compactionTipInterval", args=[("n", total_s), ("interval", br_minutes_words(mins, lang))])
+          (false, None) => i18n::tr(lang, "core-views.agent.compactionTipTotal", args=[("n", total_s)])
+        })
+      }
+      context = Some(core_bus::TypedAgentCardMeter::{
+        percent: base_meter.percent,
+        text: base_meter.text,
+        level: base_meter.level,
+        unknown,
+        compacted,
+        compactions,
+        compactions_recent,
+        compaction_level,
+        compaction_text,
+        compaction_tip,
+      })
+    }
+  }
+  let attention : Array[core_bus::TypedAgentCardNote] = []
+  match (br_num(session, "contextBefore"), br_num(session, "context")) {
+    (Some(_), Some(lowered)) =>
+    attention.push(core_bus::TypedAgentCardNote::{
+      text: i18n::tr(lang, "core-views.agent.contextCompacts", args=[("window", compact_number(lowered))]),
+      level: "amber",
+      kind: None,
+      more: None,
+    })
+    _ => ()
+  }
+  match cm.level {
+    Some(lvl) => {
+      let shown_count = if cm.total > 0 { cm.total } else { cm.recent }
+      let handoff_text = if cm.recent > 0 {
+        i18n::tr(lang, "core-views.agent.compactionHandoffRecent", args=[("n", shown_count.to_string()), ("recent", cm.recent.to_string())])
+      } else {
+        i18n::tr(lang, "core-views.agent.compactionHandoff", args=[("n", shown_count.to_string())])
+      }
+      attention.push(core_bus::TypedAgentCardNote::{
+        text: handoff_text,
+        level: br_level_checked(lvl),
+        kind: Some("compaction"),
+        more: None,
+      })
+    }
+    None => ()
+  }
+  for a in agent.attention.items {
+    if a.kind == "quota" {
+      continue
+    }
+    attention.push(core_bus::TypedAgentCardNote::{
+      text: a.text,
+      level: if a.kind == "disk" { "amber" } else { "red" },
+      kind: Some(a.kind),
+      more: a.more,
+    })
+  }
+  core_bus::TypedAgentCardView::{
+    work,
+    cost,
+    tokens,
+    cache,
+    context,
+    jobs,
+    latest: core_bus::Rows::of(latest),
+    attention: core_bus::Rows::of(attention),
+    tasks: core_bus::Rows::of(tasks),
+    plan: core_bus::Rows::of(plan),
+    plan_text,
+    work_line,
+    work_mark,
+    work_mark_short,
+    work_mark_count,
+  }
+}
+
 /// `views.ts` `agent(station, key)` of what a card reads, of the agent its chat's row lists (`raw`, its row's connect put
 /// on it: `#rowAgent`) with no detail of its session read (`turns`, `jobs` none): its status, its session and what is
 /// worth a look about it as its station's overview says (`overview`, null where not read).
@@ -771,9 +1104,4 @@ pub fn card_agent(
     jobs,
     attention: agent_attention(overview, raw.as_json(), c),
   }
-}
-
-/// The `agentCard` topic's value: the card as it goes out (`decorate`'s `times`, through `AgentCardView`'s shape).
-pub fn agent_card_shown(card : base_codec::Json, c : PresentClock) -> base_codec::Json {
-  as_shaped("AgentCardView", present_times(card, c))
 }

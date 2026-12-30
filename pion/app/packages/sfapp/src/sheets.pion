@@ -121,8 +121,11 @@ fn open_rename(src : sfbase::Source, r : sfbase::ChatRef, thread : Option[Double
 ///|
 /// Whether any of the figures that say most is known (agent_tiles): none (a station from before tells none of an agent
 /// at rest), no figures, its context's entry a row instead.
-fn agent_tiles_known(card : Option[codec::Json]) -> Bool {
-  settings::text(card, "cost") != "" || settings::field(card, "cache") is Some(codec::Json::Object(_)) || settings::field(card, "context") is Some(codec::Json::Object(_))
+fn agent_tiles_known(card : Option[core_bus::TypedAgentCardView]) -> Bool {
+  match card {
+    Some(c) => c.cost.unwrap_or("") != "" || c.cache is Some(_) || c.context is Some(_)
+    _ => false
+  }
 }
 
 ///|
@@ -817,7 +820,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
   let th_st = v.memo(fn() { sfbase::chat_station_now(src, r) })
   let card = fn() {
     let st = th_st()
-    src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value
+    sfbase::agent_card_view(src.topic("agentCard", ({ let pairs : Array[(String, codec::Json)] = [("station", codec::Json::String(st)), ("key", codec::Json::String(key))]; collections::ordered_map_from_array(pairs) })).get().value)
   }
   let entry = context_entry_node(v, src, r, key, a, close)
   // (one column, its parts as close as they are laid out: not the panel's own gap between them)
@@ -830,9 +833,9 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
     // part opening its room as what it says comes, the card read after the sheet rose: a part there as it is made at
     // once, one that comes later from none to all of its height, the sheet going with it, never a step, 2026-11-09 the
     // user: 「好像还存在高度突变的元素」)
-    sf::reveal_part_node(col, fn() { settings::items(card(), "latest").length() > 0 }, fn(l) { agent_lines_node(l, card) }, loc="src/sfapp/sheets.pion@stillfail")
+    sf::reveal_part_node(col, fn() { match card() { Some(c) => c.latest.items.length() > 0; _ => false } }, fn(l) { agent_lines_node(l, card) }, loc="src/sfapp/sheets.pion@stillfail")
     // (its notes out to the panel's cards' sides, as its figures' tiles under them are)
-    sf::reveal_part_node(col, fn() { settings::items(card(), "attention").length() > 0 }, look=fn(b) { sf::panel_card_out_node(b) }, fn(n) {
+    sf::reveal_part_node(col, fn() { match card() { Some(c) => c.attention.items.length() > 0; _ => false } }, look=fn(b) { sf::panel_card_out_node(b) }, fn(n) {
       agent_notes_node(n, card, 0.0, px=0.0, pb=agent_notes_under, on_compaction=fn() {
         if !sfbase::chat_moving(src, r) && sfbase::chat_agent_raw_caps(a()).2 {
           Some(fn() {
@@ -881,7 +884,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         Option::None => []
       }
     }
-    let context_row = fn() { entry() is Some(_) && !(settings::field(card(), "context") is Some(codec::Json::Object(_))) }
+    let context_row = fn() { entry() is Some(_) && !(match card() { Some(c) => c.context is Some(_); _ => false }) }
     let jobs_row = fn() { sfbase::jobs_allowed_at(r.station) && match a() { Some(x) => x.jobs.items.length() > 0 || x.has_jobs.unwrap_or(false); _ => false } }
     // (all its rows' labels in a column as wide as the widest of those it shows, in this language and at this size of
     // words, so the values beside them line up as well)
@@ -988,12 +991,12 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       })
       |> ignore
       let history_compaction = fn() {
-        let ct = settings::text(settings::field(card(), "context"), "compactionText")
-        let has_compaction_attention = collections::arr_any(settings::items(card(), "attention"), fn(n) { settings::text(Some(n), "kind") == "compaction" })
+        let ct = match card() { Some(c) => match c.context { Some(m) => m.compaction_text.unwrap_or(""); _ => "" }; _ => "" }
+        let has_compaction_attention = match card() { Some(c) => collections::arr_any(c.attention.items.to_array(), fn(n) { n.kind == Some("compaction") }); _ => false }
         if ct != "" && !has_compaction_attention { ct } else { "" }
       }
       agent_row_node(list, sfbase::tr("android-chat.agent.history"), fn() {
-        let w = settings::text(card(), "work")
+        let w = match card() { Some(c) => c.work.unwrap_or(""); _ => "" }
         let ct = history_compaction()
         let parts = collections::arr_filter([w, ct], fn(q) { q != "" })
         if parts.length() == 0 {
@@ -1002,7 +1005,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
           parts.join(" · ")
         }
       }, label_w, runs=fn() {
-        let w = settings::text(card(), "work")
+        let w = match card() { Some(c) => c.work.unwrap_or(""); _ => "" }
         let ct = history_compaction()
         if ct == "" { return [] }
         let t = sf::theme()
@@ -1010,7 +1013,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
         if w != "" {
           out.push(text::span(w + " · "))
         }
-        match settings::text(settings::field(card(), "context"), "compactionLevel") {
+        match (match card() { Some(c) => match c.context { Some(m) => m.compaction_level.unwrap_or(""); _ => "" }; _ => "" }) {
           "red" => out.push(text::span(ct, color=t.p.red))
           "amber" => out.push(text::span(ct, color=t.p.warn_ink))
           _ => out.push(text::span(ct))
@@ -1043,7 +1046,7 @@ fn agent_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : S
       }, loc="src/sfapp/sheets.pion@stillfail")
       list.show(jobs_row, fn(p) {
         agent_row_node(p, sfbase::tr("android-chat.agent.jobs"), fn() {
-          match settings::text(card(), "jobs") {
+          match (match card() { Some(c) => c.jobs.unwrap_or(""); _ => "" }) {
             "" => sfbase::tr("android-chat.agent.jobs.idle")
             j => j
           }
@@ -1331,13 +1334,13 @@ fn stop_button_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, k
 ///|
 /// Its latest lines (agent_lines', as a node) in `v`, the core's card as `card` has it now: the things it did, then
 /// what it does now, in the ink; each on one line of 18, cut short where it runs past it (an agent's own words).
-fn agent_lines_node(v : view::View, card : () -> Option[codec::Json]) -> Unit {
+fn agent_lines_node(v : view::View, card : () -> Option[core_bus::TypedAgentCardView]) -> Unit {
   sf::style_node(v, fn() { agent_lines() }, loc="src/sfapp/sheets.pion@stillfail")
   // (its lines made with it, all at once: the block comes in whole as the card is read, never its room first and its
   // lines a frame after; each by its place, what it says bound: a line said anew makes nothing again)
   v.box(fn(col) {
     col.gap(.Is(agent_lines_gap), loc="src/sfapp/sheets.pion@stillfail") |> ignore
-    col.each(fn() { collections::arr_mapi(settings::items(card(), "latest"), fn(i, l) { (i, settings::text(Some(l), "text"), settings::flag(Some(l), "now")) }) }, fn(l) { l.0 }, at_once=true, fn(row, l) {
+    col.each(fn() { collections::arr_mapi(match card() { Some(c) => c.latest.items.to_array(); _ => [] }, fn(i, l) { (i, l.text, l.now == Some(true)) }) }, fn(l) { l.0 }, at_once=true, fn(row, l) {
       job_runs_node(row, fn() { [text::span(l.get().1)] }, fn() { job_words(sf::theme().t.meta, wrap=false, line=agent_line_h) }, fn() {
         let t = sf::theme()
         if l.get().2 {
@@ -1368,7 +1371,7 @@ fn agent_lines_node(v : view::View, card : () -> Option[codec::Json]) -> Unit {
 /// over them, the core's card as `card` has it now: the library's roomy figures (@sfpages.usage_tiles_node: what it
 /// cost, the cache's hit rate, how full its context is, each its share of the row, as large as fits); its context's
 /// opens what can be done to it when it can be (`entry`: turning while that is under way, its mark where it failed).
-fn card_tiles_node(v : view::View, card : () -> Option[codec::Json], top : Double, entry : () -> Option[ContextTile]) -> Unit {
+fn card_tiles_node(v : view::View, card : () -> Option[core_bus::TypedAgentCardView], top : Double, entry : () -> Option[ContextTile]) -> Unit {
   let tips = sf::panel_tips_of(v).unwrap_or(sf::window_tips())
   v.pick(at_once=true, fn() { entry() is Some(_) }, fn(t, opens) {
     if opens {

@@ -119,6 +119,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::BoardDrafts(_)) => "boardDrafts;" + head.stringify()
     Some(core_bus::TypedView::MessagePeek(_)) => "messagePeek;" + head.stringify()
     Some(core_bus::TypedView::FilePeek(_)) => "filePeek;" + head.stringify()
+    Some(core_bus::TypedView::AgentCard(_)) => "agentCard;" + head.stringify()
     Some(core_bus::TypedView::WorkspaceWays(_)) => "workspaceWays;" + head.stringify()
     Some(core_bus::TypedView::Folders(_)) => "folders;" + head.stringify()
     Some(core_bus::TypedView::Folder(_)) => "folder;" + head.stringify()
@@ -1800,6 +1801,27 @@ test "filePeek native view_mark round-trips through tw_rows and typed_of without
   match typed_of(head) {
     Some(core_bus::TypedView::FilePeek(v)) => if !physical_equal(v, snap) || v.name != "a.pion" || v.size != 42L { panic("filePeek struct mismatch") }
     _ => panic("filePeek not found by view_mark")
+  }
+  tw_off()
+  serve_end()
+  client.reset()
+}
+
+test "agentCard native view_mark round-trips through tw_rows and typed_of without exposing JSON" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("agentCard")
+  let raw = "{\"work\":\"12m\",\"cost\":\"$1.25\",\"latest\":[{\"key\":\"1\",\"text\":\"hi\"}],\"attention\":[],\"tasks\":[],\"plan\":[]}"
+  guard core_bus::view_read("agentCard", raw) is Some(core_bus::TypedView::AgentCard(snap)) else { panic("bad agentCard view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::AgentCard(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: Some(1) })
+  if !receive_said(mark, Option::None) { panic("agentCard not taken") }
+  guard s.value is Some(head) else { panic("agentCard no value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  if tw_rows(s.value) != "agentCard;" + head.stringify() { panic("tw_rows agentCard mismatch: " + tw_rows(s.value)) }
+  match typed_of(head) {
+    Some(core_bus::TypedView::AgentCard(v)) => if !physical_equal(v, snap) || v.work != Some("12m") || v.cost != Some("$1.25") { panic("agentCard struct mismatch") }
+    _ => panic("agentCard not found by view_mark")
   }
   tw_off()
   serve_end()

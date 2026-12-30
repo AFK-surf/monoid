@@ -1,0 +1,609 @@
+// An agent's brief card (`agentCard`, `shared/shapes/history.ts` `AgentCardView`, `AgentCardMeter`, `AgentCardLine`,
+// `AgentCardNote`, `AgentCardTask`, `AgentCardStep`), as the core makes it and the app reads it, whole
+// (`view_pipe.pion`). Field names, key order, optionality, and wire encoding match `shapes_gen.pion` 1:1: optional
+// fields (`2:?`) omit when `None` and accept both omitted keys and explicit `null` on decode. `compactions`,
+// `compactionsRecent`, and `since` are exact `I54` integers (`-9007199254740991L..=9007199254740991L`, reusing
+// `read_exact_i64_key`); `percent` is a finite `Double` (encoded via `tf_write_double`); `level` and
+// `compactionLevel` are restricted to `Level` (`"ok" | "amber" | "red"`).
+
+import "json"
+
+#derive(Eq)
+pub struct TypedAgentCardLine {
+  pub key : String
+  pub text : String
+  pub now : Option[Bool]
+}
+
+#derive(Eq)
+pub struct TypedAgentCardMeter {
+  pub percent : Double
+  pub text : String
+  pub level : String
+  pub unknown : Option[Bool]
+  pub compacted : Option[String]
+  pub compactions : Option[Int64]
+  pub compactions_recent : Option[Int64]
+  pub compaction_level : Option[String]
+  pub compaction_text : Option[String]
+  pub compaction_tip : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedAgentCardNote {
+  pub text : String
+  pub level : String
+  pub kind : Option[String]
+  pub more : Option[String]
+}
+
+#derive(Eq)
+pub struct TypedAgentCardTask {
+  pub id : String
+  pub kind : String
+  pub text : String
+  pub kind_text : String
+  pub since : Int64
+}
+
+#derive(Eq)
+pub struct TypedAgentCardStep {
+  pub text : String
+  pub status : String
+}
+
+#derive(Eq)
+pub struct TypedAgentCardView {
+  pub work : Option[String]
+  pub cost : Option[String]
+  pub tokens : Option[String]
+  pub cache : Option[TypedAgentCardMeter]
+  pub context : Option[TypedAgentCardMeter]
+  pub jobs : Option[String]
+  pub latest : Rows[TypedAgentCardLine]
+  pub attention : Rows[TypedAgentCardNote]
+  pub tasks : Rows[TypedAgentCardTask]
+  pub plan : Rows[TypedAgentCardStep]
+  pub plan_text : Option[String]
+  pub work_line : Option[String]
+  pub work_mark : Option[String]
+  pub work_mark_short : Option[String]
+  pub work_mark_count : Option[String]
+}
+
+let AC_I54_MIN : Int64 = -9007199254740991L
+let AC_I54_MAX : Int64 = 9007199254740991L
+
+fn ac_is_level(s : String) -> Bool {
+  s == "ok" || s == "amber" || s == "red"
+}
+
+fn ac_read_level_key(r : json::Reader, k : String) -> Result[String, json::DecodeError] {
+  let s = json::at_key(r.read_string(), k)?
+  if ac_is_level(s) {
+    Ok(s)
+  } else {
+    Err(json::key_error(r.type_error("Level (ok|amber|red)"), k))
+  }
+}
+
+fn ac_read_opt_level(r : json::Reader, k : String) -> Result[Option[String], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(ac_read_level_key(r, k)?)) }
+}
+
+fn ac_read_i54_key(r : json::Reader, k : String) -> Result[Int64, json::DecodeError] {
+  let v = read_exact_i64_key(r, k)?
+  if v < AC_I54_MIN || v > AC_I54_MAX {
+    Err(json::key_error(r.type_error("I54"), k))
+  } else {
+    Ok(v)
+  }
+}
+
+fn ac_read_opt_i54(r : json::Reader, k : String) -> Result[Option[Int64], json::DecodeError] {
+  if r.take_null() { Ok(None) } else { Ok(Some(ac_read_i54_key(r, k)?)) }
+}
+
+fn ac_read_finite_double_key(r : json::Reader, k : String) -> Result[Double, json::DecodeError] {
+  let d = json::at_key(r.read_double(), k)?
+  if !d.is_finite() {
+    Err(json::key_error(r.type_error("finite number"), k))
+  } else {
+    Ok(d)
+  }
+}
+
+fn ac_sep(sb : StringBuilder, first : Bool) -> Bool {
+  if !first { sb.write_char(',') }
+  false
+}
+
+fn ac_write_opt_str_field(sb : StringBuilder, first : Bool, k : String, v : Option[String]) -> Bool {
+  match v {
+    Some(s) => {
+      let next = ac_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":")
+      json::write_json_string(sb, s)
+      next
+    }
+    None => first
+  }
+}
+
+fn ac_write_opt_meter_field(sb : StringBuilder, first : Bool, k : String, v : Option[TypedAgentCardMeter]) -> Bool {
+  match v {
+    Some(m) => {
+      let next = ac_sep(sb, first)
+      sb.write_char('"')
+      sb.write_string(k)
+      sb.write_string("\":")
+      m.write_json(sb)
+      next
+    }
+    None => first
+  }
+}
+
+pub impl json::WriteJson for TypedAgentCardLine {
+  fn write_json(self : TypedAgentCardLine, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"key\":")
+    json::write_json_string(sb, self.key)
+    sb.write_string(",\"text\":")
+    json::write_json_string(sb, self.text)
+    match self.now {
+      Some(b) => {
+        sb.write_string(",\"now\":")
+        sb.write_string(if b { "true" } else { "false" })
+      }
+      None => ()
+    }
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAgentCardLine {
+  fn read_json(r : json::Reader) -> Result[TypedAgentCardLine, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int = 0
+    let mut key : Option[String] = None
+    let mut text : Option[String] = None
+    let mut now : Option[Bool] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "key" => {
+          if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 1
+          key = Some(json::at_key(r.read_string(), k)?)
+        }
+        "text" => {
+          if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 2
+          text = Some(json::at_key(r.read_string(), k)?)
+        }
+        "now" => {
+          if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 4
+          now = read_opt_bool(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let key = match key { Some(v) => v; None => return Err(r.missing_key("key")) }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    Ok(TypedAgentCardLine::{ key, text, now })
+  }
+}
+
+pub impl json::WriteJson for TypedAgentCardMeter {
+  fn write_json(self : TypedAgentCardMeter, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"percent\":")
+    tf_write_double(sb, self.percent)
+    sb.write_string(",\"text\":")
+    json::write_json_string(sb, self.text)
+    sb.write_string(",\"level\":")
+    json::write_json_string(sb, self.level)
+    match self.unknown {
+      Some(b) => {
+        sb.write_string(",\"unknown\":")
+        sb.write_string(if b { "true" } else { "false" })
+      }
+      None => ()
+    }
+    let _ = ac_write_opt_str_field(sb, false, "compacted", self.compacted)
+    match self.compactions {
+      Some(n) => {
+        sb.write_string(",\"compactions\":")
+        n.write_json(sb)
+      }
+      None => ()
+    }
+    match self.compactions_recent {
+      Some(n) => {
+        sb.write_string(",\"compactionsRecent\":")
+        n.write_json(sb)
+      }
+      None => ()
+    }
+    let _ = ac_write_opt_str_field(sb, false, "compactionLevel", self.compaction_level)
+    let _ = ac_write_opt_str_field(sb, false, "compactionText", self.compaction_text)
+    let _ = ac_write_opt_str_field(sb, false, "compactionTip", self.compaction_tip)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAgentCardMeter {
+  fn read_json(r : json::Reader) -> Result[TypedAgentCardMeter, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int = 0
+    let mut percent : Option[Double] = None
+    let mut text : Option[String] = None
+    let mut level : Option[String] = None
+    let mut unknown : Option[Bool] = None
+    let mut compacted : Option[String] = None
+    let mut compactions : Option[Int64] = None
+    let mut compactions_recent : Option[Int64] = None
+    let mut compaction_level : Option[String] = None
+    let mut compaction_text : Option[String] = None
+    let mut compaction_tip : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "percent" => {
+          if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 1
+          percent = Some(ac_read_finite_double_key(r, k)?)
+        }
+        "text" => {
+          if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 2
+          text = Some(json::at_key(r.read_string(), k)?)
+        }
+        "level" => {
+          if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 4
+          level = Some(ac_read_level_key(r, k)?)
+        }
+        "unknown" => {
+          if (seen & 8) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 8
+          unknown = read_opt_bool(r, k)?
+        }
+        "compacted" => {
+          if (seen & 16) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 16
+          compacted = read_opt_str(r, k)?
+        }
+        "compactions" => {
+          if (seen & 32) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 32
+          compactions = ac_read_opt_i54(r, k)?
+        }
+        "compactionsRecent" => {
+          if (seen & 64) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 64
+          compactions_recent = ac_read_opt_i54(r, k)?
+        }
+        "compactionLevel" => {
+          if (seen & 128) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 128
+          compaction_level = ac_read_opt_level(r, k)?
+        }
+        "compactionText" => {
+          if (seen & 256) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 256
+          compaction_text = read_opt_str(r, k)?
+        }
+        "compactionTip" => {
+          if (seen & 512) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 512
+          compaction_tip = read_opt_str(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let percent = match percent { Some(v) => v; None => return Err(r.missing_key("percent")) }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    let level = match level { Some(v) => v; None => return Err(r.missing_key("level")) }
+    Ok(TypedAgentCardMeter::{
+      percent, text, level, unknown, compacted, compactions, compactions_recent,
+      compaction_level, compaction_text, compaction_tip,
+    })
+  }
+}
+
+pub impl json::WriteJson for TypedAgentCardNote {
+  fn write_json(self : TypedAgentCardNote, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"text\":")
+    json::write_json_string(sb, self.text)
+    sb.write_string(",\"level\":")
+    json::write_json_string(sb, self.level)
+    let _ = ac_write_opt_str_field(sb, false, "kind", self.kind)
+    let _ = ac_write_opt_str_field(sb, false, "more", self.more)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAgentCardNote {
+  fn read_json(r : json::Reader) -> Result[TypedAgentCardNote, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int = 0
+    let mut text : Option[String] = None
+    let mut level : Option[String] = None
+    let mut kind : Option[String] = None
+    let mut more : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "text" => {
+          if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 1
+          text = Some(json::at_key(r.read_string(), k)?)
+        }
+        "level" => {
+          if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 2
+          level = Some(ac_read_level_key(r, k)?)
+        }
+        "kind" => {
+          if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 4
+          kind = read_opt_str(r, k)?
+        }
+        "more" => {
+          if (seen & 8) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 8
+          more = read_opt_str(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    let level = match level { Some(v) => v; None => return Err(r.missing_key("level")) }
+    Ok(TypedAgentCardNote::{ text, level, kind, more })
+  }
+}
+
+pub impl json::WriteJson for TypedAgentCardTask {
+  fn write_json(self : TypedAgentCardTask, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"kind\":")
+    json::write_json_string(sb, self.kind)
+    sb.write_string(",\"text\":")
+    json::write_json_string(sb, self.text)
+    sb.write_string(",\"kindText\":")
+    json::write_json_string(sb, self.kind_text)
+    sb.write_string(",\"since\":")
+    self.since.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAgentCardTask {
+  fn read_json(r : json::Reader) -> Result[TypedAgentCardTask, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int = 0
+    let mut id : Option[String] = None
+    let mut kind : Option[String] = None
+    let mut text : Option[String] = None
+    let mut kind_text : Option[String] = None
+    let mut since : Option[Int64] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "id" => {
+          if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 1
+          id = Some(json::at_key(r.read_string(), k)?)
+        }
+        "kind" => {
+          if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 2
+          kind = Some(json::at_key(r.read_string(), k)?)
+        }
+        "text" => {
+          if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 4
+          text = Some(json::at_key(r.read_string(), k)?)
+        }
+        "kindText" => {
+          if (seen & 8) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 8
+          kind_text = Some(json::at_key(r.read_string(), k)?)
+        }
+        "since" => {
+          if (seen & 16) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 16
+          since = Some(ac_read_i54_key(r, k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let id = match id { Some(v) => v; None => return Err(r.missing_key("id")) }
+    let kind = match kind { Some(v) => v; None => return Err(r.missing_key("kind")) }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    let kind_text = match kind_text { Some(v) => v; None => return Err(r.missing_key("kindText")) }
+    let since = match since { Some(v) => v; None => return Err(r.missing_key("since")) }
+    Ok(TypedAgentCardTask::{ id, kind, text, kind_text, since })
+  }
+}
+
+pub impl json::WriteJson for TypedAgentCardStep {
+  fn write_json(self : TypedAgentCardStep, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"text\":")
+    json::write_json_string(sb, self.text)
+    sb.write_string(",\"status\":")
+    json::write_json_string(sb, self.status)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAgentCardStep {
+  fn read_json(r : json::Reader) -> Result[TypedAgentCardStep, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int = 0
+    let mut text : Option[String] = None
+    let mut status : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "text" => {
+          if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 1
+          text = Some(json::at_key(r.read_string(), k)?)
+        }
+        "status" => {
+          if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 2
+          status = Some(json::at_key(r.read_string(), k)?)
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let text = match text { Some(v) => v; None => return Err(r.missing_key("text")) }
+    let status = match status { Some(v) => v; None => return Err(r.missing_key("status")) }
+    Ok(TypedAgentCardStep::{ text, status })
+  }
+}
+
+pub impl json::WriteJson for TypedAgentCardView {
+  fn write_json(self : TypedAgentCardView, sb : StringBuilder) -> Unit {
+    sb.write_char('{')
+    let mut first = true
+    first = ac_write_opt_str_field(sb, first, "work", self.work)
+    first = ac_write_opt_str_field(sb, first, "cost", self.cost)
+    first = ac_write_opt_str_field(sb, first, "tokens", self.tokens)
+    first = ac_write_opt_meter_field(sb, first, "cache", self.cache)
+    first = ac_write_opt_meter_field(sb, first, "context", self.context)
+    first = ac_write_opt_str_field(sb, first, "jobs", self.jobs)
+    let _ = ac_sep(sb, first)
+    sb.write_string("\"latest\":")
+    self.latest.write_json(sb)
+    sb.write_string(",\"attention\":")
+    self.attention.write_json(sb)
+    sb.write_string(",\"tasks\":")
+    self.tasks.write_json(sb)
+    sb.write_string(",\"plan\":")
+    self.plan.write_json(sb)
+    let _ = ac_write_opt_str_field(sb, false, "planText", self.plan_text)
+    let _ = ac_write_opt_str_field(sb, false, "workLine", self.work_line)
+    let _ = ac_write_opt_str_field(sb, false, "workMark", self.work_mark)
+    let _ = ac_write_opt_str_field(sb, false, "workMarkShort", self.work_mark_short)
+    let _ = ac_write_opt_str_field(sb, false, "workMarkCount", self.work_mark_count)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedAgentCardView {
+  fn read_json(r : json::Reader) -> Result[TypedAgentCardView, json::DecodeError] {
+    r.begin_object()?
+    let mut seen : Int = 0
+    let mut work : Option[String] = None
+    let mut cost : Option[String] = None
+    let mut tokens : Option[String] = None
+    let mut cache : Option[TypedAgentCardMeter] = None
+    let mut context : Option[TypedAgentCardMeter] = None
+    let mut jobs : Option[String] = None
+    let mut latest : Option[Rows[TypedAgentCardLine]] = None
+    let mut attention : Option[Rows[TypedAgentCardNote]] = None
+    let mut tasks : Option[Rows[TypedAgentCardTask]] = None
+    let mut plan : Option[Rows[TypedAgentCardStep]] = None
+    let mut plan_text : Option[String] = None
+    let mut work_line : Option[String] = None
+    let mut work_mark : Option[String] = None
+    let mut work_mark_short : Option[String] = None
+    let mut work_mark_count : Option[String] = None
+    while r.next_key()? {
+      let k = r.key()
+      match k {
+        "work" => {
+          if (seen & 1) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 1
+          work = read_opt_str(r, k)?
+        }
+        "cost" => {
+          if (seen & 2) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 2
+          cost = read_opt_str(r, k)?
+        }
+        "tokens" => {
+          if (seen & 4) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 4
+          tokens = read_opt_str(r, k)?
+        }
+        "cache" => {
+          if (seen & 8) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 8
+          cache = if r.take_null() { None } else { Some(json::at_key(TypedAgentCardMeter::read_json(r), k)?) }
+        }
+        "context" => {
+          if (seen & 16) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 16
+          context = if r.take_null() { None } else { Some(json::at_key(TypedAgentCardMeter::read_json(r), k)?) }
+        }
+        "jobs" => {
+          if (seen & 32) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 32
+          jobs = read_opt_str(r, k)?
+        }
+        "latest" => {
+          if (seen & 64) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 64
+          latest = Some(json::at_key(Rows::read_json(r), k)?)
+        }
+        "attention" => {
+          if (seen & 128) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 128
+          attention = Some(json::at_key(Rows::read_json(r), k)?)
+        }
+        "tasks" => {
+          if (seen & 256) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 256
+          tasks = Some(json::at_key(Rows::read_json(r), k)?)
+        }
+        "plan" => {
+          if (seen & 512) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 512
+          plan = Some(json::at_key(Rows::read_json(r), k)?)
+        }
+        "planText" => {
+          if (seen & 1024) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 1024
+          plan_text = read_opt_str(r, k)?
+        }
+        "workLine" => {
+          if (seen & 2048) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 2048
+          work_line = read_opt_str(r, k)?
+        }
+        "workMark" => {
+          if (seen & 4096) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 4096
+          work_mark = read_opt_str(r, k)?
+        }
+        "workMarkShort" => {
+          if (seen & 8192) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 8192
+          work_mark_short = read_opt_str(r, k)?
+        }
+        "workMarkCount" => {
+          if (seen & 16384) != 0 { return Err(r.duplicate_key()) }
+          seen = seen | 16384
+          work_mark_count = read_opt_str(r, k)?
+        }
+        _ => r.skip_value()?
+      }
+    }
+    let latest = match latest { Some(v) => v; None => return Err(r.missing_key("latest")) }
+    let attention = match attention { Some(v) => v; None => return Err(r.missing_key("attention")) }
+    let tasks = match tasks { Some(v) => v; None => return Err(r.missing_key("tasks")) }
+    let plan = match plan { Some(v) => v; None => return Err(r.missing_key("plan")) }
+    Ok(TypedAgentCardView::{
+      work, cost, tokens, cache, context, jobs, latest, attention, tasks, plan,
+      plan_text, work_line, work_mark, work_mark_short, work_mark_count,
+    })
+  }
+}

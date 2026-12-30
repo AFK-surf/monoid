@@ -1,0 +1,136 @@
+// Native typed-bus regression test for `agentCard` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+
+fn rtac_take(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core_bus::TypedAgentCardView], String) {
+  let out : Array[core_bus::TypedAgentCardView] = []
+  let other = StringBuilder::new()
+  for f in frames {
+    if core_bus::frame_id(f) != id { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::AgentCard(v)) => out.push(v)
+      core_bus::CoreFrameKind::Typed(_, _) => other.write_string("t")
+      core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+      core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+      core_bus::CoreFrameKind::Waiting(_) => other.write_string("w")
+      core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+      core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+      core_bus::CoreFrameKind::Unsubscribed(_, _) => other.write_string("u")
+      _ => other.write_string("?")
+    }
+  }
+  (out, other.to_string())
+}
+
+test "runtime: agentCard goes whole and typed on the native bus, stays quiet when unchanged, updates, and intercepts unauthorized" {
+  // Snapshot simulated accounts file before signed_in_session mutates it.
+  let snap_dir = "d".to_bytes()
+  let prev_accounts_st = unsafe { pion_core_accounts_read(bytes_data_ptr(snap_dir), 1L) }
+  let prev_accounts_bytes = if prev_accounts_st == 1 {
+    unsafe { ptr_to_string(pion_core_accounts_data(), pion_core_accounts_len()) }.to_bytes()
+  } else {
+    "".to_bytes()
+  }
+  let _ = snap_dir.length()
+
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let station = IT_WS1 + "/" + IT_ST1
+  h.overviews.set(station, rsp_overview(0, 10))
+  let by_key = "SELECT station, archived, id, json, unread FROM chat WHERE station = ? AND archived = ? AND id = ?"
+  let _ = core_bus::enable(typed=true)
+  let fail : Array[String] = []
+  let check = fn(cond : Bool, msg : String) -> Unit {
+    if !cond { fail.push(msg) }
+  }
+
+  // 1) Subscribe before chat row arrives -> Waiting only (0 raw JSON frames, 0 Typed frames).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":202,\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"" + station + "\",\"key\":\"k\"}}")
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":202,") == 0, "id 202 waiting must emit 0 raw JSON frames")
+  let frames2 = rtc_frames()
+  let (wait_v, wait_o) = rtac_take(frames2, 202L)
+  check(wait_v.length() == 0 && wait_o == "w", "waiting expected Waiting frame only, got len=" + wait_v.length().to_string() + " other=" + wait_o)
+
+  // 2) Chat row arrives -> one Typed(AgentCard) frame (0 raw JSON, 0 Value/Delta/Ok/Err).
+  h.canned.set(by_key, [rhc_row(station, 4000)])
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["k"]))
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":202,") == 0, "id 202 initial must emit 0 raw JSON frames")
+  let frames3 = rtc_frames()
+  let (v1s, o1) = rtac_take(frames3, 202L)
+  check(v1s.length() == 1 && o1 == "", "initial agentCard must emit one Typed frame, got len=" + v1s.length().to_string() + " other=" + o1)
+  if v1s.length() == 1 {
+    let v1 = v1s[0]
+    check(v1.work == Some("共工作 1 小时 5 分") && v1.cost == Some("$1.25") && v1.cache is Some(cm) && cm.text == "75%", "initial agentCard payload mismatch")
+  }
+
+  // 3) Same-value refresh stays silent.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "agentCard")
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":202,") == 0, "id 202 refresh must emit 0 raw JSON frames")
+  let frames4 = rtc_frames()
+  let (same_v, same_o) = rtac_take(frames4, 202L)
+  check(same_v.length() == 0 && same_o == "", "unchanged agentCard must stay silent, got len=" + same_v.length().to_string() + " other=" + same_o)
+
+  // 4) Updated chat row emits one updated Typed(AgentCard) frame (0 raw JSON, 0 Ok).
+  h.canned.set(by_key, [rhc_row(station, 9000)])
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.outbox.tell(sync::CoreEvent::ChatsChanged(station, ["k"]))
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":202,") == 0, "id 202 update must emit 0 raw JSON frames")
+  let frames5 = rtc_frames()
+  let (v2s, o2) = rtac_take(frames5, 202L)
+  check(v2s.length() == 1 && o2 == "", "updated agentCard must emit one Typed frame, got len=" + v2s.length().to_string() + " other=" + o2)
+  if v2s.length() == 1 {
+    let v2 = v2s[0]
+    check(v2.tokens is Some(tok) && tok.contains("9K"), "updated agentCard tokens mismatch")
+  }
+
+  // 5) Revoked workspace: drain revocation first and verify existing sub 202 emits no unexpected Typed/Ok/raw JSON.
+  unsafe { pion_rt_test_emitted_clear() }
+  read_me(h, sess)
+  answer_me(h, [])
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":202,") == 0, "id 202 revoke must emit 0 raw JSON frames")
+  let frames_rev = rtc_frames()
+  let (rev_v, rev_o) = rtac_take(frames_rev, 202L)
+  check(rev_v.length() == 0 && !rev_o.contains("o"), "id 202 revoke must emit no Typed or Ok frame, got len=" + rev_v.length().to_string() + " other=" + rev_o)
+
+  // New subscribe to revoked workspace is intercepted with Err even when the chat row is cached (0 raw JSON, never Ok/Typed).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"" + station + "\",\"key\":\"k\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  check(emitted("{\"id\":201,") == 0, "id 201 must emit 0 raw JSON frames")
+  let frames1 = rtc_frames()
+  let (unauth_v, unauth_o) = rtac_take(frames1, 201L)
+  check(unauth_v.length() == 0 && unauth_o == "e", "unauthorized expected Err only, got len=" + unauth_v.length().to_string() + " other=" + unauth_o)
+
+  // Always restore global state unconditionally before exiting.
+  stop_runtime_session(sess)
+  if prev_accounts_st == 1 {
+    unsafe { pion_rt_test_accounts_set(bytes_data_ptr(prev_accounts_bytes), prev_accounts_bytes.length().to_int64()) }
+    let _ = prev_accounts_bytes.length()
+  } else if prev_accounts_st == 0 {
+    let dname = "d".to_bytes()
+    let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(dname), 1L) }
+    let _ = dname.length()
+  }
+  core_bus::disable()
+  set_current_session(None)
+  unsafe { pion_rt_test_emitted_clear() }
+  if fail.length() > 0 {
+    panic("runtime typed agentCard: " + fail.join(" | "))
+  }
+}

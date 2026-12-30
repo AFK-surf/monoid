@@ -1865,3 +1865,75 @@ test "router views: filePeek goes Value without view tag then Delta on off-bus w
     _ => rv_must(false, "native bus must receive TypedView::FilePeek")
   }
 }
+
+test "router views: agentCard goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_ac = fn(work : String, cost : String, percent : Double) -> core_bus::TypedView {
+    core_bus::TypedView::AgentCard(core_bus::TypedAgentCardView::{
+      work: Some(work),
+      cost: Some(cost),
+      tokens: Some("12K / 4K"),
+      cache: Some(core_bus::TypedAgentCardMeter::{
+        percent: 75.0, text: "75%", level: "ok", unknown: None, compacted: None,
+        compactions: None, compactions_recent: None, compaction_level: None, compaction_text: None, compaction_tip: None,
+      }),
+      context: Some(core_bus::TypedAgentCardMeter::{
+        percent, text: "42K / 200K", level: if percent >= 80.0 { "amber" } else { "ok" }, unknown: None, compacted: None,
+        compactions: Some(2L), compactions_recent: Some(1L), compaction_level: Some("ok"), compaction_text: Some("2x"), compaction_tip: Some("compacted 2 times"),
+      }),
+      jobs: None,
+      latest: core_bus::Rows::of([core_bus::TypedAgentCardLine::{ key: "1", text: "editing router_views.pion", now: Some(true) }]),
+      attention: core_bus::Rows::of([core_bus::TypedAgentCardNote::{ text: "check disk", level: "amber", kind: Some("disk"), more: None }]),
+      tasks: core_bus::Rows::of([core_bus::TypedAgentCardTask::{ id: "t1", kind: "command", text: "cargo test", kind_text: "Command", since: 1791000000000L }]),
+      plan: core_bus::Rows::of([core_bus::TypedAgentCardStep::{ text: "wire protocol", status: "in_progress" }]),
+      plan_text: Some("0/1"),
+      work_line: Some("1 task · 0/1"),
+      work_mark: Some("1 task"),
+      work_mark_short: Some("1"),
+      work_mark_count: Some("1"),
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_ac("12m", "$1.25", 21.0)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "agentCard" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"agentCard\",\"station\":\"ws1/st1\",\"key\":\"s-c1\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  let want_before = core_bus::view_text(cur[0]).1
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false agentCard first frame must not include view tag: " + wire1)
+  rv_must(json_equal(rv_parse_json(wire1), rv_parse_json("{\"id\":1,\"value\":" + want_before + "}")), "keyed=false agentCard first frame mismatch: " + wire1)
+  let next_view = make_ac("13m", "$1.40", 85.0)
+  let want_after = core_bus::view_text(next_view).1
+  cur[0] = next_view
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=false agentCard delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false agentCard expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  cur[0] = make_ac("12m", "$1.25", 21.0)
+  let wire2 = sub_wire(2, true)
+  rv_must(!wire2.contains("\"view\":"), "keyed=true agentCard first frame must not include view tag: " + wire2)
+  rv_must(json_equal(rv_parse_json(wire2), rv_parse_json("{\"id\":2,\"value\":" + want_before + "}")), "keyed=true agentCard first frame mismatch: " + wire2)
+  cur[0] = next_view
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(rv_parse_json(want_before), ops), rv_parse_json(want_after)), "keyed=true agentCard delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true agentCard expected Delta: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "agentCard", params: [("station", base_codec::json_str("ws1/st1")), ("key", base_codec::json_str("s-c1"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::AgentCard(v))) => rv_must(v.work == Some("13m") && v.cost == Some("$1.40") && v.context is Some(m) && m.percent == 85.0 && m.level == "amber", "native agentCard mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::AgentCard")
+  }
+}

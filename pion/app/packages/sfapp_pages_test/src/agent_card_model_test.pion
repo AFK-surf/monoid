@@ -64,8 +64,8 @@ test "a phone's agent card: 6-char tiles ($1,911, 430.5K) and long history line 
           _ => collections::ordered_map_new()
         }
         o.set("cost", codec::Json::String("$1,911"))
-        o.set("cache", codec::Json::Object(collections::ordered_map_from_array([("text", codec::Json::String("99%"))])))
-        o.set("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("430.5K")), ("unknown", codec::Json::True)])))
+        o.set("cache", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(99.0, Some("99"))), ("text", codec::Json::String("99%")), ("level", codec::Json::String("ok"))])))
+        o.set("context", codec::Json::Object(collections::ordered_map_from_array([("percent", codec::Json::Number(Double::from_bits(0x0000000000000000UL.reinterpret_as_int64()), Option::None)), ("text", codec::Json::String("430.5K")), ("level", codec::Json::String("ok")), ("unknown", codec::Json::True)])))
         o.set("work", codec::Json::String("共工作 22 小时 35 分"))
         sfbase::Topic::{ ..got, value: Some(codec::Json::Object(o)) }
       } else {

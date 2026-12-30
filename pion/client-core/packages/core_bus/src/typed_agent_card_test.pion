@@ -1,0 +1,97 @@
+// Unit tests for `TypedAgentCardView` (`agentCard`): full round-trip, key order, optional omission vs explicit null,
+// I54 bounds on `compactions`/`compactionsRecent`/`since`, finite Double `percent`, and `Level` enum validation.
+
+test "typedAgentCard: full round-trip preserves exact key order, omits None, and accepts explicit null" {
+  let full = "{\"work\":\"共工作 1 小时 12 分\",\"cost\":\"$4.20\",\"tokens\":\"输入 1K · 输出 2K\"," +
+  "\"cache\":{\"percent\":91,\"text\":\"91%\",\"level\":\"ok\"}," +
+  "\"context\":{\"percent\":85.5,\"text\":\"171K / 200K\",\"level\":\"amber\",\"unknown\":false," +
+  "\"compacted\":\"当前会话已压缩 6 次\",\"compactions\":6,\"compactionsRecent\":3," +
+  "\"compactionLevel\":\"amber\",\"compactionText\":\"压缩 6 次\",\"compactionTip\":\"tip\"}," +
+  "\"jobs\":\"服务在线：web\",\"latest\":[{\"key\":\"1\",\"text\":\"run\",\"now\":true},{\"key\":\"2\",\"text\":\"done\"}]," +
+  "\"attention\":[{\"text\":\"check failed\",\"level\":\"red\",\"kind\":\"account\",\"more\":\"net down\"}]," +
+  "\"tasks\":[{\"id\":\"t1\",\"kind\":\"command\",\"text\":\"test\",\"kindText\":\"命令\",\"since\":1796082600000}]," +
+  "\"plan\":[{\"text\":\"step 1\",\"status\":\"completed\"}]," +
+  "\"planText\":\"已完成 1/1\",\"workLine\":\"后台 1 · 清单 1/1\",\"workMark\":\"后台 1 · 1/1\",\"workMarkShort\":\"1 · 1/1\",\"workMarkCount\":\"1\"}"
+  guard view_read("agentCard", full) is Some(TypedView::AgentCard(v)) else { panic("expected full AgentCard") }
+  let (name, text) = view_text(TypedView::AgentCard(v))
+  if name != "agentCard" || text != full {
+    panic("full round-trip mismatch: " + text)
+  }
+  if !is_view_topic("agentCard") || view_is_sensitive(TypedView::AgentCard(v)) {
+    panic("agentCard must be a non-sensitive view topic")
+  }
+  if !same_view(Some(TypedView::AgentCard(v)), view_read("agentCard", text)) {
+    panic("same_view failed on equal AgentCard")
+  }
+
+  let with_nulls = "{\"work\":null,\"cost\":null,\"tokens\":null,\"cache\":null,\"context\":null,\"jobs\":null," +
+  "\"latest\":[{\"key\":\"k\",\"text\":\"t\",\"now\":null}]," +
+  "\"attention\":[{\"text\":\"a\",\"level\":\"ok\",\"kind\":null,\"more\":null}]," +
+  "\"tasks\":[{\"id\":\"t1\",\"kind\":\"agent\",\"text\":\"sub\",\"kindText\":\"子代理\",\"since\":-0.0}]," +
+  "\"plan\":[],\"planText\":null,\"workLine\":null,\"workMark\":null,\"workMarkShort\":null,\"workMarkCount\":null,\"extra\":1}"
+  guard view_read("agentCard", with_nulls) is Some(TypedView::AgentCard(nv)) else { panic("expected nulls AgentCard") }
+  let (_, ntext) = view_text(TypedView::AgentCard(nv))
+  let want_min = "{\"latest\":[{\"key\":\"k\",\"text\":\"t\"}],\"attention\":[{\"text\":\"a\",\"level\":\"ok\"}],\"tasks\":[{\"id\":\"t1\",\"kind\":\"agent\",\"text\":\"sub\",\"kindText\":\"子代理\",\"since\":0}],\"plan\":[]}"
+  if ntext != want_min {
+    panic("nulls should encode omitted: " + ntext)
+  }
+  if same_view(Some(TypedView::AgentCard(v)), Some(TypedView::AgentCard(nv))) {
+    panic("different AgentCard values must not compare equal")
+  }
+
+  // Exact I54 boundaries accepted
+  let bounds = "{\"context\":{\"percent\":100.0,\"text\":\"full\",\"level\":\"red\",\"compactions\":9007199254740991,\"compactionsRecent\":-9007199254740991},\"latest\":[],\"attention\":[],\"tasks\":[{\"id\":\"t\",\"kind\":\"command\",\"text\":\"x\",\"kindText\":\"c\",\"since\":9007199254740991}],\"plan\":[]}"
+  guard view_read("agentCard", bounds) is Some(TypedView::AgentCard(bv)) else { panic("expected I54 boundary AgentCard") }
+  guard bv.context is Some(cm) && cm.compactions == Some(9007199254740991L) && cm.compactions_recent == Some(-9007199254740991L) else {
+    panic("compactions boundary mismatch")
+  }
+  if bv.tasks.items[0].since != 9007199254740991L { panic("task since boundary mismatch") }
+
+  // Duplicate known keys (including null-first, escaped equivalent keys, and nested fields) are rejected.
+  let dup = "{\"cost\":\"$1\",\"cost\":null,\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}"
+  if view_read("agentCard", dup) is Some(_) {
+    panic("duplicate cost key must be rejected")
+  }
+}
+
+test "typedAgentCard: rejects missing required keys, invalid Level, non-I54 integers, and non-finite percent" {
+  let bad : Array[String] = [
+    "{}",
+    "{\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[],\"tasks\":[]}",
+    "{\"latest\":[],\"attention\":[{\"text\":\"a\",\"level\":\"warn\"}],\"tasks\":[],\"plan\":[]}",
+    "{\"cache\":{\"percent\":10,\"text\":\"10%\",\"level\":\"blue\"},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"context\":{\"percent\":10,\"text\":\"10%\",\"level\":\"ok\",\"compactionLevel\":\"bad\"},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"context\":{\"percent\":10,\"text\":\"10%\",\"level\":\"ok\",\"compactions\":1.5},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"context\":{\"percent\":10,\"text\":\"10%\",\"level\":\"ok\",\"compactions\":9007199254740992},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"context\":{\"percent\":10,\"text\":\"10%\",\"level\":\"ok\",\"compactionsRecent\":-9007199254740992},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[],\"tasks\":[{\"id\":\"t\",\"kind\":\"command\",\"text\":\"x\",\"kindText\":\"c\",\"since\":1.5}],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[],\"tasks\":[{\"id\":\"t\",\"kind\":\"command\",\"text\":\"x\",\"kindText\":\"c\",\"since\":9007199254740992}],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[],\"tasks\":[{\"id\":\"t\",\"kind\":\"command\",\"text\":\"x\",\"kindText\":\"c\",\"since\":-9007199254740992}],\"plan\":[]}",
+    "{\"cache\":{\"percent\":\"91\",\"text\":\"91%\",\"level\":\"ok\"},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"cache\":{\"percent\":1e309,\"text\":\"91%\",\"level\":\"ok\"},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"cache\":{\"percent\":null,\"text\":\"91%\",\"level\":\"ok\"},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"cache\":{\"text\":\"91%\",\"level\":\"ok\"},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[{\"key\":\"1\"}],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[{\"text\":\"s\"}]}",
+    "{\"cost\":null,\"cost\":\"$1\",\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"cost\":null,\"\\u0063ost\":\"$1\",\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"cost\":\"$1\",\"cost\":\"$2\",\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[],\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[{\"key\":\"1\",\"text\":\"a\",\"key\":\"2\"}],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[{\"key\":\"1\",\"text\":\"a\",\"now\":null,\"now\":true}],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[{\"text\":\"a\",\"level\":\"ok\",\"kind\":null,\"kind\":\"x\"}],\"tasks\":[],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[],\"tasks\":[{\"id\":\"t\",\"kind\":\"command\",\"text\":\"x\",\"kindText\":\"c\",\"since\":1,\"since\":2}],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[],\"tasks\":[{\"id\":\"t\",\"kind\":\"command\",\"text\":\"x\",\"kindText\":\"c\",\"since\":9007199254740990.5}],\"plan\":[]}",
+    "{\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[{\"text\":\"s\",\"status\":\"pending\",\"status\":\"completed\"}]}",
+    "{\"context\":{\"percent\":10,\"text\":\"10%\",\"level\":\"ok\",\"compactions\":null,\"compactions\":1},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+    "{\"context\":{\"percent\":10,\"text\":\"10%\",\"level\":\"ok\",\"percent\":20},\"latest\":[],\"attention\":[],\"tasks\":[],\"plan\":[]}",
+  ]
+  for s in bad {
+    if view_read("agentCard", s) is Some(_) {
+      panic("expected invalid agentCard rejected: " + s)
+    }
+  }
+}

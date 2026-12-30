@@ -155,7 +155,7 @@ test "agent_card and session_shown project compaction metrics and handoff attent
   }
 }
 
-test "agent_card_shown preserves account attention kind and detail through AgentCardNote" {
+test "agent_card_typed preserves account attention kind and detail through TypedAgentCardNote" {
   let detail = "登录该账号的 station account-pool-1 无响应，暂时无法使用"
   let overview = base_codec::json_obj([
     (
@@ -172,18 +172,18 @@ test "agent_card_shown preserves account attention kind and detail through Agent
   ])
   let zh = PresentClock::{ now: 0L, offset_min: 0, lang: "zh", origin: "" }
   let raw = session_state::raw_session(base_codec::json_obj([("key", base_codec::json_str("chat:c1")), ("profile", base_codec::json_str("p-off"))]))
-  let card = agent_card_shown(agent_card(card_agent(overview, raw, zh), base_codec::json_obj([]), [], "zh", 0.0), zh)
-  let att = br_arr(br_get(card, "attention"))
+  let card = agent_card_typed(card_agent(overview, raw, zh), base_codec::json_obj([]), [], "zh", 0.0)
+  let att = card.attention.items
   if att.length() != 2 {
     panic("expected account and disk attention notes")
   }
-  if br_str(att[0], "kind") != Some("account") || br_str(att[0], "level") != Some("red") {
+  if att[0].kind != Some("account") || att[0].level != "red" {
     panic("expected red account attention note")
   }
-  if br_str(att[0], "text") != Some("「lin@example.com」检查失败") || br_str(att[0], "more") != Some(detail) {
-    panic("expected failed check text and detail in AgentCardNote")
+  if att[0].text != "「lin@example.com」检查失败" || att[0].more != Some(detail) {
+    panic("expected failed check text and detail in TypedAgentCardNote")
   }
-  if br_str(att[1], "kind") != Some("disk") || br_str(att[1], "level") != Some("amber") || base_codec::json_get(att[1], "more").is_some() {
+  if att[1].kind != Some("disk") || att[1].level != "amber" || att[1].more.is_some() {
     panic("expected amber disk note without more")
   }
   let bare_raw = session_state::raw_session(base_codec::json_obj([("key", base_codec::json_str("chat:c2")), ("profile", base_codec::json_str("p-bare"))]))
@@ -199,9 +199,45 @@ test "agent_card_shown preserves account attention kind and detail through Agent
       ]),
     ),
   ])
-  let bare_card = agent_card_shown(agent_card(card_agent(bare_overview, bare_raw, zh), base_codec::json_obj([]), [], "zh", 0.0), zh)
-  let bare_att = br_arr(br_get(bare_card, "attention"))
-  if bare_att.length() != 1 || br_str(bare_att[0], "kind") != Some("account") || base_codec::json_get(bare_att[0], "more").is_some() {
+  let bare_card = agent_card_typed(card_agent(bare_overview, bare_raw, zh), base_codec::json_obj([]), [], "zh", 0.0)
+  let bare_att = bare_card.attention.items
+  if bare_att.length() != 1 || bare_att[0].kind != Some("account") || bare_att[0].more.is_some() {
     panic("expected bare account note to keep kind and omit blank more")
+  }
+}
+
+test "agent_card_typed parses task since from raw JSON repr before Double fallback and enforces I54" {
+  let parse = fn(s : String) -> base_codec::Json {
+    match base_codec::json_parse(s) {
+      base_codec::JsonParseResult::Ok(j) => j
+      base_codec::JsonParseResult::Err(e) => panic("bad json: " + e)
+    }
+  }
+  let live = parse("{\"tasks\":[" +
+    "{\"id\":\"frac-large\",\"kind\":\"command\",\"description\":\"a\",\"since\":9007199254740990.5}," +
+    "{\"id\":\"frac-small\",\"kind\":\"command\",\"description\":\"b\",\"since\":1.5}," +
+    "{\"id\":\"over\",\"kind\":\"command\",\"description\":\"c\",\"since\":9007199254740992}," +
+    "{\"id\":\"under\",\"kind\":\"command\",\"description\":\"d\",\"since\":-9007199254740992}," +
+    "{\"id\":\"max\",\"kind\":\"command\",\"description\":\"e\",\"since\":9007199254740991}," +
+    "{\"id\":\"min\",\"kind\":\"command\",\"description\":\"f\",\"since\":-9007199254740991}," +
+    "{\"id\":\"ok-dec\",\"kind\":\"command\",\"description\":\"g\",\"since\":1796082600000.0}," +
+    "{\"id\":\"neg-zero\",\"kind\":\"command\",\"description\":\"h\",\"since\":-0.0}" +
+    "]}")
+  let tasks = br_background_typed(live, "en")
+  let want : Array[Int64] = [0L, 0L, 0L, 0L, 9007199254740991L, -9007199254740991L, 1796082600000L, 0L]
+  if tasks.length() != want.length() {
+    panic("expected " + want.length().to_string() + " tasks")
+  }
+  for i in 0..<want.length() {
+    if tasks[i].since != want[i] {
+      panic("task " + tasks[i].id + " since=" + tasks[i].since.to_string() + " want=" + want[i].to_string())
+    }
+  }
+  // No raw repr fallback: finite integer Double accepted, fractional Double rejected.
+  if br_i54_of_json(Some(base_codec::Json::Num(42.0, ""))) != 42L {
+    panic("expected integer Double fallback 42")
+  }
+  if br_i54_of_json(Some(base_codec::Json::Num(42.5, ""))) != 0L {
+    panic("expected fractional Double fallback rejected to 0")
   }
 }

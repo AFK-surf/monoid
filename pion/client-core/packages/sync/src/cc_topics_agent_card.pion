@@ -5,6 +5,7 @@
 // its station's chats are confirmed again or while no chat of it lists the agent.
 
 import "base_codec"
+import "core_bus"
 import "session_state"
 import "protocol"
 import "sql"
@@ -119,5 +120,5 @@ fn ClientCore::evaluate_agent_card_topic(self : ClientCore, id : Int64, topic : 
   let agent = present::card_agent(self.choose_agent_overview_or_null(st), session_state::raw_session(self.apply_volatile_usage(st, key, raw)), c, turns=turns, jobs=jobs)
   let cached = self.live_timeline_of(st, key)
   let card = cached.log.card(agent, self.live_fields(st, key, cached), self.station_names(ws), self.lang, now=c.now.to_double())
-  Some(protocol::CoreEvent::Value(id, present::agent_card_shown(card, c), None))
+  Some(protocol::CoreEvent::View(id, core_bus::TypedView::AgentCard(card)))
 }

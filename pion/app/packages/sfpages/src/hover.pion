@@ -307,18 +307,18 @@ pub struct ContextEntry {
 /// at either side, a row's corner, the ink at 5%; each figure as large as fits its tile's room, 20 down, 16 down where
 /// it is longer than six characters, its name on one line; the tiles of a row as tall as each other), `top` over them;
 /// else a hover card's (agent_card_tile).
-pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], tips : sf::TipLayer, context? : (sf::Beside) -> Unit, busy? : () -> Bool, failed? : () -> Bool, compacts? : () -> Bool, roomy? : Bool, top? : Double) -> Unit {
+pub fn usage_tiles_node(parent : view::View, card : () -> Option[core_bus::TypedAgentCardView], tips : sf::TipLayer, context? : (sf::Beside) -> Unit, busy? : () -> Bool, failed? : () -> Bool, compacts? : () -> Bool, roomy? : Bool, top? : Double) -> Unit {
   let busy = match busy { Some(v) => v, None => fn() { false } }
   let failed = match failed { Some(v) => v, None => fn() { false } }
   let compacts = match compacts { Some(v) => v, None => fn() { false } }
   let roomy = match roomy { Some(v) => v, None => false }
   let top = match top { Some(v) => v, None => 0.0 }
 
-  let cost = fn() { settings::text(card(), "cost") }
-  let cache = fn() { settings::field(card(), "cache") }
-  let ctx = fn() { settings::field(card(), "context") }
-  let unknown = fn() { settings::flag(ctx(), "unknown") }
-  let level = fn() { if unknown() { "" } else { settings::text(ctx(), "level") } }
+  let cost = fn() { match card() { Some(c) => c.cost.unwrap_or(""); _ => "" } }
+  let cache = fn() { match card() { Some(c) => c.cache; _ => Option::None } }
+  let ctx = fn() { match card() { Some(c) => c.context; _ => Option::None } }
+  let unknown = fn() { match ctx() { Some(m) => m.unknown == Some(true); _ => false } }
+  let level = fn() { if unknown() { "" } else { match ctx() { Some(m) => m.level; _ => "" } } }
   let ink = fn(level : String) {
     let p = sf::theme().p
     match level {
@@ -414,32 +414,31 @@ pub fn usage_tiles_node(parent : view::View, card : () -> Option[codec::Json], t
   }
   // (each tile's share of the row: what shows it takes it)
   let across = fn(t : view::View) { t.grow(.Is(1.0), loc="src/sfpages/hover.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/hover.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/hover.pion@stillfail") |> ignore }
-  parent.show(at_once=true, fn() { cost() != "" || cache() is Some(codec::Json::Object(_)) || ctx() is Some(codec::Json::Object(_)) }, fn(r) {
+  parent.show(at_once=true, fn() { cost() != "" || cache() is Some(_) || ctx() is Some(_) }, fn(r) {
     sf::style_node(r, fn() { if roomy { usage_tiles_roomy().then(ui::style(pt=sf::room_of(top))) } else { agent_card_tiles_row() } }, loc="src/sfpages/hover.pion@stillfail")
     r.show(at_once=true, fn() { cost() != "" }, fn(t) {
       across(t)
       tile(t, cost, fn() { sf::t("web-main.chat.agentCard.cost") }, fn() { "" }, Option::None, Option::None) |> ignore
     }, loc="src/sfpages/hover.pion@stillfail")
-    r.show(at_once=true, fn() { cache() is Some(codec::Json::Object(_)) }, fn(t) {
+    r.show(at_once=true, fn() { cache() is Some(_) }, fn(t) {
       across(t)
-      tile(t, fn() { settings::text(cache(), "text") }, fn() { sf::t("web-main.chat.agentCard.cache") }, fn() { "" }, Option::None, Option::None)
+      tile(t, fn() { match cache() { Some(m) => m.text; _ => "" } }, fn() { sf::t("web-main.chat.agentCard.cache") }, fn() { "" }, Option::None, Option::None)
       |> ignore
     }, loc="src/sfpages/hover.pion@stillfail")
     let figure = fn() {
-      if unknown() {
-        settings::text(ctx(), "text")
-      } else {
-        dmath::round_half_up(settings::number(ctx(), "percent")).to_int().to_string() + "%"
+      match ctx() {
+        Some(m) => if unknown() { m.text } else { dmath::round_half_up(m.percent).to_int().to_string() + "%" }
+        _ => ""
       }
     }
-    let compaction_tip = fn() { settings::text(ctx(), "compactionTip") }
+    let compaction_tip = fn() { match ctx() { Some(m) => m.compaction_tip.unwrap_or(""); _ => "" } }
     let ctx_tip = fn() {
-      let base = if unknown() { "" } else { settings::text(ctx(), "text") }
+      let base = if unknown() { "" } else { match ctx() { Some(m) => m.text; _ => "" } }
       let ct = compaction_tip()
       if base == "" { ct } else if ct == "" { base } else { base + "\n" + ct }
     }
     let has_ctx_tip = fn() { !unknown() || compaction_tip() != "" }
-    r.show(at_once=true, fn() { ctx() is Some(codec::Json::Object(_)) }, fn(t) {
+    r.show(at_once=true, fn() { ctx() is Some(_) }, fn(t) {
       across(t)
       match context {
         Some(open) =>

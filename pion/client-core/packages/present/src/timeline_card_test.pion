@@ -1,8 +1,9 @@
 import "base_codec"
+import "core_bus"
 import "session_state"
 
 fn tl_card_check(log : TimelineLog, stations : Array[(String, String)], lang : String,
-  status : String, now : String) -> base_codec::Json {
+  status : String, now : String) -> core_bus::TypedAgentCardView {
   let agent = CardAgent::{ status, session: session_state::raw_session(base_codec::json_obj([])), turns: [], jobs: [], attention: core_bus::Rows::of([]) }
   let current = base_codec::json_obj([("text", base_codec::json_str(now))])
   let fields = base_codec::json_obj([
@@ -11,9 +12,15 @@ fn tl_card_check(log : TimelineLog, stations : Array[(String, String)], lang : S
   ])
   let cached = log.card(agent, fields, stations, lang)
   let live = cj_with(fields, "timeline", base_codec::json_arr(log.snapshot()))
-  let fresh = agent_card(agent, live, stations, lang, 0.0)
-  if !base_codec::json_eq(cached, fresh) { panic("different card at " + log.entries.length().to_string()) }
-  if hw_arr(cached, "latest").length() > 3 { panic("too many lines") }
+  let fresh = agent_card_typed(agent, live, stations, lang, 0.0)
+  if cached != fresh { panic("different card at " + log.entries.length().to_string()) }
+  let fresh_json = as_shaped("AgentCardView", agent_card(agent, live, stations, lang, 0.0))
+  let cached_s = core_bus::view_text(core_bus::TypedView::AgentCard(cached)).1
+  match base_codec::json_parse(cached_s) {
+    base_codec::JsonParseResult::Ok(j) => if !base_codec::json_eq(j, fresh_json) { panic("different card JSON at " + log.entries.length().to_string()) }
+    base_codec::JsonParseResult::Err(e) => panic("bad card JSON: " + e)
+  }
+  if cached.latest.items.length() > 3 { panic("too many lines") }
   cached
 }
 
@@ -32,8 +39,8 @@ test "transcript agent card indexes visible positions only on demand and rewords
   let _ = tl_test_activity(log, stations, "en")
   if log.recent.is_some() { panic("activity built a card") }
   let first = tl_card_check(log, stations, "en", "running", "")
-  let old = base_codec::json_stringify(first)
-  if !old.contains("Build") || hw_s(hw_arr(first, "latest")[1], "key") != "24" { panic("task name or absolute key") }
+  let old = core_bus::view_text(core_bus::TypedView::AgentCard(first)).1
+  if !old.contains("Build") || first.latest.items[1].key != "24" { panic("task name or absolute key") }
   for i in 0..<40 {
     add(tl_answer(i.to_string()))
     add(cj_with(hi_index_entry("assistant", "", "", "hidden"), "subagent", base_codec::json_bool(true)))
@@ -41,8 +48,8 @@ test "transcript agent card indexes visible positions only on demand and rewords
   add(tl_prepared("Publish"))
   stations[0] = ("s", "Birch")
   let next = tl_card_check(log, stations, "en", "running", "")
-  let bytes = base_codec::json_stringify(next)
-  if !bytes.contains("Publish") || !bytes.contains("Birch") || base_codec::json_stringify(first) != old { panic("stale card or changed snapshot") }
+  let bytes = core_bus::view_text(core_bus::TypedView::AgentCard(next)).1
+  if !bytes.contains("Publish") || !bytes.contains("Birch") || core_bus::view_text(core_bus::TypedView::AgentCard(first)).1 != old { panic("stale card or changed snapshot") }
   let _ = tl_card_check(log, stations, "zh", "running", "")
   let _ = tl_test_activity(log, stations, "zh")
   let _ = log.put(1, hi_index_entry("thinking", "", "", "replacement"))
@@ -66,8 +73,8 @@ test "transcript agent card skips empty lines, chat state and subagents, keeps b
     let _ = tl_test_activity(log, [], "en")
     let _ = tl_card_check(log, [], "zh", "idle", "progress")
   }
-  let same = hw_arr(tl_card_check(log, [], "en", "running", "posted"), "latest")
-  if same.length() != 3 || hw_s(same[2], "key") != "7" { panic("duplicate now") }
-  let now = hw_arr(tl_card_check(log, [], "en", "running", "new"), "latest")
-  if now.length() != 3 || hw_s(now[2], "key") != "now" || !hw_is(now[2], "now", true) { panic("missing now") }
+  let same = tl_card_check(log, [], "en", "running", "posted").latest.items
+  if same.length() != 3 || same[2].key != "7" { panic("duplicate now") }
+  let now = tl_card_check(log, [], "en", "running", "new").latest.items
+  if now.length() != 3 || now[2].key != "now" || now[2].now != Some(true) { panic("missing now") }
 }

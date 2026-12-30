@@ -6,6 +6,7 @@ import "base_codec"
 import "core_bus"
 import "json"
 import "present"
+import "session_state"
 import "vault_core"
 import "views"
 
@@ -2259,4 +2260,31 @@ test "filePeek cache uses exact integer comparison (Int64 MAX vs MAX+1) and card
     panic("expected value:null (cache invalidated) for Int64::MAX + 1 size, got: " + last2)
   }
   core.stop()
+}
+
+test "agentCard matches AgentCardView shape and legacy JSON output byte-for-byte" {
+  let c = present::PresentClock::{ now: 1791277200000L, offset_min: 480, lang: "en", origin: "" }
+  let raw = session_state::raw_session(cst_parse("{\"key\":\"k1\",\"status\":\"running\",\"context\":200000,\"contextBefore\":100000,\"compactions\":[{\"at\":1791276000000},{\"at\":1791276600000}],\"usage\":{\"modelCalls\":4,\"unpricedCalls\":0,\"cost\":1.25,\"inputTokens\":12000,\"outputTokens\":4000,\"cachedTokens\":9000,\"contextTokens\":42000,\"contextWindow\":200000}}"))
+  let overview = cst_parse("{\"disk\":{\"freeBytes\":5,\"totalBytes\":100}}")
+  let turns = [cst_parse("{\"startedAt\":1000,\"endedAt\":121000}")]
+  let jobs = [cst_parse("{\"name\":\"dev\",\"state\":\"running\",\"port\":3000}")]
+  let live = cst_parse("{\"first\":1,\"timeline\":[{\"kind\":\"assistant\",\"text\":\"hello world\"}],\"activity\":{\"now\":{\"text\":\"running checks\"}},\"tasks\":[{\"id\":\"t1\",\"kind\":\"command\",\"description\":\"test run\",\"since\":1791277100000}],\"plan\":[{\"text\":\"step 1\",\"status\":\"completed\"},{\"text\":\"step 2\",\"status\":\"in_progress\"}]}")
+  let agent = present::card_agent(overview, raw, c, turns=turns, jobs=jobs)
+  let typed = present::agent_card_typed(agent, live, [("s1", "Maple")], "en", c.now.to_double())
+  ans_is("AgentCardView", "agentCard", core_bus::TypedView::AgentCard(typed), "full", full=true)
+  let typed_s = core_bus::view_text(core_bus::TypedView::AgentCard(typed)).1
+  let legacy = present::as_shaped("AgentCardView", present::present_times(present::agent_card(agent, live, [("s1", "Maple")], "en", c.now.to_double()), c))
+  let legacy_s = base_codec::json_stringify(legacy)
+  if typed_s != legacy_s {
+    panic("agentCard full typed/legacy byte mismatch:\ntyped=" + typed_s + "\nlegacy=" + legacy_s)
+  }
+  let min_agent = present::card_agent(base_codec::json_obj([]), session_state::raw_session(base_codec::json_obj([])), c)
+  let min_live = base_codec::json_obj([])
+  let minimal = present::agent_card_typed(min_agent, min_live, [], "en", c.now.to_double())
+  ans_is("AgentCardView", "agentCard", core_bus::TypedView::AgentCard(minimal), "minimal", full=false)
+  let min_typed_s = core_bus::view_text(core_bus::TypedView::AgentCard(minimal)).1
+  let min_legacy_s = base_codec::json_stringify(present::as_shaped("AgentCardView", present::present_times(present::agent_card(min_agent, min_live, [], "en", c.now.to_double()), c)))
+  if min_typed_s != min_legacy_s {
+    panic("agentCard minimal typed/legacy byte mismatch:\ntyped=" + min_typed_s + "\nlegacy=" + min_legacy_s)
+  }
 }

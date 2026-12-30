@@ -2843,7 +2843,7 @@ fn lines_card(latest : signals::Signal[(Array[(String, String)], Int)]) -> (ui::
     if name == "agentCard" {
       let (lines, v) = latest.get()
       sfbase::Topic::{
-        value: Some(codec::Json::Object(collections::ordered_map_from_array([("latest", codec::Json::Array(collections::arr_map(lines, fn(l) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(l.0)), ("text", codec::Json::String(l.1))]; collections::ordered_map_from_array(pairs) })) }))), ("attention", codec::Json::Array([]))]))),
+        value: Some(codec::Json::Object(collections::ordered_map_from_array([("latest", codec::Json::Array(collections::arr_map(lines, fn(l) { codec::Json::Object(({ let pairs : Array[(String, codec::Json)] = [("key", codec::Json::String(l.0)), ("text", codec::Json::String(l.1))]; collections::ordered_map_from_array(pairs) })) }))), ("attention", codec::Json::Array([])), ("tasks", codec::Json::Array([])), ("plan", codec::Json::Array([]))]))),
         error: Option::None,
         version: v,
       }

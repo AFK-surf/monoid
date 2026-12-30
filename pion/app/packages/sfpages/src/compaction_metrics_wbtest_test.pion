@@ -1,41 +1,39 @@
 // White-box UI tests for compaction metrics in `usage_tiles_node`.
 
-import "codec"
-import "collections"
+import "core_bus"
 import "sf"
 import "sfbase"
 import "signals"
 import "ui"
 
-fn cm_card_json(compaction_text : String, compaction_level : String, compaction_tip : String) -> codec::Json {
-  let ctx_pairs : Array[(String, codec::Json)] = [
-    ("percent", codec::Json::Number(42.0, Some("42"))),
-    ("text", codec::Json::String("420K / 1M")),
-    ("level", codec::Json::String("ok")),
-  ]
-  if compaction_text != "" {
-    ctx_pairs.push(("compactionText", codec::Json::String(compaction_text)))
+fn cm_card(compaction_text : String, compaction_level : String, compaction_tip : String) -> core_bus::TypedAgentCardView {
+  core_bus::TypedAgentCardView::{
+    work: None,
+    cost: Some("$1.25"),
+    tokens: None,
+    cache: Some(core_bus::TypedAgentCardMeter::{
+      percent: 85.0, text: "85%", level: "ok", unknown: None, compacted: None,
+      compactions: None, compactions_recent: None, compaction_level: None, compaction_text: None, compaction_tip: None,
+    }),
+    context: Some(core_bus::TypedAgentCardMeter::{
+      percent: 42.0, text: "420K / 1M", level: "ok", unknown: None, compacted: None,
+      compactions: None, compactions_recent: None,
+      compaction_level: if compaction_level != "" { Some(compaction_level) } else { None },
+      compaction_text: if compaction_text != "" { Some(compaction_text) } else { None },
+      compaction_tip: if compaction_tip != "" { Some(compaction_tip) } else { None },
+    }),
+    jobs: None,
+    latest: core_bus::Rows::of([]),
+    attention: core_bus::Rows::of([]),
+    tasks: core_bus::Rows::of([]),
+    plan: core_bus::Rows::of([]),
+    plan_text: None, work_line: None, work_mark: None, work_mark_short: None, work_mark_count: None,
   }
-  if compaction_level != "" {
-    ctx_pairs.push(("compactionLevel", codec::Json::String(compaction_level)))
-  }
-  if compaction_tip != "" {
-    ctx_pairs.push(("compactionTip", codec::Json::String(compaction_tip)))
-  }
-  codec::Json::Object(collections::ordered_map_from_array([
-    ("cost", codec::Json::String("$1.25")),
-    ("cache", codec::Json::Object(collections::ordered_map_from_array([
-      ("percent", codec::Json::Number(85.0, Some("85"))),
-      ("text", codec::Json::String("85%")),
-      ("level", codec::Json::String("ok")),
-    ]))),
-    ("context", codec::Json::Object(collections::ordered_map_from_array(ctx_pairs))),
-  ]))
 }
 
 test "usage_tiles_node: keeps all three tiles strictly 2-row even when compactionText is present" {
   sf::set_words(sfbase::fill)
-  let card_sig : signals::Signal[Option[codec::Json]] = signals::signal(Some(cm_card_json("", "", "")), same=fn(_, _) { false })
+  let card_sig : signals::Signal[Option[core_bus::TypedAgentCardView]] = signals::signal(Some(cm_card("", "", "")), same=fn(_, _) { false })
   let t = ui::Tester::new(fn(c) {
     sf::begin(c) |> ignore
     c.with_theme(sf::ui_theme(), fn() { ui::old_views_here(c) })
@@ -54,13 +52,13 @@ test "usage_tiles_node: keeps all three tiles strictly 2-row even when compactio
   }
 
   // Amber & red states: compactionText lives in the card footer line, not as a 3rd row inside the context tile
-  card_sig.set(Some(cm_card_json("压缩 6 次", "amber", "累计压缩 6 次，近 3 小时 3 次")))
+  card_sig.set(Some(cm_card("压缩 6 次", "amber", "累计压缩 6 次，近 3 小时 3 次")))
   t.frame()
   if t.find("压缩 6 次") is Some(_) {
     panic("usage_tiles_node should stay 2-row and not render compactionText inside the context tile")
   }
 
-  card_sig.set(Some(cm_card_json("压缩 12 次", "red", "累计压缩 12 次，近 3 小时 6 次")))
+  card_sig.set(Some(cm_card("压缩 12 次", "red", "累计压缩 12 次，近 3 小时 6 次")))
   t.frame()
   if t.find("压缩 12 次") is Some(_) {
     panic("usage_tiles_node should stay 2-row and not render compactionText inside the context tile")
