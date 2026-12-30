@@ -95,7 +95,7 @@ pub fn sql_chat_by_client_key() -> String {
 }
 
 pub fn sql_chat_by_client_key_any() -> String {
-  "SELECT station, archived, id, json, unread FROM (SELECT 0 AS prio, station, archived, id, json, unread FROM (SELECT station, archived, id, json, unread FROM chat WHERE station = ?1 AND +archived = 0 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1) UNION ALL SELECT 1 AS prio, station, archived, id, json, unread FROM (SELECT station, archived, id, json, unread FROM chat WHERE station = ?1 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1)) ORDER BY prio LIMIT 1"
+  "SELECT station, archived, id, json, unread FROM (SELECT station, archived, id, json, unread FROM chat WHERE station = ?1 AND +archived = 0 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1) UNION ALL SELECT station, archived, id, json, unread FROM (SELECT station, archived, id, json, unread FROM chat WHERE station = ?1 AND +archived != 0 AND client_key IS NOT NULL AND client_key = ?2 LIMIT 1)"
 }
 
 pub fn sql_outbox_one() -> String {
@@ -405,8 +405,18 @@ pub fn get_chat_by_client_key(
   if station.length() == 0 || client_key.length() == 0 {
     return sql::SqlResult::Ok(None)
   }
-  let stmt = if active_only { sql_chat_by_client_key() } else { sql_chat_by_client_key_any() }
-  first_chat_record(db, stmt, [sql::SqlParam::Text(station), sql::SqlParam::Text(client_key)])
+  let params = [sql::SqlParam::Text(station), sql::SqlParam::Text(client_key)]
+  if active_only { return first_chat_record(db, sql_chat_by_client_key(), params) }
+  let mut best : Option[ChatRecord] = None
+  match db.query_each(sql_chat_by_client_key_any(), params, fn(r : sql::SqlRow) -> Bool {
+    let rec = chat_record_of(r)
+    if rec.archived == 0 { best = Some(rec); return false }
+    if best.is_none() { best = Some(rec) }
+    true
+  }) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(best)
+  }
 }
 
 /// A listed chat named by its session (`client/core-ts/src/db/chat-reads.ts` `session`: its id and title, of

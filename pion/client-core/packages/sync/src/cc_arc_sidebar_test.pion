@@ -662,6 +662,7 @@ test "Arc preload matches uncached output across stations, honors 64-station cap
   let _ = c0.db.run("INSERT INTO moved (station, session, there_station, thread, there, at, came) VALUES (?1, 's1moved', ?2, 999, 1, 1000, 1)", params=[
     base_codec::json_str(pa_station(1)), base_codec::json_str(pa_station(2)),
   ])
+  let _ = c0.db.run("INSERT INTO changing (station, id, json) VALUES (?1, 1, '{\"kind\":\"rename\",\"thread\":1,\"title\":\"RenamedOnA\"}')", params=[base_codec::json_str(pa_station(0))])
   let _ = c0.db.run("INSERT INTO changing (station, id, json) VALUES (?1, 1, '{\"kind\":\"rename\",\"thread\":101,\"title\":\"RenamedOnB\"}')", params=[base_codec::json_str(pa_station(1))])
   let _ = store::put_workspace_pref(c0.db, OPS_WS, "choice:folders", base_codec::json_stringify(base_codec::json_obj([
     ("folders", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("f0")), ("name", base_codec::json_str("F0"))])])),
@@ -677,12 +678,16 @@ test "Arc preload matches uncached output across stations, honors 64-station cap
     }
   }
   let c_warm = make_core(s.sh)
+  let warm_from = s.ran.length()
   let warm_json = render(c_warm)
+  let mut warm_moved_sql = 0
+  for i in warm_from..<s.ran.length() { if s.ran[i] == store::sql_moved_from_stations() { warm_moved_sql += 1 } }
   let c_uncached = make_core(s.sh)
   c_uncached.db.set_read_only(true)
   let uncached_json = render(c_uncached)
+  gp_must(warm_moved_sql == 0, "cold 3-station preload reused moved snapshot (0 list_moved_from_stations), got " + warm_moved_sql.to_string())
   gp_must(warm_json == uncached_json, "warm preload matches uncached output byte-for-byte")
-  gp_must(warm_json.contains("RenamedOnB") && !warm_json.contains("s1moved"), "station B changing applied and moved excluded")
+  gp_must(warm_json.contains("RenamedOnA") && warm_json.contains("RenamedOnB") && !warm_json.contains("s1moved"), "station A/B changing applied and moved excluded")
   gp_must(c_warm.moved_rows_if_held(c_uncached.db, [pa_station(0)]).is_none(), "moved_rows_if_held rejects other db handle")
   c_uncached.db.close()
 
@@ -701,6 +706,7 @@ test "Arc preload matches uncached output across stations, honors 64-station cap
   // Widened preload failures fall back cleanly to required stations alone.
   let fail_moved = [true]
   let fail_chg = [true]
+  let chg_retries : Array[String] = []
   let wrapped = shell::Shell::stood_in(
     rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -712,9 +718,14 @@ test "Arc preload matches uncached output across stations, honors 64-station cap
           fail_moved[0] = false
           return shell::AskResult::Err(shell::ShellError::{ message: "injected moved widen err" })
         }
-        if fail_chg[0] && q.contains("FROM changing WHERE") && ps.contains(pa_station(2)) {
-          fail_chg[0] = false
-          return shell::AskResult::Err(shell::ShellError::{ message: "injected changing widen err" })
+        if q.contains("FROM changing WHERE") {
+          if fail_chg[0] && ps.contains(pa_station(2)) {
+            fail_chg[0] = false
+            return shell::AskResult::Err(shell::ShellError::{ message: "injected changing widen err" })
+          }
+          if !fail_chg[0] && chg_retries.length() == 0 {
+            chg_retries.push(ps)
+          }
         }
       }
       s.answer(op, args)
@@ -726,7 +737,8 @@ test "Arc preload matches uncached output across stations, honors 64-station cap
   gp_must(c_fb.moved_snapshots_read([(pa_station(1), "s1moved")], extra_stations=[pa_station(2)]), "moved widened error falls back to required station")
   gp_must(!fail_moved[0] && c_fb.moved_cache.stations.contains(pa_station(1)) && !c_fb.moved_cache.stations.contains(pa_station(2)), "fallback cached only required moved station")
   let fb_json = render(c_fb)
-  gp_must(!fail_chg[0] && fb_json == uncached_json, "changing widened error falls back cleanly with identical output")
+  gp_must(!fail_chg[0] && chg_retries.length() == 1 && chg_retries[0].contains(pa_station(0)) && !chg_retries[0].contains(pa_station(1)) && !chg_retries[0].contains(pa_station(2)), "retried changing query must contain only station A")
+  gp_must(fb_json.contains("RenamedOnA") && fb_json == uncached_json, "changing widened error falls back cleanly with station A label and identical output")
   c_fb.db.close()
   s.dispose()
 }

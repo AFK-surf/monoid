@@ -233,10 +233,13 @@ pub let KEPT_LANGUAGE_TABLES : Array[String] = ["chat_row", "profile_row", "prof
 
 pub fn kept_for_language(db : sql::Sql, lang : String, tables~ : Array[String] = KEPT_LANGUAGE_TABLES) -> Unit {
   if db.is_read_only() { return }
+  let guard_ = DbGuard::new(["__kept_language__"], require_trusted=false)
+  let _ = guard_.settle(db)
+  let gen = guard_.gen_at(0).to_string() + "/" + db.soon_rollback_count().to_string()
   for table in tables {
     if !KEPT_LANGUAGE_TABLES.contains(table) { continue }
     let prefix = "kept language/" + table + "/"
-    let checked = prefix + lang
+    let checked = prefix + gen + "/" + lang
     if db.verified_tables.contains(checked) { continue }
     if !db.verified_tables.contains(table) { continue }
     let current = match table {
@@ -252,22 +255,18 @@ pub fn kept_for_language(db : sql::Sql, lang : String, tables~ : Array[String] =
       let current_end = current.slice(0, current.length() - 1) + "0"
       ("(key >= 'pion/' AND key < ?1) OR (key >= ?2 AND key < 'pion0')", [base_codec::json_str(current), base_codec::json_str(current_end)])
     }
-    let mut deleted = false
     match db.all("SELECT 1 FROM " + table + " WHERE " + clause + " LIMIT 1", params=params) {
       sql::SqlResult::Ok(rs) => {
         if rs.length() > 0 {
-          deleted = true
           if db.run("DELETE FROM " + table + " WHERE " + clause, params=params) is sql::SqlResult::Err(_) { return }
         }
       }
       sql::SqlResult::Err(_) => return
     }
-    if !deleted || !db.has_soon_open() {
-      for k in db.verified_tables.keys() {
-        if k.starts_with(prefix) { db.verified_tables.remove(k) }
-      }
-      db.verified_tables.set(checked, true)
+    for k in db.verified_tables.keys() {
+      if k.starts_with(prefix) { db.verified_tables.remove(k) }
     }
+    db.verified_tables.set(checked, true)
   }
 }
 

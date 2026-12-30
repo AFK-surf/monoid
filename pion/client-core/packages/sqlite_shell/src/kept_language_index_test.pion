@@ -231,7 +231,7 @@ test "get_chat_by_client_key uses chat_client index in one query and prefers act
   let plan = lines.join(" | ")
   let mut idx_hits = 0
   for line in lines { if line.contains("SEARCH chat USING INDEX chat_client") { idx_hits += 1 } }
-  kli_must(idx_hits == 2 && !plan.contains("SCAN chat"), "client_key plan (expect 2 chat_client seeks): " + plan)
+  kli_must(idx_hits == 2 && !plan.contains("SCAN chat") && !plan.contains("TEMP B-TREE"), "client_key plan (expect 2 chat_client seeks, no TEMP B-TREE): " + plan)
   // Insert archived row BEFORE active row so archived has the smaller rowid.
   kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 1, 'old', 1.0, 100, 'ck-both', '{\"id\":\"old\",\"clientKey\":\"ck-both\"}')")
   kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 0, 'live', 2.0, 200, 'ck-both', '{\"id\":\"live\",\"clientKey\":\"ck-both\"}')")
@@ -258,5 +258,58 @@ test "get_chat_by_client_key uses chat_client index in one query and prefers act
     sql::SqlResult::Ok(None) => ()
     _ => panic("active_only excludes archived")
   }
+  s.dispose()
+}
+
+test "kept_for_language invalidates across ROLLBACK, rollback_soon, and language switches" {
+  let s = SqliteShell::new(effect::Runtime::new())
+  s.seed_empty_account("kli-lang-tx")
+  let db = kli_open(s, "kli-lang-tx")
+  let en_key = store::LISTED_CHAT_KEY_PREFIX + "en/c1"
+  let zh_key = store::LISTED_CHAT_KEY_PREFIX + "zh/c2"
+
+  // (a) BEGIN IMMEDIATE -> sweep zh deletes en -> ROLLBACK -> re-sweep zh must delete restored en row.
+  kli_run(db, "INSERT INTO chat_row (station, id, key, whole, sent) VALUES ('ws/a', 'c1', '" + en_key + "', '{}', '{}')")
+  let _ = db.exec("BEGIN IMMEDIATE")
+  store::kept_for_language(db, "zh", tables=["chat_row"])
+  kli_must(kli_texts(db, "SELECT count(*) FROM chat_row")[0] == "0", "tx deleted en row")
+  let _ = db.exec("ROLLBACK")
+  kli_must(kli_texts(db, "SELECT count(*) FROM chat_row")[0] == "1", "rollback restored en row")
+  store::kept_for_language(db, "zh", tables=["chat_row"])
+  kli_must(kli_texts(db, "SELECT count(*) FROM chat_row")[0] == "0", "re-sweep after ROLLBACK deletes restored en row")
+
+  // (b) in_soon_tx sweeping same table twice -> rollback_soon -> re-sweep zh must delete restored en row.
+  let no_sched = fn(_f : () -> Unit) -> () -> Unit { fn() -> Unit {} }
+  let db2 = kli_open(s, "kli-lang-tx-b")
+  kli_run(db2, "INSERT INTO chat_row (station, id, key, whole, sent) VALUES ('ws/a', 'c1', '" + en_key + "', '{}', '{}')")
+  match db2.in_soon_tx(no_sched, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::kept_for_language(db2, "zh", tables=["chat_row", "chat_row"])
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  kli_must(kli_texts(db2, "SELECT count(*) FROM chat_row")[0] == "0", "in_soon_tx deleted en row")
+  let _ = db2.rollback_soon()
+  kli_must(kli_texts(db2, "SELECT count(*) FROM chat_row")[0] == "1", "rollback_soon restored en row")
+  store::kept_for_language(db2, "zh", tables=["chat_row"])
+  kli_must(kli_texts(db2, "SELECT count(*) FROM chat_row")[0] == "0", "re-sweep after rollback_soon deletes restored en row")
+
+  // (c) mark en -> in_soon_tx switch to zh (deletes en, writes zh) -> commit -> switch back to en deletes zh row.
+  let db3 = kli_open(s, "kli-lang-tx-c")
+  store::kept_for_language(db3, "en", tables=["chat_row"])
+  kli_run(db3, "INSERT INTO chat_row (station, id, key, whole, sent) VALUES ('ws/a', 'c1', '" + en_key + "', '{}', '{}')")
+  match db3.in_soon_tx(no_sched, fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
+    store::kept_for_language(db3, "zh", tables=["chat_row"])
+    kli_run(db3, "INSERT INTO chat_row (station, id, key, whole, sent) VALUES ('ws/a', 'c2', '" + zh_key + "', '{}', '{}')")
+    sql::SqlResult::Ok(())
+  }) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let _ = db3.flush_soon()
+  kli_must(kli_texts(db3, "SELECT count(*) FROM chat_row WHERE key = '" + zh_key + "'")[0] == "1", "zh row committed")
+  store::kept_for_language(db3, "en", tables=["chat_row"])
+  kli_must(kli_texts(db3, "SELECT count(*) FROM chat_row")[0] == "0", "switching back to en deletes zh row")
   s.dispose()
 }
