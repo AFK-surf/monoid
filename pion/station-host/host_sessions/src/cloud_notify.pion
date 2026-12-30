@@ -255,7 +255,7 @@ fn cloud_notifier_apply_login_deadline(
     _ => return notice
   }
   let card = match base_codec::json_parse(card_raw) { Ok(j) => j; Err(_) => return notice }
-  if field(card, "type") == "text" || field(card, "type") == "options" {
+  if field(card, "type") == "text" || field(card, "type") == "options" || field(card, "type") == "questions" {
     let mut kind = "reply"
     for k in ["move", "retire", "mcpServer"] {
       if prop(card, k) is Obj(_) { kind = "approval" }

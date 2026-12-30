@@ -2072,12 +2072,49 @@ fn ask_multi_post(long? : Bool, settled? : Bool) -> codec::Json {
 }
 
 ///|
+/// A multi-question decision card at the chat's end for offscreen rendering (`chat-ask-questions*`).
+fn ask_questions_post(settled? : Bool) -> codec::Json {
+  let settled = match settled { Some(x) => x, None => false }
+  let q1 = codec::Json::Object(collections::ordered_map_from_array([
+    ("question", codec::Json::String("这轮发布先推到哪个环境？")),
+    ("options", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("预发环境")), ("detail", codec::Json::String("先在预发验证稳定性与离屏对比")), ("recommended", codec::Json::True)])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("生产集群")), ("detail", codec::Json::String("直接推送到正式通道"))])),
+    ])),
+  ]))
+  let q2 = codec::Json::Object(collections::ordered_map_from_array([
+    ("question", codec::Json::String("合并前需要一起跑哪些检查？")),
+    ("multiple", codec::Json::True),
+    ("options", codec::Json::Array([
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("跑全量单测")), ("detail", codec::Json::String("覆盖 station、client-core 与界面测试")), ("recommended", codec::Json::True)])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("离屏截图对比")), ("detail", codec::Json::String("核对桌面 1280 与手机 390 视口"))])),
+      codec::Json::Object(collections::ordered_map_from_array([("label", codec::Json::String("同步五语言词表")), ("detail", codec::Json::String("补齐 zh / zh-TW / en / ja / ko 词条"))])),
+    ])),
+  ]))
+  let decision = if settled {
+    codec::Json::Object(collections::ordered_map_from_array([
+      ("resolved", codec::Json::True),
+      ("dismissed", codec::Json::False),
+      ("text", codec::Json::String("你已回答 2 个问题")),
+      ("chosenAnswers", codec::Json::Array([
+        codec::Json::Array([codec::Json::String("预发环境")]),
+        codec::Json::Array([codec::Json::String("跑全量单测"), codec::Json::String("离屏截图对比")]),
+      ])),
+    ]))
+  } else {
+    codec::Json::Object(collections::ordered_map_from_array([("resolved", codec::Json::False)]))
+  }
+  msg(64, "agent", by_agent("Anthropic", "claude", "s-c1"), "合并前请确认下面两个问题：", "刚刚", ({ let pairs : Array[(String, codec::Json)] = [("ending", codec::Json::String("need_decision")), ("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("questions")), ("assigneeText", codec::Json::String("等 林 决定")), ("questions", codec::Json::Array([q1, q2]))]))), ("decision", decision), ("asked", if settled { codec::Json::False } else { codec::Json::True }), ("createdAt", codec::Json::Number(1.0e9, Option::None))]; collections::ordered_map_from_array(pairs) }))
+}
+
+///|
 /// The chat `v` with what was answered here in it.
 pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json {
   let seeded = f.mode == "chat-cards"
   let ask_end = f.mode == "chat-ask-end"
   let ask_text = f.mode == "chat-ask-text"
   let ask_multi = f.mode == "chat-ask-multi" || f.mode == "chat-ask-multi-busy" || f.mode == "chat-ask-multi-long" || f.mode == "chat-ask-multi-settled"
+  let ask_questions = f.mode == "chat-ask-questions" || f.mode == "chat-ask-questions-settled"
   // (chat-notice-many: its login's notice said three times, folded as one, what follows its first words behind it)
   let notice_many = f.mode == "chat-notice-many"
   // (chat-file-alone: its last message a file of its agent's, no words with it)
@@ -2126,7 +2163,7 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
   let bitwarden = f.mode == "chat-bitwarden-approve" || f.mode == "chat-bitwarden-disabled"
   // (chat-plugin…: an agent's ask to install a plugin, plugin_fixture.pion)
   let plugin = plugin_mode(f.mode)
-  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !ask_multi && !notice_many && !file_alone && !rig && !bitwarden && !plugin) {
+  if session != "s-c1" || (fix_decided.is_empty() && !seeded && !vault && !vault_browse && !phone && !signin && !ask_end && !ask_text && !ask_multi && !ask_questions && !notice_many && !file_alone && !rig && !bitwarden && !plugin) {
     return v
   }
   match v {
@@ -2244,6 +2281,18 @@ pub fn with_cards(f : Fixture, v : codec::Json, session : String) -> codec::Json
       }
       if ask_multi {
         let card = ask_multi_post(long=f.mode == "chat-ask-multi-long", settled=f.mode == "chat-ask-multi-settled")
+        let card_seq = settings::number(Some(card), "seq")
+        let mut at = all.length()
+        for i, x in all {
+          if settings::number(Some(x), "seq") > card_seq {
+            at = i
+            break
+          }
+        }
+        collections::arr_insert(all, at, card)
+      }
+      if ask_questions {
+        let card = ask_questions_post(settled=f.mode == "chat-ask-questions-settled")
         let card_seq = settings::number(Some(card), "seq")
         let mut at = all.length()
         for i, x in all {

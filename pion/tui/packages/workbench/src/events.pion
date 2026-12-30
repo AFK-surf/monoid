@@ -64,6 +64,7 @@ fn Workbench::close_overlay(self : Workbench) -> Array[Action] {
   self.overlay = Overlay::None
   self.field.text = ""
   self.result = ""
+  self.card_notice = ""
   []
 }
 

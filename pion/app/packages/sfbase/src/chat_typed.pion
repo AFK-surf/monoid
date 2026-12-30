@@ -323,7 +323,7 @@ fn ct_elsewhere(e : core_bus::TypedChatSentElsewhere) -> Elsewhere {
 ///|
 fn ct_card(c : core_bus::TypedMessageCard) -> Card {
   Card::{
-    kind: c.card_type, assignee_text: c.assignee_text, assignee: c.assignee.unwrap_or(""), options: c.options,
+    kind: c.card_type, assignee_text: c.assignee_text, assignee: c.assignee.unwrap_or(""), options: c.options, questions: c.questions,
     multiple: c.multiple.unwrap_or(false), placeholder: c.placeholder.unwrap_or(""), login: c.login.unwrap_or(""), station: c.station.unwrap_or(""), vault: c.vault.unwrap_or(""),
     ask: c.vault_ask,
     signin: c.signin_ask,

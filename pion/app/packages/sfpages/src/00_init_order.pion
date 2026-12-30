@@ -5497,6 +5497,8 @@ let reply_fields : collections::OrderedMap[String, ui::Field] = collections::ord
 let reply_cards : collections::OrderedMap[String, (String, view::View, () -> Bool)] = collections::ordered_map_new()
 // monoid-process-global: multi-select option drafts keyed by (station, thread, seq)
 let option_picks : collections::OrderedMap[String, signals::Signal[Array[String]]] = collections::ordered_map_new()
+// monoid-process-global: multi-question card drafts keyed by (station, thread, seq)
+let question_picks : collections::OrderedMap[String, signals::Signal[Array[Array[String]]]] = collections::ordered_map_new()
 
 // origin: message_decision_node.mbt:841:1:35:35
 fn cache_cold_card() -> ui::Style {

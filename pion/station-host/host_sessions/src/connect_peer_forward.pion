@@ -1281,7 +1281,7 @@ fn group_call_post(
   let timeout_ms = host_connects::group_post_timeout_ms(w)
   let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms
   let cancelled = AtomicInt::new(0)
-  let meta = host_connects::GroupPostMeta::{ session: "", identity: "", state: "" }
+  let meta = host_connects::GroupPostMeta::{ session: "", identity: "", state: "", db_text: None, db_card_raw: None }
   let reply : Channel[Result[String, String]] = Channel::new(1)
   if !bridge.send_outbound(local, host_connects::GroupOutboundCmd::Post(workspace, space, topic, text, card_raw, out_files.to_imm(), meta, deadline_ms, cancelled, reply)) {
     return Err("group connect " + local + " is not connected")
@@ -1344,7 +1344,7 @@ fn group_call_edit(
   let timeout_ms = host_connects::group_post_timeout_ms(w)
   let deadline_ms = clock_monotonic_us() / 1000L + timeout_ms
   let cancelled = AtomicInt::new(0)
-  let meta = host_connects::GroupPostMeta::{ session: "", identity: "", state: "" }
+  let meta = host_connects::GroupPostMeta::{ session: "", identity: "", state: "", db_text: None, db_card_raw: None }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   if !bridge.send_outbound(local, host_connects::GroupOutboundCmd::Edit(workspace, space, topic, ts, text, meta, deadline_ms, cancelled, reply)) {
     return Err("group connect " + local + " is not connected")
