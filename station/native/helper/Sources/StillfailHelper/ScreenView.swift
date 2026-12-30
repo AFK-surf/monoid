@@ -264,6 +264,14 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   var lastConfig = Data()
   var tick = 0
   var ended = false
+  private let stopLock = NSLock()
+  /// Overridable seams for deterministic teardown unit tests.
+  var releaseWaitTimeout: TimeInterval = 2
+  var waitForRelease: (DispatchSemaphore, TimeInterval) -> DispatchTimeoutResult = {
+    $0.wait(timeout: .now() + $1)
+  }
+  var endCurtain: () -> Void = { DispatchQueue.main.async { Curtain.shared.ended() } }
+  var endVirtualDisplay: () -> Void = { VirtualDisplays.shared.ended() }
   /// Keeps the display on while the view is open (0: none held).
   var awake: IOPMAssertionID = 0
   /// The window shown alone (message 10; `window` as it opened), none: the whole display; its frame in global points as
@@ -279,7 +287,7 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
   /// asked at the next look), on `queue`.
   var windowsSeen: [WindowSeen]?
 
-  init(channel: Channel, options: [String: Any]) {
+  init(channel: Channel, options: [String: Any], coordinator: ScreenInputHoldCoordinator = .shared) {
     self.channel = channel
     let displayID = (options["display"] as? NSNumber).map { CGDirectDisplayID($0.uint32Value) } ?? CGMainDisplayID()
     selectedDisplay = displayID
@@ -296,7 +304,12 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     transferFull = chroma444
     p3 = !jpeg && (options["gamut"] as? String) == "p3"
     windowID = (options["window"] as? NSNumber).map { CGWindowID($0.uint32Value) }
-    input = ScreenInput(channel: channel, displayID: displayID, gamepadMouse: (options["gamepadMouse"] as? Bool) == true)
+    input = ScreenInput(
+      channel: channel,
+      displayID: displayID,
+      gamepadMouse: (options["gamepadMouse"] as? Bool) == true,
+      coordinator: coordinator
+    )
     pointerLock = PointerLockWatch(channel: channel)
     microphone = ViewMicrophone(say: { said in channel.sendJSON(4, said) })
     super.init()
@@ -755,28 +768,52 @@ class ScreenView: NSObject, SCStreamOutput, SCStreamDelegate {
     sound?.end()
     pointerLock.end()
     microphone.end()
-    // (what its input and controllers hold let go of, after the input before it, before the curtain or display goes)
-    let released = DispatchSemaphore(value: 0)
-    input.queue.async { [self] in
-      self.input.releaseAll()
-      released.signal()
-    }
-    if !Thread.isMainThread {
-      _ = released.wait(timeout: .now() + 2)
-    }
-    // (the last view of the Mac takes the curtain away)
-    if counted {
+    let (needCurtain, needVirtualDisplay) = stopLock.withLock {
+      let c = counted
+      let v = onDisplayOfItsOwn
       counted = false
+      onDisplayOfItsOwn = false
+      return (c, v)
+    }
+    if needCurtain {
       ScreenView.unframedLock.lock()
       ScreenView.unframed[ObjectIdentifier(self)] = nil
       ScreenView.unframedLock.unlock()
-      DispatchQueue.main.async { Curtain.shared.ended() }
     }
-    // (the last view of a display of the helper's own takes it away)
-    if onDisplayOfItsOwn {
-      onDisplayOfItsOwn = false
-      VirtualDisplays.shared.ended()
+    let finishTeardown: () -> Void = { [self] in
+      if needCurtain { self.endCurtain() }
+      if needVirtualDisplay { self.endVirtualDisplay() }
     }
+    // (what its input and controllers hold let go of, after the input before it, before the curtain or display goes)
+    let releaseLock = NSLock()
+    var releaseDone = false
+    var teardownDeferred = false
+    let released = DispatchSemaphore(value: 0)
+    input.queue.async { [self] in
+      self.input.releaseAll()
+      let runTeardown = releaseLock.withLock {
+        releaseDone = true
+        return teardownDeferred
+      }
+      released.signal()
+      if runTeardown { finishTeardown() }
+    }
+    let runSyncTeardown: Bool
+    if Thread.isMainThread {
+      runSyncTeardown = releaseLock.withLock {
+        if releaseDone { return true }
+        teardownDeferred = true
+        return false
+      }
+    } else {
+      let waited = waitForRelease(released, releaseWaitTimeout)
+      runSyncTeardown = releaseLock.withLock {
+        if waited == .success || releaseDone { return true }
+        teardownDeferred = true
+        return false
+      }
+    }
+    if runSyncTeardown { finishTeardown() }
     queue.sync {
       ended = true
       timer?.cancel()

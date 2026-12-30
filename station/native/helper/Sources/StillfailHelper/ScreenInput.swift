@@ -2,6 +2,178 @@
 import CoreGraphics
 import Foundation
 
+/// Process-wide hold ownership tracker shared across ScreenInput views.
+/// All hold mutations and their paired event delivery execute under `lock` so
+/// closing one connection never releases inputs taken over by another view or
+/// interleaves a stale up after a newer down.
+final class ScreenInputHoldCoordinator: @unchecked Sendable {
+  static let shared = ScreenInputHoldCoordinator()
+
+  struct HeldButton {
+    let button: CGMouseButton
+    var owner: UInt64
+  }
+
+  struct HeldKey {
+    let keycode: CGKeyCode
+    var owner: UInt64
+    var extraFlags: UInt64
+  }
+
+  private let lock = NSLock()
+  private var nextOwnerID: UInt64 = 1
+  private var heldButtons: [HeldButton] = []
+  private var heldKeys: [HeldKey] = []
+  private var lastMouseOwner: UInt64?
+
+  func allocateOwner() -> UInt64 {
+    lock.withLock {
+      let id = nextOwnerID
+      nextOwnerID &+= 1
+      if nextOwnerID == 0 { nextOwnerID = 1 }
+      return id
+    }
+  }
+
+  func sendMouseDown(button: CGMouseButton, owner: UInt64, _ body: () -> Bool) -> Bool {
+    lock.withLock {
+      let recorded = body()
+      lastMouseOwner = owner
+      if recorded {
+        if let idx = heldButtons.firstIndex(where: { $0.button == button }) {
+          if heldButtons[idx].owner != owner {
+            heldButtons.remove(at: idx)
+            heldButtons.append(HeldButton(button: button, owner: owner))
+          }
+        } else {
+          heldButtons.append(HeldButton(button: button, owner: owner))
+        }
+      }
+      return recorded
+    }
+  }
+
+  func sendMouseUp(button: CGMouseButton, owner: UInt64, _ body: () -> Void) -> Bool {
+    lock.withLock {
+      body()
+      lastMouseOwner = owner
+      heldButtons.removeAll { $0.button == button }
+      return heldButtons.contains { $0.owner == owner }
+    }
+  }
+
+  func sendAndCheckButtonsOwned(by owner: UInt64, _ body: () -> Void) -> Bool {
+    lock.withLock {
+      body()
+      lastMouseOwner = owner
+      return heldButtons.contains { $0.owner == owner }
+    }
+  }
+
+  func sendMouseEvent(owner: UInt64, updatesPointer: Bool, _ body: () -> Void) {
+    lock.withLock {
+      body()
+      if updatesPointer { lastMouseOwner = owner }
+    }
+  }
+
+  func sendGamepadMove(owner: UInt64, mouseMask: Int, _ sendEvent: (Int) -> Void) {
+    lock.withLock {
+      var effectiveMask = 0
+      if mouseMask & 1 != 0, heldButtons.contains(where: { $0.button == .left && $0.owner == owner }) {
+        effectiveMask |= 1
+      }
+      if mouseMask & 2 != 0, heldButtons.contains(where: { $0.button == .right && $0.owner == owner }) {
+        effectiveMask |= 2
+      }
+      sendEvent(effectiveMask)
+      lastMouseOwner = owner
+    }
+  }
+
+  func sendKeyDown(keycode: CGKeyCode, owner: UInt64, flags: UInt64, _ body: () -> Bool) {
+    let extra = flags & ~ScreenInput.modifierFlagsMask
+    lock.withLock {
+      if body() {
+        if let idx = heldKeys.firstIndex(where: { $0.keycode == keycode }) {
+          if heldKeys[idx].owner == owner {
+            heldKeys[idx].extraFlags = extra
+          } else {
+            heldKeys.remove(at: idx)
+            heldKeys.append(HeldKey(keycode: keycode, owner: owner, extraFlags: extra))
+          }
+        } else {
+          heldKeys.append(HeldKey(keycode: keycode, owner: owner, extraFlags: extra))
+        }
+      }
+    }
+  }
+
+  func sendKeyUp(keycode: CGKeyCode, owner: UInt64, flags: UInt64, _ sendEvent: (UInt64) -> Void) {
+    lock.withLock {
+      heldKeys.removeAll { $0.keycode == keycode }
+      var effectiveFlags = flags
+      if ScreenInput.modifierMask(for: keycode) != 0 {
+        let otherMods = heldKeys
+          .filter { $0.owner != owner }
+          .reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1.keycode) }
+        effectiveFlags |= otherMods
+      }
+      sendEvent(effectiveFlags)
+    }
+  }
+
+  func sendSyntheticKeyTap(keycode: CGKeyCode, _ body: () -> Void) {
+    lock.withLock {
+      body()
+      heldKeys.removeAll { $0.keycode == keycode }
+    }
+  }
+
+  /// Non-blocking check from another thread whether the coordinator lock is currently held (for deterministic tests).
+  var isLocked: Bool {
+    guard lock.try() else { return true }
+    lock.unlock()
+    return false
+  }
+
+  func releaseMouseIfOwned(button: CGMouseButton, owner: UInt64, _ body: () -> Void) -> Bool {
+    lock.withLock {
+      if let idx = heldButtons.firstIndex(where: { $0.button == button && $0.owner == owner }) {
+        heldButtons.remove(at: idx)
+        body()
+      }
+      return heldButtons.contains { $0.owner == owner }
+    }
+  }
+
+  func releaseKeyIfOwned(keycode: CGKeyCode, owner: UInt64, _ body: () -> Void) {
+    lock.withLock {
+      if let idx = heldKeys.firstIndex(where: { $0.keycode == keycode && $0.owner == owner }) {
+        heldKeys.remove(at: idx)
+        body()
+      }
+    }
+  }
+
+  func releaseOwned(
+    by owner: UInt64,
+    allowed: Bool,
+    emit: ([HeldButton], [HeldKey], UInt64, Bool) -> Void
+  ) {
+    lock.withLock {
+      let ownedButtons = heldButtons.filter { $0.owner == owner }
+      let ownedKeys = heldKeys.filter { $0.owner == owner }
+      let mouseStillCurrent = lastMouseOwner == owner
+      heldButtons.removeAll { $0.owner == owner }
+      heldKeys.removeAll { $0.owner == owner }
+      guard allowed, !ownedButtons.isEmpty || !ownedKeys.isEmpty else { return }
+      let otherMods = heldKeys.reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1.keycode) }
+      emit(ownedButtons, ownedKeys, otherMods, mouseStillCurrent)
+    }
+  }
+}
+
 final class ScreenInput {
   let channel: Channel
   let displayID: CGDirectDisplayID
@@ -27,17 +199,27 @@ final class ScreenInput {
   var isInputAllowed: () -> Bool = { Status.inputAllowed() }
   var deliver: ((CGEvent, UInt64) -> Void)? = nil
   var currentLocation: (() -> CGPoint)? = nil
-  /// Inputs currently held by this view on `queue`, released by `releaseAll()` when the view stops.
-  private var heldButtons: [CGMouseButton] = []
+  /// Shared hold ownership coordinator and this view's unique owner ID.
+  let coordinator: ScreenInputHoldCoordinator
+  let ownerID: UInt64
+  /// Whether this view's last held mouse interaction on `queue` used relative coordinates.
   private var lastMouseRelative = false
-  private var heldKeys: [CGKeyCode] = []
-  private var heldKeyExtraFlags: [CGKeyCode: UInt64] = [:]
 
   static let modifierFlagsMask: UInt64 =
     CGEventFlags.maskShift.rawValue |
     CGEventFlags.maskControl.rawValue |
     CGEventFlags.maskAlternate.rawValue |
     CGEventFlags.maskCommand.rawValue
+
+  /// Strictly parse an unsigned 16-bit integer keycode (rejects booleans, floats, decimals, NaN/Inf, strings, nil/NSNull, negatives, > 65535).
+  static func parseKeycode(_ raw: Any?) -> CGKeyCode? {
+    guard let number = raw as? NSNumber else { return nil }
+    guard CFGetTypeID(number) != CFBooleanGetTypeID() else { return nil }
+    guard !CFNumberIsFloatType(number) else { return nil }
+    guard !(number is NSDecimalNumber) else { return nil }
+    guard let code = UInt16(exactly: number) else { return nil }
+    return CGKeyCode(code)
+  }
 
   /// Modifier CGEventFlags bit for a macOS virtual keycode (matches desktop_keycodes.pion).
   static func modifierMask(for keycode: CGKeyCode) -> UInt64 {
@@ -50,10 +232,17 @@ final class ScreenInput {
     }
   }
 
-  init(channel: Channel, displayID: CGDirectDisplayID, gamepadMouse: Bool = false) {
+  init(
+    channel: Channel,
+    displayID: CGDirectDisplayID,
+    gamepadMouse: Bool = false,
+    coordinator: ScreenInputHoldCoordinator = .shared
+  ) {
     self.channel = channel
     self.displayID = displayID
     self.gamepadMouse = gamepadMouse
+    self.coordinator = coordinator
+    self.ownerID = coordinator.allocateOwner()
     area = { CGDisplayBounds(displayID) }
     // (what it posts is marked: the curtain's tap lets the viewer's input through, never the Mac's own: Curtain.swift)
     source?.userData = Curtain.mark
@@ -99,8 +288,12 @@ final class ScreenInput {
   func paste() {
     guard isInputAllowed() else { return }
     let command = CGEventFlags.maskCommand.rawValue
-    send(CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true), flags: command)
-    send(CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false), flags: command)
+    let down = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: true)
+    let up = CGEvent(keyboardEventSource: source, virtualKey: 0x09, keyDown: false)
+    coordinator.sendSyntheticKeyTap(keycode: 0x09) {
+      send(down, flags: command)
+      send(up, flags: command)
+    }
   }
 
   /// UTF-16 chunks to type one character at a time on the lock screen: one code unit (or a surrogate pair) per event,
@@ -131,69 +324,125 @@ final class ScreenInput {
   func typeLocked(_ text: String) {
     guard isInputAllowed() else { return }
     for chunk in ScreenInput.lockedTextChunks(text) {
-      for down in [true, false] {
-        let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-        event?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-        send(event, flags: 0)
+      let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+      down?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+      let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+      up?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+      coordinator.sendSyntheticKeyTap(keycode: 0) {
+        send(down, flags: 0)
+        send(up, flags: 0)
       }
     }
   }
 
-  /// Release all mouse buttons, keys, and gamepad inputs still held by this view (on `queue`).
+  /// Send a gamepad stick movement, intersecting `mouseMask` with buttons still owned by this view in the coordinator.
+  func performGamepadMove(to: CGPoint, delta: (dx: Int64, dy: Int64), mouseMask: Int) {
+    coordinator.sendGamepadMove(owner: ownerID, mouseMask: mouseMask) { effectiveMask in
+      let type: CGEventType = effectiveMask & 1 != 0 ? .leftMouseDragged : effectiveMask & 2 != 0 ? .rightMouseDragged : .mouseMoved
+      let button: CGMouseButton = effectiveMask & 2 != 0 && effectiveMask & 1 == 0 ? .right : .left
+      let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: to, mouseButton: button)
+      event?.setIntegerValueField(.mouseEventDeltaX, value: delta.dx)
+      event?.setIntegerValueField(.mouseEventDeltaY, value: delta.dy)
+      send(event, flags: 0)
+    }
+  }
+
+  /// Send a gamepad-mapped mouse press through the shared hold coordinator (on `queue`).
+  func performGamepadMouseDown(button: CGMouseButton, flags: UInt64) {
+    let place = current()
+    let type: CGEventType = button == .right ? .rightMouseDown : .leftMouseDown
+    let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: place, mouseButton: button)
+    event?.setIntegerValueField(.mouseEventClickState, value: 1)
+    let recorded = coordinator.sendMouseDown(button: button, owner: ownerID) {
+      send(event, flags: flags)
+      return event != nil
+    }
+    pointer = place
+    if recorded { lastMouseRelative = true }
+  }
+
+  /// Release a gamepad-mapped mouse button only if this view still owns it in the coordinator (on `queue`).
+  func releaseOwnedGamepadMouse(button: CGMouseButton, flags: UInt64) {
+    let allowed = isInputAllowed()
+    let type: CGEventType = button == .right ? .rightMouseUp : button == .center ? .otherMouseUp : .leftMouseUp
+    let stillOwns = coordinator.releaseMouseIfOwned(button: button, owner: ownerID) {
+      guard allowed else { return }
+      let place = current()
+      let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: place, mouseButton: button)
+      event?.setIntegerValueField(.mouseEventClickState, value: 1)
+      send(event, flags: flags)
+    }
+    if !stillOwns { lastMouseRelative = false }
+  }
+
+  /// Send a gamepad-mapped key press through the shared hold coordinator (on `queue`).
+  func performGamepadKeyDown(keycode: CGKeyCode, flags: UInt64) {
+    let event = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: true)
+    coordinator.sendKeyDown(keycode: keycode, owner: ownerID, flags: flags) {
+      send(event, flags: flags)
+      return event != nil
+    }
+  }
+
+  /// Release a gamepad-mapped key only if this view still owns it in the coordinator (on `queue`).
+  func releaseOwnedGamepadKey(keycode: CGKeyCode, flags: UInt64) {
+    let allowed = isInputAllowed()
+    let event = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: false)
+    coordinator.releaseKeyIfOwned(keycode: keycode, owner: ownerID) {
+      if allowed { send(event, flags: flags) }
+    }
+  }
+
+  /// Release all mouse buttons, keys, and gamepad inputs still owned by this view (on `queue`).
   func releaseAll() {
-    let buttons = heldButtons
-    let keys = heldKeys
-    let extraFlags = heldKeyExtraFlags
+    pads.release(post: false)
     let wasRelative = lastMouseRelative
     let hadPointer = hasPointer
     let lastPointer = pointer
-    heldButtons.removeAll()
-    heldKeys.removeAll()
-    heldKeyExtraFlags.removeAll()
     lastMouseRelative = false
 
-    guard isInputAllowed() else {
-      pads.release(post: false)
-      return
-    }
+    let allowed = isInputAllowed()
+    coordinator.releaseOwned(by: ownerID, allowed: allowed) { ownedButtons, ownedKeys, otherMods, mouseStillCurrent in
+      let nonModifiers = ownedKeys.filter { ScreenInput.modifierMask(for: $0.keycode) == 0 }
+      let modifiers = ownedKeys.filter { ScreenInput.modifierMask(for: $0.keycode) != 0 }
+      let ownedMods = modifiers.reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1.keycode) }
+      let activeMods = otherMods | ownedMods
 
-    let nonModifiers = keys.filter { ScreenInput.modifierMask(for: $0) == 0 }
-    let modifiers = keys.filter { ScreenInput.modifierMask(for: $0) != 0 }
-    let activeMods = modifiers.reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1) }
-
-    if !buttons.isEmpty {
-      let place: CGPoint
-      if wasRelative {
-        let now = current(), bounds = area()
-        place = CGPoint(
-          x: ScreenInput.below(min(max(now.x, bounds.minX), bounds.maxX), bounds.maxX),
-          y: ScreenInput.below(min(max(now.y, bounds.minY), bounds.maxY), bounds.maxY))
-      } else if hadPointer {
-        place = lastPointer
-      } else {
-        place = current()
+      if !ownedButtons.isEmpty {
+        let place: CGPoint
+        if !mouseStillCurrent {
+          place = current()
+        } else if wasRelative {
+          let now = current(), bounds = area()
+          place = CGPoint(
+            x: ScreenInput.below(min(max(now.x, bounds.minX), bounds.maxX), bounds.maxX),
+            y: ScreenInput.below(min(max(now.y, bounds.minY), bounds.maxY), bounds.maxY))
+        } else if hadPointer {
+          place = lastPointer
+        } else {
+          place = current()
+        }
+        for entry in ownedButtons {
+          let upType: CGEventType = entry.button == .right ? .rightMouseUp : entry.button == .center ? .otherMouseUp : .leftMouseUp
+          let event = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: place, mouseButton: entry.button)
+          event?.setIntegerValueField(.mouseEventClickState, value: 1)
+          send(event, flags: activeMods)
+        }
       }
-      for button in buttons {
-        let upType: CGEventType = button == .right ? .rightMouseUp : button == .center ? .otherMouseUp : .leftMouseUp
-        let event = CGEvent(mouseEventSource: source, mouseType: upType, mouseCursorPosition: place, mouseButton: button)
-        event?.setIntegerValueField(.mouseEventClickState, value: 1)
-        send(event, flags: activeMods)
+
+      for entry in nonModifiers {
+        let flags = activeMods | entry.extraFlags
+        send(CGEvent(keyboardEventSource: source, virtualKey: entry.keycode, keyDown: false), flags: flags)
+      }
+
+      var remainingMods = modifiers
+      for entry in modifiers {
+        remainingMods.removeAll { $0.keycode == entry.keycode }
+        let remainingOwnedMask = remainingMods.reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1.keycode) }
+        let flags = otherMods | remainingOwnedMask | entry.extraFlags
+        send(CGEvent(keyboardEventSource: source, virtualKey: entry.keycode, keyDown: false), flags: flags)
       }
     }
-
-    for kc in nonModifiers {
-      let flags = activeMods | (extraFlags[kc] ?? 0)
-      send(CGEvent(keyboardEventSource: source, virtualKey: kc, keyDown: false), flags: flags)
-    }
-
-    var remainingMods = modifiers
-    for kc in modifiers {
-      remainingMods.removeAll { $0 == kc }
-      let flags = remainingMods.reduce(UInt64(0)) { $0 | ScreenInput.modifierMask(for: $1) } | (extraFlags[kc] ?? 0)
-      send(CGEvent(keyboardEventSource: source, virtualKey: kc, keyDown: false), flags: flags)
-    }
-
-    pads.release()
   }
 
   func perform(_ op: [String: Any]) {
@@ -240,48 +489,55 @@ final class ScreenInput {
       }
       let isMotion = type == .mouseMoved || type == .leftMouseDragged || type == .rightMouseDragged || type == .otherMouseDragged
       if event != nil && relative && isMotion { relativeMoved?() }
-      send(event, flags: flags)
       switch op["type"] as? String {
       case "down":
-        if event != nil {
-          if !heldButtons.contains(pressed) { heldButtons.append(pressed) }
-          lastMouseRelative = relative
+        let recorded = coordinator.sendMouseDown(button: pressed, owner: ownerID) {
+          send(event, flags: flags)
+          return event != nil
         }
+        if recorded { lastMouseRelative = relative }
       case "up":
-        heldButtons.removeAll { $0 == pressed }
-        lastMouseRelative = heldButtons.isEmpty ? false : relative
+        let stillOwns = coordinator.sendMouseUp(button: pressed, owner: ownerID) {
+          send(event, flags: flags)
+        }
+        lastMouseRelative = stillOwns ? relative : false
       default:
-        if !heldButtons.isEmpty { lastMouseRelative = relative }
+        let stillOwns = coordinator.sendAndCheckButtonsOwned(by: ownerID) {
+          send(event, flags: flags)
+        }
+        if stillOwns { lastMouseRelative = relative }
       }
       if !relative && type == .mouseMoved && place != pointer { moved?() }
       pointer = place
     case "scroll":
       let at = point((op["x"] as? Double) ?? 0, (op["y"] as? Double) ?? 0)
-      // A wheel turns what is under the pointer: it goes there first.
-      if at != pointer {
-        send(CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left), flags: flags)
-        pointer = at
-      }
       let dx = Int32(((op["dx"] as? Double) ?? 0).rounded()), dy = Int32(((op["dy"] as? Double) ?? 0).rounded())
       // A page's deltas are positive down and right; a wheel's, up and left.
       let event = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: -dy, wheel2: -dx, wheel3: 0)
       event?.location = at
-      send(event, flags: flags)
+      let needMove = at != pointer
+      let moveEvent = needMove ? CGEvent(mouseEventSource: source, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left) : nil
+      coordinator.sendMouseEvent(owner: ownerID, updatesPointer: needMove) {
+        // A wheel turns what is under the pointer: it goes there first.
+        if let moveEvent {
+          send(moveEvent, flags: flags)
+        }
+        send(event, flags: flags)
+      }
+      if needMove { pointer = at }
     case "key":
-      let rawCode = (op["keycode"] as? NSNumber)?.intValue ?? 0
-      guard (0...Int(UInt16.max)).contains(rawCode) else { break }
-      let keycode = CGKeyCode(rawCode)
+      guard let keycode = ScreenInput.parseKeycode(op["keycode"]) else { break }
       let down = (op["down"] as? Bool) ?? true
       let event = CGEvent(keyboardEventSource: source, virtualKey: keycode, keyDown: down)
-      send(event, flags: flags)
       if down {
-        if event != nil {
-          if !heldKeys.contains(keycode) { heldKeys.append(keycode) }
-          heldKeyExtraFlags[keycode] = flags & ~ScreenInput.modifierFlagsMask
+        coordinator.sendKeyDown(keycode: keycode, owner: ownerID, flags: flags) {
+          send(event, flags: flags)
+          return event != nil
         }
       } else {
-        heldKeys.removeAll { $0 == keycode }
-        heldKeyExtraFlags[keycode] = nil
+        coordinator.sendKeyUp(keycode: keycode, owner: ownerID, flags: flags) { effectiveFlags in
+          send(event, flags: effectiveFlags)
+        }
       }
     case "text":
       let units = Array(((op["text"] as? String) ?? "").utf16)
@@ -290,10 +546,13 @@ final class ScreenInput {
       while at < units.count {
         var chunk = Array(units[at..<min(at + 20, units.count)])
         if chunk.count == 20, UTF16.isLeadSurrogate(chunk[19]) { chunk.removeLast() }
-        for down in [true, false] {
-          let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-          event?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
-          send(event, flags: 0)
+        let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true)
+        down?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+        let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+        up?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+        coordinator.sendSyntheticKeyTap(keycode: 0) {
+          send(down, flags: 0)
+          send(up, flags: 0)
         }
         at += chunk.count
       }
