@@ -12,6 +12,8 @@ pub let JOB_LOGS_KEPT_MS : Int64 = 1209600000.to_int64() // 14 days
 pub let JOB_FILES_ORPHAN_MS : Int64 = 3600000.to_int64() // 1 hour
 pub let JOB_LOG_LINES_DEFAULT : Int = 50
 pub let JOB_NOTIFY_BODY_LIMIT : Int = 64 * 1024
+/// A report's: as many words as before it named its run, and that.
+pub let JOB_REPORT_BODY_LIMIT : Int = JOB_NOTIFY_BODY_LIMIT + 64
 pub let JOB_STOP_GRACE_MS : Int64 = 5000.to_int64()
 pub let STILL_OURS_TOLERANCE_MS : Int64 = 5000.to_int64()
 pub let JOB_COMMAND_NAME : String = "stillfail-job"

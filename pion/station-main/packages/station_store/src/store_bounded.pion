@@ -127,6 +127,7 @@ pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   db.has_schema("table", "move_job_stops")? &&
   db.has_schema("table", "remote_schedule_runs")? &&
   db.has_schema("index", "remote_schedule_runs_pending")? &&
+  db.has_schema("table", "job_run_told")? &&
   db.has_schema("table", "job_checks")? &&
   db.has_schema("index", "job_checks_due")? &&
   job_runs::job_checks_stop_current(db)? &&
