@@ -448,7 +448,7 @@ pub struct ClientCore {
   /// What each station's transport carries beside whole answers, as it was attached (`station_streams.pion`).
   station_streams : Map[String, StationStreams]
   /// Optional per-station upload request sender reporting monotonic request-body bytes written (`wrote`).
-  station_upload_writers : Map[String, (String, String, Array[(String, String)], Bytes, (Int) -> Unit, (effect::Exit[HttpReply]) -> Unit) -> Unit]
+  station_upload_writers : Map[String, (String, String, Array[(String, String)], Bytes, (Int) -> Unit, () -> Bool, (effect::Exit[HttpReply]) -> Unit) -> Unit]
   /// The calls that hold something open for the page, which it may cancel (`cc_calls_open.pion`).
   open_calls : OpenCalls
   /// Classifications asked from here, by their `changing` id (`cc_calls_classify.pion`).
@@ -1197,6 +1197,7 @@ pub fn ClientCore::new(
   core.local_outbox.may_dispatch_first = fn(st : String) -> Bool { core.write_refused(st).is_none() }
   core.local_outbox.station_down = fn(st : String) -> Bool { core.station_down(st) }
   core.local_outbox.on_uploads_sent = fn(ids : Array[String]) -> Unit { core.composer_release(ids) }
+  core.local_outbox.upload_writer_of = fn(st : String) { core.station_upload_writer_of(st) }
   core.arm_pending_made_hook()
   // (every station answer, as it came over the link, weighs its kind's next read: `read_slots.pion`)
   core.client_reports.slot_bytes = Some(fn(st : String, path : String, bytes : Int) -> Unit { core.slots_heard(st, path, bytes) })
