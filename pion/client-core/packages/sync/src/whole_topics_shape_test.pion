@@ -1074,3 +1074,291 @@ test "status as sent is StatusView: empty, items with lines, omitted lines, and 
   if core_bus::view_read("status", "{\"state\":\"trouble\"}") is Some(_) { panic("missing items accepted") }
   if core_bus::view_read("status", "{\"items\":[{\"state\":\"slow\",\"text\":\"x\"}]}") is Some(_) { panic("missing item detail accepted") }
 }
+
+test "imageNear as sent is ImageNear: empty, neighbors, ownMediaFirst, and byte-exact vs as_shaped" {
+  let sent = fn(v : core_bus::TypedImageNearView, what : String, full : Bool, raw : base_codec::Json) {
+    ans_is("ImageNear", "imageNear", core_bus::TypedView::ImageNear(v), what, full=full)
+    let shaped = base_codec::json_stringify(present::as_shaped("ImageNear", raw))
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::ImageNear(v))
+    if tname != "imageNear" || wire != shaped {
+      panic("imageNear wire mismatch vs as_shaped for " + what + ":\n  got:  " + wire + "\n  want: " + shaped)
+    }
+  }
+  let empty = core_bus::TypedImageNearView::{ before: None, after: None, before_at: None, after_at: None, index: None, count: 0L }
+  sent(empty, "empty", false, base_codec::json_obj([("count", base_codec::json_int(0))]))
+  let bf = core_bus::TypedChatAttachment::{
+    name: "a.png", path: "/w/k1/a.png", size: 120L, width: Some(640L), height: Some(480L),
+    thumbhash: Some("th1"), duration: Some(12L), frames: Some(24L), owner: Some("k1"),
+    upload: Some("u1"), sub: Some("s1"), unsigned: Some(false), join: Some(true),
+    old_station: Some(true), held: Some(false), pv: None,
+  }
+  let af = core_bus::TypedChatAttachment::{
+    name: "b.png", path: "/w/k1/b.png", size: 200L, width: None, height: None,
+    thumbhash: None, duration: None, frames: None, owner: Some("k1"),
+    upload: None, sub: None, unsigned: None, join: None, old_station: None, held: None, pv: None,
+  }
+  let bf_json = base_codec::json_obj([
+    ("name", base_codec::json_str("a.png")), ("path", base_codec::json_str("/w/k1/a.png")),
+    ("size", base_codec::json_int(120)), ("width", base_codec::json_int(640)),
+    ("height", base_codec::json_int(480)), ("thumbhash", base_codec::json_str("th1")),
+    ("duration", base_codec::json_int(12)), ("frames", base_codec::json_int(24)),
+    ("owner", base_codec::json_str("k1")), ("upload", base_codec::json_str("u1")),
+    ("sub", base_codec::json_str("s1")), ("unsigned", base_codec::json_bool(false)),
+    ("join", base_codec::json_bool(true)), ("oldStation", base_codec::json_bool(true)),
+    ("held", base_codec::json_bool(false)), ("pv", base_codec::json_str("strip-me")),
+  ])
+  let af_json = base_codec::json_obj([
+    ("name", base_codec::json_str("b.png")), ("path", base_codec::json_str("/w/k1/b.png")),
+    ("size", base_codec::json_int(200)), ("owner", base_codec::json_str("k1")),
+  ])
+  let full = core_bus::TypedImageNearView::{
+    before: Some(bf), after: Some(af), before_at: Some("m:1.0/f"), after_at: Some("m:3.0/f"),
+    index: Some(1L), count: 3L,
+  }
+  let full_json = base_codec::json_obj([
+    ("index", base_codec::json_int(1)), ("count", base_codec::json_int(3)),
+    ("afterAt", base_codec::json_str("m:3.0/f")), ("beforeAt", base_codec::json_str("m:1.0/f")),
+    ("after", af_json), ("before", bf_json),
+  ])
+  sent(full, "full", true, full_json)
+  // Also confirm a producer-side `pv` on `before` is stripped to match `as_shaped("ImageNear", ...)`.
+  let with_pv = core_bus::TypedImageNearView::{ ..full, before: Some(core_bus::TypedChatAttachment::{ ..bf, pv: Some("strip-me") }) }
+  let pv_wire = core_bus::view_text(core_bus::TypedView::ImageNear(with_pv)).1
+  if pv_wire != base_codec::json_stringify(present::as_shaped("ImageNear", full_json)) {
+    panic("imageNear pv strip mismatch: " + pv_wire)
+  }
+  if core_bus::view_read("imageNear", "{}").is_some() { panic("missing count accepted") }
+  if core_bus::view_read("imageNear", "{\"count\":-1}").is_some() { panic("negative count accepted") }
+  if core_bus::view_read("imageNear", "{\"count\":1,\"before\":{\"path\":\"/a.png\",\"size\":10}}").is_some() { panic("missing before.name accepted") }
+  // Session branch + ownMediaFirst on TypedChatView directly (no typed_to_json)
+  let shared = "/data/sessions/ember/k1/workspace/uploads/2023-11-14T22-13-19-a1b2c3-quote.png"
+  let plain = "/data/sessions/ember/k1/workspace/uploads/2023-11-14T22-13-38-d4e5f6-compare.png"
+  let photo = "{\"name\":\"quote.png\",\"path\":\"" + shared + "\",\"size\":18000,\"width\":600,\"height\":400}"
+  let other = "{\"name\":\"compare.png\",\"path\":\"" + plain + "\",\"size\":24000,\"width\":400,\"height\":600}"
+  let m1 = "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"target\":null,\"ts\":\"1700000000.123001\",\"at\":1700000000123,\"authorKind\":\"person\",\"author\":\"ana@example.com\",\"text\":\"\",\"declared\":null,\"attachments\":[" + photo + "],\"quotes\":[]}"
+  let m2 = "{\"thread\":7,\"n\":2,\"kind\":\"message\",\"target\":null,\"ts\":\"1700000020.456002\",\"at\":1700000020456,\"authorKind\":\"person\",\"author\":\"a@example.com\",\"text\":\".\",\"declared\":null,\"attachments\":[" + photo + "," + other + "],\"quotes\":[{\"author\":\"Ana\",\"text\":\"quote.png\",\"comment\":\"\",\"ts\":\"1700000000.123001\",\"role\":\"person\",\"file\":\"quote.png\"}]}"
+  let rt = effect::Runtime::new()
+  let (core, _, _, station) = b6e1a_things_core(rt, [(1, m1), (2, m2)], "wt-image-near-session")
+  let t_plain = protocol::Topic::{
+    name: "imageNear",
+    params: [("station", base_codec::json_str(station)), ("session", base_codec::json_str("k1")), ("path", base_codec::json_str(plain)), ("at", base_codec::json_str("m:1700000020.456002/f"))],
+  }
+  match core.evaluate_view_topic(70L, t_plain) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => {
+      if v.index != Some(2L) || v.count != 3L || v.after.is_some() || v.before_at != Some("m:1700000020.456002/q:0") {
+        panic("session default order mismatch: " + core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
+      }
+    }
+    _ => panic("session imageNear did not emit TypedView::ImageNear")
+  }
+  let t_comma = protocol::Topic::{
+    name: "imageNear",
+    params: [("station", base_codec::json_str(station)), ("session", base_codec::json_str("k1")), ("path", base_codec::json_str(plain)), ("at", base_codec::json_str("m:1700000020.456002/f")), ("ownMediaFirst", base_codec::json_bool(true))],
+  }
+  match core.evaluate_view_topic(71L, t_comma) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => {
+      if v.index != Some(1L) || v.count != 3L || v.before_at != Some("m:1700000000.123001/f") || v.after_at != Some("m:1700000020.456002/q:0") {
+        panic("session ownMediaFirst mismatch: " + core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
+      }
+    }
+    _ => panic("session ownMediaFirst imageNear did not emit TypedView::ImageNear")
+  }
+  let t_thread_miss = protocol::Topic::{
+    name: "imageNear",
+    params: [("station", base_codec::json_str(station)), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/w/nope.png"))],
+  }
+  match core.evaluate_view_topic(72L, t_thread_miss) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => {
+      if v.index.is_some() || v.count != 3L || core_bus::view_text(core_bus::TypedView::ImageNear(v)).1 != "{\"count\":3}" {
+        panic("thread miss mismatch: " + core_bus::view_text(core_bus::TypedView::ImageNear(v)).1)
+      }
+    }
+    _ => panic("thread miss imageNear did not emit TypedView::ImageNear")
+  }
+}
+
+test "imageNear R2 regressions: empty path, empty agent author fallback, outbox pv strip, empty optional strings, invalid thread attachment" {
+  // 1. Session branch with single owner-bearing empty-path image: count=1, no index when asking path="".
+  let empty_att = core_bus::TypedChatAttachment::{
+    name: "x.png", path: "", size: 1L, width: None, height: None, thumbhash: None,
+    duration: None, frames: None, owner: Some("k1"), upload: None, sub: None,
+    unsigned: None, join: None, old_station: None, held: None, pv: None,
+  }
+  let m_seed = "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"target\":null,\"ts\":\"1.0\",\"at\":1,\"authorKind\":\"person\",\"author\":\"a@example.com\",\"text\":\"\",\"declared\":null,\"attachments\":[{\"name\":\"x.png\",\"path\":\"\",\"size\":1,\"owner\":\"k1\"}],\"quotes\":[]}"
+  let rt_s = effect::Runtime::new()
+  let (core_s, _, _, station_s) = b6e1a_things_core(rt_s, [(1, m_seed)], "wt-image-near-r2-session")
+  let t_chat = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(station_s)), ("session", base_codec::json_str("k1"))] }
+  let base_chat = match core_s.answer_chat_topic(79L, t_chat, core_s.own_topic_host(), for_sub=false, page_read=true) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(tv))) => tv
+    _ => panic("failed to build chat fixture")
+  }
+  let empty_path_res = present::image_near_chat_typed(base_chat, "", Some("m:1.0/f"))
+  let empty_path_wire = core_bus::view_text(core_bus::TypedView::ImageNear(empty_path_res)).1
+  if empty_path_wire != "{\"count\":1}" {
+    panic("empty path (at=Some) must not index: " + empty_path_wire)
+  }
+  let empty_path_none = present::image_near_chat_typed(base_chat, "", None)
+  let empty_path_none_wire = core_bus::view_text(core_bus::TypedView::ImageNear(empty_path_none)).1
+  if empty_path_none_wire != "{\"count\":1}" {
+    panic("empty path (at=None) must not index: " + empty_path_none_wire)
+  }
+  // 2. Session branch with authorKind="agent" and author="" falls back to first agent key "k1" on neighbor owner.
+  let agent_msg = core_bus::TypedChatMessage::{
+    ..base_chat.messages.items[0],
+    author_kind: "agent",
+    author: "",
+    attachments: core_bus::Rows::of([
+      core_bus::TypedChatAttachment::{ ..empty_att, name: "a1.png", path: "/outside/pic1.png", owner: None },
+      core_bus::TypedChatAttachment::{ ..empty_att, name: "a2.png", path: "/outside/pic2.png", owner: Some("k1") },
+    ]),
+  }
+  let agent_chat = core_bus::TypedChatView::{ ..base_chat, messages: core_bus::Rows::of([agent_msg]) }
+  let agent_res = present::image_near_chat_typed(agent_chat, "/outside/pic2.png", Some("m:1.0/f"))
+  match agent_res.before {
+    Some(b) => if b.owner != Some("k1") { panic("empty agent author must fall back before.owner to k1") }
+    None => panic("empty agent author missing before neighbor")
+  }
+  if agent_res.count != 2L || agent_res.index != Some(1L) {
+    panic("empty agent author count/index mismatch: " + core_bus::view_text(core_bus::TypedView::ImageNear(agent_res)).1)
+  }
+  // 3. Session branch strips pv on outbox attachments so Eq matches decoded wire values.
+  let outbox_att = core_bus::TypedChatAttachment::{ ..empty_att, path: "/out/p.png", owner: Some("k1"), pv: Some("strip-outbox") }
+  let out_row = core_bus::TypedOutgoing::{
+    uploads: None, id: "out-1", text: "", words: None,
+    attachments: core_bus::Rows::of([outbox_att]),
+    quotes: core_bus::Rows::of([]), created_at: 2L, state: "sending",
+    error: None, final_failed: None, seq: None, time: None,
+    followed: None, joined: None, waits: None, held: None, unsure: None, progress: None,
+  }
+  let out_chat = core_bus::TypedChatView::{ ..base_chat, messages: core_bus::Rows::of([]), outbox: core_bus::Rows::of([out_row]) }
+  let out_res = present::image_near_chat_typed(out_chat, "/none.png", None)
+  let _ = out_res
+  let out_chat2 = core_bus::TypedChatView::{
+    ..out_chat,
+    outbox: core_bus::Rows::of([
+      out_row,
+      core_bus::TypedOutgoing::{ ..out_row, id: "out-2", attachments: core_bus::Rows::of([core_bus::TypedChatAttachment::{ ..outbox_att, path: "/out/p2.png", pv: Some("strip-outbox-2") }]) },
+    ]),
+  }
+  let out_near = present::image_near_chat_typed(out_chat2, "/out/p2.png", Some("o:out-2/f"))
+  match out_near.before {
+    Some(b) => if b.pv.is_some() { panic("outbox attachment pv must be stripped") }
+    None => panic("missing outbox before attachment")
+  }
+  // 4. Thread branch preserves empty string "" on optional string fields (thumbhash/owner/upload/sub).
+  let p1 = "{\"name\":\"p1.png\",\"path\":\"/w/p1.png\",\"size\":10,\"thumbhash\":\"\",\"owner\":\"\",\"upload\":\"\",\"sub\":\"\"}"
+  let p2 = "{\"name\":\"p2.png\",\"path\":\"/w/p2.png\",\"size\":20,\"owner\":\"k1\"}"
+  let m_empty_str = "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"target\":null,\"ts\":\"1.0\",\"at\":1,\"authorKind\":\"person\",\"author\":\"a@example.com\",\"text\":\"\",\"declared\":null,\"attachments\":[" + p1 + "," + p2 + "],\"quotes\":[]}"
+  let rt = effect::Runtime::new()
+  let (core, _, _, station) = b6e1a_things_core(rt, [(1, m_empty_str)], "wt-image-near-r2-empty-str")
+  let t_empty_str = protocol::Topic::{
+    name: "imageNear",
+    params: [("station", base_codec::json_str(station)), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/w/p2.png")), ("at", base_codec::json_str("m:1.0/f"))],
+  }
+  match core.evaluate_view_topic(80L, t_empty_str) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => {
+      let wire = core_bus::view_text(core_bus::TypedView::ImageNear(v)).1
+      let want = "{\"before\":{\"name\":\"p1.png\",\"path\":\"/w/p1.png\",\"size\":10,\"thumbhash\":\"\",\"owner\":\"k1\",\"upload\":\"\",\"sub\":\"\"},\"beforeAt\":\"m:1.0/f\",\"index\":1,\"count\":2}"
+      if wire != want {
+        panic("empty optional strings mismatch:\n  got:  " + wire + "\n  want: " + want)
+      }
+    }
+    _ => panic("empty optional string imageNear did not emit TypedView::ImageNear")
+  }
+  // 4b. Outbox neighbor without owner override preserves empty string "" on thumbhash/owner/upload/sub.
+  let out_empty_str = base_codec::json_obj([
+    ("id", base_codec::json_str("ob-1")),
+    ("attachments", base_codec::json_arr([
+      base_codec::json_obj([
+        ("name", base_codec::json_str("ob1.png")), ("path", base_codec::json_str("/ob/1.png")), ("size", base_codec::json_int(10)),
+        ("thumbhash", base_codec::json_str("")), ("owner", base_codec::json_str("")), ("upload", base_codec::json_str("")), ("sub", base_codec::json_str("")),
+      ]),
+      base_codec::json_obj([
+        ("name", base_codec::json_str("ob2.png")), ("path", base_codec::json_str("/ob/2.png")), ("size", base_codec::json_int(20)), ("owner", base_codec::json_str("k1")),
+      ]),
+    ])),
+  ])
+  let empty_ord = present::ImageOrder::new()
+  match empty_ord.near("/ob/2.png", Some("o:ob-1/f"), Map::new(), [out_empty_str], fn(_ : String) -> Option[String] { None }) {
+    Some(v) => {
+      let wire = core_bus::view_text(core_bus::TypedView::ImageNear(v)).1
+      let want = "{\"before\":{\"name\":\"ob1.png\",\"path\":\"/ob/1.png\",\"size\":10,\"thumbhash\":\"\",\"owner\":\"\",\"upload\":\"\",\"sub\":\"\"},\"beforeAt\":\"o:ob-1/f\",\"index\":1,\"count\":2}"
+      if wire != want { panic("outbox empty optional strings mismatch:\n  got:  " + wire + "\n  want: " + want) }
+    }
+    None => panic("outbox empty optional strings returned None")
+  }
+  // 5. Thread branch rejects invalid attachments (fractional size, missing size/path, wrong-type optionals, overflow i64, 1e-1, 1e20) with Value(Null).
+  let bad_atts = [
+    "{\"name\":\"bad.png\",\"path\":\"/w/bad.png\",\"size\":1.5,\"owner\":\"k1\"}",
+    "{\"name\":\"bad.png\",\"path\":\"/w/bad.png\",\"size\":1e-1,\"owner\":\"k1\"}",
+    "{\"name\":\"bad.png\",\"path\":\"/w/bad.png\",\"owner\":\"k1\"}",
+    "{\"name\":\"bad.png\",\"size\":10,\"owner\":\"k1\"}",
+    "{\"name\":\"bad.png\",\"path\":\"/w/bad.png\",\"size\":10,\"width\":\"bad\",\"owner\":\"k1\"}",
+    "{\"name\":\"bad.png\",\"path\":\"/w/bad.png\",\"size\":10,\"held\":\"yes\",\"owner\":\"k1\"}",
+    "{\"name\":\"bad.png\",\"path\":\"/w/bad.png\",\"size\":9223372036854775808,\"owner\":\"k1\"}",
+    "{\"name\":\"bad.png\",\"path\":\"/w/bad.png\",\"size\":9223372036854775808.0,\"owner\":\"k1\"}",
+    "{\"name\":\"bad.png\",\"path\":\"/w/bad.png\",\"size\":1e20,\"owner\":\"k1\"}",
+  ]
+  for bi in 0..<bad_atts.length() {
+    let m_bad = "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"target\":null,\"ts\":\"1.0\",\"at\":1,\"authorKind\":\"person\",\"author\":\"a@example.com\",\"text\":\"\",\"declared\":null,\"attachments\":[" + bad_atts[bi] + "," + p2 + "],\"quotes\":[]}"
+    let rt2 = effect::Runtime::new()
+    let (core2, _, _, station2) = b6e1a_things_core(rt2, [(1, m_bad)], "wt-image-near-r2-bad-att-" + bi.to_string())
+    let t_bad = protocol::Topic::{
+      name: "imageNear",
+      params: [("station", base_codec::json_str(station2)), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/w/p2.png")), ("at", base_codec::json_str("m:1.0/f"))],
+    }
+    match core2.evaluate_view_topic(81L, t_bad) {
+      Some(protocol::CoreEvent::Value(81L, base_codec::Json::Null, None)) => ()
+      other => panic("invalid thread attachment #" + bi.to_string() + " must emit Value(Null): " + (match other { Some(ev) => base_codec::json_stringify(st_ev_json(ev)); None => "none" }))
+    }
+  }
+  // Missing `name` is excluded by ImageOrder::message before neighbor projection (matches old as_shaped path).
+  let m_no_name = "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"target\":null,\"ts\":\"1.0\",\"at\":1,\"authorKind\":\"person\",\"author\":\"a@example.com\",\"text\":\"\",\"declared\":null,\"attachments\":[{\"path\":\"/w/bad.png\",\"size\":10,\"owner\":\"k1\"}," + p2 + "],\"quotes\":[]}"
+  let rt_nn = effect::Runtime::new()
+  let (core_nn, _, _, station_nn) = b6e1a_things_core(rt_nn, [(1, m_no_name)], "wt-image-near-r2-no-name")
+  let t_nn = protocol::Topic::{
+    name: "imageNear",
+    params: [("station", base_codec::json_str(station_nn)), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/w/p2.png")), ("at", base_codec::json_str("m:1.0/f"))],
+  }
+  match core_nn.evaluate_view_topic(83L, t_nn) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => {
+      let wire = core_bus::view_text(core_bus::TypedView::ImageNear(v)).1
+      if wire != "{\"index\":0,\"count\":1}" { panic("nameless attachment mismatch: " + wire) }
+    }
+    _ => panic("nameless attachment test did not emit TypedView::ImageNear")
+  }
+  // 6. Thread branch accepts exact i64 size = 9007199254740992 (2^53) and matches fixed wire expectation.
+  let big_p = "{\"name\":\"big.png\",\"path\":\"/w/big.png\",\"size\":9007199254740992,\"owner\":\"k1\"}"
+  let m_big = "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"target\":null,\"ts\":\"1.0\",\"at\":1,\"authorKind\":\"person\",\"author\":\"a@example.com\",\"text\":\"\",\"declared\":null,\"attachments\":[" + big_p + "," + p2 + "],\"quotes\":[]}"
+  let rt3 = effect::Runtime::new()
+  let (core3, _, _, station3) = b6e1a_things_core(rt3, [(1, m_big)], "wt-image-near-r2-big-att")
+  let t_big = protocol::Topic::{
+    name: "imageNear",
+    params: [("station", base_codec::json_str(station3)), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/w/p2.png")), ("at", base_codec::json_str("m:1.0/f"))],
+  }
+  match core3.evaluate_view_topic(82L, t_big) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => {
+      let wire = core_bus::view_text(core_bus::TypedView::ImageNear(v)).1
+      let want = "{\"before\":{\"name\":\"big.png\",\"path\":\"/w/big.png\",\"size\":9007199254740992,\"owner\":\"k1\"},\"beforeAt\":\"m:1.0/f\",\"index\":1,\"count\":2}"
+      if wire != want { panic("2^53 size mismatch:\n  got:  " + wire + "\n  want: " + want) }
+    }
+    _ => panic("2^53 thread imageNear did not emit TypedView::ImageNear")
+  }
+  // 7. Thread branch accepts decimal/scientific integers (10.0, 1e1, 1.5e2, 9007199254740992.0, 9223372036854775807.0).
+  let sci_att = "{\"name\":\"sci.png\",\"path\":\"/w/sci.png\",\"size\":10.0,\"width\":1.5e2,\"height\":1e1,\"duration\":9007199254740992.0,\"frames\":9223372036854775807.0,\"owner\":\"k1\"}"
+  let m_sci = "{\"thread\":7,\"n\":1,\"kind\":\"message\",\"target\":null,\"ts\":\"1.0\",\"at\":1,\"authorKind\":\"person\",\"author\":\"a@example.com\",\"text\":\"\",\"declared\":null,\"attachments\":[" + sci_att + "," + p2 + "],\"quotes\":[]}"
+  let rt4 = effect::Runtime::new()
+  let (core4, _, _, station4) = b6e1a_things_core(rt4, [(1, m_sci)], "wt-image-near-r3-sci")
+  let t_sci = protocol::Topic::{
+    name: "imageNear",
+    params: [("station", base_codec::json_str(station4)), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/w/p2.png")), ("at", base_codec::json_str("m:1.0/f"))],
+  }
+  match core4.evaluate_view_topic(84L, t_sci) {
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ImageNear(v))) => {
+      let wire = core_bus::view_text(core_bus::TypedView::ImageNear(v)).1
+      let want = "{\"before\":{\"name\":\"sci.png\",\"path\":\"/w/sci.png\",\"size\":10,\"width\":150,\"height\":10,\"duration\":9007199254740992,\"frames\":9223372036854775807,\"owner\":\"k1\"},\"beforeAt\":\"m:1.0/f\",\"index\":1,\"count\":2}"
+      if wire != want { panic("decimal/sci thread mismatch:\n  got:  " + wire + "\n  want: " + want) }
+    }
+    _ => panic("decimal/sci thread imageNear did not emit TypedView::ImageNear")
+  }
+}

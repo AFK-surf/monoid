@@ -348,3 +348,8 @@ pub fn adb_card_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedAdbCar
 pub fn view_status(v : Option[codec::Json]) -> Option[core_bus::TypedStatusView] {
   match view_said("status", v) { Some(core_bus::TypedView::Status(x)) => Some(x); _ => Option::None }
 }
+
+/// Images beside the one shown in a chat (`imageNear`, live, non-lasting) as its struct, from the native bus or JSON wire/fixture.
+pub fn view_image_near(v : Option[codec::Json]) -> Option[core_bus::TypedImageNearView] {
+  match view_said("imageNear", v) { Some(core_bus::TypedView::ImageNear(x)) => Some(x); _ => Option::None }
+}

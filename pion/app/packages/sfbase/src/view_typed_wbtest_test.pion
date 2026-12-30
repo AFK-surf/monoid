@@ -357,3 +357,28 @@ test "view_status reads native mark, last_said, and wire JSON and rejects missin
   if view_status(Some(tt_codec("{\"items\":[{\"state\":\"trouble\",\"text\":\"Offline\"}]}"))) is Some(_) { panic("missing item detail accepted") }
   if view_status(Option::None) is Some(_) || view_status(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+test "view_image_near reads native mark, last_said, and wire JSON, and rejects invalid payloads" {
+  let raw = "{\"before\":{\"name\":\"a.png\",\"path\":\"/w/k1/a.png\",\"size\":120,\"width\":640,\"height\":480,\"owner\":\"k1\",\"oldStation\":true},\"beforeAt\":\"m:1.0/f\",\"index\":1,\"count\":2}"
+  guard view_image_near(Some(tt_codec(raw))) is Some(a) else { panic("wire imageNear not decoded") }
+  guard a.before is Some(b) else { panic("missing before") }
+  if b.name != "a.png" || b.path != "/w/k1/a.png" || b.size != 120L || b.width != Some(640L) || b.height != Some(480L) || b.owner != Some("k1") || b.old_station != Some(true) || b.pv is Some(_) {
+    panic("before fields mismatch")
+  }
+  if a.after.is_some() || a.before_at != Some("m:1.0/f") || a.after_at.is_some() || a.index != Some(1L) || a.count != 2L {
+    panic("top fields mismatch")
+  }
+  let mark = codec::Json::String("imageNear mark 1")
+  guard core_bus::view_read("imageNear", raw) is Some(view) else { panic("imageNear view_read") }
+  if core_bus::view_is_sensitive(view) { panic("imageNear must not be sensitive") }
+  guard dl_marked(mark, view, fn() { view_image_near(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "imageNear", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = view_image_near(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  if view_image_near(Some(tt_codec("{}"))) is Some(_) { panic("missing count accepted") }
+  if view_image_near(Some(tt_codec("{\"count\":-1}"))) is Some(_) { panic("negative count accepted") }
+  if view_image_near(Some(tt_codec("{\"count\":1,\"before\":{\"path\":\"/a.png\",\"size\":10}}"))) is Some(_) { panic("missing before.name accepted") }
+  if view_image_near(Option::None) is Some(_) || view_image_near(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

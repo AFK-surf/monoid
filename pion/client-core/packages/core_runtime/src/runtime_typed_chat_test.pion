@@ -79,6 +79,7 @@ fn rtch_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatSubchats(_)) => other.write_string("cs")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::TerminalCard(_)) => other.write_string("tc")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::AdbCard(_)) => other.write_string("ac")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ImageNear(_)) => other.write_string("in")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::History(_)) => other.write_string("h")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationNet(_)) => other.write_string("sn")
@@ -475,5 +476,30 @@ test "runtime: off-bus chat_wire_json reuses head fields across message-only upd
   guard sub68.chat_wire_head is Some((h2_view, head2)) else { panic("lost updated head") }
   rtch_must(h2_view.messages.items.length() == 0, "cached wire head drops messages after title change")
   rtch_must(!physical_equal(head1, head2), "changed head invalidates cached head fields")
+  core_bus::disable()
+}
+
+test "runtime: typed bus routes imageNear as CoreFrameKind::Typed(TypedView::ImageNear)" {
+  let h = Harness::new()
+  let (sess, station) = rtch_session(h)
+  let _ = core_bus::enable(typed=true)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":77,\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"" + station + "\",\"thread\":7,\"path\":\"/w/none.png\"}}")
+  let _ = drain_and_emit(sess)
+  let frames = rtc_frames()
+  let mut saw_typed = false
+  let mut saw_value = false
+  for f in frames {
+    if core_bus::frame_id(f) != 77L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ImageNear(v)) => {
+        saw_typed = true
+        rtch_must(v.index.is_none() && v.count >= 0L, "imageNear typed payload")
+      }
+      core_bus::CoreFrameKind::Value(_, _) => saw_value = true
+      _ => ()
+    }
+  }
+  rtch_must(saw_typed && !saw_value, "expected Typed(ImageNear), got value=" + saw_value.to_string())
   core_bus::disable()
 }

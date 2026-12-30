@@ -731,3 +731,93 @@ test "router views: driveTransfers normalizes unkeyed to Value+Delta, deltas key
     _ => rv_must(false, "expected native TypedView::DriveTransfers update")
   }
 }
+
+test "router views: imageNear goes Value without view tag then Delta on off-bus wire (keyed false and true)" {
+  let make_near = fn(count : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::ImageNear(core_bus::TypedImageNearView::{
+      before: None,
+      after: None,
+      before_at: None,
+      after_at: None,
+      index: None,
+      count,
+    })
+  }
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let cur = [make_near(2L)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "imageNear" }, fn(_) { () })
+  let sub_wire = fn(id : Int, keyed : Bool) -> String {
+    let k = if keyed { ",\"keyed\":true" } else { "" }
+    let req = "{\"id\":" + id.to_string() + ",\"subscribe\":{\"topic\":\"imageNear\",\"station\":\"ws1/st1\",\"thread\":7,\"path\":\"/a.png\"}" + k + "}"
+    match r.handle_wire(req) {
+      Some((text, _)) => text
+      None => panic("missing wire response for id " + id.to_string())
+    }
+  }
+  // keyed=false: first frame has no "view":"imageNear", count 2->3 emits Delta.
+  let wire1 = sub_wire(1, false)
+  rv_must(!wire1.contains("\"view\":"), "keyed=false first frame must not include view tag: " + wire1)
+  rv_must(wire1.contains("\"count\":2"), "keyed=false first frame count: " + wire1)
+  cur[0] = make_near(3L)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let replayed = apply_keyed(rv_parse_json("{\"count\":2}"), ops)
+      rv_must(json_equal(replayed, rv_parse_json("{\"count\":3}")), "keyed=false delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=false expected Delta on count 2->3: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // keyed=true: with a neighbor attachment (so Delta is smaller than full Value), first frame has no "view":"imageNear", count 3->4 emits Delta.
+  let make_near_with_before = fn(count : Int64) -> core_bus::TypedView {
+    core_bus::TypedView::ImageNear(core_bus::TypedImageNearView::{
+      before: Some(core_bus::TypedChatAttachment::{
+        name: "photo.png",
+        path: "/workspace/uploads/photo.png",
+        size: 12345L,
+        width: Some(1024L),
+        height: Some(768L),
+        thumbhash: Some("abcdef123456"),
+        duration: None,
+        frames: None,
+        owner: Some("k1"),
+        upload: None,
+        sub: None,
+        unsigned: None,
+        join: None,
+        old_station: None,
+        held: None,
+        pv: None,
+      }),
+      after: None,
+      before_at: Some("m:1.0/f"),
+      after_at: None,
+      index: Some(1L),
+      count,
+    })
+  }
+  cur[0] = make_near_with_before(3L)
+  let wire2 = sub_wire(2, true)
+  let frame2 = rv_parse_json(wire2)
+  let want_frame2 = rv_parse_json("{\"id\":2,\"value\":{\"before\":{\"name\":\"photo.png\",\"path\":\"/workspace/uploads/photo.png\",\"size\":12345,\"width\":1024,\"height\":768,\"thumbhash\":\"abcdef123456\",\"owner\":\"k1\"},\"beforeAt\":\"m:1.0/f\",\"index\":1,\"count\":3}}")
+  rv_must(!wire2.contains("\"view\":"), "keyed=true first frame must not include view tag: " + wire2)
+  rv_must(json_equal(frame2, want_frame2), "keyed=true first frame mismatch: " + wire2)
+  let val2_actual = base_codec::json_get(frame2, "value").unwrap_or(base_codec::Json::Null)
+  cur[0] = make_near_with_before(4L)
+  let want_val2_after = rv_parse_json("{\"before\":{\"name\":\"photo.png\",\"path\":\"/workspace/uploads/photo.png\",\"size\":12345,\"width\":1024,\"height\":768,\"thumbhash\":\"abcdef123456\",\"owner\":\"k1\"},\"beforeAt\":\"m:1.0/f\",\"index\":1,\"count\":4}")
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      let replayed = apply_keyed(val2_actual, ops)
+      rv_must(json_equal(replayed, want_val2_after), "keyed=true delta replay mismatch")
+    }
+    other => rv_must(false, "keyed=true expected Delta on count 3->4: " + (match other { Some(e) => encode_sub_event_with_auth(e, WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0; None => "none" }))
+  }
+  // Native bus (typed_whole) stays CoreEvent::View(_, TypedView::ImageNear).
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "imageNear", params: [("station", base_codec::json_str("ws1/st1")), ("thread", base_codec::json_int(7)), ("path", base_codec::json_str("/a.png"))] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::ImageNear(v))) => rv_must(v.count == 4L, "native count mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::ImageNear")
+  }
+}
