@@ -190,7 +190,6 @@ fn member_stop_job_async(
   jobs : station_jobs::JobManager,
   schedule : Option[JobSchedule],
   remoting : Option[Remoting],
-  data : String,
   ask : host_mesh::MemberAsk,
   id : String,
   send_later : (host_http::Reply) -> Unit,
@@ -198,15 +197,7 @@ fn member_stop_job_async(
 ) -> Option[host_http::Reply] {
   if ask.viewer.read_only() { return Some(said(403, "read-only")) }
   if id == "" { return Some(said(400, "missing job id")) }
-  let home = home_workspace(w, data).unwrap_or("")
-  let visible = match db.first(
-    "SELECT COALESCE(s.ws, ?2) AS ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 LIMIT 1",
-    [base_codec::json_str(id), base_codec::json_str(home)],
-  ) {
-    Ok(Some(row)) => text_column(row, "ws") == ask.viewer.workspace
-    _ => false
-  }
-  if !visible { return Some(said(404, "no such job")) }
+  if !job_seen(db, ask.viewer, id) { return Some(said(404, "no such job")) }
   match is_schedule_job(db, id) {
     Ok(true) => {
       match schedule_stop(db, jobs, id, clock_now_ms(w)) {
@@ -312,15 +303,7 @@ fn tell_stopped_from_page(db : sql_db::Db, jobs : station_jobs::JobManager, id :
 // A member's pause, resume or run now of a schedule of their workspace (routes/hub.ts' `jobs/:id/(pause|resume|trigger)`).
 fn member_manage_schedule(w : World, db : sql_db::Db, jobs : station_jobs::JobManager, owner : TurnOwner, ask : host_mesh::MemberAsk, id : String, action : String) -> host_http::Reply {
   if ask.viewer.read_only() { return said(403, "read-only") }
-  let home = home_workspace(w, owner.data).unwrap_or("")
-  let visible = match db.first(
-    "SELECT COALESCE(s.ws, ?2) AS ws FROM jobs j JOIN sessions s ON s.key=j.session_key WHERE j.id=?1 LIMIT 1",
-    [base_codec::json_str(id), base_codec::json_str(home)],
-  ) {
-    Ok(Some(row)) => text_column(row, "ws") == ask.viewer.workspace
-    _ => false
-  }
-  if !visible { return said(404, "no such job") }
+  if !job_seen(db, ask.viewer, id) { return said(404, "no such job") }
   admin_manage_schedule(db, jobs, owner.notices, id, action, clock_now_ms(w), receipt=ask.write_receipt())
 }
 
@@ -382,7 +365,7 @@ fn member_residual_route(w : World, db : sql_db::Db, jobs : station_jobs::JobMan
     }
     ("POST", 4) if parts[1] == "jobs" && parts[2] != "" && parts[3] == "stop" => {
       let id = http::url_decode(parts[2].replace("+", "%2B"))
-      Some(member_stop_job_async(w, db, jobs, schedule, remoting, owner.data, ask, id, fn(rep : host_http::Reply) -> Unit {
+      Some(member_stop_job_async(w, db, jobs, schedule, remoting, ask, id, fn(rep : host_http::Reply) -> Unit {
         ask.answer(rep.status, "application/json", rep.body)
       }, pending_move_stops=pending_move_stops))
     }

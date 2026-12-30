@@ -39,6 +39,12 @@ test "what is told reaches a member's stream only within their workspace, as its
   debug_assert(ev.reaches(joined, "zh", sees("thread", base_codec::json_int(2))) && !ev.reaches(joined, "zh", sees("thread", base_codec::json_int(1))), "a thread by its chat's workspace")
   debug_assert(ev.reaches(joined, "zh", sees("job", base_codec::json_str("j1"))) && !ev.reaches(home, "zh", sees("job", base_codec::json_str("j1"))), "a job by its session's workspace")
   debug_assert(!ev.reaches(home, "zh", sees("session", base_codec::json_str("gone"))), "a session not here: nobody")
+  let task = "remote:w2:p1:c9"
+  ds_must(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j2',?1,'t','true','/w','t2','running',1,'/tmp/j2.log'),('j3','gone','t','true','/w','t3','running',1,'/tmp/j3.log')", [base_codec::json_str(task)]).is_ok(), "another station's task, and a job of a session not here")
+  for of in [sees("job", base_codec::json_str("j2")), sees("session", base_codec::json_str(task))] {
+    debug_assert(ev.reaches(joined, "zh", of) && !ev.reaches(home, "zh", of), "another station's task: members of the workspace it runs for alone, " + base_codec::json_stringify(of))
+  }
+  debug_assert(!ev.reaches(joined, "zh", sees("job", base_codec::json_str("j3"))) && !ev.reaches(home, "zh", sees("job", base_codec::json_str("j3"))), "a job of a session not here: nobody")
   debug_assert(ev.reaches(home, "zh", to([("email", base_codec::json_str("ALICE@example.com"))])) && !ev.reaches(home, "zh", to([("email", base_codec::json_str("bob@example.com"))])), "a person's own, by email in any case")
   debug_assert(!ev.reaches(joined, "zh", to([("readOnly", base_codec::json_bool(false))])) && ev.reaches(joined, "zh", to([("readOnly", base_codec::json_bool(true))])), "read-only or not")
   debug_assert(!ev.reaches(home, "zh", to([("managers", base_codec::json_bool(true))])), "managers alone")
@@ -1131,6 +1137,8 @@ test "member event joins follow local and committed peer writes and explicit inv
   check(thread, false, true)
   ds_must(writer.run("UPDATE jobs SET session_key='home' WHERE id='j1'", []).is_ok(), "move job")
   check(job, true, false)
+  ds_must(writer.run("UPDATE jobs SET session_key='remote:w2:p1:c9' WHERE id='j1'", []).is_ok(), "another station's")
+  check(job, false, true)
   ds_must(writer.run("DELETE FROM jobs WHERE id='j1'", []).is_ok(), "delete job")
   check(job, false, false)
   writer.close()
@@ -1175,7 +1183,7 @@ test "member event joins keep across the busiest writes to sessions, threads and
     }
   })
   debug_assert(w15c_calls(ran, "FROM thread_sessions t JOIN sessions") == 1, "one thread join" + w15c_list(ran))
-  debug_assert(w15c_calls(ran, "FROM jobs j JOIN sessions") == 1, "one job join" + w15c_list(ran))
+  debug_assert(w15c_calls(ran, "FROM jobs j LEFT JOIN sessions") == 1, "one job join" + w15c_list(ran))
   ds_must(db.run("UPDATE sessions SET ws='w1', last_active_at=99 WHERE key='there'", []).is_ok(), "move")
   check(thread, true, false)
   check(job, true, false)
