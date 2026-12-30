@@ -413,6 +413,7 @@ pub fn connect_move_paused(
   ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail],
   tell : (String,base_codec::Json) -> Unit,
   others : Array[String],
+  persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None,
 ) -> Result[Unit,(Int,String)] {
   let before = match entry_of(w,data,id) { Ok(Some(e)) => e; Ok(None) => return Err((404,"unknown connect " + id)); Err(e) => return Err((500,e)) }
   let was_enabled = !(base_codec::json_get(before,"enabled") is Some(Bool(false)))
@@ -446,7 +447,7 @@ pub fn connect_move_paused(
     return Err((409,"connect " + id + " was changed as it was to move: move it again"))
   }
   let print = entry_print(latest)
-  let moved = connect_move(w,data,here,home,id,to,profiles,Some(print),ask,tell,others)
+  let moved = connect_move(w,data,here,home,id,to,profiles,Some(print),ask,tell,others,persist_remote=persist_remote)
   resume()
   connect_asking_end(data,id)
   match moved {

@@ -241,6 +241,7 @@ fn move_connect(w : World, job : MemberConnects, asker : Asker, id : String, inp
     fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },
     tell_of(plane),
     stations_in(plane,ws),
+    persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }),
   )
   match moved {
     Ok(_) => {

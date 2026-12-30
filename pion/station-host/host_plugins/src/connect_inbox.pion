@@ -105,6 +105,7 @@ pub fn MediaDownloadSlot::recv_timeout(self : MediaDownloadSlot, timeout_ms : In
       let got = self.inner.with_lock(fn(st) {
         let out = st.result
         st.result = None
+        st.abandoned = true
         out
       })
       match got {

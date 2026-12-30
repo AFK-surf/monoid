@@ -112,6 +112,24 @@ test "R7 #2: move persist_remote callback aborts on error & restart cleanup uses
   r7_ck(host_upkeep::connect_move_pending(data, "bot-p"), "moving record retained on persist failure")
   r7_ck(remote_connect_of(data, "bot-other").is_some(), "concurrent remote entry preserved")
 
+  // (a2) HTTP connect_move_paused forwards persist_remote and retains config.json on failure
+  let paused_cb_hits : Array[Bool] = []
+  let paused_fail_res = host_upkeep::connect_move_paused(
+    w, data, "st-a", "ws_a", "bot-p", "st-b", Map::new(),
+    fn() { Ok(()) },
+    fn() { () },
+    fn(_req) { Ok(base_codec::json_obj([("holds", base_codec::json_bool(true)), ("verified", base_codec::json_bool(true))])) },
+    fn(_p, _m) { () },
+    ["st-b"],
+    persist_remote=Some(fn(_cid, _ws, _to, _desc) {
+      paused_cb_hits.push(true)
+      Err("paused persist fail")
+    }),
+  )
+  r7_ck(paused_cb_hits.length() == 1, "connect_move_paused invoked persist_remote callback")
+  r7_ck(paused_fail_res is Err((500, e)) && e.contains("paused persist fail"), "connect_move_paused aborts on persist_remote failure")
+  r7_ck(local_connect_entry(data, "bot-p").is_some(), "config.json retained on connect_move_paused persist failure")
+
   // (b) When persist_remote uses remote_connect_learn, both bot-p and bot-other survive
   let ok_res = host_upkeep::connect_move(
     w, data, "st-a", "ws_a", "bot-p", "st-b", Map::new(), Some(fp),
