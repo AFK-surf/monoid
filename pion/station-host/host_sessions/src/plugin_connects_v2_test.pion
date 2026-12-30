@@ -461,8 +461,9 @@ test "connect v2 R2 regressions: threadId guard, card isolation, id==pluginId + 
     let fallback = match plugin_event_to_inbound(mk_ev(typ, "", "m-3", ch), trusted=false, now_ms=now) { Some(e) => e; None => panic(typ + " empty threadId should fall back") }
     pcv2_ck(fallback.thread_ts == "room-1", typ + " empty threadId falls back to channel, got " + fallback.thread_ts)
   }
-  // Multi-choice card.answered rejected instead of silently picking choices[0]
-  pcv2_ck(plugin_event_to_inbound(mk_ev("card.answered", "th-1", "m-4", [proto::js("A"), proto::js("B")]), trusted=false, now_ms=now).is_none(), "multi-choice card.answered rejected")
+  // Multi-choice card.answered preserves all choices (joined with ", ") instead of dropping choices[1..] (P1-06)
+  let multi = match plugin_event_to_inbound(mk_ev("card.answered", "th-1", "m-4", [proto::js("A"), proto::js("B")]), trusted=false, now_ms=now) { Some(e) => e; None => panic("multi-choice card.answered preserved") }
+  pcv2_ck(multi.text == "A, B", "multi-choice preserved: " + multi.text)
 
   // 2) plugin_card_pressed isolates workspace and instance connect_id even on same surface/channel/ts/thread_ts
   let db = pcv2_db()
@@ -519,10 +520,13 @@ test "connect v2 R2 regressions: threadId guard, card isolation, id==pluginId + 
   pcv2_ck(host_upkeep::directory_merge(w, data, [remote_claim]).is_ok(), "seed remote claim")
   pcv2_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.echo", false, [], instance_id="echo-a", home="ws_a"), "blocked when held by st_b")
   let k_inst = plugin_connect_key("ws_a", "acme.echo", "s1", instance_id="echo-a")
-  let r_inst = PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), plugin_id: "acme.echo", instance_id: "echo-a", media_dir: plugin_media_dir(data, "ws_a", "echo-a"), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) }
+  let r_inst = PluginConnectRun::{ serial: PLUGIN_CONNECT_SERIAL.fetch_add(1), ws: "ws_a", plugin_id: "acme.echo", instance_id: "echo-a", media_dir: plugin_media_dir(data, "ws_a", "echo-a"), inbox: host_plugins::ConnectInbox::new(), stop: host_runtime::CancelToken::new(), hard: host_runtime::CancelToken::new(), ended: Channel::new(1) }
   PLUGIN_CONNECTS.with_lock(fn(items) { items.set(k_inst, r_inst) })
-  stop_and_drain_plugin_instance(w, "ws_a", "acme.echo", "echo-a", budget_ms=0L)
+  let drained_zero = stop_and_drain_plugin_instance(w, "ws_a", "acme.echo", "echo-a", budget_ms=0L)
+  pcv2_ck(!drained_zero, "zero-budget drain before exit returns false")
   pcv2_ck(host_runtime::cancelled(r_inst.stop) && host_runtime::cancelled(r_inst.hard), "instance run stopped and hard-cancelled")
+  pcv2_ck(!plugin_connect_may_run(data, "st_a", "ws_a", "acme.echo", false, plugin_connects_paused(), instance_id="echo-a", home="ws_a"), "pause mark stays set while driver unended")
   plugin_connect_ended(k_inst, r_inst)
+  PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) { let _ = items.remove(plugin_connect_prefix("ws_a", "acme.echo", "echo-a")) })
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

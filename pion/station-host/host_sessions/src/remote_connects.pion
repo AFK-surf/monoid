@@ -1483,7 +1483,7 @@ fn remote_inbound(
       }))
     }
     "changed" => Ok(Some(host_connects::ConnectInboundEvent::{
-      kind: "slack-edit", connect_id: local, workspace, surface, channel: field(event, "channel"),
+      kind: if kind == "plugin" { "plugin-edit" } else { "slack-edit" }, connect_id: local, workspace, surface, channel: field(event, "channel"),
       thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: "", text: field(event, "text"),
       is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
       quoted: "",
@@ -1491,6 +1491,19 @@ fn remote_inbound(
       open_thread_id: "",
       message_position: "",
     }))
+    "cardAnswered" => if kind == "plugin" {
+      Ok(Some(host_connects::ConnectInboundEvent::{
+        kind: "plugin-card", connect_id: local, workspace, surface, channel: field(event, "channel"),
+        thread_ts: field(event, "threadTs"), message_ts: field(event, "ts"), author: field(event, "user"), text: field(event, "text"),
+        is_mention: false, bind_runtime, bind_profile, explicit_runtime: "", explicit_model: "", attachments: None, ack: None, files_json: "",
+        quoted: "",
+        from_bot: false,
+        open_thread_id: "",
+        message_position: "",
+      }))
+    } else {
+      Err("a cardAnswered event of another station's connect is not taken on this station")
+    }
     // (the connect's own notice, for its station's echo of a proposal: nothing for a chat here)
     "ownNotice" => Ok(None)
     other => Err("a " + other + " event of another station's connect is not taken on this station")
@@ -1691,7 +1704,8 @@ fn resolve_connect_event_surface(db : sql_db::Db, data : String, home_ws : Strin
     let kind = field(d, "kind")
     if kind == "" || field(d, "workspace") != workspace || local_connect_entry(data, local).is_some() { return Err("no such connect") }
     remote_connect_learn(data, local, peer, d)?
-    connect_base_surface(kind, relay_described_team(d))
+    let team_key = if kind == "plugin" && field(d, "pluginId") != "" { field(d, "pluginId") } else { relay_described_team(d) }
+    connect_base_surface(kind, team_key)
   }
   Ok((local, surface))
 }
@@ -2143,7 +2157,7 @@ fn decode_remote_begin_result(target_channel : String, res : base_codec::Json) -
     match prop(res, "joined") { Bool(false) => false; _ => true }
   }
   let (open_thread_id, message_position) = decode_remote_links(res)
-  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: ch, thread_ts: tts, joined }), open_thread_id, message_position })
+  Ok(RemotePostOut::{ ts, begun: Some(BegunThread::{ channel: ch, thread_ts: tts, joined }), open_thread_id, message_position, thread_id: "" })
 }
 
 enum RemoteEditFail {
@@ -2396,6 +2410,7 @@ fn submit_remote_group_live(
         // (a Telegram connect's "typing" and 👀: `telegram_shown.pion`)
         Some(c) if c.kind == "telegram" => telegram_working_submit(connect_pool, waits, data, connect_id, space, thread_ts, status_text, trigger_ts)
         Some(c) if c.kind == "weixin" => weixin_working_submit(connect_pool, waits, data, connect_id, space, thread_ts, status_text)
+        Some(c) if c.kind == "plugin" => plugin_working_submit(connect_pool, waits, want_ws, c, space, thread_ts, trigger_ts.unwrap_or(""), status_text)
         _ => ()
       }
       return

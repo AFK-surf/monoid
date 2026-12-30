@@ -227,8 +227,12 @@ fn record_deferred_files_in_tx(
         None => 0
       }
       for f in fs {
-        let fid = field(f, "id")
-        let url = field(f, "url")
+        let raw_id = field(f, "id")
+        let raw_url = field(f, "url")
+        let raw_ref = field(f, "ref")
+        let raw_handle = field(f, "mediaHandle")
+        let fid = if raw_id != "" { raw_id } else if raw_ref != "" { raw_ref } else { raw_handle }
+        let url = if raw_url != "" { raw_url } else if raw_handle != "" { "plugin-handle:" + raw_handle } else if raw_ref != "" { "plugin-media:" + raw_ref } else { "" }
         if fid == "" && url == "" { continue }
         if fid != "" {
           match t.first("SELECT 1 FROM deferred_files WHERE thread=?1 AND n=?2 AND file_id=?3 LIMIT 1", [tid_j, n_j, base_codec::json_str(fid)])? {

@@ -428,7 +428,7 @@ fn handle_connect_inbound_in_db(
       return Err("workspace channel not approved here")
     }
     ev
-  } else if ev.kind == "plugin" { plugin_claimed_event(db, ev, ev.workspace) } else { ev }
+  } else if ev.kind == "plugin" || ev.kind == "plugin-edit" { plugin_claimed_event(db, ev, ev.workspace) } else { ev }
   let single = field(hub_description,"mode") == "single-session"
   let hub_bind = prop(hub_description,"bind")
   let target_ws = if ev.workspace != "" { Some(ev.workspace) } else { home_ws }
@@ -1473,7 +1473,11 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
       let letter_rows : Array[base_codec::Json] = []
       let tx_out = with_turn_seq_tx(wdb, fn(t : sql_db::Db) -> Result[ConnectPostCommitted, sql_db::SqlError] {
         letter_rows.clear()
-        connect_post_commit_in_tx(t, kept_job, parsed_args, posted_ts, attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position)
+        let out = connect_post_commit_in_tx(t, kept_job, parsed_args, posted_ts, attachments, now, require_pending_card=self.saw_card, begun=posted.begun, out_letter_rows=Some(letter_rows), open_thread_id=posted.open_thread_id, message_position=posted.message_position)?
+        if job.is_plugin && posted.thread_id != "" && out.tid > 0L {
+          let _ = station_store::merge_thread_links_in_tx(t, out.tid, base_codec::json_stringify(base_codec::json_obj([("pluginThreadId", base_codec::json_str(posted.thread_id))])))?
+        }
+        Ok(out)
       })
       wdb.close()
       match tx_out {
@@ -1572,8 +1576,8 @@ fn validate_feishu_reply_to(db : sql_db::Db, existing : Option[Map[String, base_
       if is_foreign_scoped_feishu_surface(surf, want_ws, connect_id=text_column(row, "connect")) {
         return Err("unknown chat")
       }
-      if !is_bare_feishu_surface_for_ws(surf, want_ws) && !surf.starts_with("feishu:") {
-        return Err("reply_to is for an existing Feishu conversation: the ts of a message in it")
+      if !is_bare_feishu_surface_for_ws(surf, want_ws) && !surf.starts_with("feishu:") && !surf.starts_with("plugin:") {
+        return Err("reply_to is for an existing Feishu or plugin conversation: the ts of a message in it")
       }
       let tid = sql_db::row_val(row, "id")
       let found = match db.first("SELECT 1 FROM entries WHERE thread=?1 AND ts=?2 AND kind='message' LIMIT 1", [tid, base_codec::json_str(reply_to)]) {

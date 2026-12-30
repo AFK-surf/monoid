@@ -623,6 +623,7 @@ fn close_card(w : World, db : sql_db::Db, thread : String, body : String, viewer
     }
     Err(err) => if err.message == "card does not offer that choice" || err.message == "the card has changed" {
       if err.message == "the card has changed" {
+        match owner { Some(o) => plugin_card_ended(db, home_workspace(w, o.data).unwrap_or(""), tid_i64, n_i64, "superseded"); None => () }
         match (mcp_card, owner) {
           (Some((m, _, _)), Some(o)) => m.prune_ended_in_thread(w, db, o.data, Some(tid_i64.to_int()))
           _ => ()

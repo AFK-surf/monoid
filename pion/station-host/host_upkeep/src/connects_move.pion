@@ -154,8 +154,9 @@ fn moves_kept(w : World, data : String, peer : String) -> Array[ConnectMoving] {
 
 // The threads connect `id` hands on (workspace.ts `move`): those routed elsewhere already, then those its chats here
 // take part in, theirs counted as `locals_to`'s (one handed to another station since, that one's); none of `to`'s own.
+// `alt_connect`: optional alternate key stored in `thread_sessions.connect` (e.g. `"plugin:<pid>@<iid>"`).
 // Every one, a page at a time: one left out would be routed nowhere once the connect is gone from here.
-fn threads_of(db : sql_db::Db, id : String, locals_to : String, to : String) -> Result[Array[base_codec::Json],String] {
+fn threads_of(db : sql_db::Db, id : String, locals_to : String, to : String, alt_connect~ : String = "") -> Result[Array[base_codec::Json],String] {
   let out : Array[base_codec::Json] = []
   let seen : Map[String,Bool] = Map::new()
   let take = fn(ch : String, ts : String, station : String) -> Unit {
@@ -169,6 +170,8 @@ fn threads_of(db : sql_db::Db, id : String, locals_to : String, to : String) -> 
     while true {
       let rows = match if routed {
         db.all("SELECT channel, thread_ts, station FROM connect_threads WHERE connect=?1 AND (channel>?2 OR (channel=?2 AND thread_ts>?3)) ORDER BY channel, thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts)])
+      } else if alt_connect != "" && alt_connect != id {
+        db.all("SELECT t.channel AS channel, t.thread_ts AS thread_ts, MAX(h.station) AS station FROM thread_sessions s JOIN threads t ON t.id=s.thread LEFT JOIN handed_over h ON h.session=s.session WHERE s.connect IN (?1,?4) AND (t.channel>?2 OR (t.channel=?2 AND t.thread_ts>?3)) GROUP BY t.channel, t.thread_ts ORDER BY t.channel, t.thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts),base_codec::json_str(alt_connect)])
       } else {
         db.all("SELECT t.channel AS channel, t.thread_ts AS thread_ts, MAX(h.station) AS station FROM thread_sessions s JOIN threads t ON t.id=s.thread LEFT JOIN handed_over h ON h.session=s.session WHERE s.connect=?1 AND (t.channel>?2 OR (t.channel=?2 AND t.thread_ts>?3)) GROUP BY t.channel, t.thread_ts ORDER BY t.channel, t.thread_ts LIMIT 500",[base_codec::json_str(id),base_codec::json_str(ch),base_codec::json_str(ts)])
       } { Ok(r) => r; Err(e) => return Err(e.message) }
@@ -215,8 +218,12 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   }
   // (stopped as it is now, or not taken as drained: one added or changed since the pause would hand on what it took)
   if drained != Some(entry_print(entry)) { return Err("this connect changed since it was stopped taking messages: move the station again") }
+  let alt_connect = if jstr(entry,"kind") == "plugin" {
+    let pid = jstr(jget(entry,"plugin"),"pluginId")
+    if pid != "" { "plugin:" + pid + "@" + id } else { "" }
+  } else { "" }
   let threads = match sql_db::Db::attach(data + "/stillfail.db",wait_ms=5000) {
-    Ok(db) => { let t = threads_of(db,id,here,to); db.close(); t? }
+    Ok(db) => { let t = threads_of(db,id,here,to,alt_connect=alt_connect); db.close(); t? }
     Err(e) => return Err(e.message)
   }
   let fields = match entry { Obj(f) => f; _ => return Err("unknown connect " + id) }
@@ -445,6 +452,38 @@ fn holds_request(ws : String, id : String, here : String, entry : base_codec::Js
 // A hand-over's own token (16 random bytes, hex).
 fn random_token() -> Result[String,String] { match new_share_id() { Ok(i) => Ok(i.slice(3,i.length())); Err(e) => Err(e) } }
 
+/// Canonical JSON stringification (sorted object keys) for stable plugin config fingerprinting.
+fn canonical_json_str(j : base_codec::Json) -> String {
+  match j {
+    Obj(fs) => {
+      let keys : Array[String] = []
+      let by_key : Map[String, base_codec::Json] = Map::new()
+      for kv in fs {
+        let (k, v) = kv
+        if !by_key.contains(k) { keys.push(k) }
+        by_key.set(k, v)
+      }
+      keys.sort()
+      let parts : Array[String] = []
+      for k in keys {
+        parts.push(base_codec::json_stringify(base_codec::json_str(k)) + ":" + canonical_json_str(by_key[k]))
+      }
+      "{" + parts.join(",") + "}"
+    }
+    Arr(xs) => {
+      let parts : Array[String] = []
+      for x in xs { parts.push(canonical_json_str(x)) }
+      "[" + parts.join(",") + "]"
+    }
+    other => base_codec::json_stringify(other)
+  }
+}
+
+/// Public wrapper around `fingerprint_of` so `host_sessions` (`connect.list` / `held_by`) reuses the exact same hash.
+pub fn connect_entry_fingerprint(entry : base_codec::Json) -> String {
+  fingerprint_of(entry)
+}
+
 // What a connect's secret is known by across the workspace without being said (connects/workspace.ts `fingerprint`):
 // its platform's token or its app, hashed; "" for one that has none.
 fn fingerprint_of(entry : base_codec::Json) -> String {
@@ -460,8 +499,19 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
       let pid = jstr(own,"pluginId")
       let bid = jstr(own,"botId")
       let sref = jstr(own,"secretRef")
-      let iid = jstr(entry,"id")
-      if pid == "" { "" } else if bid != "" { pid + "\n" + bid } else if sref != "" { pid + "\n" + sref } else { pid + "\n" + iid }
+      let cfg_raw = match jget(own,"config") {
+        Obj(cfs) => canonical_json_str(base_codec::json_obj(cfs))
+        Str(s) if s.trim() != "" => match base_codec::json_parse(s) {
+          Ok(parsed) => canonical_json_str(parsed)
+          Err(_) => "{}"
+        }
+        _ => "{}"
+      }
+      // Use the original (pre-alias) id so cross-station aliases (`bot-1@st_a`) never drift the fingerprint.
+      let full_id = jstr(entry,"id")
+      let at = full_id.index_of("@")
+      let orig_id = if at > 0 { full_id.slice(0, at) } else { full_id }
+      if pid == "" { "" } else if bid != "" { pid + "\nbot:" + bid } else if sref != "" { pid + "\nref:" + sref } else { pid + "\ncfg:" + cfg_raw + "\norig:" + orig_id }
     }
     _ => jstr(own,"botToken")
   }

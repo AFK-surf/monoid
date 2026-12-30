@@ -227,12 +227,21 @@ fn RemotePost::next(self : RemotePost, got : Result[host_mesh::PeerAnswer, Strin
       done => RemotePosted(done)
     }
     AskedRoute => RemotePosted(match self.begun { Some(out) => Ok(out); None => Err("remote connect begin returned no thread") })
-    // (a plugin's connect gives its posts no id)
-    AskedPost if self.held => RemotePosted(match prop(answer.json(), "result") { Str(ts) => Ok(remote_post_out_plain(ts)); _ => Err("the station holding the connect did not say it was sent") })
+    // (a plugin's connect may return string ts or `{messageId, threadId}`, plus optional top-level `threadId`)
+    AskedPost if self.held => RemotePosted(match prop(answer.json(), "result") {
+      Str(ts) => Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: field(answer.json(), "threadId") })
+      Obj(_) => {
+        let r = prop(answer.json(), "result")
+        let ts = if field(r, "messageId") != "" { field(r, "messageId") } else { field(r, "id") }
+        let tid = if field(r, "threadId") != "" { field(r, "threadId") } else { field(answer.json(), "threadId") }
+        if ts != "" { Ok(RemotePostOut::{ ts, begun: None, open_thread_id: "", message_position: "", thread_id: tid }) } else { Err("the station holding the connect did not say it was sent") }
+      }
+      _ => Err("the station holding the connect did not say it was sent")
+    })
     AskedPost => RemotePosted(match decode_remote_post_ts(answer.json()) {
       Ok(ts) => {
         let (open_thread_id, message_position) = decode_remote_links(answer.json())
-        Ok(RemotePostOut::{ ts, begun: None, open_thread_id, message_position })
+        Ok(RemotePostOut::{ ts, begun: None, open_thread_id, message_position, thread_id: field(answer.json(), "threadId") })
       }
       Err(e) => Err(e)
     })

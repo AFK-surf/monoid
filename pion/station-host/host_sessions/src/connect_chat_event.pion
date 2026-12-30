@@ -24,6 +24,15 @@ fn chat_event_of(
       ("ts", base_codec::json_str(ev.message_ts)),
       ("text", base_codec::json_str(ev.text)),
     ])
+  } else if ev.kind == "plugin-card" {
+    base_codec::json_obj([
+      ("type", base_codec::json_str("cardAnswered")),
+      ("channel", base_codec::json_str(ev.channel)),
+      ("threadTs", base_codec::json_str(ev.thread_ts)),
+      ("ts", base_codec::json_str(ev.message_ts)),
+      ("user", base_codec::json_str(ev.author)),
+      ("text", base_codec::json_str(ev.text)),
+    ])
   } else if ev.kind == "group-stop" || ev.kind == "slack-stop" {
     let local_at_json = if ev.kind == "slack-stop" {
       let from_text = if ev.text.trim() != "" {
@@ -112,7 +121,7 @@ fn chat_event_of(
 
 // Whether an event of kind `kind` is one a `ChatEvent` says (`chat_event_of`): a press, a pairing or a pause's end is not.
 fn is_chat_event_kind(kind : String) -> Bool {
-  kind == "slack" || kind == "feishu" || kind == "group" || kind == "telegram" || kind == "weixin" || kind == "plugin" || kind == "plugin-edit" || kind == "slack-edit" || kind == "telegram-edit" || kind == "slack-stop" || kind == "group-stop" || kind == "slack-login-code" || kind == "cap-action" || kind == "slack-own-notice" || kind == "slack-bot-notice"
+  kind == "slack" || kind == "feishu" || kind == "group" || kind == "telegram" || kind == "weixin" || kind == "plugin" || kind == "plugin-edit" || kind == "plugin-card" || kind == "slack-edit" || kind == "telegram-edit" || kind == "slack-stop" || kind == "group-stop" || kind == "slack-login-code" || kind == "cap-action" || kind == "slack-own-notice" || kind == "slack-bot-notice"
 }
 
 // A `ChatEvent` of connect `c` of this station's, as its platform would give it here (`chat_event_of` read back), or why
@@ -155,6 +164,9 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
     })
   }
   if typ == "changed" { return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: if kind == "plugin" { "plugin-edit" } else { "slack-edit" }, text: field(event, "text") }) }
+  if typ == "cardAnswered" && kind == "plugin" {
+    return Ok(host_connects::ConnectInboundEvent::{ ..base, kind: "plugin-card", author: field(event, "user"), text: field(event, "text") })
+  }
   // (when it was stopped on the platform, as the station's own stop reads it: its text)
   if typ == "stop" {
     let at = match prop(event, "localAt") { Num(n, _) if n > 0.0 => n.to_int64().to_string(); _ => "" }

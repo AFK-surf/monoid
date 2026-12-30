@@ -31,6 +31,7 @@ import "station_store"
 struct PluginConnectRun {
   // (which run this is: one ending takes only itself out of `PLUGIN_CONNECTS`)
   serial : Int
+  ws : String
   plugin_id : String
   instance_id : String
   media_dir : String
@@ -41,28 +42,118 @@ struct PluginConnectRun {
   ended : Channel[Bool]
 }
 
-// Per-run v2 metadata (`is_v2`, declared `capabilities`), keyed by `PluginConnectRun.serial` so `PluginConnectRun` stays `Send`.
-let PLUGIN_CONNECT_META : Mutex[Map[Int, (Bool, ImmArray[String])]] = Mutex::new(Map::new())
+// Lifecycle phase for each generation of a running plugin connect (`Starting` -> `Running` -> `Stopping` -> `Ended`).
+// Ensures callers never misclassify a `Starting` v2 run as v1 while its module is still loading (P1-05), and
+// strictly separates `Stopping` from truly `Ended` (P1-04).
+enum PluginRunPhase {
+  Starting
+  Running
+  Stopping
+  Ended
+}
 
-fn plugin_connect_meta_set(serial : Int, is_v2 : Bool, caps : Array[String]) -> Unit {
-  PLUGIN_CONNECT_META.with_lock(fn(m) {
-    m.set(serial, (is_v2, caps.to_imm()))
+struct PluginRunState {
+  phase : PluginRunPhase
+  is_v2 : Bool
+  caps : ImmArray[String]
+  ready : Channel[Bool]
+}
+
+// Per-run lifecycle state keyed by `PluginConnectRun.serial` so `PluginConnectRun` stays `Send`.
+let PLUGIN_CONNECT_STATES : Mutex[Map[Int, PluginRunState]] = Mutex::new(Map::new())
+
+fn plugin_connect_state_begin(serial : Int) -> Unit {
+  PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    m.set(serial, PluginRunState::{ phase: PluginRunPhase::Starting, is_v2: false, caps: [].to_imm(), ready: Channel::new(1) })
   })
 }
 
-fn plugin_connect_meta_get(serial : Int) -> (Bool, Array[String]) {
-  PLUGIN_CONNECT_META.with_lock(fn(m) {
+fn plugin_connect_meta_set(serial : Int, is_v2 : Bool, caps : Array[String]) -> Unit {
+  let wake_ch = PLUGIN_CONNECT_STATES.with_lock(fn(m) {
     match m.get(serial) {
-      Some((v2, caps)) => (v2, caps.to_array())
+      Some(st) => {
+        let next_phase = match st.phase {
+          PluginRunPhase::Starting | PluginRunPhase::Running => PluginRunPhase::Running
+          other => other
+        }
+        m.set(serial, PluginRunState::{ phase: next_phase, is_v2, caps: caps.to_imm(), ready: st.ready })
+        Some(st.ready)
+      }
+      None => {
+        let ch : Channel[Bool] = Channel::new(1)
+        m.set(serial, PluginRunState::{ phase: PluginRunPhase::Running, is_v2, caps: caps.to_imm(), ready: ch })
+        Some(ch)
+      }
+    }
+  })
+  match wake_ch { Some(ch) => ch.close(); None => () }
+}
+
+fn plugin_connect_state_stopping(serial : Int) -> Unit {
+  let wake_ch = PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(serial) {
+      Some(st) => {
+        let next_phase = match st.phase {
+          PluginRunPhase::Ended => PluginRunPhase::Ended
+          _ => PluginRunPhase::Stopping
+        }
+        m.set(serial, PluginRunState::{ ..st, phase: next_phase })
+        Some(st.ready)
+      }
+      None => None
+    }
+  })
+  match wake_ch { Some(ch) => ch.close(); None => () }
+}
+
+fn plugin_connect_meta_get(serial : Int) -> (Bool, Array[String]) {
+  PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(serial) {
+      Some(st) => (st.is_v2, st.caps.to_array())
       None => (false, [])
     }
   })
 }
 
-fn plugin_connect_meta_clear(serial : Int) -> Unit {
-  PLUGIN_CONNECT_META.with_lock(fn(m) {
-    let _ = m.remove(serial)
+/// Waits for a `Starting` generation to publish its `(is_v2, caps)` metadata atomically before any outbound op runs.
+/// Returns `Err("starting")` on timeout or `Err("stopped")` if the generation entered `Stopping`/`Ended`.
+fn plugin_connect_meta_wait(run : PluginConnectRun, timeout_ms~ : Int64 = host_plugins::CONNECT_OP_MS) -> Result[(Bool, Array[String]), String] {
+  let snap = PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(run.serial) {
+      Some(st) => Some((st.phase, st.is_v2, st.caps, st.ready))
+      None => None
+    }
   })
+  let wait_ch = match snap {
+    Some((PluginRunPhase::Running, v2, caps, _)) => return Ok((v2, caps.to_array()))
+    Some((PluginRunPhase::Stopping, _, _, _)) | Some((PluginRunPhase::Ended, _, _, _)) => return Err("the plugin " + run.plugin_id + "'s connect is stopping; retry shortly")
+    Some((PluginRunPhase::Starting, _, _, ch)) => ch
+    None => return Err("the plugin " + run.plugin_id + "'s connect is not ready yet; retry shortly")
+  }
+  let _ = wait_ch.recv_timeout(timeout_ms)
+  PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(run.serial) {
+      Some(st) => match st.phase {
+        PluginRunPhase::Running => Ok((st.is_v2, st.caps.to_array()))
+        PluginRunPhase::Starting => Err("the plugin " + run.plugin_id + "'s connect is still starting; retry shortly")
+        _ => Err("the plugin " + run.plugin_id + "'s connect is stopping; retry shortly")
+      }
+      None => Err("the plugin " + run.plugin_id + "'s connect is not running here")
+    }
+  })
+}
+
+fn plugin_connect_meta_clear(serial : Int) -> Unit {
+  let wake_ch = PLUGIN_CONNECT_STATES.with_lock(fn(m) {
+    match m.get(serial) {
+      Some(st) => {
+        let _ = m.remove(serial)
+        Some(st.ready)
+      }
+      None => None
+    }
+  })
+  match wake_ch { Some(ch) => ch.close(); None => () }
 }
 
 // Target config for a running/desired plugin connect (singleton `origin: "plugin"` or explicit `config.json` `kind: "plugin"`).
@@ -82,8 +173,130 @@ let PLUGIN_CONNECTS : Mutex[Map[String, PluginConnectRun]] = Mutex::new(Map::new
 
 let PLUGIN_CONNECTS_STOP : host_runtime::CancelToken = host_runtime::CancelToken::new()
 
-// The connects being handed to another station (`<ws>\n<plugin id>\n\n`): not started here meanwhile.
+// The connects being handed to another station (`<ws>\n<plugin id>\n\n` or `<ws>\n<plugin id>\n@<iid>\n`): not started here meanwhile.
 let PLUGIN_CONNECTS_PAUSED : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
+// Explicit `kind: "plugin"` instance IDs paused for active migration (`connect.move` / `/connects/drain`).
+let PLUGIN_MOVE_PAUSES : Mutex[Map[String, Bool]] = Mutex::new(Map::new())
+
+// Tracks combined built-in + plugin pause drain markers (`token -> (remaining, all_ok)`).
+let PAUSING_JOIN : Mutex[Map[String, (Int, Bool)]] = Mutex::new(Map::new())
+
+// Signal waking the dedicated `plugin_card_notify` worker thread (kept off `serve_plugin_connects` loop — P1-07).
+let PLUGIN_CARDS_WAKE : Channel[Bool] = Channel::new(1)
+
+fn plugin_cards_changed() -> Unit {
+  let _ = PLUGIN_CARDS_WAKE.try_send(true)
+}
+
+fn plugin_cards_wait() -> Unit {
+  let _ = PLUGIN_CARDS_WAKE.recv()
+}
+
+fn is_plugin_move_paused(instance_id : String) -> Bool {
+  if instance_id == "" { return false }
+  PLUGIN_MOVE_PAUSES.with_lock(fn(m) { m.contains(instance_id) })
+}
+
+fn resume_plugin_move_pause(instance_id : String) -> Unit {
+  if instance_id == "" { return }
+  let removed = PLUGIN_MOVE_PAUSES.with_lock(fn(m) {
+    let had = m.contains(instance_id)
+    if had { let _ = m.remove(instance_id) }
+    had
+  })
+  if removed { host_plugins::connects_changed() }
+}
+
+fn resume_all_plugin_move_pauses() -> Unit {
+  let any = PLUGIN_MOVE_PAUSES.with_lock(fn(m) {
+    let any = m.keys().length() > 0
+    m.clear()
+    any
+  })
+  if any { host_plugins::connects_changed() }
+}
+
+fn finish_pause_marker(pausing : Map[String, Channel[Bool]], token : String, ok : Bool) -> Unit {
+  let done = PAUSING_JOIN.with_lock(fn(m) {
+    match m.get(token) {
+      Some((rem, prev_ok)) => {
+        let next_ok = prev_ok && ok
+        if rem <= 1 {
+          let _ = m.remove(token)
+          Some(next_ok)
+        } else {
+          m.set(token, (rem - 1, next_ok))
+          None
+        }
+      }
+      None => Some(ok)
+    }
+  })
+  match done {
+    Some(all_ok) => match pausing.get(token) {
+      Some(reply) => {
+        let _ = pausing.remove(token)
+        let _ = reply.send(all_ok)
+      }
+      None => ()
+    }
+    None => ()
+  }
+}
+
+fn collect_plugin_runs_for_move_pause(data : String, home : String, ids : String) -> Array[PluginConnectRun] {
+  if ids == "" { return [] }
+  let want : Map[String, Bool] = Map::new()
+  for id in ids.split("\n") {
+    if id != "" { want.set(id, true) }
+  }
+  if want.keys().length() == 0 { return [] }
+  let plugin_ids : Array[String] = []
+  match host_connects::read_connects_config_path_strict(data) {
+    Ok(cs) => {
+      for c in cs {
+        if c.kind == "plugin" && want.contains(c.id) {
+          plugin_ids.push(c.id)
+        }
+      }
+    }
+    Err(_) => ()
+  }
+  let _ = home
+  let _ = PLUGIN_CONNECTS_SETTLING.lock()
+  PLUGIN_MOVE_PAUSES.with_lock(fn(m) {
+    for pid in plugin_ids { m.set(pid, true) }
+  })
+  let gone : Array[PluginConnectRun] = []
+  PLUGIN_CONNECTS.with_lock(fn(running) {
+    for k in running.keys() {
+      match running.get(k) {
+        Some(r) if r.instance_id != "" && want.contains(r.instance_id) => {
+          plugin_connect_state_stopping(r.serial)
+          host_runtime::cancel(r.stop)
+          r.inbox.nudge()
+          gone.push(r)
+          PLUGIN_MOVE_PAUSES.with_lock(fn(m) { m.set(r.instance_id, true) })
+        }
+        _ => ()
+      }
+    }
+  })
+  PLUGIN_CONNECTS_SETTLING.unlock()
+  gone
+}
+
+fn schedule_plugin_instance_cleanup(w : World, s : Scope, data : String, ws : String, plugin_id : String, instance_id : String) -> Unit {
+  if plugin_id == "" || instance_id == "" { return }
+  spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_media_cleanup", fn(_s : Scope) -> Unit {
+    if stop_and_drain_plugin_instance(w, ws, plugin_id, instance_id) {
+      cleanup_plugin_media_dir(data, ws, instance_id)
+    } else {
+      io_eprintln(w, "plugins: skipping media cleanup for " + instance_id + " because driver has not ended yet")
+    }
+  }) })
+}
 
 // (held while what runs is settled, and as one is paused: none is started from a look before its pause)
 let PLUGIN_CONNECTS_SETTLING : Mutex[Bool] = Mutex::new(false)
@@ -133,11 +346,18 @@ fn serve_plugin_connects(w : World, data : String, tools : host_plugins::PluginT
         if !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) && box.send(Request::PluginClaimsChanged) { wake() }
       }
     }) })
+    // Dedicated worker for `OP_CONNECT_CARD` notifications so a slow 35s callback never blocks reload (P1-07).
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_card_notify", fn(_s : Scope) -> Unit {
+      while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
+        tell_plugin_cards(data, field(remote_connects_here(data), "station"), tell_of(plane))
+        if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) { break }
+        plugin_cards_wait()
+      }
+    }) })
     // (what the connects no claim of which was known here wait for: this thread's alone)
     let waits : Map[String, PluginClaimWait] = Map::new()
     while !host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
       settle_plugin_connects(w, s, data, tools, plane, inbound, vault, moves, box, waits)
-      tell_plugin_cards(data, field(remote_connects_here(data), "station"), tell_of(plane))
       host_plugins::connects_wait()
     }
   })
@@ -156,12 +376,34 @@ fn settle_plugin_connects(w : World, s : Scope, data : String, tools : host_plug
   let found : Array[(String, String, String, Bool)] = []
   let explicit_targets : Array[PluginConnectTarget] = []
   let explicit_plugins : Map[String, Bool] = Map::new()
-  let cfg_connects = host_connects::read_connects_config_path(data)
+  let (cfg_connects, cfg_ok) = match host_connects::read_connects_config_path_strict(data) {
+    Ok(cs) => (cs, true)
+    Err(e) => {
+      io_eprintln(w, "plugins: config.json unreadable during plugin settle; preserving running explicit instances: " + e)
+      ([], false)
+    }
+  }
   for c in cfg_connects {
     if c.kind == "plugin" && c.plugin_id != "" {
       let c_ws = if c.workspace != "" { c.workspace } else { home }
       explicit_plugins.set(c_ws + "\n" + c.plugin_id, true)
     }
+  }
+  if !cfg_ok {
+    // Preserve running explicit instances untouched when config.json read/parse failed (P2-04).
+    let keep : Map[String, PluginConnectTarget] = Map::new()
+    PLUGIN_CONNECTS.with_lock(fn(running) {
+      for k in running.keys() {
+        match running.get(k) {
+          Some(r) if r.instance_id != "" => {
+            keep.set(k, PluginConnectTarget::{ ws: r.ws, plugin_id: r.plugin_id, instance_id: r.instance_id, sha: "", signals: false, config_json: "{}", secret_ref: "" })
+          }
+          _ => ()
+        }
+      }
+    })
+    plugin_connects_apply(w, s, data, tools, inbound, vault, here, keep, false, home~)
+    return
   }
   if here != "" {
     for p in host_plugins::full_workspaces(w, data) {
@@ -305,7 +547,7 @@ fn plugin_connect_may_run(data : String, here : String, ws : String, id : String
   if signals { return true }
   if here == "" { return false }
   if instance_id != "" {
-    if paused.contains(plugin_connect_prefix(ws, id, instance_id)) { return false }
+    if is_plugin_move_paused(instance_id) || paused.contains(plugin_connect_prefix(ws, id, instance_id)) { return false }
     return host_upkeep::connect_local_activation_blocked(data, here, home, instance_id).is_none()
   }
   !paused.contains(plugin_connect_key(ws, id, "")) && host_upkeep::plugin_connect_holder(data, ws, id) == here
@@ -347,8 +589,10 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
       }
       let inst_key = if t.instance_id != "" { t.instance_id } else { t.plugin_id }
       let media_dir = plugin_media_dir(data, t.ws, inst_key)
+      let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
       let r = PluginConnectRun::{
-        serial: PLUGIN_CONNECT_SERIAL.fetch_add(1),
+        serial,
+        ws: t.ws,
         plugin_id: t.plugin_id,
         instance_id: t.instance_id,
         media_dir,
@@ -357,21 +601,37 @@ fn plugin_connects_apply(w : World, s : Scope, data : String, tools : host_plugi
         hard: host_runtime::CancelToken::new(),
         ended: Channel::new(1),
       }
+      plugin_connect_state_begin(serial)
       running.set(k, r)
       start.push((k, t, r))
     }
     (gone, start)
   })
   // (one let go is drained before any is started, so a plugin upgraded or yielded never runs twice at once)
-  drained_within(w, gone)
+  // If an old generation fails to drain within budget, keep it marked Stopping and refuse to overlap its replacement (P1-04).
+  let all_drained = drained_in(gone, host_plugins::STOP_BUDGET_MS)
+  if !all_drained { io_eprintln(w, "plugins: a connect not drained in time: ended; delaying replacement until exit") }
+  let still_running_prefixes : Map[String, Bool] = Map::new()
+  if !all_drained {
+    PLUGIN_CONNECTS.with_lock(fn(running) {
+      for rk in running.keys() {
+        match running.get(rk) {
+          Some(rr) if host_runtime::cancelled(rr.stop) => {
+            still_running_prefixes.set(plugin_connect_prefix(rr.ws, rr.plugin_id, rr.instance_id), true)
+          }
+          _ => ()
+        }
+      }
+    })
+  }
   for x in start {
     let (k, t, r) = x
-    // (the station began stopping meanwhile: none started, each said drained to whoever waits on it)
-    if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) {
+    // (the station began stopping meanwhile, or old generation of this instance still hasn't exited: do not overlap)
+    if host_runtime::cancelled(PLUGIN_CONNECTS_STOP) || still_running_prefixes.contains(plugin_connect_prefix(t.ws, t.plugin_id, t.instance_id)) {
       plugin_connect_ended(k, r)
       continue
     }
-    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connect", fn(s : Scope) -> Unit { run_plugin_connect(w, tools, k, t.ws, t.plugin_id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, plugin_connects_paused(), instance_id=t.instance_id, home~) }, instance_id=t.instance_id, config_json=t.config_json) }) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_connect", fn(s : Scope) -> Unit { run_plugin_connect(w, tools, k, t.ws, t.plugin_id, r, inbound, vault, fn() { plugin_connect_may_run(data, here, t.ws, t.plugin_id, t.signals, plugin_connects_paused(), instance_id=t.instance_id, home~) }, instance_id=t.instance_id, config_json=t.config_json, data~, home~) }) })
   }
   PLUGIN_CONNECTS_SETTLING.unlock()
 }
@@ -385,6 +645,7 @@ fn drained_within(w : World, runs : Array[PluginConnectRun], budget_ms~ : Int64 
 // truly ended in time (`ended` closed: any number wait for the same end).
 fn drained_in(runs : Array[PluginConnectRun], ms : Int64) -> Bool {
   for r in runs {
+    plugin_connect_state_stopping(r.serial)
     host_runtime::cancel(r.stop)
     r.inbox.nudge()
   }
@@ -441,6 +702,10 @@ pub fn yield_plugin_connects(data : String, here : String, ws : String, ms : Int
 fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
   r.inbox.close()
   plugin_connect_meta_clear(r.serial)
+  let inst_key = if r.instance_id != "" { r.instance_id } else { r.plugin_id }
+  if r.ws != "" && inst_key != "" {
+    plugin_connect_status_clear_gen(r.ws, inst_key, r.serial)
+  }
   PLUGIN_CONNECTS.with_lock(fn(running) {
     match running.get(key) {
       Some(x) if x.serial == r.serial => {
@@ -458,7 +723,32 @@ fn plugin_connect_ended(key : String, r : PluginConnectRun) -> Unit {
 fn plugin_connect_end_wakes(r : PluginConnectRun) -> Bool { host_runtime::cancelled(r.stop) }
 
 // One connect's driver, on this thread until drained; each of its sockets read on a thread of its own.
-fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], may_run : () -> Bool, instance_id~ : String = "", config_json~ : String = "{}") -> Unit {
+fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String, ws : String, id : String, r : PluginConnectRun, inbound : Channel[host_connects::ConnectInboundEvent], vault : Option[host_vault::VaultDoor], may_run : () -> Bool, instance_id~ : String = "", config_json~ : String = "{}", data~ : String = "", home~ : String = "") -> Unit {
+  // Re-read live config.json before starting an explicit `kind: "plugin"` instance so deleted/disabled entries never start (P1-04).
+  let mut live_config_json = config_json
+  if instance_id != "" && data != "" {
+    match host_connects::read_connects_config_path_strict(data) {
+      Ok(cs) => {
+        let mut live_ok = false
+        for c in cs {
+          let c_ws = if c.workspace != "" { c.workspace } else { home }
+          if c.kind == "plugin" && c.enabled && c.id == instance_id && c.plugin_id == id && c_ws == ws {
+            live_config_json = merge_plugin_secret_ref_str(c.plugin_config_json, c.plugin_secret_ref)
+            live_ok = true
+            break
+          }
+        }
+        if !live_ok {
+          plugin_connect_ended(key, r)
+          return
+        }
+      }
+      Err(_) => {
+        plugin_connect_ended(key, r)
+        return
+      }
+    }
+  }
   let loaded = match tools.policy(w, ws) {
     Some(policy) => tools.connect_module(ws, policy, id)
     None => Err("this is no full station of the workspace now")
@@ -484,7 +774,7 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
   }
   let connect_id = plugin_connect_id(id, instance_id)
   let trusted = m.contributes.connect is Some(cc) && cc.identity_mode == "workspace"
-  let cfg_proto = match proto::parse_json_limited(if config_json != "" { config_json } else { "{}" }, proto::JSON_MAX_NODES) {
+  let cfg_proto = match proto::parse_json_limited(if live_config_json != "" { live_config_json } else { "{}" }, proto::JSON_MAX_NODES) {
     Ok(j) => j
     Err(_) => proto::obj([])
   }
@@ -496,7 +786,7 @@ fn run_plugin_connect(w : World, tools : host_plugins::PluginTools, key : String
     })
     let on_event : Option[(host_plugins::ConnectEvent) -> Unit] = if is_v2 {
       Some(fn(ev) {
-        match plugin_event_to_inbound(ev, trusted~, media_dir=r.media_dir, connect_id~, now_ms=clock_now_ms(w)) {
+        match plugin_event_to_inbound(ev, trusted~, media_dir=r.media_dir, connect_id~, now_ms=clock_now_ms(w), status_serial=r.serial) {
           Some(iev) => { let _ = inbound.send(iev) }
           None => ()
         }
@@ -594,8 +884,10 @@ fn resume_plugin_connect(ws : String, id : String) -> Unit {
   host_plugins::connects_changed()
 }
 
-/// Pauses, stops, and drains an explicit `config.json` `kind: "plugin"` instance before removing its `media_dir`.
-fn stop_and_drain_plugin_instance(w : World, ws : String, plugin_id : String, instance_id : String, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Unit {
+/// Pauses, stops, and drains an explicit `config.json` `kind: "plugin"` instance.
+/// Returns `true` ONLY when every matching run has truly ended within `budget_ms`. On timeout, keeps the pause mark
+/// active so callers do not delete `media_dir` or start an overlapping next generation (P1-04).
+fn stop_and_drain_plugin_instance(w : World, ws : String, plugin_id : String, instance_id : String, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Bool {
   let prefix = plugin_connect_prefix(ws, plugin_id, instance_id)
   let _ = PLUGIN_CONNECTS_SETTLING.lock()
   PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) {
@@ -611,17 +903,23 @@ fn stop_and_drain_plugin_instance(w : World, ws : String, plugin_id : String, in
     }
   })
   PLUGIN_CONNECTS_SETTLING.unlock()
-  drained_within(w, gone, budget_ms=budget_ms)
+  let drained = drained_in(gone, budget_ms)
+  if !drained {
+    io_eprintln(w, "plugins: instance " + instance_id + " did not drain in time; keeping paused")
+    return false
+  }
   PLUGIN_CONNECTS_PAUSED.with_lock(fn(items) {
     let _ = items.remove(prefix)
   })
   host_plugins::connects_changed()
+  true
 }
 
 /// Drains every connect running here within `STOP_BUDGET_MS` (the station stopping or handing over) and runs none
 /// again: each told to stop at once, its STOP run and its sockets closed; one not done by then is ended.
 pub fn drain_plugin_connects(w : World, budget_ms~ : Int64 = host_plugins::STOP_BUDGET_MS) -> Unit {
   host_runtime::cancel(PLUGIN_CONNECTS_STOP)
+  plugin_cards_changed()
   plugin_claims_stop()
   let all = PLUGIN_CONNECTS.with_lock(fn(running) {
     let all : Array[PluginConnectRun] = []
@@ -661,5 +959,67 @@ fn plugin_connect_post(ws : String, connect_id : String, channel : String, text 
   match plugin_connect_post_v2(ws, connect_id, channel, "", "", text, card, []) {
     Ok((ts, _)) => Ok(ts)
     Err(e) => Err(e)
+  }
+}
+
+/// Returns declared capabilities for a running plugin connect entry (empty if not running or v1alpha1).
+fn plugin_caps_of_entry(ws : String, entry : host_connects::LiveConnectConfig) -> Array[String] {
+  if entry.kind != "plugin" || entry.plugin_id == "" {
+    return []
+  }
+  match plugin_connect_run(ws, entry.plugin_id, instance_id=entry.id) {
+    Some(r) => plugin_connect_meta_get(r.serial).1
+    None => []
+  }
+}
+
+struct PluginTypingJob {
+  ws : String
+  connect_id : String
+  channel : String
+  thread_id : String
+  message_id : String
+  status : String
+}
+
+fn PluginTypingJob::run(self : PluginTypingJob) -> Unit {
+  let _ = plugin_connect_typing(self.ws, self.connect_id, self.channel, self.thread_id, self.message_id, self.status)
+}
+
+fn plugin_working_submit(pool : WaitPool, waits : WaitPool, ws : String, entry : host_connects::LiveConnectConfig, channel : String, thread_ts : String, message_id : String, status_text : String) -> Unit {
+  if entry.plugin_id == "" { return }
+  let status = if status_text == "" { "idle" } else { "typing" }
+  let thread_id = if thread_ts == channel || thread_ts == station_store::WORKSPACE_THREAD { "" } else { thread_ts }
+  let job = PluginTypingJob::{ ws, connect_id: plugin_connect_id(entry.plugin_id, entry.id), channel, thread_id, message_id, status }
+  let _ = submit_routed_forward(pool, waits, Job::PluginTyping(job))
+}
+
+fn pause_connects_with_plugins(w : World, s : Scope, data : String, home : String, pausing : Map[String, Channel[Bool]], reload : host_connects::ConnectsCtlQueue, inbound : Channel[host_connects::ConnectInboundEvent], ids : String, reply : Channel[Bool]) -> Unit {
+  let token = station_sys::random_hex(8).unwrap_or(clock_now_ms(w).to_string())
+  pausing.set(token, reply)
+  let gone = collect_plugin_runs_for_move_pause(data, home, ids)
+  if gone.length() > 0 {
+    let serials : Array[Int] = []
+    for r in gone { serials.push(r.serial) }
+    let serials_imm = serials.to_imm()
+    PAUSING_JOIN.with_lock(fn(m) { m.set(token, (2, true)) })
+    spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_move_drain", fn(_s : Scope) -> Unit {
+      let runs : Array[PluginConnectRun] = []
+      PLUGIN_CONNECTS.with_lock(fn(running) {
+        for rk in running.keys() {
+          match running.get(rk) {
+            Some(rr) if serials_imm.contains(rr.serial) => runs.push(rr)
+            _ => ()
+          }
+        }
+      })
+      let ok = drained_in(runs, host_plugins::STOP_BUDGET_MS)
+      let _ = inbound.send(host_connects::ConnectInboundEvent::{ kind: if ok { "drained" } else { "undrained" }, connect_id: token, workspace: "", surface: "", channel: "", thread_ts: "", message_ts: "", author: "", text: "", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "" })
+    }) })
+  }
+  if !reload.send(host_connects::ConnectsCtl::Pause(ids, token)) {
+    PAUSING_JOIN.with_lock(fn(m) { let _ = m.remove(token) })
+    let _ = pausing.remove(token)
+    let _ = reply.send(false)
   }
 }

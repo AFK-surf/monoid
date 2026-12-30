@@ -58,7 +58,8 @@ pub fn apply_plugin_card_fallback(text : String, sanitized_card : Option[String]
     Err(_) => return (text, None)
   }
   let kind = field(card, "type")
-  let supported = (kind == "options" && caps.contains("cards.options")) || (kind == "text" && caps.contains("cards.text"))
+  let is_multi = prop(card, "multiple") is Bool(true)
+  let supported = (kind == "options" && caps.contains("cards.options") && (!is_multi || caps.contains("cards.multiple"))) || (kind == "text" && caps.contains("cards.text"))
   if supported {
     (text, Some(raw))
   } else {
@@ -76,7 +77,8 @@ pub fn plugin_card_supported(card_json : String, is_v2 : Bool, caps : Array[Stri
     Err(_) => return false
   }
   let kind = field(card, "type")
-  (kind == "options" && caps.contains("cards.options")) || (kind == "text" && caps.contains("cards.text"))
+  let is_multi = prop(card, "multiple") is Bool(true)
+  (kind == "options" && caps.contains("cards.options") && (!is_multi || caps.contains("cards.multiple"))) || (kind == "text" && caps.contains("cards.text"))
 }
 
 // ---- v1alpha2 outbound wrappers ----
@@ -101,7 +103,7 @@ fn plugin_connect_post_v2(
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
-  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  let (is_v2, caps) = plugin_connect_meta_wait(run)?
   let (send_text, send_card) = apply_plugin_card_fallback(text, card, is_v2, caps)
   if !is_v2 {
     if staged_files.length() > 0 {
@@ -115,15 +117,15 @@ fn plugin_connect_post_v2(
       _ => Err("the plugin " + pid + "'s connect did not answer in time")
     }
   }
-  let send_thread = if caps.contains("threads") { thread_id } else { "" }
+  let send_thread = if caps.contains("threads") { plugin_outbound_thread_id(channel, thread_id, false) } else { "" }
   let send_reply = if caps.contains("reply_to") { reply_to } else { "" }
-  let attachments : Array[String] = if staged_files.length() > 0 {
+  let (attachments, staged_handles) : (Array[String], Array[String]) = if staged_files.length() > 0 {
     if !caps.contains("attachments_out") {
       return Err("capability_missing: connect does not declare `attachments_out`")
     }
-    stage_outbound_media(run.media_dir, staged_files)?
+    stage_outbound_media_tracked(run.media_dir, staged_files)?
   } else {
-    []
+    ([], [])
   }
   let req = host_plugins::ConnectPostReq::{
     channel,
@@ -136,9 +138,18 @@ fn plugin_connect_post_v2(
   let reply : Channel[Result[host_plugins::ConnectPostResult, String]] = Channel::new(1)
   run.inbox.post_v2(req, reply)
   match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
-    Ok(Some(Ok(res))) => Ok((res.message_id, res.thread_id))
-    Ok(Some(Err(e))) => Err(e)
-    _ => Err("the plugin " + pid + "'s connect did not answer in time")
+    Ok(Some(Ok(res))) => {
+      release_staged_media_handles(run.media_dir, staged_handles)
+      Ok((res.message_id, res.thread_id))
+    }
+    Ok(Some(Err(e))) => {
+      release_staged_media_handles(run.media_dir, staged_handles)
+      Err(e)
+    }
+    _ => {
+      sweep_orphan_outbound_media(run.media_dir, 0L)
+      Err("the plugin " + pid + "'s connect did not answer in time")
+    }
   }
 }
 
@@ -151,7 +162,7 @@ fn plugin_connect_edit(ws : String, connect_id : String, channel : String, messa
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
-  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  let (is_v2, caps) = plugin_connect_meta_wait(run)?
   if !is_v2 || !caps.contains("edit") {
     return Err("capability_missing: connect does not declare `edit`")
   }
@@ -172,7 +183,7 @@ fn plugin_connect_delete(ws : String, connect_id : String, channel : String, mes
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
-  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  let (is_v2, caps) = plugin_connect_meta_wait(run)?
   if !is_v2 || !caps.contains("delete") {
     return Err("capability_missing: connect does not declare `delete`")
   }
@@ -193,7 +204,10 @@ fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thr
     Some(r) => r
     None => return Ok(())
   }
-  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  let (is_v2, caps) = match plugin_connect_meta_wait(run, timeout_ms=2000L) {
+    Ok(x) => x
+    Err(_) => return Ok(())
+  }
   if !is_v2 || !caps.contains("typing") {
     return Ok(())
   }
@@ -226,7 +240,7 @@ fn plugin_connect_card_v2(
     Some(r) => r
     None => return Err("the plugin " + pid + "'s connect is not running on this station")
   }
-  let (is_v2, caps) = plugin_connect_meta_get(run.serial)
+  let (is_v2, caps) = plugin_connect_meta_wait(run)?
   if !plugin_card_supported(card, is_v2, caps) {
     return Ok(())
   }
@@ -277,6 +291,26 @@ fn merge_plugin_secret_ref_str(config_json : String, sref : String) -> String {
 
 // ---- POST /connects/plugin/verify ----
 
+fn normalize_plugin_verify_response(j : proto::Json) -> base_codec::Json {
+  // Fail closed per contract when boolean `ok` is missing or non-boolean (P2-05).
+  let ok = match proto::jget(j, "ok") {
+    Some(proto::Json::Bool(b)) => b
+    _ => false
+  }
+  let detail = match (proto::jget(j, "ok"), proto::jstr_or(j, "detail", "")) {
+    (Some(proto::Json::Bool(_)), d) => d
+    (_, "") => "verify response missing boolean ok field"
+    (_, d) => d
+  }
+  base_codec::json_obj([
+    ("ok", base_codec::json_bool(ok)),
+    ("botId", base_codec::json_str(proto::jstr_or(j, "botId", ""))),
+    ("botName", base_codec::json_str(proto::jstr_or(j, "botName", ""))),
+    ("team", base_codec::json_str(proto::jstr_or(j, "team", ""))),
+    ("detail", base_codec::json_str(detail)),
+  ])
+}
+
 /// Wait-pool handler for `POST /connects/plugin/verify`. Never blocks the sessions actor.
 fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_codec::Json) -> Result[Answered, Refusal] {
   if !asker.viewer.manages() {
@@ -326,19 +360,7 @@ fn plugin_verify(w : World, job : MemberConnects, asker : Asker, input : base_co
     host_runtime::unsubscribe(w, hard, wake)
   }
   match out {
-    Ok(j) => {
-      let ok = match proto::jget(j, "ok") {
-        Some(proto::Json::Bool(b)) => b
-        _ => true
-      }
-      Ok(route_answer(base_codec::json_obj([
-        ("ok", base_codec::json_bool(ok)),
-        ("botId", base_codec::json_str(proto::jstr_or(j, "botId", ""))),
-        ("botName", base_codec::json_str(proto::jstr_or(j, "botName", ""))),
-        ("team", base_codec::json_str(proto::jstr_or(j, "team", ""))),
-        ("detail", base_codec::json_str(proto::jstr_or(j, "detail", ""))),
-      ]), "", false))
-    }
+    Ok(j) => Ok(route_answer(normalize_plugin_verify_response(j), "", false))
     Err(e) =>
     if e.starts_with("capability_missing:") || e.starts_with("unsupported_surface:") {
       Err(refusal(400, e))

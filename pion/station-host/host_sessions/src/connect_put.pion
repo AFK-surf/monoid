@@ -364,13 +364,22 @@ fn plugin_entry(given : base_codec::Json, had : base_codec::Json) -> Result[Opti
   if old_pid != "" && raw_pid != "" && raw_pid != old_pid {
     return Err(refusal(400, "plugin.pluginId cannot be changed on an existing connect"))
   }
+  let parse_cfg = fn(v : base_codec::Json) -> Result[base_codec::Json, Refusal] {
+    match v {
+      Obj(fs) => Ok(base_codec::json_obj(fs))
+      Str(s) if s.trim() != "" => match base_codec::json_parse(s) {
+        Ok(Obj(fs)) => Ok(base_codec::json_obj(fs))
+        _ => Err(refusal(400, "plugin.config must be an object"))
+      }
+      Null => Ok(base_codec::json_obj([]))
+      _ => Err(refusal(400, "plugin.config must be an object"))
+    }
+  }
   let cfg_val = match base_codec::json_get(g, "config") {
-    Some(Obj(fs)) => base_codec::json_obj(fs)
-    Some(Null) => base_codec::json_obj([])
-    Some(_) => return Err(refusal(400, "plugin.config must be an object"))
+    Some(v) => parse_cfg(v)?
     None => match base_codec::json_get(old, "config") {
-      Some(Obj(fs)) => base_codec::json_obj(fs)
-      _ => base_codec::json_obj([])
+      Some(v) => match parse_cfg(v) { Ok(o) => o; Err(_) => base_codec::json_obj([]) }
+      None => base_codec::json_obj([])
     }
   }
   let pick_str = fn(k : String) -> String {

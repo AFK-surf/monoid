@@ -259,10 +259,11 @@ fn inbound_run(
 /// Read the local `connect.bind` object for `connect_id` from `config.json` (`hub.ts:3046-3057`).
 fn local_connect_bind(cfg : base_codec::Json, connect_id : String) -> Option[base_codec::Json] {
   if connect_id == "" { return None }
+  let lookup = config_connect_lookup_id(connect_id)
   match prop(cfg, "connects") {
     Arr(items) => {
       for item in items {
-        if field(item, "id") == connect_id {
+        if field(item, "id") == lookup {
           let bind = prop(item, "bind")
           if !(bind is Null) { return Some(bind) }
         }

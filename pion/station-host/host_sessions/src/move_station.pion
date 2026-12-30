@@ -675,7 +675,10 @@ fn settle_connects(w : World, data : String, plane : host_mesh::PlaneInbox, box 
   if here == "" { return }
   let lang = host_upkeep::config_lang(w,data)
   let went = host_upkeep::settle_connect_moves(w,data,here,peer,fn(to : String, ws : String, req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),fn(ws : String) -> Array[String] { stations_in(plane,ws) },whole=Some(whole),order=order)
-  if went && box.send(Request::ConnectsChanged) { wake() }
+  if went {
+    host_plugins::connects_changed()
+    if box.send(Request::ConnectsChanged) { wake() }
+  }
 }
 
 // Another station's `connect.*` (connects/workspace.ts): a connect moved here, whether one is held here, one moved
@@ -703,6 +706,7 @@ fn connect_answer(w : World, data : String, plane : host_mesh::PlaneInbox, box :
         Err(e) => io_eprintln(w,"connects: taken connect " + local + " remote route not forgotten: " + e)
       }
     }
+    host_plugins::connects_changed()
     if box.send(Request::ConnectsChanged) { wake() }
     match on_settle {
       Some(f) => f()

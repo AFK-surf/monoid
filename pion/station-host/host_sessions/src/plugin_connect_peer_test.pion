@@ -210,8 +210,10 @@ test "workspace channel: a refused chat gets a safe notice on the original plugi
   let pending = match prepare() { Some(j) => j; None => panic("missing station job") }
   pcx_ck(pending.text == mark_station_notice(failed[0].text), "post boundary also drops raw errors")
   let key = plugin_connect_key("ws_a", PCP_ECHO, "refused")
+  let serial = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  plugin_connect_meta_set(serial, false, [])
   PLUGIN_CONNECTS.with_lock(fn(items) {
-    items.set(key, PluginConnectRun::{ serial: 1, plugin_id: PCP_ECHO, instance_id: "", media_dir: "", inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+    items.set(key, PluginConnectRun::{ serial, ws: "ws_a", plugin_id: PCP_ECHO, instance_id: "", media_dir: "", inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
   })
   scope(w, fn(s : Scope) -> Unit {
     let (inbox, stop, data, thread) = (a.inbox, a.stop, a.data, ev.thread_ts)
@@ -226,6 +228,7 @@ test "workspace channel: a refused chat gets a safe notice on the original plugi
     a.d.run(inbox, stop, Channel::new(1))
   })
   PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key) })
+  plugin_connect_meta_clear(serial)
   let _ = station_store::open_plugin_identities("ws_a", [], [])
   let out = a.sent.join(" ")
   pcx_ck(out.contains("room-1") && out.contains("workspace admin") && !out.contains(job.error) && !out.contains("deleted"), "channel notice: " + out)
@@ -318,8 +321,10 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
     match a.db.tx(fn(t : sql_db::Db) -> Result[(Int64, Bool), sql_db::SqlError] { station_store::insert_message_in_tx(t, msg) }) { Ok((n, _)) => n; Err(e) => panic(e.message) }
   }
   let key_run = plugin_connect_key("ws_a", PCP_ECHO, "r1")
+  let serial_run = PLUGIN_CONNECT_SERIAL.fetch_add(1)
+  plugin_connect_meta_set(serial_run, false, [])
   PLUGIN_CONNECTS.with_lock(fn(items) {
-    items.set(key_run, PluginConnectRun::{ serial: 1, plugin_id: PCP_ECHO, instance_id: "", media_dir: "", inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
+    items.set(key_run, PluginConnectRun::{ serial: serial_run, ws: "ws_a", plugin_id: PCP_ECHO, instance_id: "", media_dir: "", inbox: a.inbox, stop: a.stop, hard: host_runtime::CancelToken::new(), ended: Channel::new(1) })
   })
   let told : Array[String] = []
   let tell = fn() { tell_plugin_cards(a.data, "st_a", fn(to, rq) { told.push(to + " " + base_codec::json_stringify(rq)) }) }
@@ -365,6 +370,7 @@ test "plugin connect: a card answered in its thread is told the plugin holding i
   let rq = match base_codec::json_parse(told[0].slice(5, told[0].length())) { Ok(j) => j; Err(e) => panic(e) }
   pcx_ck(plugin_connect_call(b.data, "st_b", "ws_a", PCP_ECHO, rq) is Ok(_) && given() == ["room-1 red " + out], "its driver is told")
   PLUGIN_CONNECTS.with_lock(fn(items) { let _ = items.remove(key_run) })
+  plugin_connect_meta_clear(serial_run)
   a.d.drain()
   a.db.close()
   b.db.close()

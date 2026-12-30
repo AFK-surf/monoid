@@ -8,6 +8,7 @@
 // - capability-gated outbound wrappers (`post_v2`, `edit`, `delete`, `typing`, `card_v2`)
 
 import "base_codec"
+import "crypto"
 import "host_connects"
 import "host_plugins"
 import "nodepath"
@@ -27,15 +28,27 @@ pub struct PluginConnectStatus {
 }
 
 let PLUGIN_CONNECT_STATUS : Mutex[Map[String, PluginConnectStatus]] = Mutex::new(Map::new())
+// Tracks the generation serial that published each status entry so an old exit never clears a newer run (P2-02).
+let PLUGIN_CONNECT_STATUS_GEN : Mutex[Map[String, Int]] = Mutex::new(Map::new())
 
 fn plugin_status_key(ws : String, inst_id : String) -> String {
   ws + "\n" + inst_id
 }
 
 pub fn plugin_connect_status_set(ws : String, inst_id : String, st : PluginConnectStatus) -> Unit {
+  plugin_connect_status_set_gen(ws, inst_id, 0, st)
+}
+
+pub fn plugin_connect_status_set_gen(ws : String, inst_id : String, serial : Int, st : PluginConnectStatus) -> Unit {
+  let k = plugin_status_key(ws, inst_id)
   PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
-    m.set(plugin_status_key(ws, inst_id), st)
+    m.set(k, st)
   })
+  if serial > 0 {
+    PLUGIN_CONNECT_STATUS_GEN.with_lock(fn(gm) {
+      gm.set(k, serial)
+    })
+  }
 }
 
 pub fn plugin_connect_status_get(ws : String, inst_id : String) -> Option[PluginConnectStatus] {
@@ -45,22 +58,50 @@ pub fn plugin_connect_status_get(ws : String, inst_id : String) -> Option[Plugin
 }
 
 pub fn plugin_connect_status_clear(ws : String, inst_id : String) -> Unit {
+  let k = plugin_status_key(ws, inst_id)
   PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
-    let _ = m.remove(plugin_status_key(ws, inst_id))
+    let _ = m.remove(k)
+  })
+  PLUGIN_CONNECT_STATUS_GEN.with_lock(fn(gm) {
+    let _ = gm.remove(k)
   })
 }
 
+pub fn plugin_connect_status_clear_gen(ws : String, inst_id : String, serial : Int) -> Unit {
+  if serial <= 0 { return }
+  let k = plugin_status_key(ws, inst_id)
+  let matches = PLUGIN_CONNECT_STATUS_GEN.with_lock(fn(gm) {
+    match gm.get(k) {
+      Some(cur) if cur == serial => {
+        let _ = gm.remove(k)
+        true
+      }
+      _ => false
+    }
+  })
+  if matches {
+    PLUGIN_CONNECT_STATUS.with_lock(fn(m) {
+      let _ = m.remove(k)
+    })
+  }
+}
+
 /// Overlays live plugin driver status onto a `build_connects_overview` object's fields.
+/// Disabled entries never display stale status, and explicit instances never fall back to singleton status (P2-02).
 fn overlay_plugin_connect_status(fs : Array[(String, base_codec::Json)], entry : base_codec::Json, ws : String) -> Unit {
   if field(entry, "kind") != "plugin" {
     return
   }
+  if prop(entry, "enabled") is Bool(false) {
+    return
+  }
   let inst_id = field(entry, "id")
   let pid = field(prop(entry, "plugin"), "pluginId")
-  let st = match plugin_connect_status_get(ws, inst_id) {
-    Some(s) => Some(s)
-    None => if pid != "" && pid != inst_id { plugin_connect_status_get(ws, pid) } else { None }
+  let lookup = if inst_id != "" { inst_id } else { pid }
+  if lookup == "" {
+    return
   }
+  let st = plugin_connect_status_get(ws, lookup)
   match st {
     None => ()
     Some(s) => {
@@ -255,30 +296,115 @@ fn guess_media_mime(path : String) -> String {
   }
 }
 
-/// Stages outbound file paths into `media_dir` using `host_plugins::disk_media_hooks`, returning serialized JSON
-/// descriptors containing only `mediaHandle`/`name`/`mime`/`size`/`sha256` (zero raw host paths).
-pub fn stage_outbound_media(media_dir : String, staged_files : Array[String]) -> Result[Array[String], String] {
+/// Per-instance media directory byte cap (200 MiB) to prevent unbounded staging growth (P1-10).
+let MAX_PLUGIN_MEDIA_DIR_BYTES : Int64 = 209715200L
+
+fn is_valid_media_handle(h : String) -> Bool {
+  if h == "" || h.length() > 128 || h == "." || h.starts_with(".") || h.contains("..") || h.contains("/") || h.contains("\\") {
+    return false
+  }
+  for i in 0..<h.length() {
+    let b = h.code_unit_at(i) & 0xFF
+    if b < 32 || b == 127 { return false }
+  }
+  true
+}
+
+/// Releases staged outbound media handles under `media_dir` (idempotent; skips unsafe names).
+pub fn release_staged_media_handles(media_dir : String, handles : Array[String]) -> Unit {
+  if media_dir == "" || handles.length() == 0 { return }
+  let fs = station_jobs::sys_fs()
+  for h in handles {
+    if !is_valid_media_handle(h) { continue }
+    let _ = (fs.remove_file)(media_dir + "/" + h)
+  }
+}
+
+fn plugin_media_dir_bytes(media_dir : String) -> Int64 {
+  let fs = station_jobs::sys_fs()
+  let mut total = 0L
+  let names = match (fs.read_dir)(media_dir) {
+    Some(xs) => xs
+    None => return 0L
+  }
+  for name in names {
+    match (fs.stat)(media_dir + "/" + name) {
+      Some(st) if st.size > 0L => total = total + st.size
+      _ => ()
+    }
+  }
+  total
+}
+
+/// Sweeps stale temporary `.tmp-*` files (and old outbound files if above byte cap) in `media_dir`.
+pub fn sweep_orphan_outbound_media(media_dir : String, now_ms : Int64, max_age_ms~ : Int64 = 600000L) -> Unit {
+  if media_dir == "" { return }
+  let fs = station_jobs::sys_fs()
+  let names = match (fs.read_dir)(media_dir) {
+    Some(xs) => xs
+    None => return
+  }
+  for name in names {
+    if name.starts_with(".tmp-") {
+      match (fs.stat)(media_dir + "/" + name) {
+        Some(st) if now_ms <= 0L || now_ms - st.mtime_ms >= max_age_ms => {
+          let _ = (fs.remove_file)(media_dir + "/" + name)
+        }
+        _ => ()
+      }
+    }
+  }
+}
+
+/// Normalizes outbound thread id so threadless conversations (`shared`, empty, or `channel`) always pass `""` (P1-09).
+fn plugin_outbound_thread_id(channel : String, thread_ts : String, shared : Bool) -> String {
+  if shared || thread_ts == "" || thread_ts == channel || thread_ts == station_store::WORKSPACE_THREAD {
+    ""
+  } else {
+    thread_ts
+  }
+}
+
+/// Stages outbound file paths into `media_dir` and returns `(descriptors, created_handles)`.
+/// On any failure (read, cap exceeded, write, finish), rolls back every handle created earlier in the batch (P1-10).
+pub fn stage_outbound_media_tracked(media_dir : String, staged_files : Array[String], max_dir_bytes~ : Int64 = MAX_PLUGIN_MEDIA_DIR_BYTES) -> Result[(Array[String], Array[String]), String] {
   if staged_files.length() == 0 {
-    return Ok([])
+    return Ok(([], []))
   }
   let hooks = host_plugins::disk_media_hooks(media_dir)
   let descs : Array[String] = []
+  let handles : Array[String] = []
+  let mut dir_bytes = plugin_media_dir_bytes(media_dir)
   for path in staged_files {
     let bytes = match station_sys::read_file_strict_capped(path, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
       Ok(b) => b
-      Err(station_sys::StrictReadErr::TooLarge) => return Err("attachment exceeds maximum connect media size")
-      Err(_) => return Err("attachment cannot be read")
+      Err(station_sys::StrictReadErr::TooLarge) => {
+        release_staged_media_handles(media_dir, handles)
+        return Err("attachment exceeds maximum connect media size")
+      }
+      Err(_) => {
+        release_staged_media_handles(media_dir, handles)
+        return Err("attachment cannot be read")
+      }
+    }
+    if max_dir_bytes > 0L && dir_bytes + bytes.length().to_int64() > max_dir_bytes {
+      release_staged_media_handles(media_dir, handles)
+      return Err("plugin media staging quota exceeded")
     }
     let ct = guess_media_mime(path)
     let name = nodepath::basename(peer_path_sep(), path)
     let writer = match (hooks.begin_stage)(ct) {
       Ok(w) => w
-      Err(pe) => return Err(pe.message)
+      Err(pe) => {
+        release_staged_media_handles(media_dir, handles)
+        return Err(pe.message)
+      }
     }
     match (writer.write)(bytes) {
       Ok(_) => ()
       Err(pe) => {
         (writer.abort)()
+        release_staged_media_handles(media_dir, handles)
         return Err(pe.message)
       }
     }
@@ -286,9 +412,12 @@ pub fn stage_outbound_media(media_dir : String, staged_files : Array[String]) ->
       Ok(x) => x
       Err(pe) => {
         (writer.abort)()
+        release_staged_media_handles(media_dir, handles)
         return Err(pe.message)
       }
     }
+    handles.push(handle)
+    dir_bytes = dir_bytes + size
     let desc = base_codec::json_obj([
       ("mediaHandle", base_codec::json_str(handle)),
       ("name", base_codec::json_str(name)),
@@ -298,7 +427,16 @@ pub fn stage_outbound_media(media_dir : String, staged_files : Array[String]) ->
     ])
     descs.push(base_codec::json_stringify(desc))
   }
-  Ok(descs)
+  Ok((descs, handles))
+}
+
+/// Stages outbound file paths into `media_dir` using `host_plugins::disk_media_hooks`, returning serialized JSON
+/// descriptors containing only `mediaHandle`/`name`/`mime`/`size`/`sha256` (zero raw host paths).
+pub fn stage_outbound_media(media_dir : String, staged_files : Array[String]) -> Result[Array[String], String] {
+  match stage_outbound_media_tracked(media_dir, staged_files) {
+    Ok((descs, _)) => Ok(descs)
+    Err(e) => Err(e)
+  }
 }
 
 // ---- structured ConnectEvent -> ConnectInboundEvent ----
@@ -358,12 +496,13 @@ pub fn plugin_event_to_inbound(
   media_dir~ : String = "",
   connect_id~ : String = "",
   now_ms~ : Int64 = 0L,
+  status_serial~ : Int = 0,
 ) -> Option[host_connects::ConnectInboundEvent] {
   let cid = if connect_id != "" { connect_id } else { plugin_connect_id(ev.plugin, ev.instance_id) }
   let surface = "plugin:" + ev.plugin
   let inst_key = if ev.instance_id != "" { ev.instance_id } else { ev.plugin }
   if ev.event_type == "status" {
-    plugin_connect_status_set(ev.ws, inst_key, PluginConnectStatus::{
+    plugin_connect_status_set_gen(ev.ws, inst_key, status_serial, PluginConnectStatus::{
       state: proto::jstr_or(ev.payload, "state", ""),
       bot_id: proto::jstr_or(ev.payload, "botId", ""),
       bot_name: proto::jstr_or(ev.payload, "botName", ""),
@@ -415,9 +554,9 @@ pub fn plugin_event_to_inbound(
       text: proto::jstr_or(ev.payload, "text", ""),
       attachments: None,
       is_mention,
-      bind_runtime: if trusted { "" } else { "claude" },
+      bind_runtime: if trusted || ev.instance_id != "" { "" } else { "claude" },
       bind_profile: "",
-      explicit_runtime: if trusted { "" } else { "claude" },
+      explicit_runtime: if trusted || ev.instance_id != "" { "" } else { "claude" },
       explicit_model: "",
       ack: None,
       files_json,
@@ -461,11 +600,15 @@ pub fn plugin_event_to_inbound(
     }
     let card_ts = proto::jstr_or(ev.payload, "cardId", proto::jstr_or(ev.payload, "cardTs", msg_id))
     let choice = match proto::jget(ev.payload, "choices") {
-      Some(proto::Json::Arr(xs)) if xs.length() > 1 => return None
-      Some(proto::Json::Arr(xs)) if xs.length() == 1 =>
-      match xs[0] {
-        proto::Json::Str(s) => s
-        _ => return None
+      Some(proto::Json::Arr(xs)) if xs.length() > 0 => {
+        let picked : Array[String] = []
+        for x in xs {
+          match x {
+            proto::Json::Str(s) if s.trim() != "" => picked.push(s.trim())
+            _ => return None
+          }
+        }
+        picked.join(", ")
       }
       _ => proto::jstr_or(ev.payload, "text", "")
     }
@@ -528,7 +671,7 @@ fn plugin_card_pressed(
   let surface = "plugin:" + pid
   let row = if ev.thread_ts != "" {
     match db.first(
-      "SELECT e.thread AS thread, e.n AS n, e.card AS card FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.surface=?1 AND t.channel=?2 AND e.ts=?3 AND m.connect=?4 AND COALESCE(s.ws,?5)=?6 AND t.thread_ts=?7 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
+      "SELECT e.thread AS thread, e.n AS n, e.card AS card, m.session AS session FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.surface=?1 AND t.channel=?2 AND e.ts=?3 AND m.connect=?4 AND COALESCE(s.ws,?5)=?6 AND t.thread_ts=?7 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
       [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts), base_codec::json_str(ev.connect_id), base_codec::json_str(home_ws), base_codec::json_str(ev_ws), base_codec::json_str(ev.thread_ts)],
     ) {
       Ok(Some(r)) => r
@@ -536,7 +679,7 @@ fn plugin_card_pressed(
     }
   } else {
     match db.first(
-      "SELECT e.thread AS thread, e.n AS n, e.card AS card FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.surface=?1 AND t.channel=?2 AND e.ts=?3 AND m.connect=?4 AND COALESCE(s.ws,?5)=?6 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
+      "SELECT e.thread AS thread, e.n AS n, e.card AS card, m.session AS session FROM entries e JOIN threads t ON t.id=e.thread JOIN thread_sessions m ON m.thread=t.id JOIN sessions s ON s.key=m.session WHERE t.surface=?1 AND t.channel=?2 AND e.ts=?3 AND m.connect=?4 AND COALESCE(s.ws,?5)=?6 AND e.kind='message' AND e.author_kind='agent' AND e.card IS NOT NULL ORDER BY e.n DESC LIMIT 1",
       [base_codec::json_str(surface), base_codec::json_str(ev.channel), base_codec::json_str(ev.message_ts), base_codec::json_str(ev.connect_id), base_codec::json_str(home_ws), base_codec::json_str(ev_ws)],
     ) {
       Ok(Some(r)) => r
@@ -544,13 +687,92 @@ fn plugin_card_pressed(
     }
   }
   let card_raw = text_column(row, "card")
+  // Gate strictly via `plugin_card_out` (refuses vault/login/move/etc.), then inspect `card_raw` so
+  // `action: "close"` (intentionally stripped from outbound payloads) is still matched here.
   if plugin_card_out(card_raw).is_none() {
     return false
   }
+  let card = match base_codec::json_parse(card_raw) {
+    Ok(c) => c
+    Err(_) => return false
+  }
   let tid = match sql_db::row_val(row, "thread") { Num(v, _) => v.to_int64(); _ => return false }
   let n = match sql_db::row_val(row, "n") { Num(v, _) => v.to_int64(); _ => return false }
-  match close_card_in_tx_db_matched(db, tid, n, ev.text.trim(), ev.author, now_ms, None, hooks=hooks, told=told) {
-    Ok((closed_by, _, _)) => closed_by != ""
-    Err(_) => false
+  let target_key = text_column(row, "session")
+  let ans = ev.text.trim()
+  // Closing options (`action: "close"`) keep the existing close_card transaction.
+  if match_close_card_option(card, ans, None) is Some(_) {
+    return match close_card_in_tx_db_matched(db, tid, n, ans, ev.author, now_ms, None, hooks=hooks, told=told) {
+      Ok((closed_by, _, _)) => {
+        if closed_by != "" { plugin_card_answered(db, home_ws, tid, n, ans) }
+        closed_by != ""
+      }
+      Err(_) => false
+    }
+  }
+  // Ordinary options, multi-select, and text card answers: validate, dedup, persist person reply, and wake session (P1-06).
+  let tid_j = sql_db::int64_to_json(tid)
+  let n_j = sql_db::int64_to_json(n)
+  if db.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [tid_j, n_j]) is Ok(Some(_)) {
+    return false
+  }
+  let kind = field(card, "type")
+  if kind == "options" {
+    let labels : Array[String] = []
+    for o in values(prop(card, "options")) {
+      let lbl = field(o, "label").trim()
+      if lbl != "" { labels.push(lbl) }
+    }
+    if prop(card, "multiple") is Bool(true) {
+      let parts = ans.split(",")
+      let mut any_part = false
+      for p in parts {
+        let item = p.trim()
+        if item == "" { continue }
+        any_part = true
+        if !labels.contains(item) { return false }
+      }
+      if !any_part { return false }
+    } else if !labels.contains(ans) {
+      return false
+    }
+  } else if kind != "text" {
+    return false
+  }
+  let card_reply_prefix = "card-" + ev.message_ts + "-"
+  if db.first("SELECT 1 FROM entries WHERE thread=?1 AND ts LIKE ?2 LIMIT 1", [tid_j, base_codec::json_str(card_reply_prefix + "%")]) is Ok(Some(_)) {
+    return false
+  }
+  let reply_ts = card_reply_prefix + crypto::sha256_hex((ev.author + "\n" + ans).to_bytes()).slice(0, 12)
+  let inserted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [tid_j, n_j])?.is_some() { return Ok(false) }
+    if card_ended_after_in_tx(t, tid_j, n_j)? { return Ok(false) }
+    if t.first("SELECT 1 FROM entries WHERE thread=?1 AND ts LIKE ?2 LIMIT 1", [tid_j, base_codec::json_str(card_reply_prefix + "%")])?.is_some() { return Ok(false) }
+    let msg = station_store::NewMessage::{
+      thread: tid,
+      ts: Some(reply_ts),
+      author_kind: "person",
+      author: ev.author,
+      agent_identity: None,
+      text: Some(ans),
+      attachments: None,
+      quotes: None,
+      declared: None,
+      client: None,
+      card: None,
+      options: None,
+      proposal: None,
+      at: now_ms,
+    }
+    let deliver_to = if target_key != "" { [target_key] } else { [] }
+    let (_, added) = station_store::insert_message_in_tx(t, msg, deliver_to=deliver_to)?
+    Ok(added)
+  })
+  match inserted {
+    Ok(true) => {
+      plugin_card_answered(db, home_ws, tid, n, ans)
+      true
+    }
+    _ => false
   }
 }

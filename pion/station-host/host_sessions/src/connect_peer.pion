@@ -318,6 +318,9 @@ fn execute_connect_call(
     Some(c) if c.enabled && connect_effective_ws(c, home_ws) == workspace => c
     _ => return Err("that connect does not run on this station")
   }
+  if entry.kind == "plugin" {
+    return plugin_connect_call(data, here, workspace, entry.plugin_id + "@" + local, request, home_ws=home_ws)
+  }
   let home_str = home_ws.unwrap_or("")
   let args = values(prop(request, "args"))
   check_connect_call_thread_owner(data, here, local, entry, peer, op, args)?

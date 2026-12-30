@@ -240,6 +240,48 @@ fn remote_or_local_download_inbound_files(
               None => {
                 if surface.starts_with("telegram:") {
                   telegram_download_file(w, data, connect_id, fname, url, stop)
+                } else if surface.starts_with("plugin:") {
+                  let (pid, iid) = match plugin_instance_of_connect(connect_id) {
+                    Some(x) => x
+                    None => (surface.slice(7, surface.length()), connect_id)
+                  }
+                  let inst_key = if iid != "" { iid } else { pid }
+                  let mdir = plugin_media_dir(data, eff_ws, inst_key)
+                  if url.starts_with("plugin-handle:") {
+                    let handle = url.slice(14, url.length())
+                    if !is_valid_media_handle(handle) {
+                      Err("invalid plugin media handle")
+                    } else {
+                      match station_sys::read_file_strict_capped(mdir + "/" + handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+                        Ok(b) => Ok(b)
+                        Err(_) => Err("plugin media file unavailable")
+                      }
+                    }
+                  } else {
+                    match plugin_connect_run(eff_ws, pid, instance_id=iid) {
+                      None => Err("the plugin " + pid + "'s connect is not running on this station")
+                      Some(run) => {
+                        let ref_val = if url.starts_with("plugin-media:") { url.slice(13, url.length()) } else { fid }
+                        let fjson = base_codec::json_stringify(base_codec::json_obj([
+                          ("id", base_codec::json_str(fid)),
+                          ("ref", base_codec::json_str(ref_val)),
+                          ("name", base_codec::json_str(fname)),
+                        ]))
+                        let reply : Channel[Result[host_plugins::ConnectMediaResult, String]] = Channel::new(1)
+                        run.inbox.media_download(fjson, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_string(), reply)
+                        match reply.recv_timeout(host_plugins::CONNECT_OP_MS + 5000L) {
+                          Ok(Some(Ok(res))) if res.media_handle != "" && is_valid_media_handle(res.media_handle) => {
+                            match station_sys::read_file_strict_capped(run.media_dir + "/" + res.media_handle, host_plugins::MAX_CONNECT_MEDIA_BYTES.to_int64()) {
+                              Ok(b) => Ok(b)
+                              Err(_) => Err("downloaded plugin media file unavailable")
+                            }
+                          }
+                          Ok(Some(Err(e))) => Err(e)
+                          _ => Err("plugin media download failed or timed out")
+                        }
+                      }
+                    }
+                  }
                 } else {
                   let dl = if surface.starts_with("feishu") {
                     host_connects::feishu_download_resource(w, data, connect_id, eff_ws, home_ws, url)

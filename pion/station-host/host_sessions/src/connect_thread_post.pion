@@ -18,6 +18,8 @@ struct ThreadPosted {
   // Optional Feishu topic links returned by `begin` or `/reply`.
   open_thread_id : String
   message_position : String
+  // Optional plugin server-assigned threadId returned by `post_v2` (P1-09).
+  thread_id : String
 }
 
 // The first step of a post to a connect another station runs, or a plugin's; None where it is posted from here.
@@ -47,8 +49,8 @@ fn connect_post_open(job : ConnectPostJob, staged_files : Array[String]) -> Opti
 
 fn posted_remotely(got : Result[RemotePostOut, String]) -> ThreadPosted {
   match got {
-    Ok(out) => ThreadPosted::{ res: Ok(out.ts), begun: out.begun, attachments: None, weixin_partial: None, open_thread_id: out.open_thread_id, message_position: out.message_position }
-    Err(e) => ThreadPosted::{ res: Err(e), begun: None, attachments: None, weixin_partial: None, open_thread_id: "", message_position: "" }
+    Ok(out) => ThreadPosted::{ res: Ok(out.ts), begun: out.begun, attachments: None, weixin_partial: None, open_thread_id: out.open_thread_id, message_position: out.message_position, thread_id: out.thread_id }
+    Err(e) => ThreadPosted::{ res: Err(e), begun: None, attachments: None, weixin_partial: None, open_thread_id: "", message_position: "", thread_id: "" }
   }
 }
 
@@ -278,5 +280,5 @@ fn post_to_own_connect(
       }
     }
   }
-  ThreadPosted::{ res, begun, attachments, weixin_partial, open_thread_id, message_position }
+  ThreadPosted::{ res, begun, attachments, weixin_partial, open_thread_id, message_position, thread_id: "" }
 }
