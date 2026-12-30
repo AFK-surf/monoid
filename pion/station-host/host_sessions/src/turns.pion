@@ -491,7 +491,7 @@ fn finish_runner_launch(w : World, s : Scope, owner : TurnOwner, dl : DeferredRu
 fn handle_runner_ready(w : World, s : Scope, owner : TurnOwner, key : String, turn : String, bin : Option[String]) -> Option[Option[String]] {
   let (dl_opt, early) = take_cancelled_runner_ready(owner, key, turn, fn(mb : host_runtime::Mailbox[String]) -> Unit { mb.release(w) })
   let dl = match dl_opt { Some(d) => d; None => return early }
-  let spec = enforce_deferred_claude_artifacts(w, owner.data, dl.row, dl.org_artifacts_overridden, dl.spec)
+  let spec = enforce_deferred_claude_artifacts(w, owner.data, dl.row, dl.org_artifacts_overridden, dl.org_artifacts_prior_env, dl.spec)
   match finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ ..dl, spec, bin }) {
     Ok(_) => None
     Err(e) => Some(Some(e))
@@ -741,8 +741,8 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
         owner.active_put(key, run)
         sync_owner_read_procs(owner)
         owner.borrow.sync_local_active(owner)
-        let org_art_over = launch_org_artifacts_overridden(w, owner.data, row, profile_id, spec)
-        owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None, mcp_mounts, org_artifacts_overridden: org_art_over })
+        let (org_art_over, org_art_prior_env) = launch_org_artifacts_override(w, owner.data, row, profile_id, spec)
+        owner.failover.deferred_runner_launches.set(key, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: None, mcp_mounts, org_artifacts_overridden: org_art_over, org_artifacts_prior_env: org_art_prior_env })
         let box = owner.box
         let assets = owner.assets
         let wait_key = key
@@ -761,7 +761,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   } else {
     None
   }
-  finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: resolved_bin, mcp_mounts, org_artifacts_overridden: false })
+  finish_runner_launch(w, s, owner, DeferredRunnerLaunch::{ row, key, turn, profile_id, spec, input, prompt, run, steer, stop, afresh_note, read_back, pending_long, bin: resolved_bin, mcp_mounts, org_artifacts_overridden: false, org_artifacts_prior_env: None })
 }
 
 // Why a compact is not done now: said over HTTP as it always was (`text`), and in its chat by its words (`notice`) where

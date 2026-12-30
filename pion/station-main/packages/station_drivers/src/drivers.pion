@@ -348,7 +348,7 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     Some(f) => settings_entries.push(("fastMode", base_codec::json_bool(f)))
     None => ()
   }
-  let disable_artifacts = ours && !opts.profile.claude_artifacts
+  let disable_artifacts = opts.force_disable_claude_artifacts || (ours && !opts.profile.claude_artifacts)
   if disable_artifacts {
     settings_entries.push(("enableArtifact", base_codec::json_bool(false)))
   }
