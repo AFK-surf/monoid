@@ -1,6 +1,10 @@
 import "net"
 import "proc"
 
+extern "C" fn host_test_ended_group() -> Int
+extern "C" fn host_test_pgrp_rows() -> Int
+extern "C" fn host_test_reap(pid : Int) -> Unit
+
 test "stream bounds output and keeps high-water backpressure until drain" {
   let s = Stream::new(-1)
   let chunk = StringBuilder()
@@ -44,6 +48,19 @@ test "finish_child ignores macOS zombie-pgrp EPERM only when group is empty, pre
   debug_assert(unsafe { host_macos_pgrp_list_is_empty(0, 1) } == 0, "sandbox EPERM folded to 0 must fail closed")
   debug_assert(unsafe { host_macos_pgrp_list_is_empty(1, 0) } == 0, "live member must not report empty")
   debug_assert(unsafe { host_macos_pgrp_list_is_empty(-1, 0) } == 0, "negative probe result must fail closed")
+}
+
+test "a process group is empty once all in it have ended, though one still waits to be reaped" {
+  let wrong = unsafe { host_test_pgrp_rows() }
+  debug_assert(wrong == 0, "row \{wrong}")
+  let group = unsafe { host_test_ended_group() }
+  debug_assert(group >= 0, "it was made")
+  // (0: not on macOS)
+  if group > 0 {
+    let empty = unsafe { host_macos_pgrp_is_empty(group) }
+    unsafe { host_test_reap(group) }
+    debug_assert(empty == 1, "nothing in it runs")
+  }
 }
 
 test "git_shell: Git's sh as Node's posixShell finds it on Windows" {
