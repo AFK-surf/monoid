@@ -14,6 +14,7 @@ import "shell"
 import "sql"
 import "sqlite_shell"
 import "store"
+import "views"
 
 extern "C" fn cosb_getenv(name : Ptr) -> Ptr = "getenv"
 extern "C" fn cosb_puts(line : Ptr) -> Int = "puts"
@@ -230,8 +231,8 @@ fn cosb_assert_edits_past_warm(rt : effect::Runtime, s : sqlite_shell::SqliteShe
     if q == store::SQL_EDITS_PAST { edits_past_sql += 1 }
   }
   let label = if weighted { "weighted" } else { "unweighted" }
-  if edits_past_sql < 1 {
-    panic(label + ": expected SQL_EDITS_PAST to run")
+  if edits_past_sql != 1 {
+    panic(label + ": expected SQL_EDITS_PAST to run once, got " + edits_past_sql.to_string())
   }
   if md_many != 1 || md_prefixes != 0 || md_one != 0 {
     panic(label + ": expected md_many=1 md_prefixes=0 md_one=0, got " + md_many.to_string() + "/" + md_prefixes.to_string() + "/" + md_one.to_string())
@@ -241,13 +242,21 @@ fn cosb_assert_edits_past_warm(rt : effect::Runtime, s : sqlite_shell::SqliteShe
     let mut found = false
     for m in view.messages.items {
       if m.seq == target.to_int64() {
-        let want = "edited-after-page-" + target.to_string()
-        let stale = "pre-edit-" + target.to_string()
-        if !m.text.contains(want) || m.text.contains(stale) {
+        let want = "**edited-after-page-" + target.to_string() + "**"
+        if m.text != want {
           panic(label + ": bad folded text for seq=" + target.to_string() + ": " + m.text)
         }
-        if m.md.is_none() {
-          panic(label + ": missing markdown AST for seq=" + target.to_string())
+        let want_ast = views::parse_md_ast(want)
+        match m.md {
+          Some(md) =>
+          match base_codec::json_parse(md.raw) {
+            base_codec::JsonParseResult::Ok(got_ast) =>
+            if !base_codec::json_eq(got_ast, want_ast) {
+              panic(label + ": markdown AST mismatch for seq=" + target.to_string() + ": " + md.raw)
+            }
+            _ => panic(label + ": invalid markdown JSON for seq=" + target.to_string() + ": " + md.raw)
+          }
+          None => panic(label + ": missing markdown AST for seq=" + target.to_string())
         }
         found = true
         seen += 1
@@ -298,7 +307,7 @@ test "chat open hot tail append preloads only the new tail row without full page
   let name = "acct-chat-open-hot-tail"
   let capture = [false]
   let md_many_calls = [0]
-  let md_many_keys = [0]
+  let md_many_keys : Array[String] = []
   let sh = shell::Shell::stood_in(
     rt,
     fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
@@ -313,7 +322,14 @@ test "chat open hot tail append preloads only the new tail row without full page
               match ps[0] {
                 base_codec::Json::Str(raw_keys) =>
                 match base_codec::json_parse(raw_keys) {
-                  base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => md_many_keys[0] += ks.length()
+                  base_codec::JsonParseResult::Ok(base_codec::Json::Arr(ks)) => {
+                    for k in ks {
+                      match k {
+                        base_codec::Json::Str(sv) => md_many_keys.push(sv)
+                        _ => ()
+                      }
+                    }
+                  }
                   _ => ()
                 }
                 _ => ()
@@ -352,27 +368,36 @@ test "chat open hot tail append preloads only the new tail row without full page
   core.chat_sub_snapshots.set(1L, ChatSubSnapshot::{ station: CO_ST, thread: Some(613), session: None, rows: 200, weighted: false })
   let topic = protocol::Topic::{ name: "chat", params: [("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(613))] }
   let _ = core.answer_chat_topic(1L, topic, core.own_topic_host())
-  // Append 1 cold entry directly in SQLite (simulates row not yet warmed in md_store.trees()) on the hot unbounded page.
-  match db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[
-    base_codec::json_str(CO_ST),
-    base_codec::json_int(613),
-    base_codec::json_int(201),
-    base_codec::json_str(base_codec::json_stringify(cosb_md_entry(613, 201, "## tail msg 201 `tail-201`"))),
-  ]) {
-    sql::SqlResult::Ok(_) => ()
-    sql::SqlResult::Err(e) => panic("insert tail 201: " + e.message)
-  }
   let page = match core.chat_pages.get(chat_page_key(CO_ST, 613)) {
     Some(p) => p
     None => panic("expected hot chat page")
   }
-  if page.entries.is_none() || page.last.is_some() || page.has_gap {
+  match page.entries {
+    Some(cur) =>
+    if cur.length() != 200 || cur[0].0 != 1 || cur[199].0 != 200 {
+      panic("expected initial page 1..200, got len=" + cur.length().to_string())
+    }
+    None => panic("expected hot chat page entries")
+  }
+  if page.last.is_some() || page.has_gap {
     panic("expected hot unbounded page before tail append")
+  }
+  // Clear station MdStore memory and account-wide trees so any accidental full-page preload requests 201 keys instead of 1.
+  core.md_stores.clear_station(CO_ST)
+  let tail_text = "## tail msg 201 `tail-201`"
+  match db.run("INSERT INTO entry (station, thread, n, json) VALUES (?, ?, ?, ?)", params=[
+    base_codec::json_str(CO_ST),
+    base_codec::json_int(613),
+    base_codec::json_int(201),
+    base_codec::json_str(base_codec::json_stringify(cosb_md_entry(613, 201, tail_text))),
+  ]) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("insert tail 201: " + e.message)
   }
   page.tail_changed = true
   let from = s.ran.length()
   md_many_calls[0] = 0
-  md_many_keys[0] = 0
+  md_many_keys.clear()
   capture[0] = true
   let view = match core.answer_chat_topic(1L, topic, core.own_topic_host()) {
     Some(protocol::CoreEvent::View(_, core_bus::TypedView::Chat(v))) => v
@@ -387,12 +412,24 @@ test "chat open hot tail append preloads only the new tail row without full page
     if q == store::SQL_EDITS_PAST { edits_past_sql += 1 }
     if q == store::sql_md_one() { md_one += 1 }
   }
-  if edits_past_sql != 0 || md_one != 0 || md_many_calls[0] != 1 || md_many_keys[0] != 1 {
-    panic("hot tail expected edits_past=0 md_one=0 md_many=1 keys=1, got " + edits_past_sql.to_string() + "/" + md_one.to_string() + "/" + md_many_calls[0].to_string() + "/" + md_many_keys[0].to_string())
+  let want_key = store::md_key(tail_text)
+  if edits_past_sql != 0 || md_one != 0 || md_many_calls[0] != 1 || md_many_keys.length() != 1 || md_many_keys[0] != want_key {
+    panic("hot tail expected edits_past=0 md_one=0 md_many=1 key=" + want_key + ", got " + edits_past_sql.to_string() + "/" + md_one.to_string() + "/" + md_many_calls[0].to_string() + "/keys=" + md_many_keys.length().to_string())
   }
   let mut saw_tail = false
+  let want_tail_ast = views::parse_md_ast(tail_text)
   for m in view.messages.items {
-    if m.seq == 201L && m.text.contains("tail-201") && m.md.is_some() { saw_tail = true }
+    if m.seq == 201L && m.text == tail_text {
+      match m.md {
+        Some(md) =>
+        match base_codec::json_parse(md.raw) {
+          base_codec::JsonParseResult::Ok(got_ast) =>
+          if base_codec::json_eq(got_ast, want_tail_ast) { saw_tail = true }
+          _ => ()
+        }
+        None => ()
+      }
+    }
   }
   if !saw_tail { panic("missing rendered tail message 201") }
   core.stop()

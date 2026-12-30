@@ -444,11 +444,6 @@ fn ClientCore::answer_chat_view(
     None => None
   }
   self.spent_end("chat.entries", entries_from)
-  // (a gap its window now shows, at its end: asked for, `cc_chat_gap.pion`)
-  match (eff_th, read) {
-    (Some(th), Some(sql::SqlResult::Ok(_))) if projection.for_sub => self.chat_gap_mend(final_st, th, page, usable, held=Some(held))
-    _ => ()
-  }
   let mut entries = match read {
     Some(sql::SqlResult::Ok(raw)) => Some(raw)
     Some(sql::SqlResult::Err(e)) => return Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e.to_string() }))
@@ -464,7 +459,11 @@ fn ClientCore::answer_chat_view(
     if held.at_window_check.length() > 0 {
       let (hdb, g, first) = held.at_window_check[0]
       held.at_window_check.clear()
-      if (!physical_equal(hdb, self.db) || !g.is_current(self.db) || page.entries.is_none() || page.first != Some(first)) && eff_th is Some(th) {
+      let same_entries = match (page.entries, entries) {
+        (Some(cur), Some(orig)) => physical_equal(cur, orig)
+        _ => false
+      }
+      if (!physical_equal(hdb, self.db) || !g.is_current(self.db) || !same_entries || page.first != Some(first)) && eff_th is Some(th) {
         page.entries = None
         page.edits_past = None
         entries = match self.page_entries(page, final_st, th, window.rows, host.now_ms, held=Some(held), preload_md=true) {
@@ -475,6 +474,10 @@ fn ClientCore::answer_chat_view(
       }
     }
     self.spent_end("chat.entries", md_t)
+  }
+  // (a gap its window now shows, at its end: asked for, `cc_chat_gap.pion`)
+  if eff_th is Some(th) && entries.is_some() && projection.for_sub {
+    self.chat_gap_mend(final_st, th, page, usable, held=Some(held))
   }
   let overview_from = self.spent_begin()
   let part = self.chat_overview(final_st)
