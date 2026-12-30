@@ -54,6 +54,13 @@ pub fn OverviewReadings::new() -> OverviewReadings {
   OverviewReadings::{ db_id: -1, by: Map::new(), profile_slots: Map::new(), reachable_dirty: Map::new(), profiles_rev: 0L, profiles_epoch: 0L, station_profiles_rev: Map::new(), writes: Map::new(), build_writes: Map::new(), profile_diffs: Map::new(), tags: Map::new(), whole_heard: Map::new(), listed: Map::new() }
 }
 
+/// Physical handle, trusted `meta` guard, and cached `SHARED_ROWS_LANG_META_KEY` value ('' for none).
+struct SharedRowsLangHeld {
+  db : sql::Sql
+  guard_ : store::DbGuard
+  value : String
+}
+
 /// A station's events' part of it: its readings held (the core's once hooked), whether a batch moved them (`told`: 0
 /// not; 1 last written into the overview whole, said by that write; 2 moved in memory alone, said whatever else the
 /// batch writes), told after it as `on_changed`, as they were before a batch (`before`), and the overview kept as
@@ -105,9 +112,9 @@ pub struct StationReadings {
   // While an overview told ("W") or read ("T") whole is written as a patch of it is: what it came of (`note_write`).
   mut whole_from : String
   mut on_written_alone : (String, String, Int64, Int64) -> Unit
-  // The database, its `meta` generation and what `SHARED_ROWS_LANG_META_KEY` said at it ('' for none), as last read or
-  // written here (`station_shared_row.pion`): a rollback or any write to `meta` moves the generation, so it is read again.
-  mut shared_rows_lang : Option[(Int, Int64, String)]
+  // The physical handle, its trusted `meta` guard, and what `SHARED_ROWS_LANG_META_KEY` said at it ('' for none), as
+  // last read or written here (`station_shared_row.pion`): a rollback, handle switch, or any write to `meta` drops it.
+  mut shared_rows_lang : Option[SharedRowsLangHeld]
 }
 
 pub fn StationReadings::new() -> StationReadings {
