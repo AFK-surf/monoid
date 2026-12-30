@@ -715,7 +715,7 @@ test "runtime store: 64-boundary cloud_from_batch continuation keeps left <= 64 
   rsl2_must(q1.left() == FRAME_REFRESHES_MOST, "readers: left stayed 64 (never 65), got " + q1.left().to_string())
   let r1_head = q1.waiting[q1.head]
   rsl2_must(r1_head.cloud_from_batch && r1_head.skip_core_deltas && !r1_head.dirty_pages, "readers: head is cloud_from_batch continuation")
-  rsl2_must(match r1_head.only_sub_ids { Some(m) => m.length() == 3; None => false }, "readers: 3 readers left in queue")
+  rsl2_must(match r1_head.cursor { Some(cur) => cur.readers.length() - cur.next_idx == 3; None => false }, "readers: 3 readers left in queue")
   unsafe { pion_rt_test_set_queued(0L, 0L) }
   let mut w1 = 0
   while frame_refreshes_left([s1]) && w1 < 200 {
@@ -800,7 +800,7 @@ test "runtime store: 64-boundary cloud_from_batch own_from foreground branch kee
   rsl2_must(q.own_from == 0 && q.left() == FRAME_REFRESHES_MOST, "own: left stayed 64 (never 65), got " + q.left().to_string())
   let head = q.waiting[0]
   rsl2_must(head.cloud_from_batch && head.skip_core_deltas && !head.dirty_pages, "own: head is cloud_from_batch continuation")
-  rsl2_must(match head.only_sub_ids { Some(m) => m.length() == 3; None => false }, "own: 3 readers left in queue")
+  rsl2_must(match head.cursor { Some(cur) => cur.readers.length() - cur.next_idx == 3; None => false }, "own: 3 readers left in queue")
   q.own_from = -1
   unsafe { pion_rt_test_set_mono_us(0L) }
   let mut w = 0

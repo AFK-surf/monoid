@@ -194,6 +194,8 @@ pub struct CloudSync {
   mut on_me_fetched_res : Option[(CloudMe, Int64) -> Result[Bool, String]]
   mut on_me_listed_res : Option[(CloudMe, Int64) -> Result[Bool, String]]
   mut on_me_committed_only_res : Option[(CloudMe, Int64) -> Result[Bool, String]]
+  /// Set for the duration of `invoke_me_commit` to reflect `batch.user_asked`.
+  pub mut me_commit_user_asked : Bool
   mut apply_event_patch : Option[(CloudEvent) -> Bool]
   memberships_hints : Map[String, Bool]
   mut on_workspace_fetched : Option[(CloudWorkspace, Int64) -> Unit]
@@ -254,6 +256,7 @@ pub fn CloudSync::new(
     on_me_fetched_res: None,
     on_me_listed_res: None,
     on_me_committed_only_res: None,
+    me_commit_user_asked: false,
     apply_event_patch: None,
     memberships_hints: Map::new(),
     on_me_not_beta: None,

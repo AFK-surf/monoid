@@ -75,6 +75,11 @@ fn ClientCore::vault_ws_shown(self : ClientCore, ws : String) -> Bool {
   self.vault_ws_owned(ws) && self.can_read_confirmed_key(ws, "workspace:" + ws)
 }
 
+/// Same as `vault_ws_shown`, for a `ws` already enumerated from `self.membership.known_workspaces()`.
+fn ClientCore::vault_ws_shown_known(self : ClientCore, ws : String) -> Bool {
+  ws.length() > 0 && self.can_read_workspace(ws) && self.can_read_confirmed_key(ws, "workspace:" + ws)
+}
+
 /// The vault's generation a call goes by (`vaultGen` of its workspace and vault, else of its workspace).
 fn ClientCore::vault_call_gen(self : ClientCore, t : VaultCallTarget) -> Int {
   match t.vault {
