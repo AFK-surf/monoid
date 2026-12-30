@@ -2817,38 +2817,39 @@ let words_keys : String =
 "web-pages.backup.noOriginals\u{1e}" +
 "web-pages.backup.originals\u{1e}" +
 "web-pages.backup.originalsNote\u{1e}" +
-"web-pages.backup.replica.about\u{1e}" +
+"web-pages.backup.replica.all\u{1e}" +
+"web-pages.backup.replica.applyFailed\u{1e}" +
 "web-pages.backup.replica.backupFailed\u{1e}" +
 "web-pages.backup.replica.coverage\u{1e}" +
+"web-pages.backup.replica.description\u{1e}" +
 "web-pages.backup.replica.disable\u{1e}" +
+"web-pages.backup.replica.disableFailed\u{1e}" +
 "web-pages.backup.replica.disableNote\u{1e}" +
+"web-pages.backup.replica.disabled\u{1e}" +
 "web-pages.backup.replica.divergentKeys\u{1e}" +
 "web-pages.backup.replica.enable\u{1e}" +
 "web-pages.backup.replica.enableConfirm\u{1e}" +
-"web-pages.backup.replica.enableWarning\u{1e}" +
+"web-pages.backup.replica.history\u{1e}" +
 "web-pages.backup.replica.idConflict\u{1e}" +
+"web-pages.backup.replica.included\u{1e}" +
 "web-pages.backup.replica.issueFailed\u{1e}" +
-"web-pages.backup.replica.issued\u{1e}" +
 "web-pages.backup.replica.noQuota\u{1e}" +
 "web-pages.backup.replica.noStation\u{1e}" +
-"web-pages.backup.replica.off\u{1e}" +
+"web-pages.backup.replica.paused\u{1e}" +
 "web-pages.backup.replica.puts\u{1e}" +
+"web-pages.backup.replica.putsFull\u{1e}" +
 "web-pages.backup.replica.readOnly\u{1e}" +
+"web-pages.backup.replica.reconnect\u{1e}" +
+"web-pages.backup.replica.recover\u{1e}" +
 "web-pages.backup.replica.recoverNote\u{1e}" +
 "web-pages.backup.replica.recoveryError\u{1e}" +
-"web-pages.backup.replica.recoveryHint\u{1e}" +
 "web-pages.backup.replica.recoveryKey\u{1e}" +
-"web-pages.backup.replica.revoke\u{1e}" +
-"web-pages.backup.replica.revokeNote\u{1e}" +
-"web-pages.backup.replica.revoked\u{1e}" +
-"web-pages.backup.replica.rotate\u{1e}" +
-"web-pages.backup.replica.rotateHint\u{1e}" +
-"web-pages.backup.replica.rotateNeeded\u{1e}" +
-"web-pages.backup.replica.rotateNote\u{1e}" +
+"web-pages.backup.replica.resume\u{1e}" +
+"web-pages.backup.replica.saveKey\u{1e}" +
+"web-pages.backup.replica.saveNote\u{1e}" +
+"web-pages.backup.replica.storageFull\u{1e}" +
 "web-pages.backup.replica.sync\u{1e}" +
-"web-pages.backup.replica.syncNote\u{1e}" +
 "web-pages.backup.replica.title\u{1e}" +
-"web-pages.backup.replica.usage\u{1e}" +
 "web-pages.backup.s3.about\u{1e}" +
 "web-pages.backup.s3.allCovered\u{1e}" +
 "web-pages.backup.s3.applyMissing\u{1e}" +
@@ -4835,24 +4836,21 @@ let words_keys : String =
 "web-pages.settings.account.git.unset\u{1e}" +
 "web-pages.settings.account.sso\u{1e}" +
 "web-pages.settings.cloud.added\u{1e}" +
-"web-pages.settings.cloud.always\u{1e}" +
-"web-pages.settings.cloud.auto\u{1e}" +
 "web-pages.settings.cloud.count\u{1e}" +
 "web-pages.settings.cloud.create\u{1e}" +
 "web-pages.settings.cloud.delete\u{1e}" +
 "web-pages.settings.cloud.deleteConfirm\u{1e}" +
 "web-pages.settings.cloud.deleted\u{1e}" +
 "web-pages.settings.cloud.full\u{1e}" +
-"web-pages.settings.cloud.idle\u{1e}" +
-"web-pages.settings.cloud.idleNote\u{1e}" +
+"web-pages.settings.cloud.included\u{1e}" +
 "web-pages.settings.cloud.large\u{1e}" +
-"web-pages.settings.cloud.mark\u{1e}" +
 "web-pages.settings.cloud.own\u{1e}" +
 "web-pages.settings.cloud.platform\u{1e}" +
-"web-pages.settings.cloud.sleep\u{1e}" +
+"web-pages.settings.cloud.ready\u{1e}" +
 "web-pages.settings.cloud.source\u{1e}" +
 "web-pages.settings.cloud.standard\u{1e}" +
 "web-pages.settings.cloud.title\u{1e}" +
+"web-pages.settings.cloud.withUsage\u{1e}" +
 "web-pages.settings.garden.cancel\u{1e}" +
 "web-pages.settings.garden.codeLabel\u{1e}" +
 "web-pages.settings.garden.connect\u{1e}" +
@@ -8752,38 +8750,39 @@ let zh_packed : String =
 "不含原图和大附件\u{1e}" +
 "备份原始图片与大附件\u{1e}" +
 "聊天记录、缩略图和不超过 256 KB 的小附件不受此开关影响，跨网也能备份。原图和大附件只在同一局域网内备份。\u{1e}" +
-"端到端加密备份，密钥仅保存在你的设备与 Station，云端无法解密。\u{1e}" +
-"{station} 备份失败。\u{1e}" +
-"已接入 {n} / {total} 台在线 Station\u{1e}" +
-"停用\u{1e}" +
-"先从已接入的在线 Station 移除云存储设置，全部成功后再撤销令牌。离线 Station 的旧令牌也会失效。\u{1e}" +
-"各 Station 加密密钥不一致，无法互相恢复备份。\u{1e}" +
-"启用加密云存储\u{1e}" +
-"确认启用\u{1e}" +
-"云端已有备份或已签发令牌。继续会让旧令牌立即失效。休眠或离线的 Station 上线后，请轮换令牌。\u{1e}" +
-"另一备份目标已使用同一标识，请先检查备份设置。\u{1e}" +
-"未能取得有效的云存储令牌，请重试。\u{1e}" +
-"已签发令牌，尚未配置到在线 Station\u{1e}" +
-"当前套餐没有云存储额度。\u{1e}" +
-"请先连接一台可修改备份设置的 Station。\u{1e}" +
-"未启用\u{1e}" +
-"本月写入 {n} / {limit} 次\u{1e}" +
-"部分 Station 的备份设置只读，请先恢复编辑权限。\u{1e}" +
-"要读取旧备份，请粘贴原恢复密钥。也可以先唤醒原 Station，再点「同步到其余」。\u{1e}" +
-"请输入 64 位十六进制恢复密钥。\u{1e}" +
-"留空则由 Station 生成新密钥。\u{1e}" +
-"已有恢复密钥（可选）\u{1e}" +
-"撤销令牌\u{1e}" +
-"令牌会立即失效。使用该令牌的离线 Station 重新上线后也无法备份。\u{1e}" +
-"云存储令牌已撤销\u{1e}" +
-"轮换令牌\u{1e}" +
-"如果令牌已失效，请点「轮换令牌」。\u{1e}" +
-"令牌已失效，请轮换令牌以恢复备份。\u{1e}" +
-"旧令牌会立即失效，恢复密钥不变。仅更新已接入的在线 Station，离线的需要上线后再次轮换。\u{1e}" +
+"{n} 台在线 Station 已开启\u{1e}" +
+"{n} 台 Station 未能更新云备份设置，请重试。\u{1e}" +
+"{station} 云备份暂停，请重新连接。\u{1e}" +
+"{n} / {total} 台在线 Station 已开启\u{1e}" +
+"可用 Monoid 云备份、Station 互备或自定义 R2 / S3 存储。\u{1e}" +
+"停用云备份\u{1e}" +
+"未能停用云备份，请重试。\u{1e}" +
+"停用后不再自动备份到云端，已上传的加密备份不会立即删除。\u{1e}" +
+"云备份已停用\u{1e}" +
+"各 Station 加密密钥不一致，无法共享同一份云备份\u{1e}" +
+"开启\u{1e}" +
+"开启云备份\u{1e}" +
+"云端已有 {usage} 加密备份\u{1e}" +
+"云备份与其他备份设置冲突，请检查各 Station 的备份。\u{1e}" +
+"端到端加密，含 {space} 空间\u{1e}" +
+"无法连接云备份，请重试。\u{1e}" +
+"当前套餐不含云备份空间。\u{1e}" +
+"请先连接一台能设置备份的 Station。\u{1e}" +
+"云备份已暂停，请重新连接。\u{1e}" +
+"本月写入次数接近上限（{n} / {limit}）\u{1e}" +
+"本月写入次数已达上限（{n} / {limit}）\u{1e}" +
+"部分 Station 的备份设置只读，请联系管理员。\u{1e}" +
+"重新连接\u{1e}" +
+"接入已有云备份\u{1e}" +
+"输入之前的恢复密钥可继续读取旧备份；留空将生成新密钥。\u{1e}" +
+"请输入 64 位恢复密钥，仅含数字和字母 A 到 F。\u{1e}" +
+"恢复密钥（可选）\u{1e}" +
+"继续使用\u{1e}" +
+"保存恢复密钥\u{1e}" +
+"密钥只显示一次，请保存好，恢复备份时要用。\u{1e}" +
+"{station} 云备份暂停，云端空间不足。\u{1e}" +
 "同步到其余 {n} 台\u{1e}" +
-"已接入的 Station 会将加密云存储设置和恢复密钥直接同步到其余在线 Station。\u{1e}" +
-"Monoid 加密云存储\u{1e}" +
-"存储用量 {used} / {limit} GiB\u{1e}" +
+"Monoid 云备份\u{1e}" +
 "在此添加的对象存储会使用同一把端到端加密密钥，同步到全部 {n} 台在线 Station。\u{1f}在此添加的对象存储会自动开启端到端加密，并配置到这台在线 Station。\u{1e}" +
 "全部 {n} 台在线 Station 已配置\u{1e}" +
 "应用到其余 {n} 台\u{1e}" +
@@ -10770,24 +10769,21 @@ let zh_packed : String =
 "未设置 · 使用各 station 的默认 git 配置\u{1e}" +
 "单点登录账号\u{1e}" +
 "云端 Station 正在启动，就绪后会自动加入。\u{1e}" +
-"7×24 常驻\u{1e}" +
-"自动休眠\u{1e}" +
-"已用 {used} / {limit} 台\u{1e}" +
+"已用 {used}/{limit} 台\u{1e}" +
 "创建云端 Station\u{1e}" +
 "删除云端 Station\u{1e}" +
 "云端 Station 和磁盘上的所有数据将一并删除，无法恢复。\u{1e}" +
 "已删除云端 Station\u{1e}" +
-"云端 Station 名额已满\u{1e}" +
-"空闲自动休眠\u{1e}" +
-"空闲时自动休眠以节省资源，需要时自动唤醒。关闭后保持 7×24 运行。\u{1e}" +
-"Linux · 4 核 8 GB\u{1e}" +
-"7×24\u{1e}" +
+"已达上限\u{1e}" +
+"可创建 {limit} 台\u{1e}" +
+"4 核 8 GB Linux\u{1e}" +
 "自有 L4ES\u{1e}" +
 "Monoid 云端\u{1e}" +
-"休眠模式\u{1e}" +
+"即开即用，{spec} 云端环境\u{1e}" +
 "来源\u{1e}" +
-"Linux · 2 核 4 GB\u{1e}" +
+"2 核 4 GB Linux\u{1e}" +
 "云端 Station\u{1e}" +
+"{ready}。{usage}\u{1e}" +
 "取消\u{1e}" +
 "核对码\u{1e}" +
 "连接 Monoid Garden\u{1e}" +
@@ -14687,38 +14683,39 @@ let zh_tw_packed : String =
 "不含原圖和大型附件\u{1e}" +
 "備份原始圖片與大型附件\u{1e}" +
 "聊天記錄、縮圖和不超過 256 KB 的小型附件不受此開關影響，跨網也能備份。原圖和大型附件只在同一區域網路內備份。\u{1e}" +
-"備份採用端對端加密，金鑰只保存在你的裝置與 Station，雲端無法解密。\u{1e}" +
-"{station} 備份失敗。\u{1e}" +
-"已接入 {n} / {total} 台連線中的 Station\u{1e}" +
-"停用\u{1e}" +
-"先從已接入的連線中 Station 移除雲端儲存設定，全部成功後再撤銷權杖。離線 Station 的舊權杖也會失效。\u{1e}" +
-"各 Station 的加密金鑰不同，無法互相還原備份。\u{1e}" +
-"啟用加密雲端儲存空間\u{1e}" +
-"確認啟用\u{1e}" +
-"雲端已有備份或已核發權杖。繼續會讓舊權杖立即失效。休眠或離線的 Station 重新連線後，請輪替權杖。\u{1e}" +
-"其他備份目標已使用相同的識別碼，請先檢查備份設定。\u{1e}" +
-"未能取得有效的雲端儲存權杖，請重試。\u{1e}" +
-"已核發權杖，尚無在線 Station 使用\u{1e}" +
-"目前的方案沒有雲端儲存空間。\u{1e}" +
-"請先連接一台可修改備份設定的 Station。\u{1e}" +
-"未啟用\u{1e}" +
-"本月寫入 {n} / {limit} 次\u{1e}" +
-"部分 Station 的備份設定唯讀，請先恢復編輯權限。\u{1e}" +
-"如要讀取舊備份，請貼上原復原金鑰。也可以先喚醒原 Station，再點選「同步到其餘」。\u{1e}" +
-"請輸入 64 位十六進位復原金鑰。\u{1e}" +
-"留空則由 Station 產生新金鑰。\u{1e}" +
-"現有的復原金鑰（選填）\u{1e}" +
-"撤銷權杖\u{1e}" +
-"權杖會立即失效。使用此權杖的離線 Station 重新連線後也無法備份。\u{1e}" +
-"雲端儲存權杖已撤銷\u{1e}" +
-"輪替權杖\u{1e}" +
-"如果權杖已失效，請點選「輪替權杖」。\u{1e}" +
-"權杖已失效，請輪替權杖以恢復備份。\u{1e}" +
-"舊權杖會立即失效，復原金鑰不變。只會更新已接入的連線中 Station，離線的需重新連線後再次輪替。\u{1e}" +
-"同步到其餘 {n} 台\u{1e}" +
-"已接入的 Station 會將加密雲端儲存設定和復原金鑰直接同步到其餘連線中的 Station。\u{1e}" +
-"Monoid 加密雲端儲存空間\u{1e}" +
-"儲存用量 {used} / {limit} GiB\u{1e}" +
+"{n} 台線上 Station 已開啟\u{1e}" +
+"{n} 台 Station 無法更新雲端備份設定，請再試一次。\u{1e}" +
+"{station} 雲端備份暫停，請重新連線。\u{1e}" +
+"{n} / {total} 台線上 Station 已開啟\u{1e}" +
+"可用 Monoid 雲端備份、Station 互相備份或自訂 R2 / S3 儲存空間。\u{1e}" +
+"停用雲端備份\u{1e}" +
+"無法停用雲端備份，請再試一次。\u{1e}" +
+"停用後不再自動備份到雲端，已上傳的加密備份不會立即刪除。\u{1e}" +
+"雲端備份已停用\u{1e}" +
+"各 Station 加密金鑰不一致，無法共用同一份雲端備份\u{1e}" +
+"開啟\u{1e}" +
+"開啟雲端備份\u{1e}" +
+"雲端已有 {usage} 加密備份\u{1e}" +
+"雲端備份與其他備份設定衝突，請檢查各 Station 的備份。\u{1e}" +
+"端對端加密，含 {space} 空間\u{1e}" +
+"無法連接雲端備份，請再試一次。\u{1e}" +
+"目前方案不含雲端備份空間。\u{1e}" +
+"請先連接一台能設定備份的 Station。\u{1e}" +
+"雲端備份已暫停，請重新連線。\u{1e}" +
+"本月寫入次數接近上限（{n} / {limit}）\u{1e}" +
+"本月寫入次數已達上限（{n} / {limit}）\u{1e}" +
+"部分 Station 的備份設定唯讀，請聯絡管理員。\u{1e}" +
+"重新連線\u{1e}" +
+"接入現有雲端備份\u{1e}" +
+"輸入先前的復原金鑰即可讀取舊備份，留空會產生新金鑰。\u{1e}" +
+"請輸入 64 位復原金鑰，只能包含數字和字母 A 到 F。\u{1e}" +
+"復原金鑰（選填）\u{1e}" +
+"繼續使用\u{1e}" +
+"儲存復原金鑰\u{1e}" +
+"金鑰只會顯示一次，請妥善保存，還原備份時會用到。\u{1e}" +
+"{station} 雲端備份暫停，雲端空間不足。\u{1e}" +
+"同步至其餘 {n} 台\u{1e}" +
+"Monoid 雲端備份\u{1e}" +
 "在此新增的物件儲存會使用同一把端對端加密金鑰，同步到全部 {n} 台線上 Station。\u{1f}在此新增的物件儲存會自動開啟端對端加密，並設定到這台線上 Station。\u{1e}" +
 "全部 {n} 台線上 Station 已設定\u{1e}" +
 "套用到其餘 {n} 台\u{1e}" +
@@ -16705,24 +16702,21 @@ let zh_tw_packed : String =
 "未設定 · 使用各 station 的預設 git 設定\u{1e}" +
 "單一登入帳號\u{1e}" +
 "雲端 Station 正在啟動，就緒後會自動加入。\u{1e}" +
-"7×24 常駐\u{1e}" +
-"自動休眠\u{1e}" +
-"已用 {used} / {limit} 台\u{1e}" +
+"已用 {used}/{limit} 台\u{1e}" +
 "建立雲端 Station\u{1e}" +
 "刪除雲端 Station\u{1e}" +
 "雲端 Station 和磁碟上的所有資料將一併刪除，無法復原。\u{1e}" +
 "已刪除雲端 Station\u{1e}" +
-"雲端 Station 名額已滿\u{1e}" +
-"閒置時自動休眠\u{1e}" +
-"閒置時自動休眠以節省資源，需要時自動喚醒。關閉後會全天候運作。\u{1e}" +
-"Linux · 4 核心 8 GB\u{1e}" +
-"7×24\u{1e}" +
+"已達上限\u{1e}" +
+"可建立 {limit} 台\u{1e}" +
+"4 核心 8 GB Linux\u{1e}" +
 "自有 L4ES\u{1e}" +
 "Monoid 雲端\u{1e}" +
-"休眠模式\u{1e}" +
+"即開即用，{spec} 雲端環境\u{1e}" +
 "來源\u{1e}" +
-"Linux · 2 核心 4 GB\u{1e}" +
+"2 核心 4 GB Linux\u{1e}" +
 "雲端 Station\u{1e}" +
+"{ready}。{usage}\u{1e}" +
 "取消\u{1e}" +
 "核對碼\u{1e}" +
 "連線 Monoid Garden\u{1e}" +
@@ -20622,38 +20616,39 @@ let en_packed : String =
 "Excludes originals and large files\u{1e}" +
 "Back up original images and large files\u{1e}" +
 "This switch does not affect chats, thumbnails, and files up to 256 KB, which can back up across networks. Originals and large files back up only on the same LAN.\u{1e}" +
-"Backups use end-to-end encryption. Only your devices and stations hold the key. Monoid can’t decrypt your backups.\u{1e}" +
-"Backup failed on {station}.\u{1e}" +
-"{n} of {total} online stations connected\u{1e}" +
-"Disable\u{1e}" +
-"Monoid will remove cloud storage from connected online stations. Once all removals succeed, it will revoke the token for all stations, including offline ones.\u{1e}" +
-"The encryption keys differ. Stations cannot restore each other’s backups.\u{1e}" +
-"Enable encrypted storage\u{1e}" +
-"Enable\u{1e}" +
-"You already have a backup or a token. Continuing invalidates the old token immediately. Rotate the token when sleeping or offline stations come back online.\u{1e}" +
-"Another backup target has the same ID. Check your backup settings.\u{1e}" +
-"Couldn’t get a valid storage token. Try again.\u{1e}" +
-"No online station uses this token.\u{1e}" +
-"Your plan has no cloud storage.\u{1e}" +
-"Connect a station whose backup settings you can edit.\u{1e}" +
-"Off\u{1e}" +
-"{n} of {limit} writes this month\u{1e}" +
-"Some stations have read-only backup settings. Restore edit access to continue.\u{1e}" +
-"Paste the original recovery key to read earlier backups. You can also wake the original station first and sync to the others.\u{1e}" +
-"Enter a recovery key with 64 hexadecimal digits.\u{1e}" +
-"Leave blank for the station to generate a new key.\u{1e}" +
-"Existing recovery key (optional)\u{1e}" +
-"Revoke token\u{1e}" +
-"The token will stop working immediately. Offline stations using it won’t be able to back up when they reconnect.\u{1e}" +
-"Storage token revoked\u{1e}" +
-"Rotate token\u{1e}" +
-"If the token is invalid, select Rotate token.\u{1e}" +
-"Rotate the expired token to resume backups.\u{1e}" +
-"The old token stops working immediately. Your recovery key stays the same. Only connected online stations get the new token. Rotate again when offline stations reconnect.\u{1e}" +
+"On for all online Stations ({n})\u{1e}" +
+"Couldn’t update cloud backup on {n} Station(s). Try again.\u{1e}" +
+"Cloud backup paused on {station}. Reconnect to resume.\u{1e}" +
+"On for {n} of {total} online Stations\u{1e}" +
+"Back up to Monoid, another Station, or your own R2 or S3 storage.\u{1e}" +
+"Turn off cloud backup\u{1e}" +
+"Couldn’t turn off cloud backup. Try again.\u{1e}" +
+"Automatic cloud backups will stop. Your encrypted backups will stay in the cloud for now.\u{1e}" +
+"Cloud backup is off\u{1e}" +
+"Stations with different encryption keys can’t share cloud backups.\u{1e}" +
+"Turn on\u{1e}" +
+"Turn on backup\u{1e}" +
+"Encrypted backups use {usage}\u{1e}" +
+"Check the backup settings on each Station for a conflict.\u{1e}" +
+"End-to-end encrypted. {space} included.\u{1e}" +
+"Couldn’t connect to cloud backup. Try again.\u{1e}" +
+"Your plan doesn’t include cloud backup storage.\u{1e}" +
+"Connect a Station you can manage first.\u{1e}" +
+"Cloud backup is paused. Reconnect to resume.\u{1e}" +
+"Nearing this month’s write limit ({n} / {limit})\u{1e}" +
+"Monthly write limit reached ({n} / {limit})\u{1e}" +
+"Some Stations are read-only. Contact your administrator.\u{1e}" +
+"Reconnect\u{1e}" +
+"Use existing cloud backups\u{1e}" +
+"Enter your recovery key to read earlier backups, or leave this blank to create a new key.\u{1e}" +
+"Use all 64 characters of your key (0–9 and A–F).\u{1e}" +
+"Recovery key (optional)\u{1e}" +
+"Resume\u{1e}" +
+"Save your recovery key\u{1e}" +
+"Save this key to restore your backups. You’ll only see it once.\u{1e}" +
+"Cloud backup paused on {station}. You’re out of space.\u{1e}" +
 "Sync to {n} more\u{1e}" +
-"A connected station will send the storage settings and recovery key directly to the other online stations.\u{1e}" +
-"Monoid encrypted cloud storage\u{1e}" +
-"Storage used · {used} of {limit} GiB\u{1e}" +
+"Monoid Cloud Backup\u{1e}" +
 "Storage added here uses one shared end-to-end encryption key across all {n} online stations.\u{1f}Storage added here is encrypted end-to-end and configured on this online station.\u{1e}" +
 "Configured on all {n} online stations\u{1e}" +
 "Apply to {n} more\u{1e}" +
@@ -22640,24 +22635,21 @@ let en_packed : String =
 "Not set · uses each station's default git config\u{1e}" +
 "Single sign-on account\u{1e}" +
 "The cloud station will join when it finishes starting up.\u{1e}" +
-"Always on\u{1e}" +
-"Auto sleep\u{1e}" +
 "{used} of {limit} in use\u{1e}" +
 "Create cloud station\u{1e}" +
 "Delete cloud station\u{1e}" +
 "This permanently deletes the cloud station and all data on its disk.\u{1e}" +
 "Cloud station deleted\u{1e}" +
-"Cloud station limit reached\u{1e}" +
-"Sleep when idle\u{1e}" +
-"Save resources by sleeping when idle and waking on demand. Turn this off to run 24/7.\u{1e}" +
-"Linux · 4 cores, 8 GB\u{1e}" +
-"24/7\u{1e}" +
+"Limit reached\u{1e}" +
+"Up to {limit} stations\u{1e}" +
+"Linux with 4 cores and 8 GB\u{1e}" +
 "Your L4ES\u{1e}" +
 "Monoid Cloud\u{1e}" +
-"Sleep mode\u{1e}" +
+"Ready to use in the cloud. {spec}\u{1e}" +
 "Source\u{1e}" +
-"Linux · 2 cores, 4 GB\u{1e}" +
+"Linux with 2 cores and 4 GB\u{1e}" +
 "Cloud station\u{1e}" +
+"{ready} {usage}\u{1e}" +
 "Cancel\u{1e}" +
 "Verification code\u{1e}" +
 "Connect Monoid Garden\u{1e}" +
@@ -26557,38 +26549,39 @@ let ja_packed : String =
 "元の画像と大きな添付ファイルを除く\u{1e}" +
 "元の画像と大きな添付ファイルをバックアップ\u{1e}" +
 "チャット、サムネイル、256 KB 以下の添付ファイルはこのスイッチに関係なく、ネットワークをまたいでバックアップできます。元の画像と大きな添付ファイルは同じ LAN 内でのみバックアップします。\u{1e}" +
-"バックアップはエンドツーエンドで暗号化されます。鍵はお使いの端末と Station にのみ保存され、クラウドでは復号できません。\u{1e}" +
-"{station} でバックアップに失敗しました。\u{1e}" +
-"オンラインの Station {total} 台中 {n} 台に設定済み\u{1e}" +
-"無効にする\u{1e}" +
-"設定済みでオンラインのすべての Station からクラウドストレージ設定を削除した後、オフラインの Station も含めてトークンを無効にします。\u{1e}" +
-"各 Station の暗号化キーが異なるため、互いのバックアップを復元できません。\u{1e}" +
-"暗号化ストレージを有効にする\u{1e}" +
+"オンラインの全 {n} 台で有効\u{1e}" +
+"{n} 台のバックアップ設定を更新できませんでした。もう一度お試しください。\u{1e}" +
+"{station} のバックアップは一時停止中です。再接続してください。\u{1e}" +
+"オンラインの {total} 台中 {n} 台で有効\u{1e}" +
+"Monoid クラウドバックアップ、Station 間の相互バックアップ、ご自身の R2 / S3 ストレージを利用できます。\u{1e}" +
+"クラウドバックアップを停止\u{1e}" +
+"クラウドバックアップを停止できませんでした。もう一度お試しください。\u{1e}" +
+"クラウドへの自動バックアップを停止します。暗号化済みのバックアップはすぐには削除されません。\u{1e}" +
+"クラウドバックアップを停止しました\u{1e}" +
+"Station ごとに暗号化キーが異なるためバックアップを共有できません。\u{1e}" +
 "有効にする\u{1e}" +
-"クラウドにバックアップがあるか、トークンが発行済みです。続けると古いトークンはすぐに無効になります。スリープ中やオフラインの Station が再接続したら、トークンを更新してください。\u{1e}" +
-"同じ ID のバックアップ先があります。バックアップ設定を確認してください。\u{1e}" +
-"有効なストレージトークンを取得できませんでした。もう一度お試しください。\u{1e}" +
-"トークン発行済み · 接続中 0 台\u{1e}" +
-"現在のプランにはクラウドストレージがありません。\u{1e}" +
-"バックアップ設定を変更できる Station を接続してください。\u{1e}" +
-"未設定\u{1e}" +
-"今月の書き込み {n} / {limit} 回\u{1e}" +
-"一部の Station のバックアップ設定は読み取り専用です。編集権限を復元してください。\u{1e}" +
-"既存のバックアップを読み取るには、元の復元キーを貼り付けてください。元の Station を先に起動して、残りの Station に同期することもできます。\u{1e}" +
-"復元キーは 64 桁の 16 進数で入力してください。\u{1e}" +
-"空欄にすると Station が新しいキーを生成します。\u{1e}" +
-"既存の復元キー（任意）\u{1e}" +
-"トークンを取り消す\u{1e}" +
-"トークンは直ちに無効になります。このトークンを使うオフラインの Station は再接続後もバックアップできません。\u{1e}" +
-"ストレージトークンを取り消しました\u{1e}" +
-"トークンを更新\u{1e}" +
-"トークンが無効な場合は「トークンを更新」を選択してください。\u{1e}" +
-"トークンが無効です。バックアップを再開するには更新してください。\u{1e}" +
-"古いトークンは直ちに無効になります。復元キーは変わりません。設定済みでオンラインの Station のみ更新します。オフラインの Station が再接続したら、再度更新してください。\u{1e}" +
+"有効にする\u{1e}" +
+"暗号化済みのバックアップが {usage} を使用中\u{1e}" +
+"設定が重複しています。各 Station のバックアップ設定をご確認ください。\u{1e}" +
+"エンドツーエンド暗号化、{space} まで利用可能\u{1e}" +
+"クラウドバックアップに接続できませんでした。もう一度お試しください。\u{1e}" +
+"現在のプランにはバックアップ容量がありません。\u{1e}" +
+"バックアップを設定できる Station に接続してください。\u{1e}" +
+"クラウドバックアップは一時停止中です。再接続してください。\u{1e}" +
+"今月の書き込み回数が上限に近づいています（{n} / {limit}）\u{1e}" +
+"今月の書き込み回数が上限に達しました（{n} / {limit}）\u{1e}" +
+"一部の Station は設定を変更できません。管理者にご連絡ください。\u{1e}" +
+"再接続\u{1e}" +
+"既存のバックアップに接続\u{1e}" +
+"以前のバックアップを読むには復旧キーを入力してください。空欄にすると新しいキーが作成されます。\u{1e}" +
+"復旧キーは数字と A～F の英字で 64 文字入力してください。\u{1e}" +
+"復旧キー（任意）\u{1e}" +
+"再開\u{1e}" +
+"復旧キーを保存\u{1e}" +
+"このキーは一度しか表示されません。クラウドから復元するために、安全な場所に保存してください。\u{1e}" +
+"空き容量が不足しているため {station} のバックアップは一時停止中です。\u{1e}" +
 "残り {n} 台に同期\u{1e}" +
-"設定済みの Station から残りのオンラインの Station に、ストレージ設定と復元キーを直接送ります。\u{1e}" +
-"Monoid 暗号化クラウドストレージ\u{1e}" +
-"使用量 {used} / {limit} GiB\u{1e}" +
+"Monoid クラウドバックアップ\u{1e}" +
 "ここで追加したストレージは共通のエンドツーエンド暗号化キーで、オンラインの全 {n} 台に設定されます。\u{1f}ここで追加したストレージはエンドツーエンド暗号化を有効にして、このオンライン Station に設定されます。\u{1e}" +
 "オンラインの全 {n} 台に設定済み\u{1e}" +
 "残り {n} 台に適用\u{1e}" +
@@ -28575,24 +28568,21 @@ let ja_packed : String =
 "未設定 · 各 station のデフォルトの git 設定を使用\u{1e}" +
 "シングルサインオンのアカウント\u{1e}" +
 "クラウド Station は起動後に自動で参加します。\u{1e}" +
-"常時稼働\u{1e}" +
-"自動スリープ\u{1e}" +
 "{limit} 台中 {used} 台を使用中\u{1e}" +
 "クラウド Station を作成\u{1e}" +
 "クラウド Station を削除\u{1e}" +
 "クラウド Station とディスク上のすべてのデータが削除されます。元に戻せません。\u{1e}" +
 "クラウド Station を削除しました\u{1e}" +
-"クラウド Station の上限に達しました\u{1e}" +
-"アイドル時にスリープ\u{1e}" +
-"使っていない間はスリープしてリソースを節約し、必要なときに自動で復帰します。オフにすると常時稼働します。\u{1e}" +
-"Linux · 4 コア、8 GB\u{1e}" +
-"24 時間\u{1e}" +
+"上限に達しました\u{1e}" +
+"最大 {limit} 台\u{1e}" +
+"4 コア、8 GB の Linux\u{1e}" +
 "自分の L4ES\u{1e}" +
 "Monoid クラウド\u{1e}" +
-"スリープ設定\u{1e}" +
+"すぐに使える {spec} クラウド環境\u{1e}" +
 "提供元\u{1e}" +
-"Linux · 2 コア、4 GB\u{1e}" +
+"2 コア、4 GB の Linux\u{1e}" +
 "クラウド Station\u{1e}" +
+"{ready}。{usage}\u{1e}" +
 "キャンセル\u{1e}" +
 "確認コード\u{1e}" +
 "Monoid Garden に接続\u{1e}" +
@@ -32492,38 +32482,39 @@ let ko_packed : String =
 "원본 이미지 및 큰 파일 제외\u{1e}" +
 "원본 이미지 및 큰 첨부 파일 백업\u{1e}" +
 "채팅, 썸네일, 256 KB 이하의 첨부 파일은 이 스위치와 관계없이 네트워크가 달라도 백업할 수 있습니다. 원본 이미지와 큰 파일은 같은 LAN에서만 백업됩니다.\u{1e}" +
-"백업은 종단 간 암호화됩니다. 키는 내 기기와 Station에만 저장되므로 클라우드에서는 복호화할 수 없습니다.\u{1e}" +
-"{station}에서 백업에 실패했습니다.\u{1e}" +
-"온라인 Station {total}대 중 {n}대 연결됨\u{1e}" +
-"사용 중지\u{1e}" +
-"연결된 온라인 Station에서 클라우드 저장소 설정을 모두 제거한 후 오프라인 Station을 포함한 모든 Station의 토큰을 취소합니다.\u{1e}" +
-"Station마다 암호화 키가 달라 서로의 백업을 복원할 수 없습니다.\u{1e}" +
-"암호화 저장소 켜기\u{1e}" +
-"사용 설정\u{1e}" +
-"클라우드에 백업이 있거나 토큰이 이미 발급되었습니다. 계속하면 기존 토큰이 즉시 무효화됩니다. 절전 중이거나 오프라인인 Station이 다시 연결되면 토큰을 교체하세요.\u{1e}" +
-"같은 ID를 사용하는 다른 백업 대상이 있습니다. 백업 설정을 확인하세요.\u{1e}" +
-"유효한 저장소 토큰을 받지 못했습니다. 다시 시도하세요.\u{1e}" +
-"토큰 발급됨 · 온라인 연결 0대\u{1e}" +
-"현재 요금제에는 클라우드 저장 공간이 없습니다.\u{1e}" +
-"백업 설정을 변경할 수 있는 Station을 연결하세요.\u{1e}" +
-"사용 안 함\u{1e}" +
-"이번 달 쓰기 {n} / {limit}회\u{1e}" +
-"일부 Station의 백업 설정이 읽기 전용입니다. 편집 권한을 복원하세요.\u{1e}" +
-"이전 백업을 읽으려면 기존 복구 키를 붙여넣으세요. 원래 Station을 먼저 깨운 다음 나머지 Station에 동기화해도 됩니다.\u{1e}" +
-"16진수 64자리로 된 복구 키를 입력하세요.\u{1e}" +
-"비워 두면 Station이 새 키를 생성합니다.\u{1e}" +
-"기존 복구 키(선택 사항)\u{1e}" +
-"토큰 취소\u{1e}" +
-"토큰이 즉시 무효화됩니다. 이 토큰을 사용하는 오프라인 Station은 다시 연결해도 백업할 수 없습니다.\u{1e}" +
-"저장소 토큰을 취소했습니다\u{1e}" +
-"토큰 교체\u{1e}" +
-"토큰이 무효화된 경우 ‘토큰 교체’를 선택하세요.\u{1e}" +
-"토큰이 무효화되었습니다. 백업을 재개하려면 토큰을 교체하세요.\u{1e}" +
-"기존 토큰이 즉시 무효화되며 복구 키는 유지됩니다. 연결된 온라인 Station만 업데이트됩니다. 오프라인 Station이 다시 연결되면 토큰을 다시 교체하세요.\u{1e}" +
-"나머지 {n}대에 동기화\u{1e}" +
-"연결된 Station이 다른 온라인 Station에 저장소 설정과 복구 키를 직접 전송합니다.\u{1e}" +
-"Monoid 암호화 클라우드 저장소\u{1e}" +
-"사용량 {used} / {limit} GiB\u{1e}" +
+"온라인 Station {n}대 모두 켜짐\u{1e}" +
+"Station {n}대의 백업 설정을 업데이트하지 못했습니다. 다시 시도하세요.\u{1e}" +
+"{station}의 백업이 일시 중지됐습니다. 다시 연결하세요.\u{1e}" +
+"온라인 Station {total}대 중 {n}대 켜짐\u{1e}" +
+"Monoid 클라우드, 다른 Station 또는 내 R2 / S3 스토리지에 백업할 수 있습니다.\u{1e}" +
+"클라우드 백업 끄기\u{1e}" +
+"클라우드 백업을 끄지 못했습니다. 다시 시도하세요.\u{1e}" +
+"클라우드 자동 백업이 중지됩니다. 이미 올린 암호화된 백업은 즉시 삭제되지 않습니다.\u{1e}" +
+"클라우드 백업이 꺼졌습니다\u{1e}" +
+"Station마다 암호화 키가 달라 클라우드 백업을 공유할 수 없습니다.\u{1e}" +
+"켜기\u{1e}" +
+"백업 켜기\u{1e}" +
+"암호화된 백업이 {usage} 사용 중\u{1e}" +
+"백업 설정이 충돌합니다. 각 Station의 백업을 확인하세요.\u{1e}" +
+"종단 간 암호화, {space} 제공\u{1e}" +
+"클라우드 백업에 연결할 수 없습니다. 다시 시도하세요.\u{1e}" +
+"현재 요금제에 클라우드 백업 공간이 없습니다.\u{1e}" +
+"먼저 백업을 설정할 수 있는 Station을 연결하세요.\u{1e}" +
+"클라우드 백업이 일시 중지됐습니다. 다시 연결하세요.\u{1e}" +
+"이번 달 쓰기 한도에 가까워졌습니다({n} / {limit})\u{1e}" +
+"이번 달 쓰기 한도에 도달했습니다({n} / {limit})\u{1e}" +
+"일부 Station의 백업 설정은 읽기 전용입니다. 관리자에게 문의하세요.\u{1e}" +
+"다시 연결\u{1e}" +
+"기존 클라우드 백업 연결\u{1e}" +
+"이전 백업을 읽으려면 기존 복구 키를 입력하세요. 비워 두면 새 키가 생성됩니다.\u{1e}" +
+"숫자와 A~F로 구성된 64자 복구 키를 입력하세요.\u{1e}" +
+"복구 키(선택 사항)\u{1e}" +
+"계속 사용\u{1e}" +
+"복구 키 저장\u{1e}" +
+"복구 키는 한 번만 표시됩니다. 클라우드 백업을 읽는 데 필요하니 안전한 곳에 보관하세요.\u{1e}" +
+"클라우드 공간이 부족해 {station}의 백업이 일시 중지됐습니다.\u{1e}" +
+"나머지 {n}대 동기화\u{1e}" +
+"Monoid 클라우드 백업\u{1e}" +
 "여기에 추가한 스토리지는 동일한 종단간 암호화 키로 온라인 Station {n}대 모두에 설정됩니다.\u{1f}여기에 추가한 스토리지는 종단간 암호화를 켜고 이 온라인 Station에 설정됩니다.\u{1e}" +
 "온라인 Station {n}대 모두에 설정됨\u{1e}" +
 "나머지 {n}대에 적용\u{1e}" +
@@ -34510,24 +34501,21 @@ let ko_packed : String =
 "설정 안 됨 · 각 station의 기본 git 설정 사용\u{1e}" +
 "SSO 계정\u{1e}" +
 "클라우드 Station이 시작되면 자동으로 참여합니다.\u{1e}" +
-"항상 실행\u{1e}" +
-"자동 절전\u{1e}" +
 "{limit}대 중 {used}대 사용 중\u{1e}" +
 "클라우드 Station 만들기\u{1e}" +
 "클라우드 Station 삭제\u{1e}" +
 "클라우드 Station과 디스크의 모든 데이터가 삭제됩니다. 이 작업은 되돌릴 수 없습니다.\u{1e}" +
 "클라우드 Station을 삭제했습니다\u{1e}" +
-"클라우드 Station 한도에 도달했습니다\u{1e}" +
-"유휴 시 자동 절전\u{1e}" +
-"유휴 시 절전 모드로 전환해 리소스를 절약하고 필요할 때 자동으로 깨어납니다. 끄면 24시간 실행됩니다.\u{1e}" +
-"Linux · 4코어 8 GB\u{1e}" +
-"24시간\u{1e}" +
+"한도에 도달했습니다\u{1e}" +
+"최대 {limit}대\u{1e}" +
+"4코어 8 GB Linux\u{1e}" +
 "내 L4ES\u{1e}" +
 "Monoid 클라우드\u{1e}" +
-"절전 모드\u{1e}" +
+"바로 쓸 수 있는 {spec} 클라우드 환경\u{1e}" +
 "공급자\u{1e}" +
-"Linux · 2코어 4 GB\u{1e}" +
+"2코어 4 GB Linux\u{1e}" +
 "클라우드 Station\u{1e}" +
+"{ready} {usage}\u{1e}" +
 "취소\u{1e}" +
 "확인 코드\u{1e}" +
 "Monoid Garden 연결\u{1e}" +

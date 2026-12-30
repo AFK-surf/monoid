@@ -335,7 +335,7 @@ fn copies_s3_note(sv : core_bus::TypedCopyS3Target) -> String {
 
 ///|
 /// Format the note lines for an R2 / S3 target row on the workspace Backup page (bucket, station coverage, key fingerprint).
-fn copies_s3_workspace_note(sv : core_bus::TypedCopyS3Target, count : Int, total : Int, holder_names : Array[String]) -> String {
+fn copies_s3_workspace_note(sv : core_bus::TypedCopyS3Target, count : Int, total : Int, holder_names : Array[String], show_fingerprint~ : Bool = true) -> String {
   let lines : Array[String] = []
   if sv.bucket != "" {
     lines.push(sv.bucket)
@@ -349,7 +349,7 @@ fn copies_s3_workspace_note(sv : core_bus::TypedCopyS3Target, count : Int, total
       lines.push(sf::t("web-pages.backup.s3.partialCount", args=[("count", count.to_string()), ("n", total.to_string())]))
     }
   }
-  if sv.key_fingerprint != "" {
+  if show_fingerprint && sv.key_fingerprint != "" {
     lines.push(sf::t("web-pages.stations.copies.s3KeyFp", args=[("fp", sv.key_fingerprint)]))
   }
   lines.join("\n")
@@ -610,34 +610,10 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     } else {
       initial_wire
     },)
-    backup_node_run_step_2(core, targets, wire_entry, original, edit_key, target_name, fn(ok, failed, error) {
+    backup_node_run_step_2(core, targets, wire_entry, original, edit_key, target_name, fn(ok, failed, error, keys) {
       applying.set(false)
       backup_applied(core, ok, failed, error, skipped)
-    })
-  }
-  let sync_s3_to_missing = fn(holder : String, target_id : String, missing : Array[(String, String, String, core_bus::TypedCopyBackup)], finished : () -> Unit) -> Unit {
-    if holder == "" || target_id == "" || missing.is_empty() || applying.untracked() {
-      finished()
-      return
-    }
-    let target_ids : Array[codec::Json] = collections::arr_map(missing, fn(t) { settings::str(t.1) })
-    applying.set(true)
-    (core.call)("copies.syncS3", settings::obj([("station", settings::str(holder)), ("id", settings::str(target_id)), ("targets", codec::Json::Array(target_ids))]), fn(res) {
-      applying.set(false)
-      finished()
-      match res {
-        Ok(val_) => {
-          let ok_n = settings::items(Some(val_), "ok").length()
-          let failed = settings::items(Some(val_), "failed")
-          if failed.length() > 0 {
-            let first_err = settings::text(Some(failed[0]), "error")
-            (core.say)(sf::t("web-pages.backup.unified.failed", args=[("n", failed.length().to_string()), ("error", first_err)]))
-          } else {
-            (core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", ok_n.to_string())]))
-          }
-        }
-        Err(e) => (core.say)(sf::t("web-pages.backup.unified.failed", args=[("n", missing.length().to_string()), ("error", settings::error_text(e))]))
-      }
+      if !keys.is_empty() { copies_generated_key_dialog(core, keys) }
     })
   }
   let open_batch_dialog = fn() {
@@ -813,11 +789,11 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     replica_coverage(online_targets(), if domain == "" { here().workspace } else { domain })
   }, loc="src/sfpages/station_copies_node.pion@stillfail")
   v.owns(fn() { coverage.dispose() })
-  sf::page_node(v, fn() { sf::t("web-pages.backup.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t("web-pages.backup.description") }, fn() {
+  sf::page_node(v, fn() { sf::t("web-pages.backup.title") }, on_back=on_back, frame=frame, said?=said, width?=width, lead=fn() { sf::t(if replica_visible(replica(), coverage) { "web-pages.backup.replica.description" } else { "web-pages.backup.description" }) }, fn() {
     if replica_visible(replica(), coverage) { ["replica", "stations", "s3"] } else { ["stations", "s3"] }
   }, fn(b, key) {
     match key {
-      "replica" => replica_node(b, core, here, replica, refresh, coverage, manager, applying, sync_s3_to_missing)
+      "replica" => replica_node(b, core, here, replica, refresh, coverage, manager, applying)
       "stations" =>
       sf::section_node(b, fn() { sf::t("web-pages.backup.stations.title") }, about=fn() { sf::t("web-pages.backup.stations.description") }, ends=fn(e) {
         e.show(fn() { manager() && online_targets().length() >= 2 }, fn(slot) {
@@ -911,11 +887,16 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
                   sf::t("web-pages.backup.s3.applyMissingNoteNoFp", args=[("n", missing.length().to_string())])
                 }
                 sf::confirm(sf::t("web-pages.backup.s3.applyMissingTitle", args=[("name", cur.0.name)]), body, sf::t("web-pages.backup.s3.applyMissingSubmit"), fn() {
-                  sync_s3_to_missing(holder, cur.0.id, missing, fn() { })
+                  if holder == "" || cur.0.id == "" || missing.is_empty() || applying.untracked() { return }
+                  applying.set(true)
+                  sync_s3_to_missing(core, holder, cur.0.id, missing, fn(ok, failed, error) {
+                    applying.set(false)
+                    backup_applied(core, ok, failed, error, 0)
+                  })
                 }, facts=[(sf::t("common.confirmFact.backupTarget"), cur.0.name)])
               }
               sf::row_box_node(row, fn() { sv().name }, fn(s) {
-                s.note(fn() { copies_said_lines(copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3), copies_s3_others(sv())) })
+                s.note(fn() { copies_said_lines(copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3, show_fingerprint=!replica_visible(replica(), coverage)), copies_s3_others(sv())) })
                 if s.narrow {
                   s.below(fn(c) {
                     c.show(fn() { manager() && !item_holders().is_empty() && !item_missing().is_empty() }, fn(apply_slot) {
@@ -1034,10 +1015,9 @@ fn backup_row_node(v : view::View, core : settings::Core, stint : () -> Int, s :
 
 ///|
 /// Format a byte count concisely (e.g. `18.4 MB`), or `""` when zero.
-fn copies_format_bytes(n : Double, binary~ : Bool = false) -> String {
-  if n <= 0.0 { return if binary { "0 B" } else { "" } }
-  let units = if binary { ["B", "KiB", "MiB", "GiB", "TiB"] } else { ["B", "KB", "MB", "GB", "TB"] }
-  let base = if binary { 1024.0 } else { 1000.0 }
+fn copies_format_bytes(n : Double, base~ : Double = 1000.0) -> String {
+  if n <= 0.0 { return "" }
+  let units = ["B", "KB", "MB", "GB", "TB"]
   let mut i = 0
   let mut x = n
   while x >= base && i < units.length() - 1 {
@@ -1879,12 +1859,15 @@ pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup :
 }
 
 ///|
-/// One-time recovery key dialog shown immediately after the station generates a new S3/R2 encryption key.
-fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, String)]) -> Unit {
+/// A Station returns the new recovery key once, when it first saves the encrypted target.
+fn copies_generated_key_dialog(core : settings::Core, keys : Array[(String, String)], cloud~ : Bool = false, failed~ : Int = 0) -> Unit {
   let first_key = if keys.length() > 0 { keys[0].1 } else { "" }
-  let all_text = collections::arr_map(keys, fn(p) { p.1 }).join("\n")
-  open_dialog_nodes(sf::t("web-pages.stations.copies.keyTitle"), fn(v, _) {
-    sf::words_node(v, fn() { sf::t("web-pages.stations.copies.keyBody") }, fn() { st_memory }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+  let all_text = collections::arr_map(keys, fn(p) { if cloud { replica_key_groups(p.1) } else { p.1 } }).join("\n")
+  open_dialog_nodes(sf::t(if cloud { "web-pages.backup.replica.saveKey" } else { "web-pages.stations.copies.keyTitle" }), fn(v, _) {
+    if failed > 0 {
+      sf::words_node(v, fn() { sf::t("web-pages.backup.replica.applyFailed", args=[("n", failed.to_string())]) }, fn() { me_warn }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+    }
+    sf::words_node(v, fn() { sf::t(if cloud { "web-pages.backup.replica.saveNote" } else { "web-pages.stations.copies.keyBody" }) }, fn() { st_memory }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
     v.box(fn(card) {
       sf::style_node(card, fn() { copies_key_card() }, loc="src/sfpages/station_copies_node.pion@stillfail")
       sf::words_node(card, fn() { all_text }, fn() { copies_key_words }, loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
@@ -1997,6 +1980,31 @@ fn copies_s3_save(core : settings::Core, params : codec::Json, target : Option[(
   })
 }
 
+/// The source Station sends the settings and key directly. Callers handle
+/// progress and decide which errors are useful to the person who asked.
+fn sync_s3_to_missing(
+  core : settings::Core,
+  holder : String,
+  target_id : String,
+  missing : Array[(String, String, String, core_bus::TypedCopyBackup)],
+  finished : (Int, Int, String) -> Unit,
+) -> Unit {
+  let targets = collections::arr_map(missing, fn(t) { settings::str(t.1) })
+  (core.call)("copies.syncS3", settings::obj([
+    ("station", settings::str(holder)), ("id", settings::str(target_id)), ("targets", codec::Json::Array(targets)),
+  ]), fn(res) {
+    match res {
+      Ok(body) => {
+        let failed = settings::items(Some(body), "failed")
+        let error = if failed.is_empty() { "" } else { settings::text(Some(failed[0]), "error") }
+        finished(settings::items(Some(body), "ok").length(), failed.length(), error)
+      }
+      Err(e) => finished(0, missing.length(), settings::error_text(e))
+    }
+  })
+}
+
+///|
 fn backup_applied(core : settings::Core, ok : Int, failed : Int, error : String, skipped : Int) -> Unit {
   if failed > 0 {
     (core.say)(sf::t("web-pages.backup.unified.failed", args=[("n", failed.to_string()), ("error", error)]))
@@ -2045,7 +2053,7 @@ fn backup_node_run_step_2(
   original : Option[core_bus::TypedCopyS3Target],
   edit_key : String,
   target_name : String,
-  finished : (Int, Int, String) -> Unit,
+  finished : (Int, Int, String, Array[(String, String)]) -> Unit,
 ) -> Unit {
   let generated_pairs : Array[(String, String)] = []
   let is_edit = original is Some(_)
@@ -2083,8 +2091,7 @@ fn backup_node_run_step_2(
     }
     copies_s3_settings_fields(addr, Some(bk), next_s3)
   }, fn(ok, failed, error) {
-    finished(ok, failed, error)
-    if !generated_pairs.is_empty() { copies_generated_key_dialog(core, generated_pairs) }
+    finished(ok, failed, error, generated_pairs)
   }, written=fn(answer) {
     if !generated_pairs.is_empty() { return }
     if settings::field(Some(answer), "generatedKeys") is Some(codec::Json::Object(keys)) {

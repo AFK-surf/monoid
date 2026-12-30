@@ -575,19 +575,20 @@ pub fn manages(core : Core, here : Here) -> Option[Bool] {
 }
 
 ///|
-/// Offer the local installer on desktop and an existing station on mobile when available.
-/// When `cloud` is provided, place the default onboarding option above the peer L4ES card and keep only secondary
-/// fallbacks under "Other ways". Keep the command visible until the station joins, even if the other options change.
+/// A phone cannot add itself. Lead with an available platform station there, retaining the
+/// desktop order and the command until its station joins.
 pub fn first_station_steps_node(
   v : view::View,
   core : Core,
   here : Here,
   cloud? : (view::View, () -> Bool) -> Unit,
   cloud_bound? : () -> Bool,
+  cloud_first? : () -> Bool,
   cloud_pending? : () -> Bool,
   cloud_shown? : () -> Bool,
 ) -> Unit {
   let cloud_bound = cloud_bound.unwrap_or(fn() { false })
+  let cloud_first = cloud_first.unwrap_or(fn() { false })
   let cloud_pending = cloud_pending.unwrap_or(fn() { false })
   let cloud_shown = cloud_shown.unwrap_or(fn() { true })
   let has_cloud = cloud is Some(_)
@@ -645,10 +646,9 @@ pub fn first_station_steps_node(
               }
             }, loc="src/sfapp/settings/station_add.pion@stillfail")
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
-          // 2. Peer card 2 (below, S3 gap): L4ES serverless
           col.show(fn() { cloud_shown() && (choosing() || cloud_pending()) }, fn(cloud_slot) {
             cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-            render_cloud(cloud_slot, fn() { local_state().1 })
+            render_cloud(cloud_slot, fn() { cloud_bound() || local_state().1 })
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
           // 3. Secondary section (S5 Gestalt gap = S3 + S2): Other ways
           col.show(choosing, fn(h) {
@@ -670,7 +670,13 @@ pub fn first_station_steps_node(
             first_command_steps_node(s, core, here, flow)
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
         } else if relay == 1 {
-          // 1. Peer group 1 (top, no extra heading): existing workspace, terminal command, desktop app link
+          let phone_cloud = fn(first : Bool) {
+            col.show(fn() { cloud_first() == first && cloud_shown() && (choosing() || cloud_pending()) }, fn(cloud_slot) {
+              cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+              render_cloud(cloud_slot, cloud_bound)
+            }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }
+          phone_cloud(true)
           col.show(choosing, fn(h) {
             h.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
             sf::group_node(h, fn(g) {
@@ -693,11 +699,7 @@ pub fn first_station_steps_node(
             sf::style_node(s, fn() { steps_column() }, loc="src/sfapp/settings/station_add.pion@stillfail")
             first_command_steps_node(s, core, here, flow)
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
-          // 2. Peer card 2 (below, S3 gap): L4ES serverless
-          col.show(fn() { cloud_shown() && (choosing() || cloud_pending()) }, fn(cloud_slot) {
-            cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-            render_cloud(cloud_slot, fn() { false })
-          }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          phone_cloud(false)
         } else {
           // Web desktop (relay == 0 or relay == 2): default way expanded above, peer L4ES card below
           if relay == 2 {
@@ -712,7 +714,7 @@ pub fn first_station_steps_node(
           // 2. Peer card 2 (S4 gap = S3 + S1): L4ES serverless
           col.show(fn() { cloud_shown() && (choosing() || cloud_pending()) }, fn(cloud_slot) {
             cloud_slot.width_share(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").padding(.Is((0.0, ui::Space::px(.S1), 0.0, 0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-            render_cloud(cloud_slot, fn() { false })
+            render_cloud(cloud_slot, cloud_bound)
           }, loc="src/sfapp/settings/station_add.pion@stillfail")
           // 3. Secondary section (only when another workspace offers a station, S5 Gestalt gap = S3 + S2)
           col.show(fn() { choosing() && now.offered() }, fn(h) {
@@ -828,16 +830,15 @@ fn phone_desktop_tip_node(card : view::View, core : Core) -> Unit {
 }
 
 ///|
-/// Shared peer onboarding card matching the L4ES card geometry: 16px `laptop` icon optically aligned to the first
-/// line of the title, title + 1-line lead on the left, and a single action button on the right (or full-width below
-/// on narrow screens).
-fn peer_action_card_node(
+/// One action beside its description on desktop, below it on a phone.
+pub fn peer_action_card_node(
   v : view::View,
   title : () -> String,
   note : () -> String,
   button_label : () -> String,
   on_press : () -> Unit,
   primary : () -> Bool,
+  icon~ : String = "laptop",
   button_icon? : String,
   busy? : () -> Bool,
   disabled? : () -> Bool,
@@ -860,7 +861,11 @@ fn peer_action_card_node(
         lead.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
         sf::first_line_node(lead, .Ui, fn(ic) {
           ic.width(.Is(Some(16.0)), loc="src/sfapp/settings/station_add.pion@stillfail").row(.Is(true), loc="src/sfapp/settings/station_add.pion@stillfail").lies_along(.Is(.Middle), loc="src/sfapp/settings/station_add.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
-          sf::icon_node(ic, "laptop", 16.0, .By(fn() { sf::theme().p.text }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+          if sf::icon_known(icon) {
+            sf::icon_node(ic, icon, 16.0, .By(fn() { sf::theme().p.text }), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+          } else {
+            sf::glyph_mark_node(ic, icon, 16.0, fn() { sf::theme().p.text }, loc="src/sfapp/settings/station_add.pion@stillfail")
+          }
         }, loc="src/sfapp/settings/station_add.pion@stillfail")
         lead.box(fn(words) {
           words.grow(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/station_add.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_add.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore

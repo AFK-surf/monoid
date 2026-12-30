@@ -55,7 +55,11 @@ fn cloud_quota(w : Option[codec::Json]) -> Option[codec::Json] {
 }
 
 fn cloud_count(q : Option[codec::Json]) -> String {
-  sf::t("web-pages.settings.cloud.count", args=[("used", settings::number(q, "used").to_int().to_string()), ("limit", settings::number(q, "limit").to_int().to_string())])
+  let used = settings::number(q, "used").to_int()
+  let limit = settings::number(q, "limit").to_int()
+  if used >= limit { return sf::t("web-pages.settings.cloud.full") }
+  if used == 0 { return sf::t("web-pages.settings.cloud.included", args=[("limit", limit.to_string())]) }
+  sf::t("web-pages.settings.cloud.count", args=[("used", used.to_string()), ("limit", limit.to_string())])
 }
 
 fn cloud_spec(q : Option[codec::Json]) -> String {
@@ -149,16 +153,15 @@ pub fn ws_l4es_panel(core : settings::Core, here : settings::Here, from : sf::An
   let connecting = fn() { settings::is_doing(core, ["workspace.connectL4es"], [("workspace", here.workspace)]) }
   let removing = fn() { settings::is_doing(core, ["workspace.deleteL4es"], [("workspace", here.workspace)]) }
   let connect = fn() { !bound() && settings::flag(view(), "l4es_allowed") }
-  sf::panel_nodes(cloud_title(view()), from=from, form=true, fn(v, _close) {
+  let can_connect = fn() { manager() && connect() }
+  sf::panel_nodes(cloud_title(view()), from=from, form=true, foot_visible=can_connect, fn(v, _close) {
     v.show(fn() { serverless_ready(core, here) || !managed_of(core, here).is_empty() }, fn(body) {
-      sf::style_node(body, fn() { ui::style(gap=.S3) })
+      // With no Connect button, leave the same room under the last card as at its sides.
+      sf::style_node(body, fn() { ui::style(gap=.S3, pb=if can_connect() { .S0 } else { .S4 }) })
       body.each_of(fn() {
         match cloud_quota(view()) { Some(q) => [q]; None => [] }
       }, fn(card, q) {
-        sf::dialog_facts_card_node(card, [
-          (sf::t("web-pages.settings.cloud.platform"), cloud_count(Some(q))),
-          (sf::t("web-pages.settings.serverless.size"), cloud_spec(Some(q))),
-        ])
+        sf::dialog_facts_card_node(card, [(sf::t("web-pages.settings.cloud.platform"), cloud_count(Some(q)))])
       }) |> ignore
       body.each_of(fn() {
         match binding() { Some(value) if bound() => [value]; _ => [] }
@@ -186,7 +189,7 @@ pub fn ws_l4es_panel(core : settings::Core, here : settings::Here, from : sf::An
       sf::words_node(body, fn() { sf::t(if manager() { "web-pages.settings.l4es.lead" } else { "web-pages.settings.l4es.leadMember" }) }, fn() { pf_muted }) |> ignore
     }) |> ignore
   }, foot=fn(v, _close) {
-    v.show(fn() { manager() && connect() }, fn(row) {
+    v.show(can_connect, fn(row) {
       sf::style_node(row, fn() { confirm_foot() })
       sf::button_node(row, fn() { sf::t("web-pages.settings.l4es.connect") }, fn() { l4es_connect(core, here) }, tone=.Primary, busy=connecting, disabled=removing) |> ignore
     }) |> ignore
@@ -221,11 +224,16 @@ fn serverless_state(m : codec::Json) -> String {
   if settings::flag(Some(m), "failed") {
     return sf::t("web-pages.settings.serverless.failedTitle")
   }
-  let mark = if settings::text(Some(m), "sleep_mode") == "always_on" { " · " + sf::t("web-pages.settings.cloud.mark") } else { "" }
-  let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
-  let size = if settings::text(Some(m), "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " · " + size } else { size }
-  let state = if settings::text(Some(m), "station") == "" { size + " · " + sf::t("web-pages.settings.serverless.starting") } else { size }
-  state + mark
+  let item = Some(m)
+  let starting = settings::text(item, "station") == ""
+  if settings::text(item, "pool") == "platform" {
+    if starting { return sf::t("web-pages.settings.serverless.starting") }
+    cloud_spec(item)
+  } else {
+    let size = sf::t(if settings::text(item, "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
+    let size = if settings::text(item, "system") == "macos" { sf::t("web-pages.settings.serverless.macos") + " " + size } else { size }
+    if starting { size + " · " + sf::t("web-pages.settings.serverless.starting") } else { size }
+  }
 }
 
 ///|
@@ -253,7 +261,6 @@ struct ServerlessForm {
   own : signals::Signal[Bool]
   macos : signals::Signal[Bool]
   large : signals::Signal[Bool]
-  always : signals::Signal[Bool]
   busy : () -> Bool
 }
 
@@ -262,7 +269,7 @@ fn serverless_form(core : settings::Core, here : () -> settings::Here) -> Server
     workspace: fn() { settings::workspace_view(core, here()).value },
     bound: fn() { l4es_bound(core, here()) },
     own: signals::signal(false), macos: signals::signal(false),
-    large: signals::signal(false), always: signals::signal(false),
+    large: signals::signal(false),
     busy: fn() { settings::is_doing(core, ["workspace.addServerless"], [("workspace", here().workspace)]) },
   }
 }
@@ -284,12 +291,14 @@ fn ServerlessForm::subtitle(self : ServerlessForm) -> String {
   let w = (self.workspace)()
   if self.platform() {
     let q = cloud_quota(w)
-    return cloud_count(q) + " · " + cloud_spec(q)
+    let ready = sf::t("web-pages.settings.cloud.ready", args=[("spec", cloud_spec(q))])
+    if settings::number(q, "used") == 0.0 { return ready }
+    return sf::t("web-pages.settings.cloud.withUsage", args=[("ready", ready), ("usage", cloud_count(q))])
   }
   sf::t("web-pages.settings.serverless.orgNote", args=[("org", settings::text(settings::field(w, "l4es"), "org_name"))])
 }
 
-fn ServerlessForm::create(self : ServerlessForm, core : settings::Core, here : settings::Here, then : () -> Unit) -> Unit {
+fn ServerlessForm::create(self : ServerlessForm, core : settings::Core, here : settings::Here, then : () -> Unit, first~ : Bool = false) -> Unit {
   if self.disabled() || !l4es_manager(core, here) { return }
   let quota = cloud_quota((self.workspace)())
   let platform = self.platform()
@@ -299,27 +308,34 @@ fn ServerlessForm::create(self : ServerlessForm, core : settings::Core, here : s
   let fields = [("size", settings::str(size)), ("system", settings::str(system))]
   if quota is Some(_) {
     fields.push(("pool", settings::str(if platform { "platform" } else { "workspace" })))
-    fields.push(("sleep_mode", settings::str(if self.always.get() { "always_on" } else { "auto" })))
+    fields.push(("sleep_mode", settings::str("auto")))
   }
   settings::act(core, serverless_add_label(core, here), "workspace.addServerless", l4es_params(here, fields),
-    done=sf::t(if platform { "web-pages.settings.cloud.added" } else { "web-pages.settings.serverless.added" }), then=fn(_) { then() })
+    done=if platform && first { "" } else { sf::t(if platform { "web-pages.settings.cloud.added" } else { "web-pages.settings.serverless.added" }) },
+    then=fn(_) { then() })
+}
+
+/// Only workspaces with both pools need a choice of where to run.
+fn serverless_source_node(v : view::View, form : ServerlessForm) -> Unit {
+  v.show(fn() { (form.bound)() && cloud_quota((form.workspace)()) is Some(_) }, fn(row) {
+    row.row(.Is(true)).width_share(.Is(1.0)).lines_up(.Is(Some(.Middle))).gap(.Is(ui::Space::px(.S3))).wraps(.Is(Some(8.0))) |> ignore
+    let label = fn() { sf::t("web-pages.settings.cloud.source") }
+    sf::words_node(row, label, fn() { l4es_prop_label }) |> ignore
+    row.box(fn(slot) {
+      sf::segmented_node(slot, fn() { [sf::t("web-pages.settings.cloud.platform"), sf::t("web-pages.settings.cloud.own")] }, fn() {
+        if form.own.get() { 1 } else { 0 }
+      }, fn(i) { if !(form.busy)() { form.own.set(i == 1) } }, said=signals::untracked(label), loc="src/sfpages/workspace_l4es.pion@stillfail")
+    }) |> ignore
+  }, loc="src/sfpages/workspace_l4es.pion@stillfail")
 }
 
 fn serverless_options(v : view::View, form : ServerlessForm, card~ : Bool) -> Unit {
   let narrow = sf::look_node(v) is .Narrow
-  v.each_of(fn() {
-    let cloud = cloud_quota((form.workspace)()) is Some(_)
-    let choices : Array[String] = []
-    if cloud && (form.bound)() { choices.push("source") }
-    if !form.platform() { choices.push("system"); choices.push("size") }
-    if cloud { choices.push("sleep") }
-    choices
-  }, fn(row, key) {
-    let (label, options, choice) = match key {
-      "source" => (fn() { sf::t("web-pages.settings.cloud.source") }, fn() { [sf::t("web-pages.settings.cloud.platform"), sf::t("web-pages.settings.cloud.own")] }, form.own)
-      "system" => (fn() { sf::t("web-pages.settings.serverless.system") }, fn() { [sf::t("web-pages.settings.serverless.linux"), sf::t("web-pages.settings.serverless.macos")] }, form.macos)
-      "size" => (fn() { sf::t("web-pages.settings.serverless.size") }, fn() { [sf::t("web-pages.settings.serverless.standard"), sf::t("web-pages.settings.serverless.large")] }, form.large)
-      _ => (fn() { sf::t("web-pages.settings.cloud.sleep") }, fn() { [sf::t("web-pages.settings.cloud.auto"), sf::t("web-pages.settings.cloud.always")] }, form.always)
+  v.each_of(fn() { if form.platform() { [] } else { ["system", "size"] } }, fn(row, key) {
+    let (label, options, choice) = if key == "system" {
+      (fn() { sf::t("web-pages.settings.serverless.system") }, fn() { [sf::t("web-pages.settings.serverless.linux"), sf::t("web-pages.settings.serverless.macos")] }, form.macos)
+    } else {
+      (fn() { sf::t("web-pages.settings.serverless.size") }, fn() { [sf::t("web-pages.settings.serverless.standard"), sf::t("web-pages.settings.serverless.large")] }, form.large)
     }
     if card {
       sf::style_node(row, fn() { if narrow { l4es_prop_row_narrow() } else { l4es_prop_row_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
@@ -327,7 +343,7 @@ fn serverless_options(v : view::View, form : ServerlessForm, card~ : Bool) -> Un
       row.row(.Is(true)).width_share(.Is(1.0)).lies_along(.Is(.Between)).lines_up(.Is(Some(.Middle))).gap(.Is(ui::Space::px(.S2))) |> ignore
     }
     row.wraps(.Is(Some(8.0))) |> ignore
-    if card || key == "sleep" || key == "source" {
+    if card {
       sf::words_node(row, label, fn() { l4es_prop_label }) |> ignore
     }
     row.box(fn(slot) {
@@ -343,6 +359,7 @@ pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : 
   sf::panel_nodes(sf::t(if form.platform() { "web-pages.settings.cloud.title" } else { "web-pages.settings.serverless.add" }), from=from, form=true, fn(panel, _close) {
     panel.box(fn(v) {
       sf::style_node(v, fn() { sf::panel_words_in_node(v).then(ui::style(gap=.S3)) })
+      serverless_source_node(v, form)
       v.show(fn() { cloud_quota((form.workspace)()) is Some(_) }, fn(head) {
         sf::words_node(head, fn() { form.subtitle() }, fn() { pf_muted }) |> ignore
       }) |> ignore
@@ -352,9 +369,6 @@ pub fn open_new_serverless(core : settings::Core, here : settings::Here, from : 
           let org = settings::text(settings::field((form.workspace)(), "l4es"), "org_name")
           sf::t(if form.macos.get() { "web-pages.settings.serverless.leadMacos" } else { "web-pages.settings.serverless.lead" }, args=[("org", org)])
         }, fn() { pf_muted }) |> ignore
-      }) |> ignore
-      v.show(fn() { form.full() }, fn(note) {
-        sf::words_node(note, fn() { sf::t("web-pages.settings.cloud.full") }, fn() { l4es_card_danger_inline }) |> ignore
       }) |> ignore
     }) |> ignore
   }, foot=fn(f, close) {
@@ -460,16 +474,6 @@ fn l4es_card_shell() -> ui::Style {
 }
 
 ///|
-fn l4es_connect_wide() -> ui::Style {
-  css_kept("row w=Full px=S4 py=S4 justify=JBetween align=ACenter gap=S4")
-}
-
-///|
-fn l4es_connect_narrow() -> ui::Style {
-  css_kept("w=Full p=S4 gap=S3")
-}
-
-///|
 fn l4es_lead_row() -> ui::Style {
   css_kept("row align=AStart gap=S2_5")
 }
@@ -534,6 +538,7 @@ let l4es_card_danger_inline : ui::TextStyle = ui::text_style(size=.Meta, weight=
 
 ///|
 fn l4es_spec_label(m : codec::Json) -> String {
+  if settings::text(Some(m), "pool") == "platform" { return cloud_spec(Some(m)) }
   let sys = sf::t(if settings::text(Some(m), "system") == "macos" { "web-pages.settings.serverless.macos" } else { "web-pages.settings.serverless.linux" })
   let size = sf::t(if settings::text(Some(m), "size") == "large" { "web-pages.settings.serverless.large" } else { "web-pages.settings.serverless.standard" })
   sys + " / " + size
@@ -549,9 +554,26 @@ fn l4es_icon_first_line_node(parent : view::View, width : Double, content : (vie
 }
 
 ///|
-/// First-station card for either pool.
-fn l4es_create_card_node(v : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
+/// Platform stations use the same one-action card as the local machine. Only a
+/// workspace's own pool needs the hardware form.
+fn l4es_create_card_node(v : view::View, core : settings::Core, here : () -> settings::Here, primary : () -> Bool) -> Unit {
   let form = serverless_form(core, here)
+  v.gap(.Is(ui::Space::px(.S3))) |> ignore
+  serverless_source_node(v, form)
+  v.pick(fn() { form.platform() }, at_once=true, fn(slot, platform) {
+    slot.width_share(.Is(1.0)) |> ignore
+    if platform {
+      settings::peer_action_card_node(slot, fn() { sf::t("web-pages.settings.cloud.title") },
+        fn() { form.subtitle() }, fn() { sf::t("web-pages.settings.cloud.create") },
+        fn() { if form.platform() { form.create(core, signals::untracked(here), fn() { }, first=true) } },
+        primary, icon="cloud", busy=form.busy, disabled=fn() { form.disabled() })
+    } else {
+      l4es_own_card_node(slot, core, here, form)
+    }
+  }, loc="src/sfpages/workspace_l4es.pion@stillfail")
+}
+
+fn l4es_own_card_node(v : view::View, core : settings::Core, here : () -> settings::Here, form : ServerlessForm) -> Unit {
   v.box(fn(c) {
     let narrow = sf::look_node(c) is .Narrow
     sf::style_node(c, fn() { l4es_card_shell() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
@@ -571,7 +593,7 @@ fn l4es_create_card_node(v : view::View, core : settings::Core, here : () -> set
           })
           lead.box(fn(words) {
             words.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            sf::words_node(words, fn() { sf::t(if form.platform() { "web-pages.settings.cloud.title" } else { "web-pages.settings.serverless.createTitle" }) }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+            sf::words_node(words, fn() { sf::t("web-pages.settings.serverless.createTitle") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
           }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         head.show(fn() { (form.bound)() || settings::flag((form.workspace)(), "l4es_allowed") }, fn(slot) {
@@ -593,15 +615,15 @@ fn l4es_create_card_node(v : view::View, core : settings::Core, here : () -> set
       if !narrow {
         foot.wraps(.Is(Some(8.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").lies_along(.Is(.End)) |> ignore
       }
-      foot.show(fn() { cloud_quota((form.workspace)()) is None || form.full() }, fn(note) {
+      foot.box(fn(note) {
         if !narrow {
           note.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         } else {
           note.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         }
-        sf::words_node(note, fn() { sf::t(if form.full() { "web-pages.settings.cloud.full" } else { "web-pages.settings.serverless.volumeNote" }) }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        sf::words_node(note, fn() { sf::t("web-pages.settings.serverless.volumeNote") }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
       }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-      sf::button_node(foot, fn() { sf::t(if form.platform() { "web-pages.settings.cloud.create" } else { "web-pages.settings.serverless.createAction" }) }, fn() {
+      sf::button_node(foot, fn() { sf::t("web-pages.settings.serverless.createAction") }, fn() {
         form.create(core, signals::untracked(here), fn() { })
       }, tone=.Ink, busy=form.busy, disabled=fn() { form.disabled() }, across=narrow, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
     }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
@@ -635,40 +657,11 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
     match state {
       0 => {
         let connect_busy = fn() { settings::is_doing(core, ["workspace.connectL4es"], [("workspace", here().workspace)]) }
-        b.box(fn(c) {
-          sf::style_node(c, fn() { l4es_card_shell() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-          c.clips(.Is(true), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-          c.box(fn(inner) {
-            sf::style_node(inner, fn() { if narrow { l4es_connect_narrow() } else { l4es_connect_wide() } }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-            if !narrow {
-              inner.wraps(.Is(Some(12.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            }
-            inner.box(fn(lead) {
-              sf::style_node(lead, fn() { l4es_lead_row() }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-              lead.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-              l4es_icon_first_line_node(lead, 16.0, fn(ic) {
-                sf::icon_node(ic, "server", 16.0, .By(fn() { sf::theme().p.text }), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-              })
-              lead.box(fn(words) {
-                words.grow(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/workspace_l4es.pion@stillfail").gap(.Is(ui::Space::px(.S0_5)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                sf::words_node(words, fn() { sf::t("web-pages.settings.l4es.firstTitle") }, fn() { l4es_card_title }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-                sf::words_node(words, fn() { sf::t("web-pages.settings.l4es.firstLead") }, fn() { l4es_card_note }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-              }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            inner.pick(connect_ink, at_once=true, fn(slot, ink) {
-              if narrow {
-                slot.width_share(.Is(1.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-              } else {
-                slot.shrink(.Is(0.0), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-              }
-              sf::button_node(slot, fn() { sf::t("web-pages.settings.l4es.connect") }, fn() {
-                l4es_connect(core, signals::untracked(here))
-              }, tone=if ink { .Ink } else { .Plain }, busy=connect_busy, disabled=connect_busy, across=narrow, wrap=true, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-            }, loc="src/sfpages/workspace_l4es.pion@stillfail")
-          }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
-        }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
+        settings::peer_action_card_node(b, fn() { sf::t("web-pages.settings.l4es.firstTitle") },
+          fn() { sf::t("web-pages.settings.l4es.firstLead") }, fn() { sf::t("web-pages.settings.l4es.connect") },
+          fn() { l4es_connect(core, signals::untracked(here)) }, connect_ink, icon="server", busy=connect_busy, disabled=connect_busy)
       }
-      1 => l4es_create_card_node(b, core, here)
+      1 => l4es_create_card_node(b, core, here, connect_ink)
       2 | 3 => {
         b.gap(.Is(ui::Space::px(.S3)), loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         b.box(fn(c) {
@@ -730,7 +723,7 @@ pub fn first_station_l4es_node(v : view::View, core : settings::Core, here : () 
           }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         }, loc="src/sfpages/workspace_l4es.pion@stillfail") |> ignore
         if state == 3 {
-          l4es_create_card_node(b, core, here)
+          l4es_create_card_node(b, core, here, connect_ink)
         }
       }
       _ => ()

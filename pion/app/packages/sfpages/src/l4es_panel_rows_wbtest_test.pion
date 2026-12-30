@@ -89,18 +89,18 @@ fn cloud_audit(t : ui::Tester, at : String) -> Unit {
   t.run_for(ui::move_most_ms)
 }
 
-fn cloud_expect_create(calls : Array[(String, codec::Json)], pool : String, system : String, size : String, sleep : String) -> Unit {
+fn cloud_expect_create(calls : Array[(String, codec::Json)], pool : String, system : String, size : String) -> Unit {
   let sent = collections::arr_filter(calls, fn(c) { c.0 == "workspace.addServerless" })
   if sent.length() != 1 { panic("expected one create, got " + sent.length().to_string()) }
   let params = Some(sent[0].1)
   if settings::text(params, "account") == "" || settings::text(params, "workspace") != "ws1" ||
   settings::text(params, "pool") != pool || settings::text(params, "system") != system ||
-  settings::text(params, "size") != size || settings::text(params, "sleep_mode") != sleep {
+  settings::text(params, "size") != size || settings::text(params, "sleep_mode") != "auto" {
     panic("wrong serverless create parameters " + sent[0].1.stringify())
   }
 }
 
-test "cloud station: first station has one sleep choice, locks plan hardware and sends the default or 24/7" {
+test "cloud station: the first cloud station needs one press without setting up the machine" {
   for screen in [(1280.0, 800.0, 0), (390.0, 844.0, 2)] {
     let (w, h, platform) = screen
     let calls : Array[(String, codec::Json)] = []
@@ -112,17 +112,21 @@ test "cloud station: first station has one sleep choice, locks plan hardware and
       })
     })
     t.run_for(ui::move_most_ms)
-    for label in ["云端 Station", "已用 0 / 2 台 · Linux · 2 核 4 GB", "休眠模式", "自动休眠", "7×24 常驻"] {
+    for label in ["云端 Station", "即开即用，2 核 4 GB Linux 云端环境"] {
       if t.find(label) is None { panic("missing " + label) }
     }
-    for label in ["管理 L4ES", "连接 L4ES", "macOS", "自有 L4ES", "规格", "系统"] {
+    for label in ["管理 L4ES", "连接 L4ES", "macOS", "自有 L4ES", "规格", "系统", "已用 0/2 台"] {
       if t.find(label) is Some(_) { panic("unavailable " + label) }
     }
     cloud_audit(t, "platform " + w.to_string())
-    if platform == 2 { t.tap_text("7×24 常驻"); t.run_for(ui::move_most_ms) }
+    if platform == 2 {
+      let cloud = t.rect_of("创建云端 Station").unwrap_or((0.0, h, 0.0, 0.0))
+      let alternatives = t.rect_of(sf::t("android-settings.station.byCommand")).unwrap_or((0.0, 0.0, 0.0, 0.0))
+      if cloud.1 + cloud.3 > alternatives.1 { panic("the phone must offer the cloud before the command") }
+    }
     t.click(.Button, label="创建云端 Station")
     t.run_for(ui::move_most_ms)
-    cloud_expect_create(calls, "platform", "linux", "standard", if platform == 2 { "always_on" } else { "auto" })
+    cloud_expect_create(calls, "platform", "linux", "standard")
   }
 }
 
@@ -138,14 +142,13 @@ test "cloud station: the last slot taken disables only the platform pool, switch
       })
     })
     t.run_for(ui::move_most_ms)
-    if !t.get(.Button, label="创建云端 Station").disabled || t.find("云端 Station 名额已满") is None || t.find("已用 3 / 3 台 · Linux · 4 核 8 GB") is None { panic("wrong full plan") }
+    if !t.get(.Button, label="创建云端 Station").disabled || t.find("即开即用，4 核 8 GB Linux 云端环境。已达上限") is None { panic("wrong full plan") }
     ws_press(t, .Button, "创建云端 Station")
     if collections::arr_iter(calls).any(fn(c) { c.0 == "workspace.addServerless" }) { panic("created over quota") }
     t.tap_text("自有 L4ES")
     t.run_for(ui::move_most_ms)
-    if t.find("macOS") is None || t.find("云端 Station 名额已满") is Some(_) { panic("own pool must still work") }
+    if t.find("macOS") is None || t.find("已达上限") is Some(_) { panic("own pool must still work") }
     t.tap_text("macOS")
-    t.tap_text("7×24 常驻")
     t.run_for(ui::move_most_ms)
     if own {
       cloud_audit(t, "both pools")
@@ -158,29 +161,28 @@ test "cloud station: the last slot taken disables only the platform pool, switch
       t.click(.Button, label="创建云端 Station")
     }
     t.run_for(ui::move_most_ms)
-    if own { cloud_expect_create(calls, "workspace", "macos", "standard", "always_on") }
-    else { cloud_expect_create(calls, "platform", "linux", "large", "always_on") }
+    if own { cloud_expect_create(calls, "workspace", "macos", "standard") }
+    else { cloud_expect_create(calls, "platform", "linux", "large") }
   }
 }
 
 test "cloud station: a workspace with no quota and no binding stays dark, the platform panel offers creation without OAuth" {
   if ws_l4es_offered(Some(settings::obj([]))) || ws_l4es_offered(Some(settings::obj([("cloud_station", settings::obj([("limit", codec::Json::Number(0.0, None))]))]))) { panic("unexpected offer") }
   let dark = setting_tester(.Stations, 1280.0, mode="settings-first-station", h=800.0)
-  if dark.find("云端 Station") is Some(_) || dark.find("休眠模式") is Some(_) { panic("unexpected platform offer") }
+  if dark.find("云端 Station") is Some(_) { panic("unexpected platform offer") }
   let calls : Array[(String, codec::Json)] = []
   let t = setting_tester(.Workspace, 1280.0, mode="settings-station-cloud", h=1000.0, over=fn(base) { ws_changing(base, calls) })
-  if t.find("已用 1 / 2 台") is None { panic("quota missing on workspace row") }
+  if t.find("已用 1/2 台") is None { panic("quota missing on workspace row") }
   t.tap_text("云端 Station")
   t.run_for(ui::move_most_ms)
-  if t.find("Monoid 云端") is None || t.find("Linux · 2 核 4 GB") is None || t.find("连接 L4ES") is Some(_) { panic("wrong facts") }
+  if t.find("Monoid 云端") is None || t.find("2 核 4 GB Linux") is None || t.find("连接 L4ES") is Some(_) { panic("wrong facts") }
   t.tap_text("创建云端 Station")
   t.run_for(ui::move_most_ms)
-  if t.find("macOS") is Some(_) || t.find("自动休眠") is None { panic("wrong panel") }
-  t.tap_text("7×24 常驻")
-  t.run_for(ui::move_most_ms)
+  if t.find("macOS") is Some(_) ||
+  t.find("即开即用，2 核 4 GB Linux 云端环境。已用 1/2 台") is None { panic("wrong panel") }
   ws_press(t, .Button, "创建云端 Station")
   t.run_for(ui::move_most_ms)
-  cloud_expect_create(calls, "platform", "linux", "standard", "always_on")
+  cloud_expect_create(calls, "platform", "linux", "standard")
   sf::presenters_reset()
 }
 
@@ -223,7 +225,7 @@ test "cloud station: a workspace allotment is usable without offering a personal
   cloud_audit(t, "org cloud only")
   t.click(.Button, label="创建云端 Station")
   t.run_for(ui::move_most_ms)
-  cloud_expect_create(calls, "platform", "linux", "standard", "auto")
+  cloud_expect_create(calls, "platform", "linux", "standard")
 }
 
 test "cloud station: after a downgrade managers can still see and delete a platform station without a new allocation" {

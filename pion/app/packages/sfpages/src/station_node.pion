@@ -281,8 +281,7 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
   let has_drive_now = signals::computed(fn(_) { station_has_drive(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let moving_shown_now = signals::computed(fn(_) { station_moving_shown(s()) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let has_safe_mode_now = signals::computed(fn(_) { match s() { Some(sv) => sv.safe_mode_block is Some(_); Option::None => false } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
-  let managed = fn() { if bones is None { managed_station(core, here(), id_of()) } else { None } }
-  let settings_keys_now = signals::computed(fn(_) { station_settings_keys(s(), manager, managed=managed() is Some(_)) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
+  let settings_keys_now = signals::computed(fn(_) { station_settings_keys(s(), manager) }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   // (a serverless one asleep or being woken: said so in the place of its connection diagnostics; in its bones nothing is read)
   let asleep_now = signals::computed(fn(_) { if bones is Option::None { station_asleep_read(core, here(), address, id_of(), online_of()) } else { "" } }, same=fn(a, b) { a == b }, loc="src/sfpages/station_node.pion@stillfail")
   let term_offered = fn() { (core.terminals_on)() && has_terminal_now.get() }
@@ -444,7 +443,6 @@ fn station_view_node(p : view::View, core : settings::Core, src : sfbase::Source
       "moving" => station_moving_node(b, core, here, s, manager)
       "move" => station_move_section(b, core, address)
       "cloudOrigin" => station_cloud_origin_node(b, core, address, s)
-      "sleepMode" => station_sleep_mode_node(b, core, here, managed)
       "software" =>
       station_software_node(b, core, s, manager, online_of, tips)
       _ => ()
@@ -581,36 +579,16 @@ fn station_overview_keys_by(online : Bool, silent : Bool, has_host : Bool, conso
 }
 
 ///|
-/// The cloud owns this setting, so it stays available when the station sleeps or its link is down.
-fn station_sleep_mode_node(b : view::View, core : settings::Core, here : () -> settings::Here, managed : () -> Option[codec::Json]) -> Unit {
-  let id = fn() { settings::text(managed(), "id") }
-  let title = fn() { sf::t("web-pages.settings.cloud.idle") }
-  let call = "workspace.setServerlessSleepMode"
-  let target = fn() { [("workspace", here().workspace), ("id", id())] }
-  let busy = fn() { settings::is_doing(core, [call], target()) }
-  let disabled = fn() { id() == "" || !l4es_manager(core, here()) || busy() }
-  sf::group_node(b, fn(g) {
-    sf::switch_row_node(g, title, fn() { settings::text(managed(), "sleep_mode") != "always_on" }, fn(auto) {
-      if disabled() { return }
-      settings::act(core, title(), call, l4es_params(here(), [
-        ("id", settings::str(id())), ("sleep_mode", settings::str(if auto { "auto" } else { "always_on" })),
-      ]))
-    }, note=fn() { sf::t("web-pages.settings.cloud.idleNote") }, disabled=disabled, busy=busy, refused=fn() { settings::refused_of(core, [call], target()) }, loc="src/sfpages/station_node.pion@stillfail")
-  }, loc="src/sfpages/station_node.pion@stillfail")
-}
-
-///|
 /// The keys of its 设置's parts (station_settings'), those it has now. Away, a banner saying it is a read-only snapshot
 /// followed by cached software, permissions and runtime settings (no restore offers or active logins).
-fn station_settings_keys(s : Option[core_bus::TypedStationView], manager : Bool, managed~ : Bool = false) -> Array[String] {
+fn station_settings_keys(s : Option[core_bus::TypedStationView], manager : Bool) -> Array[String] {
   guard s is Some(sv) else { return ["offline", "software"] }
   let online = sv.online
-  let out : Array[String] = if managed { ["sleepMode"] } else { [] }
-  out.extend(if online {
+  let out = if online {
     if manager && sv.legacy_origin.unwrap_or("") != "" { ["cloudOrigin", "software"] } else { ["software"] }
   } else {
     ["offline", "software"]
-  })
+  }
   match sv.overview {
     Option::None => ()
     Some(o) => {
@@ -740,7 +718,7 @@ fn station_part_asks(core : settings::Core, here : settings::Here, address : Str
   guard address != "" else { return [] }
   let keys = match part {
     "processes" => ["processes"]
-    "settings" => station_settings_keys(s, manager, managed=match s { Some(sv) => managed_station(core, here, sv.id) is Some(_); None => false })
+    "settings" => station_settings_keys(s, manager)
     _ => ({ let joined : Array[String] = []; joined.push("screens"); let src : Array[String] = station_overview_keys_by(station_online(s), station_silent(s), station_has_host(s), sfbase::station_console_only_t(s), station_has_drive(s), Option::None, terminals_offered(core, s), true, manager && (core.workspaces_on)(), []); for x in src { joined.push(x) }; joined })
   }
   let out : Array[(String, collections::OrderedMap[String, codec::Json])] = []
