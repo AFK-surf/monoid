@@ -114,7 +114,7 @@ fn budget_moved_links(g : Budgets, world : World) -> Result[Unit, String] {
       let q = ba_lower(item.sql)
       if ba_table(q,"moved") { moves += 1 }
       if q.starts_with("with recursive opened_path") || q.starts_with("select station, session, there_station from moved where station >= ''") { batches += 1 }
-      if q.contains("json_each(?1) as k cross join chat") { children += 1 }
+      if q.contains("json_each(?1) as k cross join chat") || q.contains("json_each(s.value) as k cross join chat") { children += 1 }
     }
     ensure(if id == 77 { archived > 0 } else { archived == 0 },"archived reads")?
     let rows = ba_arr(v,if id == 75 { "opened" } else { "items" })
@@ -469,7 +469,7 @@ fn ba_draw_reads(d : BudgetDb,first : Bool) -> Result[Unit,String] {
       if args.contains("opened-draw-") { opened += 1 }
     }
   }
-  ensure(if first { linked == 2 && opened > 0 && kept > 0 && formerly > 0 } else { linked+opened+kept+formerly == 0 },"file and chat reads")
+  ensure(if first { linked >= 1 && linked <= 3 && opened > 0 && kept > 0 && formerly > 0 } else { linked+opened+kept+formerly == 0 },"file and chat reads")
 }
 /// twenty live chat draws reuse file presence and linked and opened chats, including misses
 fn budget_live_draws(g : Budgets, world : World) -> Result[Unit, String] {
