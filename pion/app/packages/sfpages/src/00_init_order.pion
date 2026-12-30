@@ -5308,7 +5308,7 @@ fn standing_foot_quiet() -> ui::Style {
 
 /// What happened, in standing_row_node: an agent that goes on by itself; one that waits for a person, a step heavier;
 /// one that only once stood there, quieter.
-let standing_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, wrap=true, balance=true)
+let standing_title : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Fg, wrap=true)
 
 let standing_title_stopped : ui::TextStyle = standing_title.then(ui::text_style(weight=.Medium))
 
@@ -5319,7 +5319,7 @@ let standing_mark : Double = 14.0
 
 let standing_after : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5)
 
-let standing_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true, balance=true)
+let standing_note : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, color=.Muted, wrap=true)
 
 let standing_act : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5, weight=.Medium, color=.Fg, wrap=false)
 
