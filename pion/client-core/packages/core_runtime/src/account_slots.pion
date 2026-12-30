@@ -992,12 +992,7 @@ fn retire_slot(slot : RuntimeSession) -> Unit {
       release_sub_id(slot, sid)
     }
   }
-  for asleep in dev.asleep_calls.keys() {
-    match dev.asleep_calls.get(asleep) {
-      Some(call) if physical_equal(call.owner, slot) => asleep_answered(dev, asleep, call, None)
-      _ => ()
-    }
-  }
+  settle_owner_asleep_calls(slot)
 }
 
 /// The primary's account signed out while another's slot runs: that slot is the primary from now (the app's calls

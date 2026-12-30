@@ -234,9 +234,23 @@ pub fn cloud_answer_of(reply : CloudReply, lang : String, origin : String) -> Re
   if reply.status >= 200 && reply.status < 300 {
     return Ok(reply.body)
   }
-  let code = match base_codec::json_get(reply.body, "error") {
-    Some(base_codec::Json::Str(c)) => c
-    _ => "http_" + reply.status.to_string()
+  let status_word = match base_codec::json_get(reply.body, "status") {
+    Some(base_codec::Json::Str(s)) => s
+    _ => ""
+  }
+  let code = if status_word == "failed" || status_word == "retry" {
+    match base_codec::json_get(reply.body, "code") {
+      Some(base_codec::Json::Str(c)) if is_error_word(c) => c
+      _ => match base_codec::json_get(reply.body, "error") {
+        Some(base_codec::Json::Str(c)) => c
+        _ => "http_" + reply.status.to_string()
+      }
+    }
+  } else {
+    match base_codec::json_get(reply.body, "error") {
+      Some(base_codec::Json::Str(c)) => c
+      _ => "http_" + reply.status.to_string()
+    }
   }
   Err(cloud_error(lang, origin, code))
 }

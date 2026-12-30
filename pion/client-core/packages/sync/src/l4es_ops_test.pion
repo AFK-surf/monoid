@@ -82,3 +82,48 @@ test "cloud station and replica error codes translate across all 5 languages" {
     }
   }
 }
+
+test "cloud_answer_of prefers machine code over prose error for status failed/retry bodies" {
+  let failed_json = base_codec::json_obj([
+    ("status", base_codec::json_str("failed")),
+    ("code", base_codec::json_str("l4es_platform_not_configured")),
+    ("error", base_codec::json_str("L4ES compute is unavailable")),
+  ])
+  match cloud_answer_of(CloudReply::{ status: 503, body: failed_json, retry_after_ms: None }, "en", "https://app.still.fail") {
+    Err(e) => if e.code != "l4es_platform_not_configured" || e.message == "L4ES compute is unavailable" {
+      panic("expected translated l4es_platform_not_configured, got: " + e.code + " / " + e.message)
+    }
+    Ok(_) => panic("expected error for 503")
+  }
+  let retry_json = base_codec::json_obj([
+    ("status", base_codec::json_str("retry")),
+    ("code", base_codec::json_str("station_starting")),
+    ("error", base_codec::json_str("still booting")),
+  ])
+  match cloud_answer_of(CloudReply::{ status: 503, body: retry_json, retry_after_ms: None }, "zh", "https://app.still.fail") {
+    Err(e) => if e.code != "station_starting" {
+      panic("expected station_starting, got: " + e.code)
+    }
+    Ok(_) => panic("expected error for 503 retry")
+  }
+  let legacy_json = base_codec::json_obj([
+    ("error", base_codec::json_str("managed_not_found")),
+  ])
+  match cloud_answer_of(CloudReply::{ status: 404, body: legacy_json, retry_after_ms: None }, "en", "https://app.still.fail") {
+    Err(e) => if e.code != "managed_not_found" {
+      panic("expected managed_not_found, got: " + e.code)
+    }
+    Ok(_) => panic("expected error for 404")
+  }
+  let bad_code_json = base_codec::json_obj([
+    ("status", base_codec::json_str("failed")),
+    ("code", base_codec::json_str("Not a code!")),
+    ("error", base_codec::json_str("station_failed")),
+  ])
+  match cloud_answer_of(CloudReply::{ status: 409, body: bad_code_json, retry_after_ms: None }, "en", "https://app.still.fail") {
+    Err(e) => if e.code != "station_failed" {
+      panic("expected fallback to error when code is not a machine word, got: " + e.code)
+    }
+    Ok(_) => panic("expected error for 409")
+  }
+}

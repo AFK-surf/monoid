@@ -355,6 +355,7 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   self.station_links.set(st, seen)
   if seen.state == "online" {
     self.station_cards.direct_woken.remove(st)
+    self.station_cards.cancel_direct_woken_timer(st)
   }
   if now_down {
     self.clear_host_silent(st)
@@ -680,43 +681,63 @@ fn ClientCore::direct_woken_moved(self : ClientCore, st : String) -> Unit {
   }, names=Some(["stationDiag"]))
 }
 
+fn ClientCore::cloud_down_flipped_station_diag(self : ClientCore) -> Unit {
+  self.station_cards.touch("stationDiag")
+  self.push_subs_where(fn(t : protocol::Topic) -> Bool {
+    t.name == "stationDiag"
+  }, names=Some(["stationDiag"]))
+}
+
+/// Clear any active direct-wake `"woken"` state and cancel its expiry timer fiber for `st`.
+pub fn ClientCore::clear_direct_woken(self : ClientCore, st : String) -> Unit {
+  let had = self.station_cards.direct_woken.contains(st)
+  self.station_cards.direct_woken.remove(st)
+  self.station_cards.cancel_direct_woken_timer(st)
+  if had {
+    self.direct_woken_moved(st)
+  }
+}
+
 /// Record that direct cloud wake returned `"running"` for `st`, holding `stationDiag`'s `asleep` as `"woken"` until
-/// `until_ms` (monotonic `self.rt.now()`), link-up, or `account_epoch` change; refreshes `stationDiag` on set and expiry.
+/// `until_ms` (monotonic `self.rt.now()`), link-up, `clear_direct_woken`, or `account_epoch` change; refreshes
+/// `stationDiag` on set and expiry via an interruptible timer fiber.
 pub fn ClientCore::note_direct_woken(self : ClientCore, st : String, until_ms : Int64, on_expire : Option[() -> Unit] = None) -> Unit {
   if st.length() == 0 {
     return
   }
   let now = self.rt.now()
   if until_ms <= now {
-    if self.station_cards.direct_woken.contains(st) {
-      self.station_cards.direct_woken.remove(st)
-      self.direct_woken_moved(st)
-    }
+    self.clear_direct_woken(st)
     return
   }
+  self.station_cards.cancel_direct_woken_timer(st)
   let epoch = self.account_epoch
   self.station_cards.direct_woken_seq += 1L
   let seq = self.station_cards.direct_woken_seq
   self.station_cards.direct_woken.set(st, (until_ms, epoch, seq))
   self.direct_woken_moved(st)
   let delay = if until_ms - now > 2147483647L { 2147483647 } else { (until_ms - now).to_int() }
-  // timer: expire the direct-wake "woken" grace window and refresh stationDiag.
-  self.rt.after(delay, fn() -> Unit {
-    if self.account_epoch != epoch {
-      return
-    }
-    match self.station_cards.direct_woken.get(st) {
-      Some((_, e, s)) if e == epoch && s == seq => {
-        self.station_cards.direct_woken.remove(st)
-        self.direct_woken_moved(st)
-        match on_expire {
-          Some(f) => f()
-          None => ()
+  let timer = self.rt.fork_quiet_named("direct-woken-expire", fn(done : (effect::Exit[Unit]) -> Unit) -> Unit {
+    // timer: expire the direct-wake "woken" grace window and refresh stationDiag.
+    effect::sleep_k(delay, fn(ex : effect::Exit[Unit]) -> Unit {
+      if ex is effect::Exit::Succeeded(_) && self.account_epoch == epoch {
+        match self.station_cards.direct_woken.get(st) {
+          Some((_, e, s)) if e == epoch && s == seq => {
+            self.station_cards.direct_woken.remove(st)
+            self.station_cards.direct_woken_timers.remove(st)
+            self.direct_woken_moved(st)
+            match on_expire {
+              Some(f) => f()
+              None => ()
+            }
+          }
+          _ => ()
         }
       }
-      _ => ()
-    }
+      done(ex)
+    })
   })
+  self.station_cards.direct_woken_timers.set(st, timer)
 }
 
 /// How serverless station `sid` of `ws` (`st`) stands while it is not up: as its workspace's Hub keeps it

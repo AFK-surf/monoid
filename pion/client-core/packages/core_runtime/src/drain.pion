@@ -1170,6 +1170,9 @@ fn drain_slot_frame(
           let was_profile_online = sess.core.profile_station_link(at)
           sess.station_online.set(at, connected)
           sess.core.note_station_link(at, state)
+          if connected {
+            settle_direct_wakes_for_station(sess, at)
+          }
           if was_online != Some(connected) || was_profile_online != sess.core.profile_station_link(at) {
             st.station_accounts = true
           }
