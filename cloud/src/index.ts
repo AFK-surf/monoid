@@ -45,6 +45,7 @@ import { asProductOf } from "./here";
 import { strictTransport } from "./hsts";
 import type { Env } from "./env";
 import { revokeRetired, settleStarting } from "./l4es";
+import { handleReplicaRequest } from "./replica";
 import { adminApi, adminKeyApi, api, audited, blockAccount, directory, relayAdmin, revokeRetiredBestEffort, FEEDBACK_REPLY_PATH, FEEDBACK_STATUS_PATH, feedbackList, liveOf, notBetaReply, onTestChannel, replyToFeedback, setFeedbackStatus } from "./api";
 import { cloudLogToTelemetry, errorMessage, noted, onceMore, parseTraceparent, recordCall, recordRootSpan, relayToTelemetry, route, takeNotes, unverifiedNotes, type SpanNotes, type TraceParent } from "./tracing";
 export { TelemetryLimiter } from "./tracing";
@@ -405,6 +406,11 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
     // Moving into another cloud (move.ts): only the move's own calls and the icons it copies, the rest asked to wait.
     if (isMoveCall(path)) return moveApi(request, env, path);
     if (env.MOVING && !path.startsWith("/v1/icons/")) return moving();
+    // Encrypted replica broker routes use workspace-scoped `sfrk_` bearer tokens rather than user access tokens.
+    if (path.startsWith("/v1/replica/")) {
+      if (!onPublic && !onBeta) return notFound();
+      return handleReplicaRequest(request, env, url);
+    }
     // The ways to sign in here, for a page that offers them before sending a browser to sign in (the org console):
     // nothing but whether each is set up, so any host the API answers may ask.
     if (path === "/v1/auth/methods" && request.method === "GET") {

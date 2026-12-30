@@ -50,7 +50,7 @@ const referral = async (who: As) => {
 test("each plan holds at least the one before it in every bound: free ≤ standard ≤ pro ≤ team ≤ beta ≤ admin", () => {
   const order = [PLANS.free, PLANS.standard, PLANS.pro, PLANS.team, PLANS.beta, PLANS.admin];
   const sizeRank = (size: string | null) => (size === "large" ? 2 : size === "standard" ? 1 : 0);
-  for (const bound of ["workspaces", "members", "stations", "rigs", "cloud_stations"] as const) {
+  for (const bound of ["workspaces", "members", "stations", "rigs", "cloud_stations", "storage_gib", "replica_monthly_puts"] as const) {
     for (let i = 1; i < order.length; i++) assert.ok(order[i - 1]![bound] <= order[i]![bound], `${bound}: ${order.map((p) => p[bound]).join(" ≤ ")}`);
   }
   for (let i = 1; i < order.length; i++) {

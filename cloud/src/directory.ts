@@ -39,6 +39,7 @@ import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
 import { DirectoryCompute, SEALED, type ManagedPool, type ManagedSize, type ManagedSleepMode, type ManagedSystem, type Unstarted } from "./directory/l4es";
 import { DirectoryGarden } from "./directory/garden";
+import { DirectoryReplica, type FencePin, type ReplicaFenceSnapshot } from "./directory/replica";
 import { seal, unseal } from "./sealed";
 
 /** What the Directory seals a workspace's L4ES token for (sealed.ts). */
@@ -76,6 +77,7 @@ export class CoreDirectory extends DurableObject<Env> {
   #compute!: DirectoryCompute;
   #creatingManaged = new Map<string, number>();
   #garden!: DirectoryGarden;
+  #replica!: DirectoryReplica;
   #admin: DirectoryAdmin;
   #pages: DirectoryAdminPages;
   #feedback: DirectoryFeedback;
@@ -215,6 +217,7 @@ export class CoreDirectory extends DurableObject<Env> {
       sealGrant: async (code) => SEALED + (await seal(this.env, GARDEN_GRANT_PURPOSE, code)),
       unsealGrant: async (sealed) => (sealed.startsWith(SEALED) ? unseal(this.env, GARDEN_GRANT_PURPOSE, sealed.slice(SEALED.length)) : null),
     });
+    this.#replica = new DirectoryReplica(this.#db, host);
     this.#admin = new DirectoryAdmin(this.#db, host, () => counted.get(this));
     this.#pages = new DirectoryAdminPages(this.#db, this.#admin);
     this.#feedback = new DirectoryFeedback(this.#db, host);
@@ -1025,7 +1028,7 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#admin.adminCreateWorkspace(by, input, auditBy);
   }
 
-  adminSetLimits(workspace: string, input: { members?: unknown; stations?: unknown; reset?: unknown }): { members: number; stations: number; reset?: true } {
+  adminSetLimits(workspace: string, input: { members?: unknown; stations?: unknown; cloud_stations?: unknown; cloud_station_size?: unknown; storage_gib?: unknown; replica_monthly_puts?: unknown; reset?: unknown }): { members: number; stations: number; cloud_stations?: number | null; cloud_station_size?: "standard" | "large" | null; storage_gib?: number | null; replica_monthly_puts?: number | null; reset?: true } {
     return this.#admin.adminSetLimits(workspace, input);
   }
 
@@ -1293,6 +1296,83 @@ export class CoreDirectory extends DurableObject<Env> {
 
   hubTokenContextForStation(station: string): HubTokenMaterial {
     return this.#hub.tokenMaterialForStation(station);
+  }
+
+  // ── encrypted replica broker ────────────────────────────────────────────
+
+  replicaStatus(sub: string, workspace: string) {
+    return this.#replica.status(sub, workspace);
+  }
+
+  replicaIssueToken(sub: string, workspace: string) {
+    return this.#replica.issueToken(sub, workspace);
+  }
+
+  replicaRevokeToken(sub: string, workspace: string) {
+    return this.#replica.revokeToken(sub, workspace);
+  }
+
+  replicaResolveToken(tokenHash: string, domain: string) {
+    return this.#replica.resolveToken(tokenHash, domain);
+  }
+
+  replicaReservePut(tokenHash: string, domain: string, key: string, sha256: string, contentLength: number, nowMs: number) {
+    return this.#replica.reservePut(tokenHash, domain, key, sha256, contentLength, nowMs);
+  }
+
+  replicaBeginObjectPut(tokenHash: string, domain: string, key: string, sha256: string, size: number, nowMs: number) {
+    return this.#replica.beginObjectPut(tokenHash, domain, key, sha256, size, nowMs);
+  }
+
+  replicaCommitObjectPut(workspace: string, key: string, sha256: string, size: number, etag: string, nowMs: number) {
+    return this.#replica.commitObjectPut(workspace, key, sha256, size, etag, nowMs);
+  }
+
+  replicaPrepareFencePublish(
+    tokenHash: string,
+    domain: string,
+    key: string,
+    source: string,
+    size: number,
+    sha256: string,
+    ifNoneMatch: string | null,
+    ifMatch: string | null,
+    expectedPin: FencePin | null,
+    expectedRoot: string | null,
+    nowMs: number,
+  ) {
+    return this.#replica.prepareFencePublish(tokenHash, domain, key, source, size, sha256, ifNoneMatch, ifMatch, expectedPin, expectedRoot, nowMs);
+  }
+
+  replicaCommitFencePublish(
+    workspace: string,
+    key: string,
+    source: string,
+    size: number,
+    sha256: string,
+    expectedOld: ReplicaFenceSnapshot | null,
+    nextPin: FencePin,
+    nextRoot: string | null,
+    newEtag: string,
+    nowMs: number,
+  ) {
+    return this.#replica.commitFencePublish(workspace, key, source, size, sha256, expectedOld, nextPin, nextRoot, newEtag, nowMs);
+  }
+
+  replicaVerifyFenceForGc(
+    tokenHash: string,
+    domain: string,
+    fenceKey: string,
+    source: string,
+    ifMatch: string,
+    expectedPin: FencePin,
+    expectedRoot: string | null,
+  ) {
+    return this.#replica.verifyFenceForGc(tokenHash, domain, fenceKey, source, ifMatch, expectedPin, expectedRoot);
+  }
+
+  replicaDeleteObjects(workspace: string, keys: readonly string[]) {
+    return this.#replica.deleteObjects(workspace, keys);
   }
 
   // ── bug reports (feedback) ──────────────────────────────────────────────

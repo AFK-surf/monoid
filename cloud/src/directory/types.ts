@@ -31,12 +31,12 @@ export const LIMITS = { openInvitations: 50, pushPerUser: 32 };
  * clients show what the cloud says.
  */
 export const PLANS = {
-  free: { workspaces: 2, members: 2, stations: 3, rigs: 3, cloud_stations: 0, cloud_station_size: null as ManagedSize | null },
-  standard: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 0, cloud_station_size: null as ManagedSize | null },
-  pro: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 1, cloud_station_size: "standard" as ManagedSize | null },
-  team: { workspaces: 10, members: 20, stations: 30, rigs: 30, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null },
-  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null },
-  admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE, cloud_stations: 10, cloud_station_size: "large" as ManagedSize | null },
+  free: { workspaces: 2, members: 2, stations: 3, rigs: 3, cloud_stations: 0, cloud_station_size: null as ManagedSize | null, storage_gib: 0, replica_monthly_puts: 0 },
+  standard: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 0, cloud_station_size: null as ManagedSize | null, storage_gib: 0, replica_monthly_puts: 0 },
+  pro: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 1, cloud_station_size: "standard" as ManagedSize | null, storage_gib: 50, replica_monthly_puts: 30_000 },
+  team: { workspaces: 10, members: 20, stations: 30, rigs: 30, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null, storage_gib: 500, replica_monthly_puts: 150_000 },
+  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null, storage_gib: 500, replica_monthly_puts: 150_000 },
+  admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE, cloud_stations: 10, cloud_station_size: "large" as ManagedSize | null, storage_gib: 500, replica_monthly_puts: 150_000 },
 } as const;
 export type Plan = keyof typeof PLANS;
 export type PaidPlan = "pro" | "team";
@@ -52,14 +52,14 @@ export interface BillingOffer {
   interval: "month" | "year";
   amount_cents: number;
   currency: "usd";
-  limits: { workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null };
+  limits: { workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null; storage_gib: number; replica_monthly_puts: number };
   cloud_station: BillingCloudStationOffer;
 }
 /** What an account may create and each workspace it created may hold: its plan's, the free one raised by referrals
  * (directory/referrals.ts `freeCaps`). */
-export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null };
+export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null; storage_gib: number; replica_monthly_puts: number };
 /** What a workspace may hold: its own limits (`enterprise`, one the admin made for a company), or its creator's. */
-export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null };
+export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null; storage_gib: number; replica_monthly_puts: number };
 /** An org's pool, as a workspace of it is held to it (caps.ts workspaceCapsOf). */
 export type OrgCaps = { max_seats: number; max_stations: number; max_rigs: number };
 
@@ -175,7 +175,7 @@ export const FAMILIES: Record<string, string> = {
 };
 for (const name of ["workspace", "checkWorkspaceSso", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
   "feedbackOf", "memberFeedbackReply", "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
-  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "platformCleanupDue", "platformCleanupRetry", "platformCleanupDone", "wakeManagedTarget", "updateManagedSleepMode", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect", "gardenFiles"]) FAMILIES[name] = "workspaces";
+  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "platformCleanupDue", "platformCleanupRetry", "platformCleanupDone", "wakeManagedTarget", "updateManagedSleepMode", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect", "gardenFiles", "replicaStatus", "replicaIssueToken", "replicaRevokeToken", "replicaResolveToken", "replicaReservePut", "replicaBeginObjectPut", "replicaCommitObjectPut", "replicaPrepareFencePublish", "replicaCommitFencePublish", "replicaVerifyFenceForGc", "replicaDeleteObjects"]) FAMILIES[name] = "workspaces";
 for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
@@ -198,7 +198,7 @@ FAMILIES.hubTokenContextForStation = "stations";
  * objects (made again as things change), its counts, the views as last told (`#told`: begun again by the next change,
  * at a version above any before), who opened its console (noteOperator: noted again as they open the other's), and
  * what its operators changed there (recordAudit: the console's own record, begun again in the other). */
-export const MOVE_SKIPPED = new Set(["org_support_codes", "org_sso_proofs", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "platform_l4es_cleanup", "l4es_retired", "workspace_garden", "garden_grants", "push_id_seq"]);
+export const MOVE_SKIPPED = new Set(["org_support_codes", "org_sso_proofs", "outbox", "hub_kick_outbox", "hub_kick_cutoffs", "live", "hits", "told", "operators", "admin_audit", "hub_config", "workspace_l4es", "l4es_grants", "managed_stations", "platform_l4es_cleanup", "l4es_retired", "workspace_garden", "garden_grants", "replica_tokens", "replica_fences", "replica_objects", "replica_monthly_usage", "push_id_seq"]);
 for (const name of ["moveExport", "moveImport", "moveAccounts"]) FAMILIES[name] = "admin";
 // The relays' list: the operator's (a relay's counters and its enrolling are "other"); the cron's reading of it.
 for (const name of ["relayList", "relayPut", "relayRemove", "relayToken", "relayTokenRevoke"]) FAMILIES[name] = "admin";

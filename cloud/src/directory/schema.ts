@@ -171,6 +171,45 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   if (!marked.has("l4es_enabled")) db.run("ALTER TABLE workspaces ADD COLUMN l4es_enabled INTEGER");
   if (!marked.has("cloud_stations")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations INTEGER");
   if (!marked.has("cloud_station_size")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_station_size TEXT");
+  if (!marked.has("storage_gib")) db.run("ALTER TABLE workspaces ADD COLUMN storage_gib INTEGER");
+  if (!marked.has("replica_monthly_puts")) db.run("ALTER TABLE workspaces ADD COLUMN replica_monthly_puts INTEGER");
+  db.ctx.storage.sql.exec(`
+    CREATE TABLE IF NOT EXISTS replica_tokens (
+      workspace TEXT PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_by TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS replica_fences (
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      source TEXT NOT NULL,
+      pin_owner TEXT NOT NULL,
+      pin_epoch INTEGER NOT NULL,
+      pin_revision INTEGER NOT NULL,
+      pin_hash TEXT NOT NULL,
+      pin_ledger TEXT,
+      root TEXT,
+      etag TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace, key)
+    );
+    CREATE TABLE IF NOT EXISTS replica_objects (
+      workspace TEXT NOT NULL,
+      key TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      sha256 TEXT,
+      etag TEXT,
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (workspace, key)
+    );
+    CREATE TABLE IF NOT EXISTS replica_monthly_usage (
+      workspace TEXT NOT NULL,
+      month TEXT NOT NULL,
+      puts INTEGER NOT NULL,
+      PRIMARY KEY (workspace, month)
+    );
+  `);
   db.ctx.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS hub_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),
