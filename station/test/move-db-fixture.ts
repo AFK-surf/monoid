@@ -57,7 +57,7 @@ export type MoveMessage = {
 export type MoveDb = {
   db: DatabaseSync;
   insertSession(s: MoveSession): void;
-  openThread(surface: string, channel: string, threadTs: string, title: string | null, createdBy: string | null): { id: number };
+  openThread(surface: string, channel: string, threadTs: string, title: string | null, createdBy: string | null, home?: string | null): { id: number };
   joinThread(thread: number, session: string, connect: string): boolean;
   insertMessage(m: MoveMessage): [number, boolean];
   close(): void;
@@ -123,9 +123,9 @@ export function openMoveDb(path: string): MoveDb {
       );
     },
 
-    openThread(surface: string, channel: string, threadTs: string, title: string | null, createdBy: string | null): { id: number } {
+    openThread(surface: string, channel: string, threadTs: string, title: string | null, createdBy: string | null, home: string | null = null): { id: number } {
       const norm = ownName(surface);
-      openThreadStmt.run(norm, channel, threadTs, title, createdBy, Date.now(), null);
+      openThreadStmt.run(norm, channel, threadTs, title, createdBy, Date.now(), home);
       const row = threadAtStmt.get(norm, channel, threadTs) as { id: number } | undefined;
       if (row === undefined) throw new Error(`thread ${norm} ${channel}/${threadTs} not made`);
       return { id: Number(row.id) };
