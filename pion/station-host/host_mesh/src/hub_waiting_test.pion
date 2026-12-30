@@ -37,6 +37,13 @@ fn hw_taken(q : PeerQueue) -> Array[(Int64, Int64)] {
   out
 }
 
+test "a connector event says when the Hub kept it, by the Hub's word alone" (w : World) {
+  station_sys::set_world(w)
+  let (p, q) = hw_plane("/hub-wait-kept")
+  p.hub_peer_in(decoded("{\"workspace\":\"w1\",\"from\":\"hub\",\"seq\":1,\"msgId\":\"m1\",\"at\":1700000000123,\"request\":{\"type\":\"connect.event\",\"mailedAt\":5,\"event\":{\"n\":1}}}"), true, 10L, 1L)
+  match q.try_take() { Some(r) => debug_assert(hub_number(decoded(r.request), "mailedAt") == 1700000000123L, r.request); None => panic("not handed on") }
+}
+
 test "a burst of connector events past the 64 at once is handled whole and in order on one link" (w : World) {
   station_sys::set_world(w)
   let (p, q) = hw_plane("/hub-wait-burst")

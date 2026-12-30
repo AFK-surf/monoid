@@ -18,7 +18,7 @@ fn request_name(req : Request) -> String {
     Request::AgentOpening(_, _) => "AgentOpening"
     Request::PoolBrowserAccess(_, _, _, _) => "PoolBrowserAccess"
     Request::ConnectInbound(_) => "ConnectInbound"
-    Request::ConnectRouteSettled(_, _, _, _, _, _, _) => "ConnectRouteSettled"
+    Request::ConnectRouteSettled(_, _, _, _, _, _) => "ConnectRouteSettled"
     Request::ConnectRouteChosen(_, _, _, _, _, _) => "ConnectRouteChosen"
     Request::CrossStationHandoffDone(_) => "CrossStationHandoffDone"
     Request::NativeChatHandoffStage(_, _, _) => "NativeChatHandoffStage"

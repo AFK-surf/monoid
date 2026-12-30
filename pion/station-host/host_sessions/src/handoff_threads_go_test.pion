@@ -179,6 +179,8 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
     // (it slept before the first thread went: for less than what is staged there is good, and so long that it was let go of there)
     ("held up a little", "went, then completed", "handed:ws1: nothing", "ws1: 2=two 3b 6c 4 7@ 8@"),
     ("held up", "aborted, then called off", "ws1: 3b 6c 4 7@ 8@", "none: nothing"),
+    // (the same, and it does not stop: it calls it off itself)
+    ("held up, then goes on", "called off", "ws1: 3b 6c 4 7@ 8@", "none: nothing"),
     ("held up a day", "aborted, then called off", "ws1: 3b 6c 4 7@ 8@", "none: nothing"),
     // (what was said there is gone with the chat that a person deleted, and no other is made of it)
     ("deleted there", "completed", "handed:ws1: nothing", "none: nothing"),
@@ -196,7 +198,7 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
       fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
         let said = m.asked(w, req)
         if field(req, "method") == HANDOFF_PREPARE {
-          now += match stops { "held up a little" => HANDOFF_PREPARED_TTL_MS - 1L; "held up" => HANDOFF_PREPARED_TTL_MS; "held up a day" => HANDOFF_ID_STALE_MS; _ => 0L }
+          now += match stops { "held up a little" => HANDOFF_PREPARED_TTL_MS - 1L; "held up" | "held up, then goes on" => HANDOFF_PREPARED_TTL_MS; "held up a day" => HANDOFF_ID_STALE_MS; _ => 0L }
           if stops == "held up a day" { m.lets_go(w) }
           // (an edit, a message and a letter, as it is under way)
           ho_happens(db, owner, "2=2=two 4 8@")
@@ -234,12 +236,19 @@ test "handoff_threads_go: wherever this station stops as threads move, they are 
     }
     // (what came before it looks)
     if stops == "switched" || stops == "kept" { ho_happens(db, owner, "5 9@") }
-    let again = br_clock_owner(hs_owner(m.dir), ActorClock::new(now + 1L, 1L))
-    handoff_load_prepared_on_start(db, m.dir, again)
+    let mut again = br_clock_owner(hs_owner(m.dir), ActorClock::new(now + 1L, 1L))
+    if stops == "held up, then goes on" {
+      again = owner
+      // (no turn begins here with what waits)
+      host_runtime::cancel(owner.stop)
+      debug_assert(m.done(w, engine, owner, out).is_none(), stops + ": the other station is told nothing")
+    } else { handoff_load_prepared_on_start(db, m.dir, again) }
     let found = m.looks(w, engine, again)
     debug_assert(found == finds, stops + ": it finds " + found)
     debug_assert(hg_has(db) == here && m.rec() is Null && !moving_here(again, "s-1"), stops + ": here: " + hg_has(db))
     debug_assert(hg_has(m.st2.db) == there, stops + ": there: " + hg_has(m.st2.db))
+    // (with what its turn was given and did not answer)
+    if !goes { debug_assert(ho_owed(db) == "2=2=two 3b 6c 4 7@ 8@", stops + ": owed here: " + ho_owed(db)) }
     let whose = if goes { "st2" } else { "st1" }
     debug_assert(m.at.get("om_1") == Some(whose) && m.at.get("om_2") == Some(whose), stops + ": all of them one station's")
     engine.close()

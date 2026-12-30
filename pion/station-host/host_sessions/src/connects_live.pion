@@ -394,8 +394,10 @@ fn handle_connect_inbound_in_db(
   hub_relay_key : Option[station_store::HubRelayDedupKey] = None,
   hub_dup~ : Array[Bool] = [],
   console_only~ : Option[Bool] = None,
-  // (what it is refused with should its thread just have gone on from here: `THREAD_WENT`. "": it came by no route)
+  // (what it is refused with should its thread just have gone on from here: `THREAD_WENT`. "": it came by no route. `since`: since when it is on
+  // its way here; 0: it just came)
   went~ : String = "",
+  since~ : Int64 = 0L,
 ) -> Result[Bool, String] {
   if ev.channel == "" || ev.thread_ts == "" {
     if hub_inbox_key.is_some() || hub_relay_key.is_some() { hub_dup.push(hub_inbox_commit_noop(db, hub_inbox_key, now, relay_key=hub_relay_key)?) }
@@ -487,7 +489,7 @@ fn handle_connect_inbound_in_db(
             }
           }
         }
-      } else { default_key }
+      } else { key_in_thread(t, key_connect, default_key)? }
       let (existing_opt, create_surf) = find_workspace_thread_in_tx(
         t,
         ev.surface,
@@ -640,6 +642,11 @@ fn handle_connect_inbound_in_db(
                 base_codec::json_str(cid_head + "@%"),
               ],
             )?
+            // (nobody here is in it: a chat that went on to another station may have been the last)
+            let left = match joined { Some(r) => station_store::json_i64(sql_db::row_val(r, "left_at")); None => Some(0L) }
+            if let Some(left) = left {
+              refuse_thread_gone(t, went, data, target_ws_str, tid, ev.connect_id, cid_head, if since > 0L { since } else { now }, left~)?
+            }
             match joined {
               Some(jrow) => {
                 target_key = text_column(jrow, "session")
@@ -693,7 +700,6 @@ fn handle_connect_inbound_in_db(
                 }
               }
               None => {
-                if went != "" && thread_just_went(t, tid, ev.connect_id, cid_head, now)? { return Err(reject(went)) }
                 if !ev.is_mention && !(single && prop(hub_description, "requireMention") is Bool(false)) { return Ok(false) }
                 if !ensure_session_in_tx()? { return Ok(false) }
                 if hidden_by == "manual" { let _ = t.run_projects_live_thread("UPDATE threads SET hidden_at=NULL, hidden_by=NULL, shown_at=?1 WHERE id=?2", [sql_db::int64_to_json(now), sql_db::int64_to_json(tid)], tid)? }
@@ -897,7 +903,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
   let begun : Array[Int64] = []
   let said : Array[(Int64, base_codec::Json)] = []
   let eff_quoted = if quoted != "" { quoted } else { ev.quoted }
-  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, workspace_pick=Some(workspace_pick), picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only)) {
+  match handle_connect_inbound_in_db(db, data, home, now, ev, auto=auto, made=made, hub_description=local_desc, workspace_pick=Some(workspace_pick), picked=picked, begun=begun, refused=refused, said=said, quoted=eff_quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, own_bots=owner.connect_bots, cfg_json=cfg, on_rows=owner_rows_sink(owner), console_only=Some(console_only), went=if refusal.is_none() && is_routed_station_connect_kind(ev.kind, field(local_desc, "mode")) { THREAD_WENT } else { "" }) {
     Ok(v) => {
       match ack { Some(ch) => { let _ = ch.send(true) }; None => () }
       // Fence 4: `prepared` S_B never self-activates on inbound; real non-bot messages trigger off-actor route-truth check.
@@ -977,7 +983,7 @@ fn handle_connect_inbound(w : Option[World], db : sql_db::Db, owner : TurnOwner,
         _ => if !telegram_pass_settled(w, db, owner, home, ev, e, now) { connect_refused_settled(owner, home, ev, e) }
       }
       // (a Telegram message's failure is never said here: `say_session_failed` keeps quiet for its surface)
-      match w { Some(world) if !e.starts_with(CONNECT_REFUSED) => say_session_failed(world, db, owner, ev, e); _ => () }
+      match w { Some(world) if !e.starts_with(CONNECT_REFUSED) && !sent_after_its_thread(db, data, ev, e) => say_session_failed(world, db, owner, ev, e); _ => () }
       false
     }
   }
