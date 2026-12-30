@@ -739,6 +739,20 @@ fn discard_image_thumbs(image : String, thumbs_dir : String) -> Unit {
   }
 }
 
+fn video_source_readable(video : String) -> Bool {
+  match station_sys::file_open_ro(video) {
+    Ok(f) => {
+      let ok = match f.pread(0L, 1L) {
+        Ok(_) => true
+        Err(_) => false
+      }
+      let _ = f.close()
+      ok
+    }
+    Err(_) => false
+  }
+}
+
 fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String, outcome? : Array[PosterOutcome]) -> Option[String] {
   let tried = [false]
   let unknown = [false]
@@ -798,13 +812,13 @@ fn ensure_session_poster(work : PosterWork, video : String, thumbs_dir : String,
     } else if seen.deadline > 0L || host_runtime::cancelled(seen.stop) {
       // Short-deadline preheat or cancelled leader allows one wait=true GET waiter to take over.
       PosterOutcome::Takeover
-    } else if store_failed {
-      // Valid JPEG was generated but writing/renaming into thumbs_dir failed (read-only, EACCES, ENOSPC, target dir).
+    } else if store_failed || made_ok {
+      // Valid JPEG was generated but writing/renaming into thumbs_dir failed, or re-reading it failed immediately after.
       PosterOutcome::Failed
-    } else if tried[0] && !unknown[0] && seen.left(1) > 0 {
+    } else if tried[0] && !unknown[0] && seen.left(1) > 0 && video_source_readable(video) {
       PosterOutcome::NoPoster
     } else {
-      // Full-budget GET failure/timeout: share 503 across all waiters instead of re-running serially.
+      // Full-budget GET failure/timeout or unreadable source: share 503 across all waiters instead of re-running serially.
       PosterOutcome::Failed
     }
   }, wait=seen.deadline == 0L, can_continue=fn() { seen.left(1) > 0 }, stop=Some(seen.stop), wait_done=Some(seen.wait_done))
@@ -889,12 +903,31 @@ enum PosterSource {
 // A primary entry shadows a legacy one. Only the verified directory is resolved,
 // never a link in place of the movie itself.
 fn poster_upload_dir(data : String, key : String, ws : String, base : String) -> PosterSource {
-  for pair in session_upload_search_dirs(data, key, ws) {
-    let (_, actual) = pair
+  let ext = match is_external_workspace_checked(data, ws) {
+    Ok(b) => b
+    Err(UploadDirErr::Io(_)) => return PosterSource::IoError(-1)
+    Err(UploadDirErr::Policy(_)) => return PosterSource::Missing
+  }
+  match uploads_of_session_checked(data, key, ws) {
+    Ok(actual) =>
     match station_sys::lstat_raw_err(actual + "/" + base) {
       Ok(st) => return if st.starts_with("file|") { PosterSource::Found(actual) } else { PosterSource::Missing }
       Err(-2) => ()
       Err(code) => return PosterSource::IoError(code)
+    }
+    Err(UploadDirErr::Io(_)) => return PosterSource::IoError(-1)
+    Err(UploadDirErr::Policy(_)) => ()
+  }
+  if ext {
+    match uploads_of_checked(data, ws) {
+      Ok(actual) =>
+      match station_sys::lstat_raw_err(actual + "/" + base) {
+        Ok(st) => return if st.starts_with("file|") { PosterSource::Found(actual) } else { PosterSource::Missing }
+        Err(-2) => ()
+        Err(code) => return PosterSource::IoError(code)
+      }
+      Err(UploadDirErr::Io(_)) => return PosterSource::IoError(-1)
+      Err(UploadDirErr::Policy(_)) => ()
     }
   }
   PosterSource::Missing

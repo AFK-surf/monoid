@@ -727,6 +727,141 @@ test "large video with missing station poster keeps grabbed frame across unmount
   t.run_for(ui::move_most_ms * 2.0)
 }
 
+test "video with corrupt cached station poster keeps grabbed frame when ended and clears empty frame" {
+  sfbase::file_viewer_reset()
+  let images = sfbase::ChatImages::new()
+  let replies : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
+  let shown = signals::signal(false)
+  let src : sfbase::Source = sfbase::Source::{ ..files_src(), images, poster: fn(station, owner, name) {
+    images.poster(station, owner, name, fn(_params, done) { replies.push(done) })
+  }, read_going: fn(_, _, _, _) { } }
+  let video = video_one()
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() {
+      ui::old_views_here(c)
+      sf::presented(c)
+    })
+  }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.box(fn(v) {
+      v.grow(.Is(1.0), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore
+      let col = v.box(fn(c) { c.width(.Is(Some(390.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail").padding(.Is((0.0, 200.0, 0.0, 0.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let popup = v.box(fn(p) { p.over(.Is(true), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      message_files_node(col, src, tips, files_place(), fn() { if shown.get() { [video] } else { [] } }, fn() { false }, fn() { Option::None }, fn() { "" })
+      sfbase::viewer_node(v, src, fn() { v.window() })
+    }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+    |> ignore
+    sf::presented_nodes(root, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  }, w=390.0, h=844.0, platform=1, finish=true, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
+  shown.set(true)
+  t.run_for(ui::move_most_ms)
+  let poster_id = sfbase::poster_image_id("st", "ag", video.name)
+  let held = codec::Json::Object(collections::ordered_map_from_array([("held", codec::Json::True)]))
+  (replies[0])(Ok((held, Some("MBRAWPRE".to_bytes()))))
+  t.run_for(ui::move_most_ms)
+  let bad_key = collections::opt_unwrap(images.keys.get(poster_id))
+  if !ui::has_image(bad_key) || ui::image_any_ready(bad_key) {
+    panic("expected corrupt cached poster to be registered but not ready")
+  }
+  // 1) First close grabs valid frame F at 3200ms; second open finishes (ended=true) and closes:
+  //    corrupt poster is NOT ready, so F is preserved with at=0.0 and no retry button appears.
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let pv_id = collections::opt_unwrap(sfbase::viewer.get()).id()
+  let n1 = pv_player(t)
+  t.set_player(n1, position=3200.0, duration=42000.0)
+  t.draw()
+  t.back()
+  if !t.view_said("{\"still\":{\"view\":\{n1}},\"b\":\"\{pv_hex(pv_png())}\"}") { panic("grab F reply") }
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let saved_f = match collections::ordered_map_get_mapkey(sfbase::pv_frames, pv_id) {
+    Some((k, at)) if k != "" && at == 3200.0 => k
+    _ => panic("expected grabbed frame F at 3200ms")
+  }
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n2 = pv_player(t)
+  t.set_player(n2, position=42000.0, duration=42000.0, ended=true)
+  t.draw()
+  t.back()
+  if !t.view_said("{\"still\":{\"view\":\{n2}},\"b\":\"\"}") { panic("empty ended grab reply") }
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, pv_id) {
+    Some((k, at)) if k == saved_f && at == 0.0 => ()
+    _ => panic("corrupt cached poster must keep grabbed frame F with at=0.0 when ended")
+  }
+  if !ui::has_image(saved_f) || pv_seen(t).length() != 1 || t.query(.Button, label=sf::t("common.retry")) is Some(_) {
+    panic("corrupt cached poster must keep drawing F with no retry button")
+  }
+  pv_video_tap(t)
+  let reopened = collections::opt_unwrap(sfbase::viewer.get())
+  if reopened.start_at != -1.0 {
+    panic("ended video with corrupt poster must reopen from start, got start_at=\{reopened.start_at}")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
+  // 2) Empty grab ("", 3200.0) followed by ended + empty grab must clear the stale ("", 3200.0) entry.
+  sfbase::pv_frames.set(pv_id, ("", 3200.0))
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n3 = pv_player(t)
+  t.set_player(n3, position=42000.0, duration=42000.0, ended=true)
+  t.draw()
+  t.back()
+  if !t.view_said("{\"still\":{\"view\":\{n3}},\"b\":\"\"}") { panic("second empty ended grab reply") }
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  if collections::ordered_map_get_mapkey(sfbase::pv_frames, pv_id) is Some(_) {
+    panic("empty frame entry at 3200ms must be cleared after ended empty grab")
+  }
+  pv_video_tap(t)
+  let reopened2 = collections::opt_unwrap(sfbase::viewer.get())
+  if reopened2.start_at != -1.0 {
+    panic("cleared empty entry must reopen from start, got start_at=\{reopened2.start_at}")
+  }
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
+}
+
+test "video preview dragging timeline past 0 then releasing at positive position preserves pv_frames on transient 0" {
+  let t = pv_chat(fn() { [video_one()] })
+  let saved_k = match pv_left_after(t, 3200.0) {
+    Some((k, at)) if k != "" && at == 3200.0 => k
+    _ => panic("expected initial grabbed frame at 3200ms")
+  }
+  let id = collections::ordered_map_keys_iter(sfbase::pv_frames).to_array()[0]
+  pv_video_tap(t)
+  t.run_for(ui::move_most_ms)
+  let n = pv_player(t)
+  t.set_player(n, position=3200.0, duration=42000.0, ended=false)
+  t.draw()
+  // Ensure controls are awake so the timeline slider is mounted, then drag to 0 and release at ~25%.
+  t.tap(195.0, 422.0)
+  t.run_for(ui::double_tap_ms + 10.0)
+  t.draw()
+  let sl = t.get(.Slider, label=sf::t("web-pages.drive.player.position")).rect
+  let cy = sl.1 + sl.3 / 2.0
+  t.press_at(sl.0 + 1.0, cy)
+  t.move_to(sl.0, cy)
+  t.draw()
+  t.move_to(sl.0 + sl.2 * 0.25, cy)
+  t.draw()
+  t.release(sl.0 + sl.2 * 0.25, cy)
+  t.draw()
+  t.set_player(n, position=0.0, duration=42000.0, ended=false)
+  t.draw()
+  t.back()
+  t.run_for(ui::move_most_ms * 2.0)
+  match collections::ordered_map_get_mapkey(sfbase::pv_frames, id) {
+    Some((k, at)) if k == saved_k && at == 3200.0 => ()
+    _ => panic("dragging through 0 and releasing at positive position must preserve pv_frames on transient 0")
+  }
+}
+
 ///|
 test "a tall picture of a chat made as nodes, cut from its top in its box: the viewer flies from its top and back there" {
   let tall = files_one("pic.png", width=200.0, height=4000.0)

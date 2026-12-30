@@ -3952,7 +3952,7 @@ pub fn Viewer::still(self : Viewer, src : Source) -> String {
 
 fn Viewer::has_fallback_still(self : Viewer) -> Bool {
   match collections::ordered_map_get_mapkey(pv_fallback_still, self.serial) {
-    Some(k) => k != "" && ui::has_image(k)
+    Some(k) => k != "" && ui::image_any_ready(k)
     Option::None => false
   }
 }
@@ -3987,16 +3987,15 @@ fn keep_left_at_ms(id : String, at : Double, keep_fallback_on_zero : Bool = fals
       _ => ""
     }
     pv_frame_keep(id, keep, at)
-  } else if keep_fallback_on_zero {
-    match collections::ordered_map_get_mapkey(pv_frames, id) {
-      Some((cur, _)) if cur != "" => pv_frame_keep(id, cur, 0.0)
-      _ => ()
-    }
   } else if collections::ordered_map_get_mapkey(pv_frames, id) is Some((was, _)) {
-    pv_frames.remove(id)
-    pv_frames_used.remove(id)
-    pv_frame_dropped(was)
-    pv_frame_tell(id)
+    if keep_fallback_on_zero && was != "" {
+      pv_frame_keep(id, was, 0.0)
+    } else {
+      pv_frames.remove(id)
+      pv_frames_used.remove(id)
+      pv_frame_dropped(was)
+      pv_frame_tell(id)
+    }
   }
 }
 
