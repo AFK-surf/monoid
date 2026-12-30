@@ -320,12 +320,13 @@ test "对话目录's rail pointer tolerance across 60/120/24/7 FPS: 45 deg diago
             panic("fps=\{fps}: tick 3 peak dropped at diagonal step \{s}")
           }
         }
-        // Enter panel (right padding edge so no other row's pointer handler steals hover) and verify panel stays open & locked on tick 3.
-        t.move_to(px + pw - 2.0, start_y + dy_target)
+        // Enter panel directly onto the real highlighted message row (not just padding edge) and verify panel stays open & locked on tick 3.
+        let lit_row_y = initial_lit.unwrap_or(start_y) + 12.0
+        t.move_to(px + pw * 0.5, lit_row_y)
         t.run_for(sf::hover_panel_close_ms + ui::move_most_ms)
-        if outline_panel(t) is Option::None { panic("fps=\{fps}: panel must remain open after diagonal entry") }
+        if outline_panel(t) is Option::None { panic("fps=\{fps}: panel must remain open after diagonal entry onto row") }
         if lit_y(px, py, pw, ph) != initial_lit {
-          panic("fps=\{fps}: hover panel highlight drifted after entering panel (initial=\{dmath::format_double_shortest(initial_lit.unwrap_or(-1.0))}, got=\{dmath::format_double_shortest(lit_y(px, py, pw, ph).unwrap_or(-1.0))})")
+          panic("fps=\{fps}: hover panel highlight drifted after entering real row (initial=\{dmath::format_double_shortest(initial_lit.unwrap_or(-1.0))}, got=\{dmath::format_double_shortest(lit_y(px, py, pw, ph).unwrap_or(-1.0))})")
         }
 
         // (c) Leave far away: closes panel and restores ticks.
@@ -406,4 +407,77 @@ test "对话目录's rail pointer tolerance across 60/120/24/7 FPS: 45 deg diago
       Option::None => { panic("fps=\{fps}: hover panel did not open") }
     }
   }
+
+  // (f) Same landing point fast click (within 180ms lock) vs slow click (after 180ms stall unlock) both jump to tick 1 (said_3).
+  for slow in [false, true] {
+    let t = rail_nodes_tester(1280.0, 800.0, [])
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    let rails = rail_nodes_rails(t, 1280.0)
+    if rails.length() != 1 { panic("fast/slow=\{slow}: expected one rail") }
+    let (rx, ry, rw, rh) = rails[0]
+    let raw_ticks = collections::arr_filter(outline_drawn(t, "rect"), fn(r) {
+      r.0 >= rx && r.0 + r.2 <= rx + rw + 0.5 && r.1 >= ry && r.1 + r.3 <= ry + rh + 0.5 && r.3 <= 2.5
+    })
+    collections::arr_sort_by(raw_ticks, fn(a, b) { a.1.compare(b.1) })
+    let c1 = raw_ticks[1].1 + raw_ticks[1].3 / 2.0
+    let c2 = raw_ticks[2].1 + raw_ticks[2].3 / 2.0
+    let tap_x = rx + rw / 2.0 - 3.0
+    let tap_y = (c1 + c2) / 2.0 + 0.5
+    t.move_to(rx + rw / 2.0, c1)
+    t.run_for(sf::hover_panel_open_ms + ui::move_most_ms)
+    if outline_panel(t) is Option::None { panic("fast/slow=\{slow}: hover panel did not open") }
+    t.move_to(tap_x, tap_y)
+    if slow {
+      t.run_for(180.0 + ui::move_most_ms)
+    }
+    t.tap(tap_x, tap_y)
+    t.run_for(ui::move_most_ms)
+    t.run_for(ui::move_most_ms)
+    if !gone_lit(t, said_3) { panic("fast/slow=\{slow}: same landing point must jump to said_3 (tick 1), not tick 2") }
+    if outline_faults(t) != [] { panic("fast/slow=\{slow}: unexpected outline faults") }
+  }
+
+  // (g) Stationary cursor during window height resize re-hits the tick now under the cursor.
+  let tr = rail_nodes_tester(1280.0, 800.0, [])
+  tr.run_for(ui::move_most_ms)
+  tr.run_for(ui::move_most_ms)
+  let r0 = rail_nodes_rails(tr, 1280.0)
+  if r0.length() != 1 { panic("resize: expected one rail") }
+  let (rx0, ry0, rw0, rh0) = r0[0]
+  let ts0 = collections::arr_filter(outline_drawn(tr, "rect"), fn(r) {
+    r.0 >= rx0 && r.0 + r.2 <= rx0 + rw0 + 0.5 && r.1 >= ry0 && r.1 + r.3 <= ry0 + rh0 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts0, fn(a, b) { a.1.compare(b.1) })
+  let stay_x = rx0 + rw0 / 2.0
+  let stay_y = ts0[10].1 + ts0[10].3 / 2.0
+  tr.move_to(stay_x, stay_y)
+  tr.run_for(ui::move_most_ms)
+  tr.resize(1280.0, 960.0)
+  tr.run_for(ui::move_most_ms)
+  tr.run_for(ui::move_most_ms)
+  let r1 = rail_nodes_rails(tr, 1280.0)
+  if r1.length() != 1 { panic("resize: expected one rail after resize") }
+  let (rx1, ry1, rw1, rh1) = r1[0]
+  if (ry1 - ry0).abs() < 1.0 { panic("resize: expected rail vertical position to shift") }
+  let ts1 = collections::arr_filter(outline_drawn(tr, "rect"), fn(r) {
+    r.0 >= rx1 && r.0 + r.2 <= rx1 + rw1 + 0.5 && r.1 >= ry1 && r.1 + r.3 <= ry1 + rh1 + 0.5 && r.3 <= 2.5
+  })
+  collections::arr_sort_by(ts1, fn(a, b) { a.1.compare(b.1) })
+  let mut expected_i = 0
+  let mut best_d = 1.0e9
+  let mut peak_i = 0
+  for i in 0..<ts1.length() {
+    let d = (ts1[i].1 + ts1[i].3 / 2.0 - stay_y).abs()
+    if d < best_d {
+      best_d = d
+      expected_i = i
+    }
+    if ts1[i].2 > ts1[peak_i].2 { peak_i = i }
+  }
+  if expected_i == 10 { panic("resize: expected tick under stationary cursor to change") }
+  if peak_i != expected_i || ts1[peak_i].2 < 23.5 {
+    panic("resize: stationary cursor did not re-hit tick \{expected_i} (got peak \{peak_i} w=\{dmath::format_double_shortest(ts1[peak_i].2)})")
+  }
+  if outline_faults(tr) != [] { panic("resize: unexpected outline faults") }
 }

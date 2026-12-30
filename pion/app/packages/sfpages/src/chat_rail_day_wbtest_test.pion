@@ -211,14 +211,14 @@ test "chat rail pointer state: vertical wobble never locks; leftward +-60 deg co
   sfine.move_to(24.0, c1, ticks, true, bar_room) |> ignore
   sfine.move_to(24.0, edge_y, ticks, true, bar_room) |> ignore
   if sfine.hovered_idx != Some(1) { panic("expected hysteresis to hold tick 1 at edge_y before fine move") }
-  if sfine.move_to(23.5, edge_y + 0.5, ticks, true, bar_room) != .Cancel || sfine.hovered_idx != Some(1) || sfine.locked_tick != Option::None {
-    panic("fine step < 1.5pt must hold tick 1 without flipping before lock")
+  if sfine.move_to(23.5, edge_y + 0.5, ticks, true, bar_room) != .Arm || !sfine.pending_hold || sfine.hovered_idx != Some(1) || sfine.locked_tick != Option::None {
+    panic("fine step < 1.5pt must arm pending_hold and hold tick 1 without flipping before lock")
   }
-  if sfine.move_to(23.0, edge_y + 1.0, ticks, true, bar_room) != .Cancel || sfine.hovered_idx != Some(1) || sfine.locked_tick != Option::None {
-    panic("fine step 2 < 1.5pt must hold tick 1 without flipping before lock")
+  if sfine.move_to(23.0, edge_y + 1.0, ticks, true, bar_room) != .Arm || !sfine.pending_hold || sfine.hovered_idx != Some(1) || sfine.locked_tick != Option::None {
+    panic("fine step 2 < 1.5pt must keep pending_hold armed and hold tick 1 without flipping before lock")
   }
-  if sfine.move_to(22.0, edge_y + 2.0, ticks, true, bar_room) != .Arm || sfine.locked_tick != Some(1) || sfine.hovered_idx != Some(1) {
-    panic("fine path must lock original tick 1")
+  if sfine.move_to(22.0, edge_y + 2.0, ticks, true, bar_room) != .Arm || sfine.pending_hold || sfine.locked_tick != Some(1) || sfine.hovered_idx != Some(1) {
+    panic("fine path must upgrade pending_hold and lock original tick 1")
   }
   let scoarse = RailPointerState::new()
   scoarse.move_to(24.0, c1, ticks, true, bar_room) |> ignore
@@ -249,5 +249,40 @@ test "chat rail pointer state: vertical wobble never locks; leftward +-60 deg co
   s.resync(20.0, chat_rail_height(grown) + rail_end_pad + 1.0, grown, true, bar_room)
   if s.engaged || s.hovered_idx != Option::None {
     panic("expected resync outside tolerance to reset")
+  }
+
+  // Micro-step < 1.5pt crossing hysteresis boundary returns .Arm (pending_hold) and unlock() syncs to the new tick.
+  let shold = RailPointerState::new()
+  shold.move_to(24.0, c1, ticks, true, bar_room) |> ignore
+  shold.move_to(24.0, edge_y, ticks, true, bar_room) |> ignore
+  if shold.hovered_idx != Some(1) { panic("expected tick 1 before micro-step across midline") }
+  if shold.move_to(23.5, edge_y + 0.5, ticks, true, bar_room) != .Arm || !shold.pending_hold || shold.hovered_idx != Some(1) {
+    panic("expected micro-step < 1.5pt to arm pending_hold and hold tick 1")
+  }
+  shold.unlock(ticks)
+  if shold.pending_hold || shold.hovered_idx != Some(2) {
+    panic("expected unlock() after micro-step stall to sync hover to tick 2")
+  }
+
+  // Micro-step < 1.5pt crossing into a day gap returns .Arm and unlock() syncs to the day gap.
+  // chat_rail_day_at starts half a tick_gap above the day gap (right at tick 3's lower edge: center + tick_thick / 2.0).
+  let gap_top = chat_rail_tick_center_y(ticks, 3) + tick_thick / 2.0
+  shold.move_to(24.0, gap_top - 0.3, ticks, true, bar_room) |> ignore
+  if shold.hovered_idx != Some(3) { panic("expected tick 3 just above day gap") }
+  if shold.move_to(23.5, gap_top + 0.5, ticks, true, bar_room) != .Arm || !shold.pending_hold || shold.hovered_idx != Some(3) {
+    panic("expected micro-step into day gap to arm pending_hold")
+  }
+  shold.unlock(ticks)
+  if shold.pending_hold || shold.hovered_idx != Option::None || shold.pointed_day != "今天" {
+    panic("expected unlock() after micro-step into day gap to clear hover and show day")
+  }
+
+  // chat_rail_layout_key ignores reader and turn changes.
+  let ticks_moved_reader = chat_rail_ticks(([4, 0, 5], [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0], ["11月18日", "11月19日", "今天"]), (2.0, false), 9.0, 1000.0)
+  if ticks == ticks_moved_reader {
+    panic("expected reader change to differ in raw ticks")
+  }
+  if chat_rail_layout_key(ticks) != chat_rail_layout_key(ticks_moved_reader) {
+    panic("expected chat_rail_layout_key to ignore reader/turn changes")
   }
 }

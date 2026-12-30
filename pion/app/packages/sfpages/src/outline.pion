@@ -1103,6 +1103,7 @@ struct RailPointerState {
   mut run_x : Double
   mut run_y : Double
   mut min_lock_x : Double
+  mut pending_hold : Bool
   mut locked_tick : Option[Int]
   mut hovered_idx : Option[Int]
   mut pointed_day : String
@@ -1117,6 +1118,7 @@ fn RailPointerState::new() -> RailPointerState {
     run_x: 0.0,
     run_y: 0.0,
     min_lock_x: 0.0,
+    pending_hold: false,
     locked_tick: Option::None,
     hovered_idx: Option::None,
     pointed_day: "",
@@ -1131,9 +1133,14 @@ fn RailPointerState::reset(self : RailPointerState) -> Unit {
   self.run_x = 0.0
   self.run_y = 0.0
   self.min_lock_x = 0.0
+  self.pending_hold = false
   self.locked_tick = Option::None
   self.hovered_idx = Option::None
   self.pointed_day = ""
+}
+
+fn chat_rail_layout_key(ticks : Array[ChatRailTick]) -> Array[(Int, Bool, String)] {
+  collections::arr_map(ticks, fn(t) { (t.at, t.day, t.name) })
 }
 
 fn rail_in_tolerance(lx : Double, ly : Double, rail_h : Double, panel_open : Bool, bar_room : Double) -> Bool {
@@ -1173,6 +1180,7 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
     self.prev_y = ly
     self.run_x = lx
     self.run_y = ly
+    self.pending_hold = false
     self.locked_tick = Option::None
     self.apply_hover(ticks, ly)
     return .Cancel
@@ -1182,6 +1190,7 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
   self.prev_x = lx
   self.prev_y = ly
   if !panel_open {
+    self.pending_hold = false
     self.locked_tick = Option::None
     self.min_lock_x = 0.0
     self.run_x = lx
@@ -1194,6 +1203,7 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
       let turned_right = lx - self.min_lock_x > rail_aim_right_turn
       let left_cone = (ly - self.run_y).abs() > rail_aim_slope * sf::dmax(0.0, self.run_x - lx) + rail_aim_cone_slack
       if turned_right || left_cone {
+        self.pending_hold = false
         self.locked_tick = Option::None
         self.min_lock_x = 0.0
         self.run_x = lx
@@ -1212,6 +1222,7 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
     }
     Option::None => {
       if step_dx >= 0.0 || step_dy.abs() > rail_aim_slope * (-step_dx) {
+        self.pending_hold = false
         self.run_x = lx
         self.run_y = ly
         self.apply_hover(ticks, ly)
@@ -1221,14 +1232,19 @@ fn RailPointerState::move_to(self : RailPointerState, lx : Double, ly : Double, 
       let dy_total = (ly - self.run_y).abs()
       match self.hovered_idx {
         Some(cur) if dx_total >= rail_aim_start_dx && dy_total <= rail_aim_slope * dx_total => {
+          self.pending_hold = false
           self.locked_tick = Some(cur)
           self.min_lock_x = lx
           self.hovered_idx = Some(cur)
           self.pointed_day = ""
           .Arm
         }
-        Some(_) if dx_total < rail_aim_start_dx => .Cancel
+        Some(_) if dx_total < rail_aim_start_dx => {
+          self.pending_hold = true
+          .Arm
+        }
         _ => {
+          self.pending_hold = false
           self.apply_hover(ticks, ly)
           .Cancel
         }
@@ -1252,6 +1268,7 @@ fn RailPointerState::resync(self : RailPointerState, lx : Double, ly : Double, t
   self.prev_y = ly
   self.run_x = lx
   self.run_y = ly
+  self.pending_hold = false
   self.locked_tick = Option::None
   self.min_lock_x = 0.0
   self.hovered_idx = Option::None
@@ -1259,9 +1276,11 @@ fn RailPointerState::resync(self : RailPointerState, lx : Double, ly : Double, t
 }
 
 ///|
-/// Releases any active leftward aim lock (e.g. 180 ms stall, panel closed, or tap) and syncs hover to `prev_y`.
+/// Releases any active leftward aim lock or pending micro-step hold (e.g. 180 ms stall, panel closed, or tap)
+/// and syncs hover to `prev_y`.
 fn RailPointerState::unlock(self : RailPointerState, ticks : Array[ChatRailTick]) -> Unit {
-  if self.locked_tick is Some(_) {
+  if self.locked_tick is Some(_) || self.pending_hold {
+    self.pending_hold = false
     self.locked_tick = Option::None
     self.min_lock_x = 0.0
     if self.has_prev {

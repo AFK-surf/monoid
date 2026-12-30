@@ -2049,11 +2049,12 @@ test "hover_panel_node: refreshes last_on_anchor inside a 120pt tall anchor and 
   })
   tb.draw()
   let bopen = fn() { bhand.v is Some(h) && signals::untracked(h.open) }
-  tb.move_to(360.0, 140.0)
+  // Start inside the bottom edge (y=158) and leave downward into the +-8pt transition strip (y=164)
+  // so removing the horizontal_corridor guard would wrongly hold the panel open until 300ms.
+  tb.move_to(360.0, 158.0)
   tb.run_for(hover_panel_open_ms + hover_settled_ms)
   if !bopen() { panic("expected bottom hover panel open") }
-  // Leave diagonally down into the 8pt gap toward the bottom panel.
-  tb.move_to(356.0, 164.0)
+  tb.move_to(360.0, 164.0)
   tb.run_for(hover_panel_close_ms + hover_short_ms)
   if bopen() { panic("expected bottom panel closed at 160ms without horizontal aiming corridor") }
   if !(tb.audit() == []) { panic("unexpected audit faults in bottom panel test") }
