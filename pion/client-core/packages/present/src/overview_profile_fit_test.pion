@@ -9,6 +9,12 @@ fn opft_assert_profile_same(label : String, p : base_codec::Json, clock : Presen
   ofp_must(fast == slow, label + ": overview_profile_fits=" + fast.to_string() + " != slow=" + slow.to_string())
 }
 
+fn opft_assert_both_same(label : String, p : base_codec::Json, clock : PresentClock, expected : Bool) -> Unit {
+  opft_assert_profile_same(label, p, clock, expected)
+  let shown = cj_is_obj(overview_shown(opft_with_profile(p), clock, "ws/st"))
+  ofp_must(shown == expected, label + ": overview_shown=" + shown.to_string() + ", expected=" + expected.to_string())
+}
+
 fn opft_with_profile(p : base_codec::Json) -> base_codec::Json {
   cj_with(ofp_base_overview(), "profiles", base_codec::json_arr([p]))
 }
@@ -147,8 +153,79 @@ test "overview_profile_fits and overview_shell_fits match overview_shown across 
   opft_assert_profile_same("quota window refillShort bad used=100 no reset", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"refillShort\":1}]}")), clock1, false)
   opft_assert_profile_same("quota window refillShort bad used=100 bad reset", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":100,\"resetsAt\":\"x\",\"refillShort\":1}]}")), clock1, false)
   opft_assert_profile_same("quota window refillShort good str used=20", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":20,\"resetsAt\":1791285240000,\"refillShort\":\"2h\"}]}")), clock1, true)
-  opft_assert_profile_same("quota dup window key fallback", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"label\":\"5h\",\"usedPercent\":20,\"usedPercent\":99}]}")), clock1, true)
-  opft_assert_profile_same("quota dup scoped fallback", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[],\"scoped\":[{\"usedPercent\":20}],\"scoped\":[{\"usedPercent\":30}]}")), clock1, true)
+  // Native duplicate-key pairs constructed via json_obj (bypassing parser folding) to exercise fast-path fallbacks.
+  let q_dup_used_bad_good = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")),
+        ("usedPercent", base_codec::json_str("bad")),
+        ("usedPercent", base_codec::json_int(20)),
+      ]),
+    ])),
+  ])
+  let q_dup_used_good_bad = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([
+      base_codec::json_obj([
+        ("label", base_codec::json_str("5h")),
+        ("usedPercent", base_codec::json_int(20)),
+        ("usedPercent", base_codec::json_str("bad")),
+      ]),
+    ])),
+  ])
+  let q_dup_scoped_bad_good = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([])),
+    ("scoped", base_codec::json_str("bad")),
+    ("scoped", base_codec::json_arr([base_codec::json_obj([("usedPercent", base_codec::json_int(30))])])),
+  ])
+  let q_dup_scoped_good_bad = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([])),
+    ("scoped", base_codec::json_arr([base_codec::json_obj([("usedPercent", base_codec::json_int(30))])])),
+    ("scoped", base_codec::json_str("bad")),
+  ])
+  let q_dup_windows_bad_good = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_str("bad")),
+    ("windows", base_codec::json_arr([base_codec::json_obj([("usedPercent", base_codec::json_int(20))])])),
+  ])
+  let q_dup_windows_good_bad = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("checkedAt", base_codec::json_int64(1791274980000L)),
+    ("windows", base_codec::json_arr([base_codec::json_obj([("usedPercent", base_codec::json_int(20))])])),
+    ("windows", base_codec::json_str("bad")),
+  ])
+  let c_dup_state_bad_good = base_codec::json_obj([
+    ("state", base_codec::json_int(7)),
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("")),
+    ("checkedAt", base_codec::json_int(0)),
+  ])
+  let c_dup_state_good_bad = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("state", base_codec::json_int(7)),
+    ("detail", base_codec::json_str("")),
+    ("checkedAt", base_codec::json_int(0)),
+  ])
+  opft_assert_both_same("quota dup window usedPercent bad then good", cj_with(p0, "quota", q_dup_used_bad_good), clock1, false)
+  opft_assert_both_same("quota dup window usedPercent good then bad", cj_with(p0, "quota", q_dup_used_good_bad), clock1, true)
+  opft_assert_both_same("quota dup scoped bad then good", cj_with(p0, "quota", q_dup_scoped_bad_good), clock1, true)
+  opft_assert_both_same("quota dup scoped good then bad", cj_with(p0, "quota", q_dup_scoped_good_bad), clock1, true)
+  opft_assert_both_same("quota dup windows bad then good", cj_with(p0, "quota", q_dup_windows_bad_good), clock1, false)
+  opft_assert_both_same("quota dup windows good then bad", cj_with(p0, "quota", q_dup_windows_good_bad), clock1, true)
+  opft_assert_both_same("check dup state bad then good", cj_with(p0, "check", c_dup_state_bad_good), clock1, false)
+  opft_assert_both_same("check dup state good then bad", cj_with(p0, "check", c_dup_state_good_bad), clock1, true)
+  // Nested Map fields matching quota rewrite keys (windows + state + credits) must fall back and be rejected.
+  opft_assert_both_same("check modelEfforts synthetic quota rewrite rejected", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":0,\"modelEfforts\":{\"windows\":{},\"state\":{},\"credits\":{}}}")), clock0, false)
+  opft_assert_both_same("check modelEffortDefaults synthetic quota rewrite rejected", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":0,\"modelEffortDefaults\":{\"windows\":{},\"state\":{},\"credits\":{}}}")), clock0, false)
+  opft_assert_both_same("check modelEfforts regular accepted", cj_with(p0, "check", ofp_parse("{\"state\":\"ok\",\"detail\":\"\",\"checkedAt\":0,\"modelEfforts\":{\"claude\":{\"m1\":[\"high\"]}}}")), clock0, true)
   opft_assert_profile_same("quota with credits fallback", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"usedPercent\":20}],\"credits\":{\"hasCredits\":true,\"unlimited\":false}}")), clock1, true)
   opft_assert_profile_same("quota with resetCount fallback", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"usedPercent\":20}],\"resetCount\":1}")), clock1, true)
   opft_assert_profile_same("quota with machines fallback", cj_with(p0, "quota", ofp_parse("{\"state\":\"ok\",\"checkedAt\":1791274980000,\"windows\":[{\"usedPercent\":20}],\"machines\":[]}")), clock1, true)

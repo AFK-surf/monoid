@@ -14,6 +14,17 @@ fn opf_is_skipped_field(k : String) -> Bool {
   }
 }
 
+fn opf_is_inert_arr(xs : Array[base_codec::Json], c : PresentClock) -> Bool {
+  for x in xs {
+    match x {
+      base_codec::Json::Obj(fs) => if !opf_is_inert_obj(fs, c) { return false }
+      base_codec::Json::Arr(inner) => if !opf_is_inert_arr(inner, c) { return false }
+      _ => ()
+    }
+  }
+  true
+}
+
 fn opf_is_inert_obj(fs : Array[(String, base_codec::Json)], c : PresentClock) -> Bool {
   let mut has_windows = false
   let mut has_state = false
@@ -21,19 +32,25 @@ fn opf_is_inert_obj(fs : Array[(String, base_codec::Json)], c : PresentClock) ->
   for pair in fs {
     let k = pair.0
     let v = pair.1
+    let kl = k.length()
+    if kl == 7 && k == "windows" {
+      has_windows = true
+      if v is base_codec::Json::Arr(_) { return false }
+    } else if kl == 5 && k == "state" {
+      has_state = true
+    }
     match v {
-      base_codec::Json::Obj(_) | base_codec::Json::Arr(_) => return false
+      base_codec::Json::Obj(nested) =>
+      if (kl == 4 && k == "time") || !opf_is_inert_obj(nested, c) {
+        return false
+      }
+      base_codec::Json::Arr(xs) => if !opf_is_inert_arr(xs, c) { return false }
       base_codec::Json::Num(num, _) =>
       if num > 0.0 {
-        if k == "reauthAt" { reauth_gt0 = true }
+        if kl == 8 && k == "reauthAt" { reauth_gt0 = true }
         if pt_time_kind(k) != 0 { return false }
       }
       _ => ()
-    }
-    if k.length() == 7 && k == "windows" {
-      has_windows = true
-    } else if k.length() == 5 && k == "state" {
-      has_state = true
     }
   }
   !(has_windows && has_state) && !(reauth_gt0 && !has_state && c.now > 0L)
@@ -42,16 +59,7 @@ fn opf_is_inert_obj(fs : Array[(String, base_codec::Json)], c : PresentClock) ->
 fn opf_is_inert_val(v : base_codec::Json, c : PresentClock) -> Bool {
   match v {
     base_codec::Json::Obj(fs) => opf_is_inert_obj(fs, c)
-    base_codec::Json::Arr(xs) => {
-      for x in xs {
-        match x {
-          base_codec::Json::Obj(fs) => if !opf_is_inert_obj(fs, c) { return false }
-          base_codec::Json::Arr(_) => return false
-          _ => ()
-        }
-      }
-      true
-    }
+    base_codec::Json::Arr(xs) => opf_is_inert_arr(xs, c)
     _ => true
   }
 }
@@ -132,7 +140,7 @@ fn opf_check_profile_check_fast(v : base_codec::Json, c : PresentClock) -> Int {
     if (seen & bit) != 0L { return -1 }
     seen = seen | bit
     if k.length() == 4 && k == "time" { return -1 }
-    if k.length() == 8 && k == "decision" && !opf_is_inert_val(fv, c) { return -1 }
+    if (fv is base_codec::Json::Obj(_) || fv is base_codec::Json::Arr(_)) && !opf_is_inert_val(fv, c) { return -1 }
     if sh_check(fv, fields[j].ty, false) != 0 { return -1 }
   }
   if !all_default {
