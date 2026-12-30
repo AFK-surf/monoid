@@ -1,110 +1,28 @@
-// Zero-file Cross-Station Session Handoff (Phase 1 staging side-tables in `handed_in`:
-// `connect_undo`, `connect_marks`, `connect_edit`, watermark verification, and `HandoffActivateDone` gen check).
+// Zero-file Cross-Station Session Handoff (Phase 1 durable `connect_stage` isolation in `handed_in`,
+// atomic activation commit, `deferred_files` upsert, reused-message quote/attachment union merge,
+// watermark verification, and `HandoffActivateDone` gen check).
 import "base_codec"
 import "jscase"
 import "sql_db"
 import "station_store"
 
-let HANDOFF_CONNECT_UNDO_STATE : String = "connect_undo"
-let HANDOFF_CONNECT_MARKS_STATE : String = "connect_marks"
-let HANDOFF_CONNECT_KEEP_STATE : String = "connect_keep"
+let HANDOFF_CONNECT_STAGE_STATE : String = "connect_stage"
+let HANDOFF_CONNECT_STAGE_META_STATE : String = "connect_stage_meta"
+let HANDOFF_CONNECT_NMAP_STATE : String = "connect_nmap"
 
-fn handoff_connect_undo_key(handoff_id : String) -> String { "connect_undo:" + handoff_id }
+fn handoff_connect_stage_meta_key(handoff_id : String) -> String { "connect_stage_meta:" + handoff_id }
+fn handoff_connect_nmap_key(handoff_id : String) -> String { "connect_nmap:" + handoff_id }
 fn handoff_connect_marks_key(handoff_id : String) -> String { "connect_marks:" + handoff_id }
-fn handoff_connect_keep_key(tid : Int64) -> String { "connect_keep:" + tid.to_string() }
 
-/// Durably protects `entries(tid, entry_n)` from being rolled back by a concurrent staged `coming:`
-/// handoff abort once any non-staged session on `tid` has formally received that row.
-fn handoff_connect_protect_entry_in_tx(t : sql_db::Db, tid : Int64, entry_n : Int64) -> Result[Unit, sql_db::SqlError] {
-  if tid <= 0L || entry_n <= 0L || !t.has_schema("table", "handed_in")? { return Ok(()) }
-  let has_coming = t.first(
-    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.ws LIKE 'coming:%' LIMIT 1",
-    [sql_db::int64_to_json(tid)],
-  )?.is_some()
-  if !has_coming { return Ok(()) }
-  let kkey = handoff_connect_keep_key(tid)
-  let prev = match station_store::handed_in(t, kkey)? {
-    Some(h) => handoff_connect_json_i64_list(h.record, "ns").unwrap_or([])
-    None => []
-  }
-  if prev.contains(entry_n) { return Ok(()) }
-  let next : Array[base_codec::Json] = []
-  for x in prev { next.push(sql_db::int64_to_json(x)) }
-  next.push(sql_db::int64_to_json(entry_n))
-  station_store::handed_in_keep(t, kkey, "", HANDOFF_CONNECT_KEEP_STATE, record=base_codec::json_obj([("ns", base_codec::json_arr(next))]))
+fn handoff_connect_pad8(n : Int) -> String {
+  let s = n.to_string()
+  let mut out = s
+  while out.length() < 8 { out = "0" + out }
+  out
 }
 
-fn handoff_connect_keep_load_in_tx(t : sql_db::Db, tid : Int64) -> Result[Array[Int64], String] {
-  if tid <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok([]) }
-  match ix(station_store::handed_in(t, handoff_connect_keep_key(tid)))? {
-    Some(h) if h.state == HANDOFF_CONNECT_KEEP_STATE => Ok(handoff_connect_json_i64_list(h.record, "ns").unwrap_or([]))
-    _ => Ok([])
-  }
-}
-
-/// Clears `connect_keep:<tid>` once no `coming:%` session remains attached to `tid`.
-fn handoff_connect_keep_gc_in_tx(t : sql_db::Db, tid : Int64) -> Result[Unit, String] {
-  if tid <= 0L || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
-  let still_coming = ix(t.first(
-    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.ws LIKE 'coming:%' LIMIT 1",
-    [sql_db::int64_to_json(tid)],
-  ))?.is_some()
-  if !still_coming {
-    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_keep'", [base_codec::json_str(handoff_connect_keep_key(tid))]))?
-  }
-  Ok(())
-}
-
-/// True when `entries(tid, entry_n)` belongs solely to a staged `coming:%` handoff undo record
-/// and has not been protected or delivered to any live non-`coming:` session.
-fn handoff_connect_is_staged_only_entry_in_tx(t : sql_db::Db, tid : Int64, entry_n : Int64) -> Result[Bool, sql_db::SqlError] {
-  if tid <= 0L || entry_n <= 0L || !t.has_schema("table", "handed_in")? { return Ok(false) }
-  let has_coming = t.first(
-    "SELECT 1 FROM thread_sessions m JOIN sessions s ON s.key=m.session WHERE m.thread=?1 AND m.left_at IS NULL AND s.ws LIKE 'coming:%' LIMIT 1",
-    [sql_db::int64_to_json(tid)],
-  )?.is_some()
-  if !has_coming { return Ok(false) }
-  match station_store::handed_in(t, handoff_connect_keep_key(tid))? {
-    Some(h) if handoff_connect_json_i64_list(h.record, "ns").unwrap_or([]).contains(entry_n) => return Ok(false)
-    _ => ()
-  }
-  if t.first(
-    "SELECT 1 FROM deliveries d JOIN sessions s ON s.key=d.session WHERE d.thread=?1 AND d.n=?2 AND (s.ws IS NULL OR s.ws NOT LIKE 'coming:%') LIMIT 1",
-    [sql_db::int64_to_json(tid), sql_db::int64_to_json(entry_n)],
-  )?.is_some() {
-    return Ok(false)
-  }
-  let tid_s = tid.to_string()
-  for r in t.all("SELECT record FROM handed_in WHERE state='connect_undo' ORDER BY handoff ASC", [])? {
-    match base_codec::json_parse(text_column(r, "record")) {
-      Ok(rec) => match handoff_connect_json_i64_list(prop(rec, "entries"), tid_s) {
-        Some(ns) if ns.contains(entry_n) => return Ok(true)
-        _ => ()
-      }
-      Err(_) => ()
-    }
-  }
-  Ok(false)
-}
-
-/// Protects `orig_n` and its latest edit row only when the live row's text actually matches `expected_text`,
-/// so stale rejected edits never pin an unreceived staged edit while matched same-text edits survive abort.
-fn handoff_connect_protect_matching_edit_in_tx(
-  t : sql_db::Db,
-  tid : Int64,
-  orig_n : Int64,
-  orig_text : String,
-  expected_text : String,
-) -> Result[Unit, sql_db::SqlError] {
-  if let Some(lr) = t.first("SELECT n, text FROM entries WHERE thread=?1 AND target=?2 AND kind='edit' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)])? {
-    if text_column(lr, "text") == expected_text {
-      handoff_connect_protect_entry_in_tx(t, tid, orig_n)?
-      handoff_connect_protect_entry_in_tx(t, tid, row_id(lr, "n")?)?
-    }
-  } else if orig_text == expected_text {
-    handoff_connect_protect_entry_in_tx(t, tid, orig_n)?
-  }
-  Ok(())
+fn handoff_connect_stage_key(handoff_id : String, seq : Int) -> String {
+  "connect_stage:" + handoff_id + ":" + handoff_connect_pad8(seq)
 }
 
 fn handoff_connect_is_visibility_mark_table(table : String) -> Bool {
@@ -115,245 +33,185 @@ fn handoff_connect_is_aux_entry_table(table : String) -> Bool {
   table == "closed_cards" || table == "entry_proposals" || table == "proposal_outcomes" || table == "dismissed"
 }
 
-fn handoff_connect_json_i64_list(obj : base_codec::Json, tid_s : String) -> Option[Array[Int64]] {
-  match base_codec::json_get(obj, tid_s) {
-    Some(Arr(vs)) => {
-      let out : Array[Int64] = []
-      for v in vs { match v { Num(n, _) => out.push(n.to_int64()); _ => () } }
-      Some(out)
-    }
-    _ => None
-  }
-}
-
-fn handoff_connect_snapshot_viewer_in_tx(t : sql_db::Db, table : String, tid_j : base_codec::Json, viewer : String) -> Result[Option[(base_codec::Json, base_codec::Json)], String] {
-  if viewer == "" { return Ok(None) }
-  match t.first("SELECT n, at FROM " + table + " WHERE thread=?1 AND viewer=?2 LIMIT 1", [tid_j, base_codec::json_str(viewer)]) {
-    Ok(Some(r)) => Ok(Some((sql_db::row_val(r, "n"), sql_db::row_val(r, "at"))))
-    Ok(None) => Ok(None)
-    Err(e) if e.message.contains("no such table") => Ok(None)
-    Err(e) => Err(e.message)
-  }
-}
-
-/// Persists inserted `n` lists and changed viewer rows (`(viewer, before_opt, after_n, after_at)`) into
-/// `handed_in` (`state = 'connect_undo'`) inside the same SQLite tx. Keeps the earliest `before` per viewer.
-fn handoff_connect_undo_merge_in_tx(
+/// Persists a `session.handoff.rows` page into `handed_in` (`state='connect_stage'`) without touching
+/// any formal table while `sessions.ws` is still `coming:<ws>`. Idempotent on `page`.
+fn handoff_connect_stage_page_in_tx(
   t : sql_db::Db,
   handoff_id : String,
   session_key : String,
   tid : Int64,
-  ins_e : Array[Int64],
-  ins_l : Array[Int64],
-  changed_reads~ : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = [],
-  changed_mentions~ : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = [],
+  page : String,
+  tables : Array[base_codec::Json],
+  from : String,
+  here : String,
+  link : String,
 ) -> Result[Unit, String] {
-  if handoff_id == "" || (ins_e.length() == 0 && ins_l.length() == 0 && changed_reads.length() == 0 && changed_mentions.length() == 0) {
-    return Ok(())
+  if handoff_id == "" { return Ok(()) }
+  if !ix(t.has_schema("table", "handed_in"))? { return Err("connect handoff staging requires handed_in table") }
+  let mkey = handoff_connect_stage_meta_key(handoff_id)
+  let meta = match ix(station_store::handed_in(t, mkey))? {
+    Some(h) if h.state == HANDOFF_CONNECT_STAGE_META_STATE => h.record
+    _ => base_codec::json_obj([("seq", base_codec::json_int(0)), ("pages", base_codec::json_arr([])), ("stagedMaxN", base_codec::json_obj([]))])
   }
-  let ukey = handoff_connect_undo_key(handoff_id)
-  let prev = match ix(station_store::handed_in(t, ukey))? {
-    Some(h) => h.record
-    None => base_codec::json_obj([
-      ("entries", base_codec::json_obj([])), ("letters", base_codec::json_obj([])),
-      ("reads", base_codec::json_obj([])), ("mentions", base_codec::json_obj([])),
-    ])
+  let pages = values(prop(meta, "pages"))
+  if page != "" {
+    for p in pages { if p is Str(s) && s == page { return Ok(()) } }
+    pages.push(base_codec::json_str(page))
   }
-  let tid_s = tid.to_string()
-  let merge_viewer_map = fn(
-    prev_all : base_codec::Json,
-    changes : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)],
-  ) -> base_codec::Json {
-    let base = match prev_all { Obj(_) => prev_all; _ => base_codec::json_obj([]) }
-    if changes.length() == 0 { return base }
-    let mut cur = match prop(base, tid_s) { Obj(_) => prop(base, tid_s); _ => base_codec::json_obj([]) }
-    for ch in changes {
-      let existing = prop(cur, ch.0)
-      let before_j = if existing is Obj(_) {
-        prop(existing, "before")
-      } else {
-        match ch.1 {
-          Some((bn, bat)) => base_codec::json_obj([("n", bn), ("at", bat)])
-          None => base_codec::json_null()
-        }
+  let next_seq = handoff_json_i64(meta, "seq", 0L).to_int() + 1
+  let mut max_n = 0L
+  for tb in tables {
+    if field(tb, "table") == "entries" {
+      for r in values(prop(tb, "rows")) {
+        let rn = handoff_json_i64(r, "n", 0L)
+        if rn > max_n { max_n = rn }
       }
-      cur = with_key(cur, ch.0, base_codec::json_obj([("before", before_j), ("n", ch.2), ("at", ch.3)]))
     }
-    with_key(base, tid_s, cur)
   }
-  let merged = base_codec::json_obj([
-    ("entries", handoff_connect_append_inserted_ns(match prop(prev, "entries") { Obj(_) => prop(prev, "entries"); _ => base_codec::json_obj([]) }, tid_s, ins_e)),
-    ("letters", handoff_connect_append_inserted_ns(match prop(prev, "letters") { Obj(_) => prop(prev, "letters"); _ => base_codec::json_obj([]) }, tid_s, ins_l)),
-    ("reads", merge_viewer_map(prop(prev, "reads"), changed_reads)),
-    ("mentions", merge_viewer_map(prop(prev, "mentions"), changed_mentions)),
-  ])
-  ix(station_store::handed_in_keep(t, ukey, session_key, HANDOFF_CONNECT_UNDO_STATE, record=merged))
-}
-
-fn handoff_connect_undo_load_in_tx(t : sql_db::Db, handoff_id : String) -> Result[(base_codec::Json, base_codec::Json, base_codec::Json, base_codec::Json), String] {
-  if handoff_id == "" { return Ok((base_codec::json_obj([]), base_codec::json_obj([]), base_codec::json_obj([]), base_codec::json_obj([]))) }
-  match ix(station_store::handed_in(t, handoff_connect_undo_key(handoff_id)))? {
-    Some(h) => Ok((prop(h.record, "entries"), prop(h.record, "letters"), prop(h.record, "reads"), prop(h.record, "mentions")))
-    None => Ok((base_codec::json_obj([]), base_codec::json_obj([]), base_codec::json_obj([]), base_codec::json_obj([])))
-  }
-}
-
-/// Restores a reused thread on abort/drop. When `exact_only` is true (`handoff_id != ""`), deletes only
-/// rows recorded in `connect_undo ∪ insertedEntries/insertedLetters`, restores `reads`/`thread_mentions`
-/// per viewer using the recorded `before` snapshot only when DB still matches `after` (or points at a
-/// deleted entry `n`), and restores `prevMeta`/`prevViewerMarks` only when exclusive both at prepare and abort.
-fn handoff_connect_restore_rebound_thread_in_tx(
-  t : sql_db::Db,
-  session_key : String,
-  rb : base_codec::Json,
-  inserted_entries~ : base_codec::Json = base_codec::json_obj([]),
-  inserted_letters~ : base_codec::Json = base_codec::json_obj([]),
-  undo_reads~ : base_codec::Json = base_codec::json_obj([]),
-  undo_mentions~ : base_codec::Json = base_codec::json_obj([]),
-  exact_only~ : Bool = false,
-) -> Result[Unit, String] {
-  let tid = handoff_json_i64(rb, "thread", 0L)
-  if tid <= 0L { return Ok(()) }
-  let tid_j = sql_db::int64_to_json(tid)
+  let mut smn = match prop(meta, "stagedMaxN") { Obj(_) => prop(meta, "stagedMaxN"); _ => base_codec::json_obj([]) }
   let tid_s = tid.to_string()
-  let k = base_codec::json_str(session_key)
-  let left_at = handoff_json_opt_val(rb, "leftAt")
-  if left_at is Null {
-    handoff_cleared(t.run("DELETE FROM thread_sessions WHERE thread=?1 AND session=?2", [tid_j, k]))?
-  } else {
-    handoff_cleared(t.run("UPDATE thread_sessions SET left_at=?1 WHERE thread=?2 AND session=?3", [left_at, tid_j, k]))?
+  if tid > 0L && max_n > handoff_json_i64(smn, tid_s, 0L) {
+    smn = with_key(smn, tid_s, sql_db::int64_to_json(max_n))
   }
-  let has_other = match t.first("SELECT 1 FROM thread_sessions WHERE thread=?1 AND session<>?2 AND left_at IS NULL LIMIT 1", [tid_j, k]) {
-    Ok(Some(_)) => true
-    Ok(None) => false
+  let rec = base_codec::json_obj([
+    ("tid", sql_db::int64_to_json(tid)),
+    ("page", base_codec::json_str(page)),
+    ("tables", base_codec::json_arr(tables)),
+    ("from", base_codec::json_str(from)),
+    ("here", base_codec::json_str(here)),
+    ("link", base_codec::json_str(link)),
+  ])
+  ix(station_store::handed_in_keep(t, handoff_connect_stage_key(handoff_id, next_seq), session_key, HANDOFF_CONNECT_STAGE_STATE, record=rec))?
+  let next_meta = base_codec::json_obj([
+    ("seq", base_codec::json_int(next_seq)),
+    ("pages", base_codec::json_arr(pages)),
+    ("stagedMaxN", smn),
+  ])
+  ix(station_store::handed_in_keep(t, mkey, session_key, HANDOFF_CONNECT_STAGE_META_STATE, record=next_meta))
+}
+
+/// Returns the highest staged entry `n` recorded across all active `connect_stage_meta` rows for `tid`.
+fn handoff_connect_staged_max_n_in_tx(t : sql_db::Db, tid : Int64) -> Result[Int64, sql_db::SqlError] {
+  if tid <= 0L || !t.has_schema("table", "handed_in")? { return Ok(0L) }
+  let tid_s = tid.to_string()
+  let mut best = 0L
+  for r in t.all("SELECT record FROM handed_in WHERE state='connect_stage_meta' ORDER BY handoff ASC", [])? {
+    match base_codec::json_parse(text_column(r, "record")) {
+      Ok(j) => {
+        let v = handoff_json_i64(prop(j, "stagedMaxN"), tid_s, 0L)
+        if v > best { best = v }
+      }
+      Err(_) => ()
+    }
+  }
+  Ok(best)
+}
+
+fn handoff_connect_save_nmap_in_tx(t : sql_db::Db, handoff_id : String, session_key : String, e_map : Map[String, Int64], l_map : Map[String, Int64]) -> Result[Unit, String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let rec = base_codec::json_obj([("entryNMap", handoff_n_map_to_json(e_map)), ("letterNMap", handoff_n_map_to_json(l_map))])
+  ix(station_store::handed_in_keep(t, handoff_connect_nmap_key(handoff_id), session_key, HANDOFF_CONNECT_NMAP_STATE, record=rec))
+}
+
+fn handoff_connect_load_nmap_in_tx(t : sql_db::Db, handoff_id : String) -> Result[Option[(Map[String, Int64], Map[String, Int64])], String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(None) }
+  match ix(station_store::handed_in(t, handoff_connect_nmap_key(handoff_id)))? {
+    Some(h) if h.state == HANDOFF_CONNECT_NMAP_STATE => Ok(Some((handoff_n_map_load(prop(h.record, "entryNMap")), handoff_n_map_load(prop(h.record, "letterNMap")))))
+    _ => Ok(None)
+  }
+}
+
+fn handoff_connect_load_nmap_db(db : sql_db::Db, handoff_id : String) -> Result[Option[(Map[String, Int64], Map[String, Int64])], String] {
+  handoff_connect_load_nmap_in_tx(db, handoff_id)
+}
+
+/// Loads `(entryNMap, letterNMap)` from `meta` when either object is non-empty, otherwise falls back
+/// to the durable `connect_nmap:<handoffId>` row in SQLite (survives crash between commit and `in-*.json`).
+fn handoff_connect_load_maps_with_db(db : sql_db::Db, meta : base_codec::Json) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
+  let non_empty_obj = fn(v : base_codec::Json) -> Bool {
+    match v { Obj(xs) => xs.length() > 0; _ => false }
+  }
+  let em_j = prop(meta, "entryNMap")
+  let lm_j = prop(meta, "letterNMap")
+  if non_empty_obj(em_j) || non_empty_obj(lm_j) {
+    return Ok((handoff_n_map_load(em_j), handoff_n_map_load(lm_j)))
+  }
+  Ok(handoff_connect_load_nmap_db(db, field(meta, "handoffId"))?.unwrap_or((Map::new(), Map::new())))
+}
+
+/// Atomically replays all staged `connect_stage:<handoff_id>:%` pages into formal tables in strict
+/// arrival order inside the activation transaction, removes the staging rows, and persists `connect_nmap`.
+fn handoff_connect_commit_staged_in_tx(
+  t : sql_db::Db,
+  handoff_id : String,
+  session_key : String,
+  e_map : Map[String, Int64],
+  l_map : Map[String, Int64],
+  touched : Array[Int64],
+) -> Result[Unit, String] {
+  if handoff_id == "" || !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
+  let meta_exists = ix(t.first("SELECT 1 FROM handed_in WHERE handoff=?1 AND state='connect_stage_meta' LIMIT 1", [base_codec::json_str(handoff_connect_stage_meta_key(handoff_id))]))?.is_some()
+  let rows = match t.all(
+    "SELECT record FROM handed_in WHERE handoff LIKE ?1 AND state='connect_stage' ORDER BY handoff ASC",
+    [base_codec::json_str("connect_stage:" + handoff_id + ":%")],
+  ) {
+    Ok(rs) => rs
     Err(e) => return Err(e.message)
   }
-  let was_exclusive = !(prop(rb, "wasExclusive") is Bool(false))
-  let pm = prop(rb, "prevMeta")
-  if !has_other && was_exclusive && pm is Obj(_) {
-    ix(t.run(
-      "UPDATE threads SET title=?1, auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=?14, created_at=?15 WHERE id=?16",
-      [
-        handoff_json_opt_val(pm, "title"), handoff_json_opt_val(pm, "auto_title"), handoff_json_opt_val(pm, "auto_title_n"),
-        sql_db::int64_to_json(handoff_json_i64(pm, "auto_title_changes", 0L)), handoff_json_opt_val(pm, "project"),
-        sql_db::int64_to_json(handoff_json_i64(pm, "project_locked", 0L)), sql_db::int64_to_json(handoff_json_i64(pm, "auto_project", 1L)),
-        handoff_json_opt_val(pm, "tags"), handoff_json_opt_val(pm, "links"),
-        sql_db::int64_to_json(handoff_json_i64(pm, "default_hidden", 0L)), handoff_json_opt_val(pm, "shown_at"),
-        handoff_json_opt_val(pm, "hidden_at"), handoff_json_opt_val(pm, "hidden_by"),
-        handoff_json_opt_val(pm, "created_by"), sql_db::int64_to_json(handoff_json_i64(pm, "created_at", 0L)), tid_j,
-      ],
-    ))?
-  }
-  let deleted_ns : Array[Int64] = []
-  let kept_ns = handoff_connect_keep_load_in_tx(t, tid)?
-  if let Some(ns) = handoff_connect_json_i64_list(inserted_entries, tid_s) {
-    for n in ns {
-      if kept_ns.contains(n) { continue }
-      let nj = sql_db::int64_to_json(n)
-      if ix(t.first("SELECT 1 FROM deliveries WHERE thread=?1 AND n=?2 AND session<>?3 LIMIT 1", [tid_j, nj, k]))?.is_some() { continue }
-      deleted_ns.push(n)
-      for tbl in ["entries", "closed_cards", "entry_proposals", "proposal_outcomes", "dismissed"] {
-        handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1 AND n=?2", [tid_j, nj]))?
+  if !meta_exists && rows.length() == 0 { return Ok(()) }
+  let marks : Array[(Int64, String, base_codec::Json)] = []
+  let aux_rows : Array[(Int64, String, base_codec::Json, String, String, String)] = []
+  for r in rows {
+    let rec = match base_codec::json_parse(text_column(r, "record")) { Ok(j) => j; Err(_) => continue }
+    let tid = handoff_json_i64(rec, "tid", 0L)
+    if tid <= 0L { continue }
+    let tid_s = tid.to_string()
+    let from = field(rec, "from")
+    let here = field(rec, "here")
+    let link = field(rec, "link")
+    for tb in values(prop(rec, "tables")) {
+      let tname = field(tb, "table")
+      if handoff_connect_is_visibility_mark_table(tname) {
+        for item in values(prop(tb, "rows")) { marks.push((tid, tname, handoff_json_opt_val(item, "viewer"))) }
+        continue
       }
-    }
-  }
-  if let Some(ns) = handoff_connect_json_i64_list(inserted_letters, tid_s) {
-    for n in ns { handoff_cleared(t.run("DELETE FROM letters WHERE thread=?1 AND n=?2", [tid_j, sql_db::int64_to_json(n)]))? }
-  }
-  if !exact_only && !has_other {
-    if base_codec::json_get(rb, "prevMaxN") is Some(Num(mn, _)) {
-      let mn_j = sql_db::int64_to_json(mn.to_int64())
-      for tbl in ["entries", "closed_cards", "entry_proposals", "proposal_outcomes", "dismissed"] {
-        handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1 AND n>?2", [tid_j, mn_j]))?
-      }
-    }
-    if base_codec::json_get(rb, "prevMaxLetterN") is Some(Num(mln, _)) {
-      handoff_cleared(t.run("DELETE FROM letters WHERE thread=?1 AND n>?2", [tid_j, sql_db::int64_to_json(mln.to_int64())]))?
-    }
-  }
-  let restore_viewer_tbl = fn(table : String, prev_key : String, undo_all : base_codec::Json) -> Result[Unit, String] {
-    let norm = fn(v : String) -> String { if table == "thread_mentions" { jscase::lower(v) } else { v } }
-    let prev_map : Map[String, base_codec::Json] = Map::new()
-    if base_codec::json_get(rb, prev_key) is Some(Arr(rs)) {
-      for r in rs { let v = norm(field(r, "viewer")); if v != "" { prev_map.set(v, r) } }
-    }
-    let before_map : Map[String, Option[base_codec::Json]] = Map::new()
-    let handled : Map[String, Bool] = Map::new()
-    let apply_prev = fn(v : String, expect_n : base_codec::Json, target_prev : Option[base_codec::Json]) -> Result[Unit, String] {
-      match target_prev {
-        Some(pr) if pr is Obj(_) => handoff_cleared(t.run("UPDATE " + table + " SET n=?3, at=?4 WHERE thread=?1 AND viewer=?2 AND n=?5", [tid_j, base_codec::json_str(v), handoff_json_opt_val(pr, "n"), handoff_json_opt_val(pr, "at"), expect_n]))?
-        _ => handoff_cleared(t.run("DELETE FROM " + table + " WHERE thread=?1 AND viewer=?2 AND n=?3", [tid_j, base_codec::json_str(v), expect_n]))?
-      }
-      Ok(())
-    }
-    if prop(undo_all, tid_s) is Obj(entries) {
-      for pair in entries {
-        let v = pair.0
-        let before_opt = match base_codec::json_get(pair.1, "before") {
-          Some(Obj(_)) => Some(prop(pair.1, "before"))
-          Some(Null) => None
-          _ => prev_map.get(v)
-        }
-        before_map.set(v, before_opt)
-        let expect_n = handoff_json_opt_val(pair.1, "n")
-        let expect_at = handoff_json_opt_val(pair.1, "at")
-        let cur = match handoff_connect_snapshot_viewer_in_tx(t, table, tid_j, v)? { Some(c) => c; None => continue }
-        if !handoff_connect_same_opt_val(cur.0, expect_n) || !handoff_connect_same_opt_val(cur.1, expect_at) { continue }
-        handled.set(v, true)
-        apply_prev(v, expect_n, before_opt)?
-      }
-    }
-    for dn in deleted_ns {
-      let nj = sql_db::int64_to_json(dn)
-      match t.all("SELECT viewer FROM " + table + " WHERE thread=?1 AND n=?2", [tid_j, nj]) {
-        Ok(rs) => {
-          for r in rs {
-            let v = text_column(r, "viewer")
-            if !handled.contains(v) {
-              handled.set(v, true)
-              let fallback = match before_map.get(v) { Some(b) => b; None => prev_map.get(v) }
-              apply_prev(v, nj, fallback)?
+      if handoff_connect_is_aux_entry_table(tname) {
+        for item in values(prop(tb, "rows")) {
+          let row = match handoff_json_opt_val(item, "n") {
+            Num(rn, _) => match e_map.get(tid_s + ":" + rn.to_int64().to_string()) {
+              Some(mn) => with_key(item, "n", sql_db::int64_to_json(mn))
+              None => item
             }
+            _ => item
           }
+          aux_rows.push((tid, tname, row, from, here, link))
         }
-        Err(e) if e.message.contains("no such table") => ()
-        Err(e) => return Err(e.message)
+        continue
+      }
+      for item in values(prop(tb, "rows")) {
+        handoff_connect_insert_row_in_tx(t, tname, tid, session_key, item, e_map, l_map, from~, here~, link~, fref_id=handoff_id, flush_pending=false)?
       }
     }
-    if !exact_only && !has_other && was_exclusive {
-      if base_codec::json_get(rb, prev_key) is Some(Arr(rs)) {
-        handoff_cleared(t.run("DELETE FROM " + table + " WHERE thread=?1", [tid_j]))?
-        for r in rs {
-          handoff_cleared(t.run("INSERT OR REPLACE INTO " + table + "(viewer, thread, n, at) VALUES(?1,?2,?3,?4)", [handoff_json_opt_val(r, "viewer"), tid_j, handoff_json_opt_val(r, "n"), handoff_json_opt_val(r, "at")]))?
-        }
-      } else if base_codec::json_get(rb, "prevMaxN") is Some(Num(mn, _)) {
-        if table == "reads" { handoff_cleared(t.run("UPDATE reads SET n=?2 WHERE thread=?1 AND n>?2", [tid_j, sql_db::int64_to_json(mn.to_int64())]))? }
-        else { handoff_cleared(t.run("DELETE FROM thread_mentions WHERE thread=?1 AND n>?2", [tid_j, sql_db::int64_to_json(mn.to_int64())]))? }
-      }
-    }
-    Ok(())
+    if !touched.contains(tid) { touched.push(tid) }
   }
-  restore_viewer_tbl("reads", "prevReads", undo_reads)?
-  restore_viewer_tbl("thread_mentions", "prevMentions", undo_mentions)?
-  if !has_other && was_exclusive {
-    if base_codec::json_get(rb, "prevViewerMarks") is Some(Obj(_)) {
-      let vm = prop(rb, "prevViewerMarks")
-      for tbl in ["hidden_chats", "shown_chats", "muted_chats", "kept_chats"] {
-        handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j]))?
-        for v in values(prop(vm, tbl)) {
-          handoff_cleared(t.run("INSERT OR IGNORE INTO " + tbl + "(viewer, thread) VALUES(?1,?2)", [v, tid_j]))?
-        }
-      }
-    }
+  for m in marks {
+    handoff_cleared(t.run("INSERT OR IGNORE INTO " + m.1 + "(viewer, thread) VALUES(?1,?2)", [m.2, sql_db::int64_to_json(m.0)]))?
   }
-  Ok(())
+  for a in aux_rows {
+    handoff_chat_insert_row_in_tx(t, a.1, a.0, session_key, a.2, from=a.3, here=a.4, link=a.5)?
+  }
+  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_stage'", [base_codec::json_str("connect_stage:" + handoff_id + ":%")]))?
+  let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_stage_meta'", [base_codec::json_str(handoff_connect_stage_meta_key(handoff_id))]))?
+  handoff_connect_save_nmap_in_tx(t, handoff_id, session_key, e_map, l_map)
 }
 
-/// Clears `connect_undo`, `connect_marks`, `connect_edit`, `connect_done`, and `connect_fref` staging rows.
-fn handoff_connect_undo_clear_in_tx(t : sql_db::Db, handoff_id : String, session_key~ : String = "") -> Result[Unit, String] {
+/// Clears `connect_stage*`, `connect_marks`, `connect_edit`, `connect_done`, `connect_fref`, and `connect_nmap` rows.
+fn handoff_connect_stage_clear_in_tx(t : sql_db::Db, handoff_id : String, session_key~ : String = "") -> Result[Unit, String] {
   if !ix(t.has_schema("table", "handed_in"))? { return Ok(()) }
   if handoff_id != "" {
-    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_undo'", [base_codec::json_str(handoff_connect_undo_key(handoff_id))]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_stage'", [base_codec::json_str("connect_stage:" + handoff_id + ":%")]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_stage_meta'", [base_codec::json_str(handoff_connect_stage_meta_key(handoff_id))]))?
+    let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_nmap'", [base_codec::json_str(handoff_connect_nmap_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_marks'", [base_codec::json_str(handoff_connect_marks_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff=?1 AND state='connect_edit'", [base_codec::json_str(handoff_connect_edit_key(handoff_id))]))?
     let _ = ix(t.run("DELETE FROM handed_in WHERE handoff LIKE ?1 AND state='connect_done'", [base_codec::json_str("connect_done:" + handoff_id + ":%")]))?
@@ -365,58 +223,136 @@ fn handoff_connect_undo_clear_in_tx(t : sql_db::Db, handoff_id : String, session
   Ok(())
 }
 
-/// Unions two `{ "<tid>": [n...] }` JSON maps into a `{ "<tid>": [n...] }` object for `tid_s`.
-fn handoff_connect_union_json(a : base_codec::Json, b : base_codec::Json, tid_s : String) -> base_codec::Json {
-  let la = handoff_connect_json_i64_list(a, tid_s)
-  let lb = handoff_connect_json_i64_list(b, tid_s)
-  match (la, lb) {
-    (None, None) => base_codec::json_obj([])
-    _ => {
-      let seen : Map[Int64, Bool] = Map::new()
+fn handoff_att_identity(item : base_codec::Json) -> String {
+  let p = field(item, "path")
+  if p != "" { return "p:" + p }
+  let id = { let a = field(item, "id"); if a != "" { a } else { field(item, "file_id") } }
+  if id != "" { return "i:" + id }
+  let u = field(item, "url")
+  if u != "" { return "u:" + u }
+  base_codec::json_stringify(item)
+}
+
+/// Ordered monotonic union of two attachment values (`Json` array or JSON-encoded string array).
+/// Preserves existing items and appends new ones without letting a subset overwrite a fuller list.
+fn handoff_merge_attachments_json(cur_att : base_codec::Json, row_att : base_codec::Json) -> base_codec::Json {
+  let parse_arr = fn(v : base_codec::Json) -> Option[Array[base_codec::Json]] {
+    match v {
+      Arr(xs) => Some(xs)
+      Str(s) if s != "" => match base_codec::json_parse(s) { Ok(Arr(xs)) => Some(xs); _ => None }
+      _ => None
+    }
+  }
+  let empty_v = fn(v : base_codec::Json) -> Bool {
+    match v {
+      Null => true
+      Str(s) => s == "" || s == "[]"
+      Arr(xs) => xs.length() == 0
+      _ => false
+    }
+  }
+  match (parse_arr(cur_att), parse_arr(row_att)) {
+    (Some(ca), Some(ra)) => {
+      if ra.length() == 0 { return cur_att }
+      if ca.length() == 0 { return if row_att is Str(_) { row_att } else { base_codec::json_str(base_codec::json_stringify(row_att)) } }
+      let seen : Map[String, Bool] = Map::new()
       let out : Array[base_codec::Json] = []
-      for src in [la.unwrap_or([]), lb.unwrap_or([])] {
-        for n in src { if !seen.contains(n) { seen.set(n, true); out.push(sql_db::int64_to_json(n)) } }
+      for x in ca { seen.set(handoff_att_identity(x), true); out.push(x) }
+      let mut added = false
+      for x in ra {
+        let k = handoff_att_identity(x)
+        if !seen.contains(k) { seen.set(k, true); out.push(x); added = true }
       }
-      base_codec::json_obj([(tid_s, base_codec::json_arr(out))])
+      if !added { return cur_att }
+      if cur_att is Arr(_) { base_codec::json_arr(out) } else { base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(out))) }
     }
+    _ => if empty_v(cur_att) && !empty_v(row_att) { row_att } else { cur_att }
   }
 }
 
-/// Stashes visibility marks and deferred auxiliary entry rows (`closed_cards`/`entry_proposals`/
-/// `proposal_outcomes`/`dismissed`) for reused threads during `prepared` staging.
-fn handoff_connect_stash_marks_in_tx(
-  t : sql_db::Db,
-  handoff_id : String,
-  session_key : String,
-  tid : Int64,
-  marks : Array[(String, String)],
-  aux_rows~ : Array[(String, base_codec::Json)] = [],
-) -> Result[Unit, String] {
-  if handoff_id == "" || (marks.length() == 0 && aux_rows.length() == 0) { return Ok(()) }
-  let mkey = handoff_connect_marks_key(handoff_id)
-  let prev = match ix(station_store::handed_in(t, mkey))? { Some(h) => h.record; None => base_codec::json_obj([]) }
-  let tid_s = tid.to_string()
-  let mut cur = match prop(prev, tid_s) { Obj(_) => prop(prev, tid_s); _ => base_codec::json_obj([]) }
-  for pair in marks {
-    let (tbl, viewer) = pair
-    if viewer == "" { continue }
-    let existing = values(prop(cur, tbl))
-    let mut found = false
-    for v in existing { if v is Str(s) && s == viewer { found = true; break } }
-    if !found { existing.push(base_codec::json_str(viewer)) }
-    cur = with_key(cur, tbl, base_codec::json_arr(existing))
-  }
-  if aux_rows.length() > 0 {
-    let aux = values(prop(cur, "_aux"))
-    for pair in aux_rows {
-      aux.push(base_codec::json_obj([("table", base_codec::json_str(pair.0)), ("row", pair.1)]))
+/// Monotonically upserts a `deferred_files` row on `(thread, n, file_id)`, tolerating legacy schemas
+/// lacking optional columns (`thumb_url`, `width`, `height`, `upload_name`).
+fn handoff_connect_upsert_deferred_file_in_tx(t : sql_db::Db, tid : Int64, row : base_codec::Json) -> Result[Unit, String] {
+  if !ix(t.has_schema("table", "deferred_files"))? { return Ok(()) }
+  let fid = field(row, "file_id")
+  let n = handoff_json_i64(row, "n", -1L)
+  if fid == "" || n < 0L { return Ok(()) }
+  let cols : Map[String, Bool] = Map::new()
+  for cr in ix(t.all("PRAGMA table_info(deferred_files)", []))? { cols.set(text_column(cr, "name"), true) }
+  let names : Array[String] = ["thread", "n", "file_id", "name", "size", "url", "ord", "resolved_at"]
+  let vals : Array[base_codec::Json] = [
+    sql_db::int64_to_json(tid), sql_db::int64_to_json(n), base_codec::json_str(fid),
+    base_codec::json_str({ let nm = field(row, "name"); if nm != "" { nm } else { "file" } }),
+    sql_db::int64_to_json(handoff_json_i64(row, "size", 0L)),
+    handoff_json_opt_val(row, "url"),
+    sql_db::int64_to_json(handoff_json_i64(row, "ord", 0L)),
+    handoff_json_opt_val(row, "resolved_at"),
+  ]
+  let updates : Array[String] = [
+    "url=COALESCE(NULLIF(deferred_files.url,''), NULLIF(excluded.url,''))",
+    "resolved_at=COALESCE(deferred_files.resolved_at, excluded.resolved_at)",
+  ]
+  for opt_col in ["thumb_url", "width", "height", "upload_name"] {
+    if cols.contains(opt_col) {
+      names.push(opt_col)
+      vals.push(handoff_json_opt_val(row, opt_col))
+      if opt_col == "width" || opt_col == "height" {
+        updates.push(opt_col + "=COALESCE(deferred_files." + opt_col + ", excluded." + opt_col + ")")
+      } else {
+        updates.push(opt_col + "=COALESCE(NULLIF(deferred_files." + opt_col + ",''), NULLIF(excluded." + opt_col + ",''))")
+      }
     }
-    cur = with_key(cur, "_aux", base_codec::json_arr(aux))
   }
-  ix(station_store::handed_in_keep(t, mkey, session_key, HANDOFF_CONNECT_MARKS_STATE, record=with_key(prev, tid_s, cur)))
+  let ph : Array[String] = []
+  for i in 0..<names.length() { ph.push("?" + (i + 1).to_string()) }
+  let sql = "INSERT INTO deferred_files(" + names.join(",") + ") VALUES(" + ph.join(",") + ") ON CONFLICT(thread, n, file_id) DO UPDATE SET " + updates.join(", ")
+  let _ = ix(t.run(sql, vals))?
+  Ok(())
 }
 
-/// Applies stashed visibility marks, `srcVisibility`, and deferred aux entry rows upon activation
+/// When activating a `ts`-reused message already present on target (e.g. local manual-archive row),
+/// merges missing `quotes` and unioned `attachments` via an edit entry without clobbering newer edits.
+fn handoff_connect_merge_reused_message_in_tx(t : sql_db::Db, tid : Int64, ex_n : Int64, row : base_codec::Json, now : Int64) -> Result[Bool, String] {
+  if field(row, "kind") != "message" || ex_n <= 0L { return Ok(false) }
+  let tid_j = sql_db::int64_to_json(tid)
+  let n_j = sql_db::int64_to_json(ex_n)
+  let ex = match ix(t.first("SELECT ts, author_kind, author, text, attachments, quotes FROM entries WHERE thread=?1 AND n=?2 AND kind='message' LIMIT 1", [tid_j, n_j]))? {
+    Some(r) => r
+    None => return Ok(false)
+  }
+  let last = ix(last_edit(t, tid_j, n_j))?
+  let cur_q_s = match as_edited(ex, last, "quotes") { Str(s) => s; _ => "" }
+  let src_q_s = field(row, "quotes")
+  let need_q = cur_q_s == "" && src_q_s != ""
+  let cur_text = text_column(last.unwrap_or(ex), "text")
+  let orig_text = text_column(ex, "text")
+  let src_text = field(row, "text")
+  let cur_att = as_edited(ex, last, "attachments")
+  let next_att = handoff_merge_attachments_json(cur_att, handoff_json_opt_val(row, "attachments"))
+  let att_changed = !handoff_connect_same_opt_val(cur_att, next_att)
+  let mut next_text = cur_text
+  if need_q && src_text != "" {
+    if cur_text == orig_text && (orig_text == "" || src_text.ends_with("\n\n" + orig_text)) {
+      next_text = src_text
+    } else if orig_text != "" && src_text.ends_with("\n\n" + orig_text) {
+      let prefix = src_text.slice(0, src_text.length() - orig_text.length() - 2)
+      if prefix != "" && !cur_text.starts_with(prefix + "\n\n") {
+        next_text = prefix + "\n\n" + cur_text
+      }
+    }
+  }
+  if !need_q && !att_changed && next_text == cur_text { return Ok(false) }
+  let next_q = if need_q { base_codec::json_str(src_q_s) } else { as_edited(ex, last, "quotes") }
+  let ek = text_column(ex, "author_kind")
+  let author = text_column(ex, "author")
+  let _ = ix(insert_edit_entry_in_tx(t, tid, ex_n, if ek != "" { ek } else { "person" }, author, next_text, next_att, next_q, now))?
+  if next_text != cur_text {
+    ix(sync_connect_edit_ver_text_if_present_in_tx(t, tid, text_column(ex, "ts"), next_text, author))?
+  }
+  Ok(true)
+}
+
+/// Applies `srcVisibility`, `srcTitle`, `srcMeta`, and any legacy stashed marks upon activation
 /// (`was_coming` -> live): aligns exclusive bounce-backs and `INSERT OR IGNORE` merges shared rooms.
 fn handoff_connect_apply_staged_marks_in_tx(
   t : sql_db::Db,
@@ -449,57 +385,82 @@ fn handoff_connect_apply_staged_marks_in_tx(
       Err(e) => return Err(e.message)
     }
     let was_exclusive = !(prop(rb, "wasExclusive") is Bool(false))
+    let is_native = prop(rb, "isNative") is Bool(true)
     let align = was_handed && !has_other && was_exclusive
-    if align && prop(rb, "srcVisibility") is Obj(_) {
-      let sv = prop(rb, "srcVisibility")
-      ix(t.run(
-        "UPDATE threads SET default_hidden=?1, shown_at=?2, hidden_at=?3, hidden_by=?4 WHERE id=?5",
-        [
-          sql_db::int64_to_json(handoff_json_i64(sv, "default_hidden", 0L)),
-          handoff_json_opt_val(sv, "shown_at"), handoff_json_opt_val(sv, "hidden_at"),
-          handoff_json_opt_val(sv, "hidden_by"), tid_j,
-        ],
-      ))?
-    }
-    if prop(rb, "srcTitle") is Obj(_) {
+    if is_native && !has_other && was_exclusive {
       let st = prop(rb, "srcTitle")
-      let has_title = prop(st, "hasTitle") is Bool(true)
-      let title_val = handoff_json_opt_val(st, "title")
-      let auto_title = field(st, "autoTitle")
-      if align {
-        if has_title {
-          match title_val {
-            Str(s) if s != "" => { let _ = ix(t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(s), tid_j], tid))? }
-            Null => { let _ = ix(t.run_outflow_thread("UPDATE threads SET title=NULL WHERE id=?1", [tid_j], tid))? }
-            _ => ()
-          }
-        }
-      } else if title_val is Str(s) && s != "" {
-        let _ = ix(t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2 AND (title IS NULL OR title='')", [base_codec::json_str(s), tid_j], tid))?
-      }
-      if auto_title != "" {
-        ix(t.run_outflow_thread(
-          "UPDATE threads SET auto_title=?1, auto_title_n=COALESCE(?2,auto_title_n), auto_title_changes=MAX(auto_title_changes, ?3) WHERE id=?4 AND (title IS NULL OR title='') AND (auto_title IS NULL OR auto_title='')",
-          [base_codec::json_str(auto_title), handoff_json_opt_val(st, "autoTitleN"), sql_db::int64_to_json(handoff_json_i64(st, "autoTitleChanges", 0L)), tid_j],
-          tid,
-        ))?
-      }
-    }
-    if was_handed && prop(rb, "srcMeta") is Obj(_) {
       let sm = prop(rb, "srcMeta")
+      let sv = prop(rb, "srcVisibility")
+      let has_title = if st is Obj(_) && prop(st, "hasTitle") is Bool(true) { 1 } else { 0 }
+      let auto_title = if st is Obj(_) { let a = field(st, "autoTitle"); if a != "" { base_codec::json_str(a) } else { base_codec::json_null() } } else { base_codec::json_null() }
+      let created_at = if sm is Obj(_) { handoff_json_i64(sm, "created_at", 0L) } else { 0L }
       let _ = ix(t.run(
-        "UPDATE threads SET project=COALESCE(project,?1), project_locked=CASE WHEN project_locked=0 THEN ?2 ELSE project_locked END, auto_project=CASE WHEN ?1 IS NOT NULL THEN ?3 ELSE auto_project END, tags=COALESCE(tags,?4), links=COALESCE(links,?5), created_by=COALESCE(created_by,?6), created_at=CASE WHEN ?7>0 AND ?7<created_at THEN ?7 ELSE created_at END WHERE id=?8",
+        "UPDATE threads SET title=CASE WHEN ?17=1 THEN ?1 ELSE title END, auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=COALESCE(?14,created_by), created_at=CASE WHEN ?15>0 THEN ?15 ELSE created_at END WHERE id=?16",
         [
+          handoff_json_opt_val(st, "title"), auto_title, handoff_json_opt_val(st, "autoTitleN"),
+          sql_db::int64_to_json(handoff_json_i64(st, "autoTitleChanges", 0L)),
           handoff_json_opt_val(sm, "project"),
           sql_db::int64_to_json(handoff_json_i64(sm, "project_locked", 0L)),
           sql_db::int64_to_json(handoff_json_i64(sm, "auto_project", 1L)),
-          handoff_json_opt_val(sm, "tags"),
-          handoff_json_opt_val(sm, "links"),
-          handoff_json_opt_val(sm, "created_by"),
-          sql_db::int64_to_json(handoff_json_i64(sm, "created_at", 0L)),
-          tid_j,
+          handoff_json_opt_val(sm, "tags"), handoff_json_opt_val(sm, "links"),
+          sql_db::int64_to_json(handoff_json_i64(sv, "default_hidden", 0L)),
+          handoff_json_opt_val(sv, "shown_at"), handoff_json_opt_val(sv, "hidden_at"),
+          handoff_json_opt_val(sv, "hidden_by"), handoff_json_opt_val(sm, "created_by"),
+          sql_db::int64_to_json(created_at), tid_j, base_codec::json_int(has_title),
         ],
       ))?
+    } else {
+      if align && prop(rb, "srcVisibility") is Obj(_) {
+        let sv = prop(rb, "srcVisibility")
+        ix(t.run(
+          "UPDATE threads SET default_hidden=?1, shown_at=?2, hidden_at=?3, hidden_by=?4 WHERE id=?5",
+          [
+            sql_db::int64_to_json(handoff_json_i64(sv, "default_hidden", 0L)),
+            handoff_json_opt_val(sv, "shown_at"), handoff_json_opt_val(sv, "hidden_at"),
+            handoff_json_opt_val(sv, "hidden_by"), tid_j,
+          ],
+        ))?
+      }
+      if prop(rb, "srcTitle") is Obj(_) {
+        let st = prop(rb, "srcTitle")
+        let has_title = prop(st, "hasTitle") is Bool(true)
+        let title_val = handoff_json_opt_val(st, "title")
+        let auto_title = field(st, "autoTitle")
+        if align {
+          if has_title {
+            match title_val {
+              Str(s) if s != "" => { let _ = ix(t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2", [base_codec::json_str(s), tid_j], tid))? }
+              Null => { let _ = ix(t.run_outflow_thread("UPDATE threads SET title=NULL WHERE id=?1", [tid_j], tid))? }
+              _ => ()
+            }
+          }
+        } else if title_val is Str(s) && s != "" {
+          let _ = ix(t.run_outflow_thread("UPDATE threads SET title=?1 WHERE id=?2 AND (title IS NULL OR title='')", [base_codec::json_str(s), tid_j], tid))?
+        }
+        if auto_title != "" {
+          ix(t.run_outflow_thread(
+            "UPDATE threads SET auto_title=?1, auto_title_n=COALESCE(?2,auto_title_n), auto_title_changes=MAX(auto_title_changes, ?3) WHERE id=?4 AND (title IS NULL OR title='') AND (auto_title IS NULL OR auto_title='')",
+            [base_codec::json_str(auto_title), handoff_json_opt_val(st, "autoTitleN"), sql_db::int64_to_json(handoff_json_i64(st, "autoTitleChanges", 0L)), tid_j],
+            tid,
+          ))?
+        }
+      }
+      if was_handed && prop(rb, "srcMeta") is Obj(_) {
+        let sm = prop(rb, "srcMeta")
+        let _ = ix(t.run(
+          "UPDATE threads SET project=COALESCE(project,?1), project_locked=CASE WHEN project_locked=0 THEN ?2 ELSE project_locked END, auto_project=CASE WHEN ?1 IS NOT NULL THEN ?3 ELSE auto_project END, tags=COALESCE(tags,?4), links=COALESCE(links,?5), created_by=COALESCE(created_by,?6), created_at=CASE WHEN ?7>0 AND ?7<created_at THEN ?7 ELSE created_at END WHERE id=?8",
+          [
+            handoff_json_opt_val(sm, "project"),
+            sql_db::int64_to_json(handoff_json_i64(sm, "project_locked", 0L)),
+            sql_db::int64_to_json(handoff_json_i64(sm, "auto_project", 1L)),
+            handoff_json_opt_val(sm, "tags"),
+            handoff_json_opt_val(sm, "links"),
+            handoff_json_opt_val(sm, "created_by"),
+            sql_db::int64_to_json(handoff_json_i64(sm, "created_at", 0L)),
+            tid_j,
+          ],
+        ))?
+      }
     }
     for tbl in ["hidden_chats", "shown_chats", "muted_chats", "kept_chats"] {
       if align { handoff_cleared(t.run("DELETE FROM " + tbl + " WHERE thread=?1", [tid_j]))? }

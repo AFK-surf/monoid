@@ -66,9 +66,11 @@ test "cross_station_handoff_connect_history: (r5-p0-1) real A->B->C composes thr
   chh_must(db_a.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,10,'message','chat-a-tail','person','lin@example.com','A chat tail after export',5001)", [sql_db::int64_to_json(tid_chat_a)]).is_ok(), "seed A chat tail")
   let going_ab = match handoff_threads_go(db_a, owner_a, rec_ab_prep, now + 50L, home_ws="ws-1") { Ok(g) => g; Err(e) => panic(e) }
   // Force deltaPending=true via handoff_threads_recover path (keep B unactivated by origin).
-  chh_must(handoff_step(db_b, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, "ws-1")?; Ok(()) }).is_ok(), "B self-activate SQLite")
-  let in_b_self = match handoff_record(handoff_in_path(dir_b, key)) { Ok(Some(m)) => m; _ => panic("missing B in-record") }
-  chh_must(handoff_write_json(handoff_in_path(dir_b, key), with_key(with_key(in_b_self, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(false))), "mark B self-activated")
+  let in_b_self0 = match handoff_record(handoff_in_path(dir_b, key)) { Ok(Some(m)) => m; _ => panic("missing B in-record") }
+  let se_b = handoff_n_map_load(prop(in_b_self0, "entryNMap"))
+  let sl_b = handoff_n_map_load(prop(in_b_self0, "letterNMap"))
+  chh_must(handoff_step(db_b, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, "ws-1", handoff_id=field(in_b_self0, "handoffId"), entry_n_map=se_b, letter_n_map=sl_b)?; Ok(()) }).is_ok(), "B self-activate SQLite")
+  chh_must(handoff_write_json(handoff_in_path(dir_b, key), with_key(with_key(with_key(with_key(in_b_self0, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(false)), "entryNMap", handoff_n_map_to_json(se_b)), "letterNMap", handoff_n_map_to_json(sl_b))), "mark B self-activated")
   // Confirm B renamed A's native CHAT room.
   let b_chat_tts = chh_text(db_b, "SELECT thread_ts AS v FROM threads WHERE home=?1 AND surface='chat' LIMIT 1", [base_codec::json_str(key)])
   chh_must(b_chat_tts != "ch-3s-collide" && b_chat_tts != "<none>", "B renamed colliding CHAT thread_ts, got " + b_chat_tts)
@@ -241,34 +243,46 @@ test "cross_station_handoff_connect_history: (r5-p1-2..6) crash sweep+abort, ret
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND thread=?2 AND n=10 AND delivered_at IS NULL", [base_codec::json_str(k3), sql_db::int64_to_json(t3)]) == 0L, "P1 #3: replied msg stays delivered")
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM deliveries WHERE session=?1 AND thread=?2 AND n=12 AND delivered_at IS NULL", [base_codec::json_str(k3), sql_db::int64_to_json(t3)]) == 1L, "P1 #3: unanswered msg restored")
 
-  // P1 #4: shared room undo log deletes Page 1 (101) & crashed Page 2 (102) without overwriting sibling title; drop_in_tx guards coming:<ws>.
+  // P1 #4: shared room connect_stage isolates Page 1 (101) & crashed Page 2 (102) from formal tables without overwriting sibling title; drop_in_tx guards coming:<ws>.
   let k4 = "feishu-1:oc_p14:om_p14"
   let t4 = chh_seed_rich_session(db, k4, "feishu-1", "feishu:feishu-1", "oc_p14", "om_p14", 1)
   chh_must(db.run("INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, workspace, token, created_at, last_active_at, ws) VALUES('sib-14','feishu-1','thread','claude','prof-1',0,'/tmp/s','tok-s14',1000,1000,'ws-1')", []).is_ok(), "sib-14")
   chh_must(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,'sib-14','feishu-1',1000,NULL)", [sql_db::int64_to_json(t4)]).is_ok(), "bind sib-14")
   chh_must(db.run("UPDATE threads SET title='Sibling New Title' WHERE id=?1", [sql_db::int64_to_json(t4)]).is_ok(), "sib updates title")
-  chh_must(db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,101,'message','u-101','person','lin@example.com','p1',3001),(?1,102,'message','u-102','person','lin@example.com','p2',3002),(?1,200,'message','sib-200','person','sib@example.com','sib',3003)", [sql_db::int64_to_json(t4)]).is_ok(), "insert 101, 102, sib 200")
-  chh_must(db.run("INSERT OR REPLACE INTO reads(viewer, thread, n, at) VALUES('v-hit@example.com',?1,101,3001),('v-new@example.com',?1,101,3001),('v-sib@example.com',?1,200,3003)", [sql_db::int64_to_json(t4)]).is_ok(), "seed shared reads")
-  chh_must(db.run("INSERT OR REPLACE INTO thread_mentions(viewer, thread, n, at) VALUES('v-hit@example.com',?1,101,3001),('v-sib@example.com',?1,200,3003)", [sql_db::int64_to_json(t4)]).is_ok(), "seed shared mentions")
-  chh_must(handoff_step(db, fn(t) { handoff_connect_undo_merge_in_tx(t, "ho-p14", k4, t4, [102L], []) }).is_ok(), "persist undo log for 102")
+  chh_must(db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,200,'message','sib-200','person','sib@example.com','sib',3003)", [sql_db::int64_to_json(t4)]).is_ok(), "insert sib 200")
+  chh_must(db.run("INSERT OR REPLACE INTO reads(viewer, thread, n, at) VALUES('v-hit@example.com',?1,1,1000),('v-sib@example.com',?1,200,3003)", [sql_db::int64_to_json(t4)]).is_ok(), "seed shared reads")
+  chh_must(db.run("INSERT OR REPLACE INTO thread_mentions(viewer, thread, n, at) VALUES('v-sib@example.com',?1,200,3003)", [sql_db::int64_to_json(t4)]).is_ok(), "seed shared mentions")
+  let st_p14_p1 = [
+    base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([base_codec::json_obj([("n", base_codec::json_int(101)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("u-101")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("p1")), ("at", base_codec::json_int(3001))])]))]),
+    base_codec::json_obj([("table", base_codec::json_str("reads")), ("rows", base_codec::json_arr([base_codec::json_obj([("viewer", base_codec::json_str("v-hit@example.com")), ("n", base_codec::json_int(101)), ("at", base_codec::json_int(3001))]), base_codec::json_obj([("viewer", base_codec::json_str("v-new@example.com")), ("n", base_codec::json_int(101)), ("at", base_codec::json_int(3001))])]))]),
+    base_codec::json_obj([("table", base_codec::json_str("thread_mentions")), ("rows", base_codec::json_arr([base_codec::json_obj([("viewer", base_codec::json_str("v-hit@example.com")), ("n", base_codec::json_int(101)), ("at", base_codec::json_int(3001))])]))]),
+  ]
+  let st_p14_p2 = [
+    base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([base_codec::json_obj([("n", base_codec::json_int(102)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("u-102")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("p2")), ("at", base_codec::json_int(3002))])]))]),
+  ]
+  chh_must(handoff_step(db, fn(t) {
+    handoff_connect_stage_page_in_tx(t, "ho-p14", k4, t4, "p1", st_p14_p1, "station-a", "station-b", "")?;
+    handoff_connect_stage_page_in_tx(t, "ho-p14", k4, t4, "p2", st_p14_p2, "station-a", "station-b", "")
+  }).is_ok(), "persist connect_stage pages 101 & 102")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND n IN (101,102)", [sql_db::int64_to_json(t4)]) == 0L, "P1 #4: staged rows absent from formal entries")
   // drop_in_tx rejects live session (not coming:ws-1).
   chh_must(handoff_step(db, fn(t) { handoff_connect_drop_in_tx(t, k4, "ws-1", "station-a", [], handoff_id="ho-p14") }).is_err(), "P1 #4: drop_in_tx rejects non-coming session")
   chh_must(db.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(k4)]).is_ok(), "stage coming")
   let rb4 = base_codec::json_obj([
-    ("thread", sql_db::int64_to_json(t4)), ("prevLeftAt", base_codec::json_int(1500)),
-    ("prevMeta", base_codec::json_obj([("title", base_codec::json_str("Old Title"))])),
-    ("prevReads", base_codec::json_arr([base_codec::json_obj([("viewer", base_codec::json_str("v-hit@example.com")), ("n", base_codec::json_int(1)), ("at", base_codec::json_int(1000))])])),
+    ("thread", sql_db::int64_to_json(t4)), ("leftAt", base_codec::json_int(1500)),
+    ("wasExclusive", base_codec::json_bool(false)),
+    ("srcTitle", base_codec::json_str("Old Title")),
   ])
-  let ie4 = base_codec::json_obj([(t4.to_string(), base_codec::json_arr([base_codec::json_int(101)]))])
   chh_must(handoff_step(db, fn(t) {
-    handoff_connect_unstage_in_tx(t, k4, "ws-1", base_codec::json_obj([("ws", base_codec::json_str("handed:ws-1"))]), [rb4], [], inserted_entries=ie4, handoff_id="ho-p14")
+    handoff_connect_unstage_in_tx(t, k4, "ws-1", base_codec::json_obj([("ws", base_codec::json_str("handed:ws-1"))]), [rb4], [], handoff_id="ho-p14")
   }).is_ok(), "unstage shared room")
-  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND n IN (101,102)", [sql_db::int64_to_json(t4)]) == 0L, "P1 #4: both 101 and crashed 102 deleted")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND n IN (101,102)", [sql_db::int64_to_json(t4)]) == 0L, "P1 #4: both 101 and crashed 102 absent")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM handed_in WHERE handoff LIKE 'connect_stage%:ho-p14%'", []) == 0L, "P1 #4: connect_stage cleared on unstage")
   chh_must(chh_text(db, "SELECT title AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(t4)]) == "Sibling New Title", "P1 #4: sibling title NOT overwritten")
-  chh_must(chh_int(db, "SELECT n AS c FROM reads WHERE thread=?1 AND viewer='v-hit@example.com'", [sql_db::int64_to_json(t4)]) == 1L && chh_int(db, "SELECT at AS c FROM reads WHERE thread=?1 AND viewer='v-hit@example.com'", [sql_db::int64_to_json(t4)]) == 1000L, "P1 #4: hit read reverted to prev (1, 1000)")
-  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM reads WHERE thread=?1 AND viewer='v-new@example.com'", [sql_db::int64_to_json(t4)]) == 0L, "P1 #4: new read pointing at deleted 101 removed")
+  chh_must(chh_int(db, "SELECT n AS c FROM reads WHERE thread=?1 AND viewer='v-hit@example.com'", [sql_db::int64_to_json(t4)]) == 1L && chh_int(db, "SELECT at AS c FROM reads WHERE thread=?1 AND viewer='v-hit@example.com'", [sql_db::int64_to_json(t4)]) == 1000L, "P1 #4: hit read stays (1, 1000)")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM reads WHERE thread=?1 AND viewer='v-new@example.com'", [sql_db::int64_to_json(t4)]) == 0L, "P1 #4: new staged read never written")
   chh_must(chh_int(db, "SELECT n AS c FROM reads WHERE thread=?1 AND viewer='v-sib@example.com'", [sql_db::int64_to_json(t4)]) == 200L, "P1 #4: sibling read untouched")
-  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM thread_mentions WHERE thread=?1 AND n=101", [sql_db::int64_to_json(t4)]) == 0L && chh_int(db, "SELECT COUNT(*) AS c FROM thread_mentions WHERE thread=?1 AND n=200", [sql_db::int64_to_json(t4)]) == 1L, "P1 #4: deleted mention removed, sibling mention kept")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM thread_mentions WHERE thread=?1 AND n=101", [sql_db::int64_to_json(t4)]) == 0L && chh_int(db, "SELECT COUNT(*) AS c FROM thread_mentions WHERE thread=?1 AND n=200", [sql_db::int64_to_json(t4)]) == 1L, "P1 #4: staged mention never written, sibling mention kept")
 
   // P0 #1 (4-station A->B->C->D inductive composition + hop_resolved precedence over mid_src).
   // Collisions at every hop: A(tid=10, n=1) -> B(tid=20, n=2) -> C(tid=30, n=5) -> D(tid=40, n=9).

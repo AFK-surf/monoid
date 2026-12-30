@@ -296,7 +296,7 @@ fn remote_or_local_download_inbound_files(
           None => continue
         }
         let latest = t.first(
-          "SELECT text, attachments FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1",
+          "SELECT text, attachments, quotes FROM entries WHERE thread=?1 AND target=?2 AND n>?2 AND kind='edit' ORDER BY n DESC LIMIT 1",
           [sql_db::int64_to_json(tid), sql_db::int64_to_json(orig_n)],
         )?
         let cur_text = match latest { Some(lr) => text_column(lr, "text"); None => text_column(orig, "text") }
@@ -311,6 +311,7 @@ fn remote_or_local_download_inbound_files(
             Some(r) => match sql_db::row_val(r, "next_n") { Num(d, _) => d.to_int64(); _ => orig_n + 1L }
             None => orig_n + 1L
           }
+          let cur_quotes = as_edited(orig, latest, "quotes")
           let _ = t.run_thread_entry(
             "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,attachments,quotes,at,target) VALUES(?1,?2,'edit',NULL,?3,?4,?5,?6,?7,?8,?9)",
             [
@@ -320,7 +321,7 @@ fn remote_or_local_download_inbound_files(
               base_codec::json_str(text_column(orig, "author")),
               base_codec::json_str(cur_text),
               base_codec::json_str(base_codec::json_stringify(base_codec::json_arr(cur_atts))),
-              sql_db::row_val(orig, "quotes"),
+              cur_quotes,
               sql_db::int64_to_json(now),
               sql_db::int64_to_json(orig_n),
             ],

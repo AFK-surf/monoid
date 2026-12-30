@@ -318,7 +318,7 @@ test "cross_station_handoff_connect_history: (r11-p0-4,p1-5) connect_done reconc
 
   // P1 #5: replay-before-write in `handoff_connect_finish_hop_done` leaves `in-*.json` unconfirmed if replay fails,
   // then completes replay before writing `in-*.json` on retry.
-  chh_must(handoff_step(db_c, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, "ws-1")?; Ok(()) }).is_ok(), "activate C ws")
+  chh_must(handoff_step(db_c, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, "ws-1", handoff_id=hid_bc)?; Ok(()) }).is_ok(), "activate C ws")
   chh_must(db_c.exec("CREATE TRIGGER fail_r11_replay BEFORE INSERT ON entries BEGIN SELECT RAISE(ABORT, 'replay boom'); END;").is_ok(), "install replay fail trigger")
   let fail_fin = handoff_connect_finish_hop_done(db_c, owner_c, dir_c, key, Some(rec_c), None, Map::new(), Map::new())
   chh_must(match fail_fin { Err(e) => e.contains("replay boom"); _ => false }, "P1 #5: replay failure aborts finish_hop_done")

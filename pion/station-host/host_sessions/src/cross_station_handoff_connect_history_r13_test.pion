@@ -163,14 +163,14 @@ test "cross_station_handoff_connect_history: (r13-p0-4,5) shared abort preserves
   chh_must(db.run("INSERT INTO thread_sessions(thread, session, connect, joined_at, left_at) VALUES(?1,?2,'feishu-1',1000,NULL),(?3,?2,'feishu-1',1000,NULL),(?3,?4,'feishu-1',1000,NULL)", [sql_db::int64_to_json(tid1), base_codec::json_str(sib), sql_db::int64_to_json(tid2), base_codec::json_str(sk)]).is_ok(), "bind sibling + sk")
   chh_must(db.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(sk)]).is_ok(), "stage sk coming")
 
-  // P0 #4: room 2 has local pending_edit for m-r2; staging m-r2 (flush_pending=false) + abort keeps pending_edit intact with 0 orphan edits.
+  // P0 #4: room 2 has local pending_edit for m-r2; staging m-r2 in connect_stage + abort keeps pending_edit intact with 0 orphan edits.
   chh_must(handoff_step(db, fn(t) {
     ix(stash_pending_edit_in_tx(t, tid2, "m-r2", "lin@example.com", "r2-edited", 200L, 2000L))?;
     ix(handoff_connect_stash_edit_in_tx(t, "hid-r13", sk, tid1, "m-1", "lin@example.com", "r1-local", 150L, local_received=true))?;
     let m2 = base_codec::json_obj([("n", base_codec::json_int(1)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("m-r2")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("r2-orig")), ("at", base_codec::json_int(100))])
-    handoff_connect_insert_row_in_tx(t, "entries", tid2, sk, m2, Map::new(), Map::new(), ins_entries=[], fref_id="hid-r13")?;
-    handoff_connect_undo_merge_in_tx(t, "hid-r13", sk, tid2, [1L], [])
-  }).is_ok(), "stage m-r2 + undo")
+    let tb = [base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([m2]))])]
+    handoff_connect_stage_page_in_tx(t, "hid-r13", sk, tid2, "p1", tb, "station-a", "station-b", "")
+  }).is_ok(), "stage m-r2 in connect_stage")
   let rebound = [
     base_codec::json_obj([("thread", sql_db::int64_to_json(tid1)), ("wasExclusive", base_codec::json_bool(false))]),
     base_codec::json_obj([("thread", sql_db::int64_to_json(tid2)), ("wasExclusive", base_codec::json_bool(false))]),

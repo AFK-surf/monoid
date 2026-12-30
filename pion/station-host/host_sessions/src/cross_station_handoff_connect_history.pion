@@ -322,26 +322,6 @@ fn handoff_legacy_prepare_threads_in_tx(
   Ok(bound_tids)
 }
 
-fn handoff_connect_rebound_contains(meta : base_codec::Json, tid : Int64) -> Bool {
-  for rb in values(prop(meta, "reboundThreads")) {
-    if handoff_json_i64(rb, "thread", 0L) == tid { return true }
-  }
-  false
-}
-
-fn handoff_connect_append_inserted_ns(meta_obj : base_codec::Json, tid_s : String, added : Array[Int64]) -> base_codec::Json {
-  if added.length() == 0 { return meta_obj }
-  let seen : Map[Int64, Bool] = Map::new()
-  let merged : Array[base_codec::Json] = []
-  for v in values(prop(meta_obj, tid_s)) {
-    match v { Num(n, _) => { let i = n.to_int64(); if !seen.contains(i) { seen.set(i, true); merged.push(sql_db::int64_to_json(i)) } }; _ => () }
-  }
-  for i in added {
-    if !seen.contains(i) { seen.set(i, true); merged.push(sql_db::int64_to_json(i)) }
-  }
-  with_key(meta_obj, tid_s, base_codec::json_arr(merged))
-}
-
 fn handoff_connect_alloc_next_n(t : sql_db::Db, table : String, tid_j : base_codec::Json, floor : Int64) -> Result[Int64, String] {
   let max_n = match t.first("SELECT COALESCE(MAX(n),0) AS n FROM " + table + " WHERE thread=?1", [tid_j]) {
     Ok(Some(nr)) => int_column(nr, "n")
@@ -418,7 +398,9 @@ fn handoff_connect_insert_row_in_tx(
     if ts != "" {
       match t.first("SELECT n FROM entries WHERE thread=?1 AND ts=?2 LIMIT 1", [tid_j, base_codec::json_str(ts)]) {
         Ok(Some(ex)) => {
-          note_dedup(entry_n_map, src_n, int_column(ex, "n"))
+          let ex_n = int_column(ex, "n")
+          let _ = handoff_connect_merge_reused_message_in_tx(t, tid, ex_n, row, handoff_json_i64(row, "at", 0L))?
+          note_dedup(entry_n_map, src_n, ex_n)
           if allow_fref && src_n > 0L { handoff_connect_flush_frefs_in_tx(t, session_key, tid, src_n, entry_n_map, letter_n_map, ins_entries, fref_id~)? }
           return Ok(())
         }
@@ -573,6 +555,16 @@ fn handoff_connect_insert_row_in_tx(
     note_src_max(letter_n_map, src_n)
     return Ok(())
   }
+  if table == "deferred_files" {
+    let df_row = match opt(r, "n") {
+      Num(rn, _) => match entry_n_map.get(tid_s + ":" + rn.to_int64().to_string()) {
+        Some(mn) => with_key(r, "n", sql_db::int64_to_json(mn))
+        None => r
+      }
+      _ => r
+    }
+    return handoff_connect_upsert_deferred_file_in_tx(t, tid, df_row)
+  }
   if table == "deliveries" || table == "letter_deliveries" {
     return Err("unsupported connect handoff table " + table)
   }
@@ -587,27 +579,7 @@ fn handoff_connect_insert_row_in_tx(
   } else {
     r
   }
-  let viewer_track = track_viewers && (table == "reads" || table == "thread_mentions")
-  let viewer_name = if viewer_track {
-    let raw = field(row, "viewer")
-    if table == "thread_mentions" { jscase::lower(raw) } else { raw }
-  } else { "" }
-  let before_v = if viewer_track && viewer_name != "" { handoff_connect_snapshot_viewer_in_tx(t, table, tid_j, viewer_name)? } else { None }
-  handoff_chat_insert_row_in_tx(t, table, tid, session_key, row, from~, here~, link~)?;
-  if viewer_track && viewer_name != "" {
-    let after_v = handoff_connect_snapshot_viewer_in_tx(t, table, tid_j, viewer_name)?
-    let changed = match (before_v, after_v) {
-      (None, Some(_)) => true
-      (Some(b), Some(a)) => !handoff_connect_same_opt_val(b.0, a.0) || !handoff_connect_same_opt_val(b.1, a.1)
-      _ => false
-    }
-    if changed {
-      if let Some(a) = after_v {
-        if table == "reads" { changed_reads.push((viewer_name, before_v, a.0, a.1)) } else { changed_mentions.push((viewer_name, before_v, a.0, a.1)) }
-      }
-    }
-  }
-  Ok(())
+  handoff_chat_insert_row_in_tx(t, table, tid, session_key, row, from~, here~, link~)
 }
 
 /// Target-side paginated row staging RPC (`session.handoff.rows`) for Phase 1 connect sessions.
@@ -693,8 +665,8 @@ fn handoff_handle_connect_rows(
   if total > HANDOFF_CHAT_PAGE_LIMIT { return Err("too many rows in single page") }
   let here = field(meta, "here")
   let link = field(meta, "link")
-  let dst_entry_map = handoff_n_map_load(prop(meta, "entryNMap"))
-  let dst_letter_map = handoff_n_map_load(prop(meta, "letterNMap"))
+  let (dst_entry_map, dst_letter_map) = handoff_connect_load_maps_with_db(db, meta)?
+  let stage_only = st == "prepared" || stuck_active_coming
   let base_entry_map = if is_chain_hop {
     let hop = values(prop(meta, "chain"))[chain_hop_idx]
     handoff_connect_compose_hop_n_map(prop(hop, "resolvedEntryNMap"), prop(hop, "entryNMap"), dst_entry_map, target_tid, hop_mid_tid)
@@ -705,8 +677,6 @@ fn handoff_handle_connect_rows(
   } else { dst_letter_map }
   let mut final_entry_map = base_entry_map
   let mut final_letter_map = base_letter_map
-  let mut final_ins_e : Array[Int64] = []
-  let mut final_ins_l : Array[Int64] = []
   let write_res = handoff_step(db, fn(t : sql_db::Db) -> Result[Unit, String] {
     if handoff_ws_of(t, session_key)? != Some(expected_ws) {
       return Err(missing_msg)
@@ -717,47 +687,19 @@ fn handoff_handle_connect_rows(
         None => return Err("missing staged thread id")
       }
     }
+    if stage_only {
+      return handoff_connect_stage_page_in_tx(t, handoff_id, session_key, target_tid, page, tables, peer, here, link)
+    }
     let e_map = handoff_n_map_clone(base_entry_map)
     let l_map = handoff_n_map_clone(base_letter_map)
-    let ins_e : Array[Int64] = []
-    let ins_l : Array[Int64] = []
-    let chg_r : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = []
-    let chg_m : Array[(String, Option[(base_codec::Json, base_codec::Json)], base_codec::Json, base_codec::Json)] = []
-    let stashed_marks : Array[(String, String)] = []
-    let stashed_aux : Array[(String, base_codec::Json)] = []
-    let track_v = st == "prepared" && handoff_connect_rebound_contains(meta, target_tid)
-    let tid_s = target_tid.to_string()
     for tb in tables {
       let tname = field(tb, "table")
-      if track_v && handoff_connect_is_visibility_mark_table(tname) {
-        for r in values(prop(tb, "rows")) { stashed_marks.push((tname, field(r, "viewer"))) }
-        continue
-      }
-      if track_v && handoff_connect_is_aux_entry_table(tname) {
-        for r in values(prop(tb, "rows")) {
-          let row = match handoff_json_opt_val(r, "n") {
-            Num(rn, _) => match e_map.get(tid_s + ":" + rn.to_int64().to_string()) {
-              Some(mn) => with_key(r, "n", sql_db::int64_to_json(mn))
-              None => r
-            }
-            _ => r
-          }
-          stashed_aux.push((tname, row))
-        }
-        continue
-      }
       for r in values(prop(tb, "rows")) {
-        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, ins_entries=ins_e, ins_letters=ins_l, changed_reads=chg_r, changed_mentions=chg_m, track_viewers=track_v, fref_id=handoff_id, flush_pending=false)?
+        handoff_connect_insert_row_in_tx(t, tname, target_tid, session_key, r, e_map, l_map, from=peer, here~, link~, fref_id=handoff_id, flush_pending=false)?
       }
-    }
-    if track_v {
-      handoff_connect_undo_merge_in_tx(t, handoff_id, session_key, target_tid, ins_e, ins_l, changed_reads=chg_r, changed_mentions=chg_m)?
-      handoff_connect_stash_marks_in_tx(t, handoff_id, session_key, target_tid, stashed_marks, aux_rows=stashed_aux)?
     }
     final_entry_map = e_map
     final_letter_map = l_map
-    final_ins_e = ins_e
-    final_ins_l = ins_l
     Ok(())
   })
   write_res?
@@ -769,15 +711,10 @@ fn handoff_handle_connect_rows(
     let next_l = handoff_n_map_merge_thread(prop(prev_hop, "resolvedLetterNMap"), target_tid, final_letter_map)
     hops[chain_hop_idx] = with_key(with_key(prev_hop, "resolvedEntryNMap", next_e), "resolvedLetterNMap", next_l)
     updated = with_key(updated, "chain", base_codec::json_arr(hops))
+  } else if stage_only {
+    updated = with_key(updated, "lastPage", base_codec::json_str(page))
   } else {
     updated = with_key(with_key(with_key(updated, "lastPage", base_codec::json_str(page)), "entryNMap", handoff_n_map_to_json(final_entry_map)), "letterNMap", handoff_n_map_to_json(final_letter_map))
-  }
-  if st == "prepared" && handoff_connect_rebound_contains(meta, target_tid) {
-    let tid_s = target_tid.to_string()
-    let prev_ie = match prop(updated, "insertedEntries") { Obj(_) => prop(updated, "insertedEntries"); _ => base_codec::json_obj([]) }
-    let prev_il = match prop(updated, "insertedLetters") { Obj(_) => prop(updated, "insertedLetters"); _ => base_codec::json_obj([]) }
-    updated = with_key(updated, "insertedEntries", handoff_connect_append_inserted_ns(prev_ie, tid_s, final_ins_e))
-    updated = with_key(updated, "insertedLetters", handoff_connect_append_inserted_ns(prev_il, tid_s, final_ins_l))
   }
   if !handoff_write_json(handoff_in_path(data, session_key), updated) {
     return Err("the handoff could not be kept on the target station")

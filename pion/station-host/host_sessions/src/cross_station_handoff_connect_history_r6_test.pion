@@ -58,9 +58,11 @@ test "cross_station_handoff_connect_history: (r6-p0-1) coming C retries cleanly,
   chh_must(db_a.run("INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, at) VALUES(?1,10,'edit',1,NULL,'person','lin@example.com','A edit target 1',5000)", [sql_db::int64_to_json(tid_a)]).is_ok(), "seed A edit")
   let going_ab = match handoff_threads_go(db_a, owner_a, rec_ab_prep, now + 50L, home_ws="ws-1") { Ok(g) => g; Err(e) => panic(e) }
   // Keep deltaPending as naturally computed (false — inline delta fits in activate).
-  chh_must(handoff_step(db_b, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, "ws-1")?; Ok(()) }).is_ok(), "B self-act")
-  let in_b = match handoff_record(handoff_in_path(dir_b, key)) { Ok(Some(m)) => m; _ => panic("in_b") }
-  chh_must(handoff_write_json(handoff_in_path(dir_b, key), with_key(with_key(in_b, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(false))), "mark B self-active")
+  let in_b0 = match handoff_record(handoff_in_path(dir_b, key)) { Ok(Some(m)) => m; _ => panic("in_b") }
+  let se_b = handoff_n_map_load(prop(in_b0, "entryNMap"))
+  let sl_b = handoff_n_map_load(prop(in_b0, "letterNMap"))
+  chh_must(handoff_step(db_b, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, "ws-1", handoff_id=field(in_b0, "handoffId"), entry_n_map=se_b, letter_n_map=sl_b)?; Ok(()) }).is_ok(), "B self-act")
+  chh_must(handoff_write_json(handoff_in_path(dir_b, key), with_key(with_key(with_key(with_key(in_b0, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(false)), "entryNMap", handoff_n_map_to_json(se_b)), "letterNMap", handoff_n_map_to_json(sl_b))), "mark B self-active")
 
   // Stage B -> C but do NOT activate C yet (C stays in coming:ws-1).
   let later = now + 600000L
@@ -134,30 +136,31 @@ test "cross_station_handoff_connect_history: (r6-p0-2,p1-1,p1-3,p1-5,p2) exact u
   let owner = wt_test_owner(dir)
   let now = 1700000000000L
 
-  // P0 #2: shared room prev=100, handoff writes 101 + overwrites v1 mention (5->50), sibling writes 102 + updates v2 + title then chat_leave -> abort keeps 102, v2, title, restores v1 mention to 5!
+  // P0 #2: shared room prev=100, handoff stages 101 + v1 mention (5->50) in connect_stage, sibling writes 102 + updates v2 + title then chat_leave -> abort keeps 102, v2, title, v1 mention at 5!
   let k2 = "feishu-1:oc_r6u:om_r6u"
   let t2 = chh_seed_rich_session(db, k2, "feishu-1", "feishu:feishu-1", "oc_r6u", "om_r6u", 1)
-  chh_must(db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,100,'message','e-100','person','lin@example.com','base',1000),(?1,101,'message','e-101','person','lin@example.com','staged',2001),(?1,102,'message','e-102','person','sib@example.com','sib kept',2002)", [sql_db::int64_to_json(t2)]).is_ok(), "seed 100/101/102")
-  chh_must(db.run("INSERT OR REPLACE INTO thread_mentions(viewer, thread, n, at) VALUES('v1@example.com',?1,50,2001),('v2@example.com',?1,102,2002)", [sql_db::int64_to_json(t2)]).is_ok(), "seed mentions")
+  chh_must(db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,100,'message','e-100','person','lin@example.com','base',1000),(?1,102,'message','e-102','person','sib@example.com','sib kept',2002)", [sql_db::int64_to_json(t2)]).is_ok(), "seed 100/102")
+  chh_must(db.run("INSERT OR REPLACE INTO thread_mentions(viewer, thread, n, at) VALUES('v1@example.com',?1,5,1000),('v2@example.com',?1,102,2002)", [sql_db::int64_to_json(t2)]).is_ok(), "seed mentions")
   chh_must(db.run("INSERT OR REPLACE INTO reads(viewer, thread, n, at) VALUES('v2@example.com',?1,102,2002)", [sql_db::int64_to_json(t2)]).is_ok(), "seed reads")
   chh_must(db.run("UPDATE threads SET title='Sibling Title' WHERE id=?1", [sql_db::int64_to_json(t2)]).is_ok(), "sib title")
   // Sibling already left (left_at IS NOT NULL) so has_other == false now, but wasExclusive was false at prepare!
-  chh_must(handoff_step(db, fn(t) {
-    handoff_connect_undo_merge_in_tx(t, "ho-r6-u", k2, t2, [101L], [], changed_mentions=[("v1@example.com", Some((base_codec::json_int(5), base_codec::json_int(1000))), base_codec::json_int(50), base_codec::json_int(2001))])
-  }).is_ok(), "merge undo")
+  let st_r6 = [
+    base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([base_codec::json_obj([("n", base_codec::json_int(101)), ("kind", base_codec::json_str("message")), ("ts", base_codec::json_str("e-101")), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("staged")), ("at", base_codec::json_int(2001))])]))]),
+    base_codec::json_obj([("table", base_codec::json_str("thread_mentions")), ("rows", base_codec::json_arr([base_codec::json_obj([("viewer", base_codec::json_str("v1@example.com")), ("n", base_codec::json_int(50)), ("at", base_codec::json_int(2001))])]))]),
+  ]
+  chh_must(handoff_step(db, fn(t) { handoff_connect_stage_page_in_tx(t, "ho-r6-u", k2, t2, "p1", st_r6, "station-a", "station-b", "") }).is_ok(), "stage r6 page")
   chh_must(db.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(k2)]).is_ok(), "stage coming")
   let rb2 = base_codec::json_obj([
     ("thread", sql_db::int64_to_json(t2)), ("leftAt", base_codec::json_int(1500)),
-    ("wasExclusive", base_codec::json_bool(false)), ("prevMaxN", base_codec::json_int(100)),
-    ("prevMeta", base_codec::json_obj([("title", base_codec::json_str("Old Title"))])),
-    ("prevMentions", base_codec::json_arr([base_codec::json_obj([("viewer", base_codec::json_str("v1@example.com")), ("n", base_codec::json_int(5)), ("at", base_codec::json_int(1000))])])),
+    ("wasExclusive", base_codec::json_bool(false)),
+    ("srcTitle", base_codec::json_str("Old Title")),
   ])
   chh_must(handoff_step(db, fn(t) {
     handoff_connect_unstage_in_tx(t, k2, "ws-1", base_codec::json_obj([("ws", base_codec::json_str("handed:ws-1"))]), [rb2], [], handoff_id="ho-r6-u")
   }).is_ok(), "unstage exact-only")
-  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND n=101", [sql_db::int64_to_json(t2)]) == 0L, "P0 #2: 101 deleted")
+  chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND n=101", [sql_db::int64_to_json(t2)]) == 0L, "P0 #2: 101 absent")
   chh_must(chh_int(db, "SELECT COUNT(*) AS c FROM entries WHERE thread=?1 AND n=102", [sql_db::int64_to_json(t2)]) == 1L, "P0 #2: sibling 102 survives after chat_leave")
-  chh_must(chh_int(db, "SELECT n AS c FROM thread_mentions WHERE thread=?1 AND viewer='v1@example.com'", [sql_db::int64_to_json(t2)]) == 5L, "P0 #2: v1 mention restored to 5")
+  chh_must(chh_int(db, "SELECT n AS c FROM thread_mentions WHERE thread=?1 AND viewer='v1@example.com'", [sql_db::int64_to_json(t2)]) == 5L, "P0 #2: v1 mention stays at 5")
   chh_must(chh_int(db, "SELECT n AS c FROM thread_mentions WHERE thread=?1 AND viewer='v2@example.com'", [sql_db::int64_to_json(t2)]) == 102L, "P0 #2: v2 mention preserved")
   chh_must(chh_int(db, "SELECT n AS c FROM reads WHERE thread=?1 AND viewer='v2@example.com'", [sql_db::int64_to_json(t2)]) == 102L, "P0 #2: v2 read preserved")
   chh_must(chh_text(db, "SELECT title AS v FROM threads WHERE id=?1", [sql_db::int64_to_json(t2)]) == "Sibling Title", "P0 #2: sibling title preserved when !wasExclusive")

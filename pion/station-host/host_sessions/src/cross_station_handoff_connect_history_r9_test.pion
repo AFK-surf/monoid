@@ -91,9 +91,11 @@ fn r9_tell(going : base_codec::Json, db_dst : sql_db::Db, owner_dst : TurnOwner,
 }
 
 fn r9_self_activate(db : sql_db::Db, dir : String, key : String, ws : String) -> Unit {
-  chh_must(handoff_step(db, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, ws)?; Ok(()) }).is_ok(), "self-activate sqlite")
   let in_r = match handoff_record(handoff_in_path(dir, key)) { Ok(Some(m)) => m; _ => panic("missing in-record") }
-  chh_must(handoff_write_json(handoff_in_path(dir, key), with_key(with_key(in_r, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(false))), "write self-active")
+  let se = handoff_n_map_load(prop(in_r, "entryNMap"))
+  let sl = handoff_n_map_load(prop(in_r, "letterNMap"))
+  chh_must(handoff_step(db, fn(t) { let _ = handoff_connect_activate_ws_in_tx(t, key, ws, handoff_id=field(in_r, "handoffId"), entry_n_map=se, letter_n_map=sl)?; Ok(()) }).is_ok(), "self-activate sqlite")
+  chh_must(handoff_write_json(handoff_in_path(dir, key), with_key(with_key(with_key(with_key(in_r, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(false)), "entryNMap", handoff_n_map_to_json(se)), "letterNMap", handoff_n_map_to_json(sl))), "write self-active")
 }
 
 test "cross_station_handoff_connect_history: (r9-p0-1) retired source returns THREAD_WENT for delayed slack-edit without writing DB or hub inbox" (w : World) {

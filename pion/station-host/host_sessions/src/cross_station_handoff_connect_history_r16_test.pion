@@ -37,14 +37,16 @@ test "cross_station_handoff_connect_history: (r16-p0-1,2) rejected edit never pr
     ("preserveSession", base_codec::json_bool(true)), ("workspace", base_codec::json_str(ws)),
   ])), "write in-s-stage-16")
 
-  // P0 #1: M#1 delivered to T, staged edit #5 has text "S-only", ver=2000; stale @500 "S-only" must NOT protect #5.
+  // P0 #1: M#1 delivered to T, staged edit #5 ("S-only") stays isolated in connect_stage; stale @500 "S-only" rejected.
   chh_must(db.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,1,'message','m-r16','person','lin@example.com','orig',100)", [sql_db::int64_to_json(tid)]).is_ok(), "seed m-r16")
   chh_must(db.run("INSERT OR REPLACE INTO deliveries(thread, n, session, delivered_at) VALUES(?1,1,'s-live-t16',100)", [sql_db::int64_to_json(tid)]).is_ok(), "deliver m-r16")
-  chh_must(db.run("INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, at) VALUES(?1,5,'edit',1,NULL,'person','lin@example.com','S-only',130)", [sql_db::int64_to_json(tid)]).is_ok(), "seed staged #5")
+  let st_r16 = [base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([
+    base_codec::json_obj([("n", base_codec::json_int(5)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(1)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("S-only")), ("at", base_codec::json_int(130))]),
+  ]))])]
   chh_must(handoff_step(db, fn(t) {
     ix(advance_connect_edit_ver_in_tx(t, tid, "m-r16", 2000L, text="E1", has_text=true))?;
-    handoff_connect_undo_merge_in_tx(t, "hid-r16-s", "s-stage-16", tid, [5L], [])
-  }).is_ok(), "set ver + undo")
+    handoff_connect_stage_page_in_tx(t, "hid-r16-s", "s-stage-16", tid, "p1", st_r16, "st-A", "st-B", "")
+  }).is_ok(), "set ver + stage #5")
   let ev = host_connects::ConnectInboundEvent::{ ..pe_event("m-r16", "S-only"), kind: "slack-edit", connect_id: "hub-bot@hub", workspace: ws, surface: "feishu:feishu-1", channel: "C_R161", thread_ts: "16.1", author: "lin@example.com" }
   chh_must(edit_inbound_in_db(db, now + 10L, ev, ws, ws, event_at=500L) == Ok(false), "stale same-text S-only rejected")
 
@@ -106,13 +108,15 @@ test "cross_station_handoff_connect_history: (r16-p0-3,p1) verStream/verSeq prop
   chh_must(handoff_step(db_b, fn(t) { let _ = ix(complete_existing_entry_in_tx(t, tid_b, 10L, "q-ts", "the quoted words", "", 2110L))?; Ok(()) }).is_ok(), "complete quote m-q")
   chh_must(handoff_step(db_b, fn(t) { handoff_connect_reconcile_edit_versions_in_tx(t, key, [], 2200L) }).is_ok(), "reconcile keeps quoted text")
   chh_must(chh_text(db_b, "SELECT text AS v FROM merged WHERE thread=?1 AND n=10", [sql_db::int64_to_json(tid_b)]) == "> the quoted words\n\nedited", "P1: quote + edited survives reconcile")
-  // Shared room: S staged #21 "S-old-text" on m-qs (#20); quote completion must skip #21 and build on live "live-orig".
+  // Shared room: S staged #21 "S-old-text" in connect_stage on m-qs (#20); quote completion builds on live "live-orig".
   chh_must(db_b.run("UPDATE sessions SET ws='coming:ws-1' WHERE key=?1", [base_codec::json_str(key)]).is_ok(), "stage coming")
   chh_must(db_b.run("INSERT INTO entries(thread, n, kind, ts, author_kind, author, text, at) VALUES(?1,20,'message','m-qs','person','lin@example.com','live-orig',100)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed m-qs")
-  chh_must(db_b.run("INSERT INTO entries(thread, n, kind, target, ts, author_kind, author, text, at) VALUES(?1,21,'edit',20,NULL,'person','lin@example.com','S-old-text',110)", [sql_db::int64_to_json(tid_b)]).is_ok(), "seed staged #21")
-  chh_must(handoff_step(db_b, fn(t) { handoff_connect_undo_merge_in_tx(t, "hid-r16-q", key, tid_b, [21L], []) }).is_ok(), "undo #21")
-  chh_must(handoff_step(db_b, fn(t) { let _ = ix(complete_existing_entry_in_tx(t, tid_b, 20L, "q-ts2", "quoted", "", 2120L))?; Ok(()) }).is_ok(), "complete quote skipping staged #21")
-  chh_must(chh_text(db_b, "SELECT text AS v FROM entries WHERE thread=?1 AND target=20 AND kind='edit' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid_b)]) == "> quoted\n\nlive-orig", "P1: quote skipped staged-only #21")
+  let st_r16q = [base_codec::json_obj([("table", base_codec::json_str("entries")), ("rows", base_codec::json_arr([
+    base_codec::json_obj([("n", base_codec::json_int(21)), ("kind", base_codec::json_str("edit")), ("target", base_codec::json_int(20)), ("ts", base_codec::json_null()), ("author_kind", base_codec::json_str("person")), ("author", base_codec::json_str("lin@example.com")), ("text", base_codec::json_str("S-old-text")), ("at", base_codec::json_int(110))]),
+  ]))])]
+  chh_must(handoff_step(db_b, fn(t) { handoff_connect_stage_page_in_tx(t, "hid-r16-q", key, tid_b, "p1", st_r16q, "st-A", "st-B", "") }).is_ok(), "stage #21")
+  chh_must(handoff_step(db_b, fn(t) { let _ = ix(complete_existing_entry_in_tx(t, tid_b, 20L, "q-ts2", "quoted", "", 2120L))?; Ok(()) }).is_ok(), "complete quote ignoring staged #21")
+  chh_must(chh_text(db_b, "SELECT text AS v FROM entries WHERE thread=?1 AND target=20 AND kind='edit' ORDER BY n DESC LIMIT 1", [sql_db::int64_to_json(tid_b)]) == "> quoted\n\nlive-orig", "P1: quote built on live-orig (staged #21 absent)")
 
   for d in [db_a, db_b] { d.close() }
   for d in [dir_a, dir_b] { let _ = (station_jobs::sys_fs().remove_dir_all)(d) }

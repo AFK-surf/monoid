@@ -942,6 +942,7 @@ pub fn insert_message_in_tx(
   from_bot : Bool = false,
   mentioned_out~ : Option[Array[String]] = None,
   agy_text : Option[String] = None,
+  floor_n~ : Int64 = 0.to_int64(),
 ) -> Result[(Int64, Bool), sql_db::SqlError] {
   let tid_j = sql_db::int64_to_json(msg.thread)
   let explicit_ts : Option[String] = msg.ts
@@ -970,7 +971,8 @@ pub fn insert_message_in_tx(
       Err(e) => return Err(e)
     }
   }
-  let next_n = base_n + 1.to_int64()
+  let eff_base = if floor_n > base_n { floor_n } else { base_n }
+  let next_n = eff_base + 1.to_int64()
   let eff_ts = match explicit_ts {
     Some(s) => s
     None => format_message_ts(msg.at, next_n)

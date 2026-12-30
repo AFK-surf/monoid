@@ -234,6 +234,7 @@ fn handoff_connect_apply_deltas_in_tx(
   dst_e_map~ : Map[String, Int64] = Map::new(),
   dst_l_map~ : Map[String, Int64] = Map::new(),
   fref_id~ : String = "",
+  delta_deferred~ : Array[base_codec::Json] = [],
 ) -> Result[(Map[String, Int64], Map[String, Int64]), String] {
   let mut cur_e = entry_n_map
   let mut cur_l = letter_n_map
@@ -296,6 +297,7 @@ fn handoff_connect_apply_deltas_in_tx(
   }
   for item in delta_entries { apply_one("entries", item)? }
   handoff_connect_flush_frefs_in_tx(t, session_key, 0L, 0L, cur_e, cur_l, [], force=true, fref_id~, touched~)?
+  for item in delta_deferred { apply_one("deferred_files", item)? }
   for item in delta_letters { apply_one("letters", item)? }
   Ok((cur_e, cur_l))
 }

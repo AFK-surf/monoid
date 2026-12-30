@@ -205,6 +205,9 @@ fn handoff_threads_request(rec : base_codec::Json) -> base_codec::Json {
     if base_codec::json_get(rec, "confirmedHandoffIds") is Some(Arr(_)) {
       r = with_key(r, "confirmedHandoffIds", prop(rec, "confirmedHandoffIds"))
     }
+    if base_codec::json_get(rec, "deltaDeferredFiles") is Some(Arr(_)) {
+      r = with_key(r, "deltaDeferredFiles", prop(rec, "deltaDeferredFiles"))
+    }
     r
   } else {
     base
@@ -373,8 +376,10 @@ fn handoff_threads_go(
       if preserve_session {
         let prev_de = if again { values(prop(rec, "deltaEntries")) } else { [] }
         let prev_dl = if again { values(prop(rec, "deltaLetters")) } else { [] }
-        let (de, dl, delta_wms, delta_pending) = handoff_connect_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_de, prev_dl)?
+        let prev_df = if again { values(prop(rec, "deltaDeferredFiles")) } else { [] }
+        let (de, dl, ddf, delta_wms, delta_pending) = handoff_connect_deltas_in_tx(t, values(prop(rec, "exportedWatermarks")), prev_de, prev_dl, prev_deferred=prev_df)?
         next = with_key(with_key(next, "deltaEntries", base_codec::json_arr(de)), "deltaLetters", base_codec::json_arr(dl))
+        next = with_key(next, "deltaDeferredFiles", base_codec::json_arr(ddf))
         next = with_key(with_key(next, "deltaWatermarks", base_codec::json_arr(delta_wms)), "deltaPending", base_codec::json_bool(delta_pending))
         let delta_edits = if again { values(prop(rec, "deltaStagedEdits")) } else { [] }
         for ed in handoff_connect_read_staged_edits(t, key)? { delta_edits.push(ed) }
