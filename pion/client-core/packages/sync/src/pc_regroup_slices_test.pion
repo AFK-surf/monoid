@@ -888,3 +888,47 @@ test "pc regroup slices: 6th station adding 16 accounts budgets by net delta (5+
   prs_same_as_whole_with_ranks(core, rt, "6th station add 16 net delta")
   core.stop()
 }
+
+test "pc regroup slices: cross-key share move budgets old key by un-dropped pc_account_rank rows" {
+  let mk_share = fn(i : Int, j : Int, email : String) -> base_codec::Json {
+    let id = "mv-" + j.to_string()
+    let share = base_codec::json_obj([("id", base_codec::json_str(id)), ("role", base_codec::json_str(if i == 1 { "host" } else { "user" })), ("host", base_codec::json_str("st1"))])
+    j_set_field(pcs_sub(id, "MV " + j.to_string(), email, true), "share", share)
+  }
+  let rt = effect::Runtime::new()
+  let (core, _, _) = prs_open_unsettled(rt, 30, fn(i : Int) -> String {
+    let ps : Array[base_codec::Json] = []
+    for j in 0..<16 { ps.push(mk_share(i, j, "a-" + j.to_string() + "@example.com")) }
+    pcs_overview(ps, 0)
+  })
+  let _ = prs_turns(core, rt)
+  let _ = core.db.flush_soon()
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 30") == 16, "init: 16 accounts of 30 members")
+  // Host moves all 16 shares from A0..A15 to B0..B15 and adds 16 new plain profiles on A0..A15.
+  let next_ps : Array[base_codec::Json] = []
+  for j in 0..<16 { next_ps.push(mk_share(1, j, "b-" + j.to_string() + "@example.com")) }
+  for j in 0..<16 { next_ps.push(pcs_sub("pa-" + j.to_string(), "PA " + j.to_string(), "a-" + j.to_string() + "@example.com", true)) }
+  prs_write(core, 1, pcs_overview(next_ps, 0))
+  let mut checked_last_share = false
+  let mut max_dc_after = 0
+  let mut turns = 0
+  while turns < 40 && (pcs_int(core, "SELECT count(*) FROM pc_dirty") > 0 || core.pc.regroup_left.contains(OPS_WS)) {
+    let c0 = core.pc.counted
+    let sh0 = match core.pc.regroup_left.get(OPS_WS) { Some(l) => l.shares_at; None => 0 }
+    core.pc_settle(OPS_WS)
+    let dc = core.pc.counted - c0
+    let (sh1, k1) = match core.pc.regroup_left.get(OPS_WS) { Some(l) => (l.shares_at, l.keys_at); None => (16, 0) }
+    if sh0 < 16 && sh1 == 16 {
+      checked_last_share = true
+      pcs_must(core.pc.regroup_left.contains(OPS_WS) && k1 == 0 && dc == 0, "last share turn must not pack old A keys (un-dropped ranks=30): keys_at=" + k1.to_string() + " dc=" + dc.to_string())
+    } else if checked_last_share {
+      if dc > max_dc_after { max_dc_after = dc }
+    }
+    turns += 1
+  }
+  pcs_must(checked_last_share, "observed last share turn")
+  pcs_must(max_dc_after <= 2, "after share move, each turn counts <=2 keys (<=60 old ranks), got " + max_dc_after.to_string())
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "converged fresh")
+  prs_same_as_whole_with_ranks(core, rt, "cross-key share move rank budget")
+  core.stop()
+}

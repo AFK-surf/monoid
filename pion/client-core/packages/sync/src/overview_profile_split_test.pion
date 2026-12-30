@@ -1327,8 +1327,10 @@ test "overview profile split: shown account list uses live pc_online when reacha
   let pd0 = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
   ops_must(present::cj_string(present::cj_at(pd0, "station"), "station") == Some(st2), "init rep is st2: " + base_codec::json_stringify(pd0))
 
-  // Flip st1 share.reachable false -> true (sets reachable_dirty), then disconnect st1 without settling pc_*.
+  // Flip st1 share.reachable false -> true (sets reachable_dirty), verify st1 wins before disconnect, then disconnect without settling pc_*.
   owf_event(o.core, "overview-patch", sab_profiles_patch(mk_pool(0, "st1", true)))
+  let pd_pre = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
+  ops_must(present::cj_string(present::cj_at(pd_pre, "station"), "station") == Some(st1), "pre-disconnect reachable_dirty rep selects st1: " + base_codec::json_stringify(pd_pre))
   o.core.note_station_link(st1, ConnectionState::Disconnected("gone"))
   let pd1 = o.value(och_topic("profileDetail", [("scope", CH_WS), ("key", "pool:x")]))
   ops_must(present::cj_string(present::cj_at(pd1, "station"), "station") == Some(st2) && present::cj_string(present::cj_at(pd1, "profile"), "id") == Some("p-1"), "live online rep selects st2: " + base_codec::json_stringify(pd1))
