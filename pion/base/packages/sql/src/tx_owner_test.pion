@@ -1311,3 +1311,46 @@ test "tx_owner R10: ambiguous RELEASE probe bumps bare tx_gen while confirmed op
   txo_ok(db.exec("ROLLBACK"), "r10-ok cleanup")
   db.close()
 }
+
+test "tx_owner R11: internal RELEASE SAVEPOINT never invokes note_tx_sql probe or skips outer in_host_tx rollback" {
+  let st = TxoStand::new()
+  let db = txo_ok(Sql::open(st.shell, "txo-r11"), "open")
+
+  for mode in [1, 2] {
+    st.probe_mode = 0
+    txo_ok(db.exec("BEGIN"), "r11 begin " + mode.to_string())
+    let ops_start = st.ops.length()
+    let armed = [false]
+    st.on_driver = fn(op : String, s : String) -> Unit {
+      if op == "sql.exec" && s.starts_with("RELEASE SAVEPOINT host_step_") {
+        armed[0] = true
+        st.probe_mode = mode
+      }
+    }
+    let m = txo_err(Burst::in_host_tx(db, fn(outer : Burst) -> SqlResult[Unit] {
+      let _ = txo_ok(Burst::in_host_tx(db, fn(inner : Burst) -> SqlResult[Int] {
+        inner.run("INSERT INTO t VALUES (1)")
+      }), "r11 inner host tx " + mode.to_string())
+      st.on_driver = fn(_ : String, _ : String) -> Unit {}
+      let _ = txo_ok(outer.run("INSERT INTO t VALUES (2)"), "r11 outer write " + mode.to_string())
+      SqlResult::Err(shell::ShellError::{ message: "r11 outer abort" })
+    }), "r11 outer host tx " + mode.to_string())
+    st.on_driver = fn(_ : String, _ : String) -> Unit {}
+    st.probe_mode = 0
+    txo_must(armed[0] && m == "r11 outer abort", "r11 abort msg: " + m)
+    let mut saw_rb = false
+    let mut saw_rel = false
+    let mut in_between = false
+    for i in ops_start..<st.ops.length() {
+      if st.ops[i].0 == "sql.exec" && st.ops[i].1.starts_with("RELEASE SAVEPOINT host_step_") { in_between = true }
+      if st.ops[i].0 == "sql.run" && st.ops[i].1 == "INSERT INTO t VALUES (2)" { in_between = false }
+      if in_between { txo_must(st.ops[i].0 != "sql.inTransaction", "r11 internal release must not probe tx") }
+      if st.ops[i].0 == "sql.exec" && st.ops[i].1 == "ROLLBACK TO SAVEPOINT host_step" { saw_rb = true }
+      if st.ops[i].0 == "sql.exec" && st.ops[i].1 == "RELEASE SAVEPOINT host_step" { saw_rel = true }
+    }
+    txo_must(saw_rb && saw_rel, "r11 outer rolled back host_step for mode " + mode.to_string())
+    txo_ok(db.exec("COMMIT"), "r11 outer commit " + mode.to_string())
+    txo_must(!txo_ok(db.in_transaction(), "r11 idle after commit"), "r11 idle")
+  }
+  db.close()
+}

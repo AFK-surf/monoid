@@ -691,7 +691,7 @@ fn Sql::exec_now(
       res
     }
     shell::AskResult::Ok(_) => {
-      if !allow_settle {
+      if !allow_settle && !internal_sp {
         self.note_tx_sql(sql, ro_before=ro_before, allow_multi=true)
       }
       if settle_bare { self.settling = false; self.maybe_finish_close() }
