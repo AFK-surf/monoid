@@ -108,7 +108,6 @@ test "the language sweep drops what the prefix comparison dropped, no more, for 
       let current = if table == "chat_row" { store::LISTED_CHAT_KEY_PREFIX + lang + "/" } else { "pion/1/" + lang + "/" }
       gone.set(table, kli_texts(db, "SELECT key FROM " + table + " WHERE key GLOB 'pion/*' AND substr(key,1,length(?1))<>?1 ORDER BY key", params=[base_codec::json_str(current)]))
     }
-    for table in ["chat_row", "profile_row"] { db.verified_tables.remove("kept language/" + table + "/" + lang) }
     store::kept_for_language(db, lang)
     for table in ["chat_row", "profile_row"] {
       let left = kli_texts(db, "SELECT key FROM " + table + " ORDER BY key")
@@ -230,8 +229,11 @@ test "get_chat_by_client_key uses chat_client index in one query and prefers act
   for r in plans { lines.push(sql::col_text(r, 3)) }
   let plan = lines.join(" | ")
   let mut idx_hits = 0
-  for line in lines { if line.contains("SEARCH chat USING INDEX chat_client") { idx_hits += 1 } }
-  kli_must(idx_hits == 2 && !plan.contains("SCAN chat") && !plan.contains("TEMP B-TREE"), "client_key plan (expect 2 chat_client seeks, no TEMP B-TREE): " + plan)
+  for line in lines { if line.contains("SEARCH chat") && line.contains("chat_client") { idx_hits += 1 } }
+  kli_must(
+    idx_hits == 2 && plan.contains("USING INTEGER PRIMARY KEY (rowid=?)") && !plan.contains("SCAN chat") && !plan.contains("TEMP B-TREE"),
+    "client_key plan (expect 2 chat_client seeks + rowid PK, no SCAN/TEMP B-TREE): " + plan,
+  )
   // Insert archived row BEFORE active row so archived has the smaller rowid.
   kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 1, 'old', 1.0, 100, 'ck-both', '{\"id\":\"old\",\"clientKey\":\"ck-both\"}')")
   kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 0, 'live', 2.0, 200, 'ck-both', '{\"id\":\"live\",\"clientKey\":\"ck-both\"}')")
@@ -258,6 +260,31 @@ test "get_chat_by_client_key uses chat_client index in one query and prefers act
     sql::SqlResult::Ok(None) => ()
     _ => panic("active_only excludes archived")
   }
+  s.dispose()
+}
+
+test "get_chat_by_client_key short-circuits COALESCE without scanning second branch when chat_client is absent" (world : World) {
+  let s = SqliteShell::new(effect::Runtime::new())
+  let db = kli_open(s, "kli-client-key-noindex")
+  let _ = db.exec("DROP INDEX IF EXISTS chat_client")
+  kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 0, 'early', 1.0, 100, 'ck-early', '{\"id\":\"early\",\"clientKey\":\"ck-early\"}')")
+  for i in 0..<200 {
+    kli_run(db, "INSERT INTO chat (station, archived, id, ord, last_active, client_key, json) VALUES ('ws/a', 0, 'pad-" + i.to_string() + "', " + (i + 2).to_string() + ".0, " + (200 + i).to_string() + ", 'ck-other-" + i.to_string() + "', '{\"id\":\"pad-" + i.to_string() + "\"}')")
+  }
+  let from_act = s.ran.length()
+  match store::get_chat_by_client_key(db, "ws/a", "ck-early", active_only=true) {
+    sql::SqlResult::Ok(Some(rec)) => kli_must(rec.id == "early" && rec.archived == 0, "active hit")
+    _ => panic("expected early row (active_only)")
+  }
+  let act_steps = s.ran_steps[from_act]
+  let from_any = s.ran.length()
+  match store::get_chat_by_client_key(db, "ws/a", "ck-early", active_only=false) {
+    sql::SqlResult::Ok(Some(rec)) => kli_must(rec.id == "early" && rec.archived == 0, "any hit")
+    _ => panic("expected early row (any)")
+  }
+  let any_steps = s.ran_steps[from_any]
+  io_println(world, "COALESCE_NOIDX_STEPS active_only=" + act_steps.to_string() + " any=" + any_steps.to_string())
+  kli_must(any_steps <= act_steps + 20L, "COALESCE must short-circuit without scanning 200 rows: active=" + act_steps.to_string() + " any=" + any_steps.to_string())
   s.dispose()
 }
 
@@ -311,5 +338,17 @@ test "kept_for_language invalidates across ROLLBACK, rollback_soon, and language
   kli_must(kli_texts(db3, "SELECT count(*) FROM chat_row WHERE key = '" + zh_key + "'")[0] == "1", "zh row committed")
   store::kept_for_language(db3, "en", tables=["chat_row"])
   kli_must(kli_texts(db3, "SELECT count(*) FROM chat_row")[0] == "0", "switching back to en deletes zh row")
+
+  // (d) SAVEPOINT sp -> sweep zh deletes en -> ROLLBACK TO SAVEPOINT sp -> RELEASE -> re-sweep zh deletes restored en row.
+  let db4 = kli_open(s, "kli-lang-tx-d")
+  kli_run(db4, "INSERT INTO chat_row (station, id, key, whole, sent) VALUES ('ws/a', 'c1', '" + en_key + "', '{}', '{}')")
+  let _ = db4.exec("SAVEPOINT sp")
+  store::kept_for_language(db4, "zh", tables=["chat_row"])
+  kli_must(kli_texts(db4, "SELECT count(*) FROM chat_row")[0] == "0", "savepoint deleted en row")
+  let _ = db4.exec("ROLLBACK TO SAVEPOINT sp")
+  let _ = db4.exec("RELEASE SAVEPOINT sp")
+  kli_must(kli_texts(db4, "SELECT count(*) FROM chat_row")[0] == "1", "savepoint rollback restored en row")
+  store::kept_for_language(db4, "zh", tables=["chat_row"])
+  kli_must(kli_texts(db4, "SELECT count(*) FROM chat_row")[0] == "0", "re-sweep after SAVEPOINT rollback deletes restored en row")
   s.dispose()
 }

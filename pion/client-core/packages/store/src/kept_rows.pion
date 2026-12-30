@@ -234,8 +234,8 @@ pub let KEPT_LANGUAGE_TABLES : Array[String] = ["chat_row", "profile_row", "prof
 pub fn kept_for_language(db : sql::Sql, lang : String, tables~ : Array[String] = KEPT_LANGUAGE_TABLES) -> Unit {
   if db.is_read_only() { return }
   let guard_ = DbGuard::new(["__kept_language__"], require_trusted=false)
-  let _ = guard_.settle(db)
-  let gen = guard_.gen_at(0).to_string() + "/" + db.soon_rollback_count().to_string()
+  if guard_.settle(db) is DbSettle::Unusable { return }
+  let gen = guard_.gen_at(0).to_string() + "/" + guard_.losses.to_string()
   for table in tables {
     if !KEPT_LANGUAGE_TABLES.contains(table) { continue }
     let prefix = "kept language/" + table + "/"
