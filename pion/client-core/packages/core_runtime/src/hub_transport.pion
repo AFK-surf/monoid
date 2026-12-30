@@ -121,12 +121,12 @@ fn hub_client_pool(sess : RuntimeSession, temporary : Bool = false) -> sync::Hub
       })
       sess.core.set_hub_connector_pool(Some(pool), fn() -> Unit {
         if !sess.stopped {
-          emit_topic_refresh(sess, "connects")
-          emit_topic_refresh(sess, "connect")
-          emit_topic_refresh(sess, "connectCandidates")
-          emit_topic_refresh(sess, "hub")
+          refresh_later(sess, "connects")
+          refresh_later(sess, "connect")
+          refresh_later(sess, "connectCandidates")
+          refresh_later(sess, "hub")
           // (a Hub connect's model control: its options and binding read of the Hub's list)
-          emit_topic_refresh(sess, "pick")
+          refresh_later(sess, "pick")
         }
       })
       pool

@@ -1165,6 +1165,11 @@ fn Mcx::unsubscribe(self : Mcx, at : Int) -> Unit {
 
 /// A fresh subscription to `s`'s topic, its first view, and it let go of.
 fn Mcx::probe(self : Mcx, s : McSub) -> Option[String] {
+  let mut drain_steps = 0
+  while frame_refreshes_left(all_slots(self.dev())) && drain_steps < 200 {
+    let _ = drain_and_emit(self.dev())
+    drain_steps += 1
+  }
   let _ = self.take_frames()
   let fresh = self.subscribe(s.ask)
   let _ = self.take_frames()

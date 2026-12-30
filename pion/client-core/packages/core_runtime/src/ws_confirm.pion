@@ -342,7 +342,7 @@ fn trigger_workspace_confirm_fetch(sess : RuntimeSession, ws_id : String, done :
                       sess.core.memberships_workspace_committed(ws_id)
                       // (the same commit as a view read after `/v1/me`: its name, role and stations merged into the
                       // account's list too, so the list and every page of its stations are said again with its own)
-                      emit_refresh_for(sess, sync::RefreshCause::CloudCommit, workspace=Some(ws_id))
+                      cloud_committed_told(sess, [ws_id])
                       let _ = reconcile_station_autodial(sess)
                     }
                     Ok(false) => {
