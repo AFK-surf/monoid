@@ -125,10 +125,11 @@ fn stayed(o : HandOut, why : String) -> String {
   o.lang.tr("station.move.chatStayed",[("station",o.to_name),("why",why)])
 }
 
-fn note_out(w : World, o : HandOut, step : String, extra : Array[(String,base_codec::Json)]) -> Result[Unit,String] {
+fn note_out(w : World, o : HandOut, step : String, extra : Array[(String,base_codec::Json)], at~ : Int64 = 0L) -> Result[Unit,String] {
+  let when = if at > 0L { at } else { clock_now_ms(w) }
   let fields : Array[(String,base_codec::Json)] = [
     ("v",base_codec::json_int(1)),("id",base_codec::json_str(o.id)),("to",base_codec::json_str(o.to)),("toName",base_codec::json_str(o.to_name)),("ws",base_codec::json_str(o.ws)),
-    ("keys",station_common::json_str_arr(o.keys)),("step",base_codec::json_str(step)),("at",base_codec::json_int64(clock_now_ms(w))),
+    ("keys",station_common::json_str_arr(o.keys)),("step",base_codec::json_str(step)),("at",base_codec::json_int64(when)),
   ]
   for x in extra { fields.push(x) }
   write_private(out_meta(o.data,o.id),base_codec::json_stringify(base_codec::json_obj(fields)))
@@ -416,14 +417,15 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
   }
   let ask = fn(req : base_codec::Json, bytes : Option[String]) -> Result[base_codec::Json,String] { ask0(ours(req),bytes) }
   let ask_file = fn(req : base_codec::Json, f : station_sys::ReadOnlyFile) -> Result[base_codec::Json,SendFail] { ask_file0(ours(req),f) }
+  let begun_at = clock_now_ms(w)
   let held : Array[String] = []
   let undo = fn(why : String, begun : Bool) -> Result[Unit,String] {
     if begun {
       let was_held = !held.is_empty()
       match ask(base_codec::json_obj([("method",base_codec::json_str("handover.drop"))]),None) {
-        Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why)),("held",base_codec::json_bool(was_held))]) }
+        Ok(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why)),("held",base_codec::json_bool(was_held))],at=begun_at) }
         // (owed until it is answered: asked again as this station starts)
-        Err(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why)),("dropOwed",base_codec::json_bool(true)),("held",base_codec::json_bool(was_held))]) }
+        Err(_) => { let _ = note_out(w,o,"failed",[("error",base_codec::json_str(why)),("dropOwed",base_codec::json_bool(true)),("held",base_codec::json_bool(was_held))],at=begun_at) }
       }
     }
     for k in held { (hooks.release)(k) }
@@ -452,7 +454,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       }
     }
     let out_accounts = match accounts_of_full(o.data,o.here,db,o.keys,ws=o.ws,to=o.to) { Ok(v) => v; Err(e) => return undo(e,false) }
-    match note_out(w,o,"files",[("held",base_codec::json_bool(false))]) { Err(e) => return undo(e,false); Ok(_) => () }
+    match note_out(w,o,"files",[("held",base_codec::json_bool(false))],at=begun_at) { Err(e) => return undo(e,false); Ok(_) => () }
     tell("begin")
     let begun = match ask(base_codec::json_obj([
       ("method",base_codec::json_str("handover.begin")),("keys",station_common::json_str_arr(o.keys)),("ws",base_codec::json_str(o.ws)),
@@ -492,9 +494,9 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
         }
       }
     }
-    match note_out(w,o,"held",[("held",base_codec::json_bool(true))]) { Err(e) => return undo(e,true); Ok(_) => () }
+    match note_out(w,o,"held",[("held",base_codec::json_bool(true))],at=begun_at) { Err(e) => return undo(e,true); Ok(_) => () }
     match told { Some(t) => (t.held)(); None => () }
-    match note_out(w,o,"files",[("held",base_codec::json_bool(true))]) { Err(e) => return undo(e,true); Ok(_) => () }
+    match note_out(w,o,"files",[("held",base_codec::json_bool(true))],at=begun_at) { Err(e) => return undo(e,true); Ok(_) => () }
     let carry = match send_files(w,o.data,o.id,o.ws,o.keys,begun,o.lang,o.to_name,true,ask,ask_file,history=!o.no_history,told=told) { Ok(c) => c; Err(e) => return undo(e,true) }
     tell("place")
     let mut left : Option[String] = None
@@ -537,7 +539,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
     }
     // Gone: said here first, durably, before anything else is told; what was sent kept first, so a restart between
     // the two knows from the store alone whether it went (`deciding`).
-    match note_out(w,o,"deciding",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body)) { Err(e) => return undo(e,true); Ok(_) => () }
+    match note_out(w,o,"deciding",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body),at=begun_at) { Err(e) => return undo(e,true); Ok(_) => () }
     let now = base_codec::json_int64(clock_now_ms(w))
     // Sync the route before the other station can show the chat.
     match db.set_synchronous_full(drive=true) { Err(e) => return undo(e.message,true); Ok(_) => () }
@@ -580,10 +582,10 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
       }
       None => ()
     }
-    let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body))
+    let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body),at=begun_at)
     if !usage { usage_again_for(w, o.data, o.to) }
     tell("show")
-    let shown = after_gone(w,o,hooks,db,usage,letters,sent,ask,routes,kept_sends=kept_sends,thread_mentions=thread_mentions,rows_body=rows_body,pending_held=Some(pending_held))
+    let shown = after_gone(w,o,hooks,db,usage,letters,sent,ask,routes,kept_sends=kept_sends,thread_mentions=thread_mentions,rows_body=rows_body,pending_held=Some(pending_held),at=begun_at)
     for k in held { (hooks.release)(k) }
     drop_scratch(o.data,o.id)
     // (it went: what is left of showing it is asked again until that station answers, never undone)
@@ -612,7 +614,7 @@ fn handed_thread_map(db : sql_db::Db, keys : Array[String]) -> Result[Map[Int64,
 
 // After it went: shown there, out of sight here and said where it is; what was taken here since its rows went sent
 // after it and shown again (handover.ts `#afterGone`). Owed until it is answered (asked again as this station starts).
-fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, letters : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], routes : Option[HandRoutes], kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, thread_mentions : Bool = false, rows_body : Bool = false, pending_held : Option[Map[String,OutboundPendingHeld]] = None) -> Result[Unit,String] {
+fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, usage : Bool, letters : Bool, sent : Sent, ask : (base_codec::Json,Option[String]) -> Result[base_codec::Json,String], routes : Option[HandRoutes], kept_sends : Option[(Map[Int64, Int64]) -> Result[Array[base_codec::Json], String]] = None, thread_mentions : Bool = false, rows_body : Bool = false, pending_held : Option[Map[String,OutboundPendingHeld]] = None, at~ : Int64 = 0L) -> Result[Unit,String] {
   let sends = match kept_sends { Some(f) => f(handed_thread_map(db, o.keys)?)?; None => [] }
   match ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr(sends))]),None) {
     Err(e) => { io_eprintln(w,"handover: " + o.id + " went to " + o.to + " and is not shown there yet: " + e); return Err(e) }
@@ -627,12 +629,12 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
   (hooks.changed)(o.keys)
   // (what was taken here since its rows went, after it, and shown again: its input given here only once it is there)
   send_rows(db,o.keys,usage,letters,false,sent,true,ask,thread_mentions=thread_mentions,rows_body=rows_body,pending_held=ph)?
-  let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body))
+  let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body),at=at)
   let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([])),("done",base_codec::json_bool(true))]),None)?
   given_there_checked(w,o,db,sent)?
   match routes { Some(r) => (r.others)(o,db)?; None => () }
   if !usage { usage_again_for(w, o.data, o.to) }
-  note_out(w,o,"done",[("usage",base_codec::json_bool(usage))])
+  note_out(w,o,"done",[("usage",base_codec::json_bool(usage))],at=at)
 }
 
 fn json_map_obj(m : Map[String,base_codec::Json]) -> base_codec::Json {

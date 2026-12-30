@@ -519,9 +519,13 @@ fn HandIns::begin(self : HandIns, w : World, req : HandoverAsk, request : base_c
   }
   let bindings = normalize_bindings(request)
   if !fs_mkdir_p(w,in_files(self.data,id)) { return Err(why_in(self.lang,"fullThere",[("station",self.here),("free","?"),("error","EACCES")])) }
+  let at = match read_meta(w,self.data,id) {
+    Some(m) => match station_common::json_strict_int64_field(m,"at") { Some(prev) if prev > 0L => prev; _ => clock_now_ms(w) }
+    None => clock_now_ms(w)
+  }
   let meta = base_codec::json_obj([
     ("v",base_codec::json_int(1)),("id",base_codec::json_str(id)),("origin",base_codec::json_str(req.peer)),("ws",base_codec::json_str(req.workspace)),
-    ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
+    ("keys",station_common::json_str_arr(keys)),("step",base_codec::json_str("coming")),("at",base_codec::json_int64(at)),("fromData",base_codec::json_str(jstr(request,"dataDir"))),
     ("connects",jget(request,"connects")),("platformKinds",station_common::json_str_arr(platform_kinds)),("describedIdentities",station_common::json_str_arr(described_identities)),("profiles",base_codec::json_obj(mapped)),
     ("consoleRebound",station_common::json_str_arr(console_rebound)),("consoleRuntimeProfiles",base_codec::json_obj(console_rt_fields)),
     ("runtimeSessions",base_codec::json_arr(runtime_sessions)),("stoppedFor",stopped_for),("bindings",bindings),
