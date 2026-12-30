@@ -134,6 +134,28 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
     } else {
       None
     }
+    let holder = field(winner,"holder")
+    let plugin_yield_ws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
+    let plugin_pre_remote = if field(entry,"kind") == "plugin" && !said_true(winner,"removed") && holder != here {
+      match host_upkeep::moved_plugin_remote_described(plugin_yield_ws, entry) {
+        Some(desc) => {
+          let had_prev = remote_connect_of(data, id).is_some()
+          let desc2 = sync_described_shared(desc, false)
+          match remote_connect_learn(data, id, holder, desc2) {
+            Ok(_) => Some(!had_prev)
+            Err(e) => {
+              io_eprintln(w, "connects: yielded plugin remote route not kept before yield " + id + ": " + e)
+              if failed == "" { failed = e }
+              match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+              continue
+            }
+          }
+        }
+        None => None
+      }
+    } else {
+      None
+    }
     match host_upkeep::connect_yield(w,data,id,winner) {
       Ok(true) => {
         for wc in prev_weixin { host_connects::cleanup_weixin_state(data,wc) }
@@ -146,20 +168,18 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
             }
           }
           None if field(entry,"kind") == "plugin" => {
-            let pws = if field(entry,"workspace") != "" { field(entry,"workspace") } else { home }
-            cleanup_plugin_media_dir(data, pws, id, is_singleton=false)
+            cleanup_plugin_media_dir(data, plugin_yield_ws, id, is_singleton=false)
           }
           None => ()
         }
         any = true
-        let holder = field(winner,"holder")
-        if !said_true(winner,"removed") && holder != here {
+        if !said_true(winner,"removed") && holder != here && plugin_pre_remote.is_none() {
           // (what its station said of it kept, else what the directory says until its first event tells it whole)
           let described = match remote_connect_of(data,id) {
             Some(r) => { let (_,d) = r; d }
             None => {
               let base_fields : Array[(String, base_codec::Json)] = [
-                ("kind",prop(winner,"kind")),("workspace",base_codec::json_str(if field(entry,"workspace") != "" { field(entry,"workspace") } else { home })),
+                ("kind",prop(winner,"kind")),("workspace",base_codec::json_str(plugin_yield_ws)),
                 ("mode",prop(winner,"mode")),("requireMention",base_codec::json_bool(match prop(entry,"requireMention") { Bool(false) => false; _ => true })),
                 ("bind",base_codec::json_obj([("runtime",base_codec::json_str(if field(prop(entry,"bind"),"runtime") != "" { field(prop(entry,"bind"),"runtime") } else { "claude" }))])),
                 ("botUserId",base_codec::json_str("")),("botName",prop(winner,"name")),("identity",base_codec::json_null()),("platform",base_codec::json_null()),
@@ -178,8 +198,12 @@ fn yield_connects(w : World, data : String, box : host_runtime::Mailbox[Request]
           match remote_connect_learn(data,id,holder,described) { Err(e) => io_eprintln(w,"connects: a connect let go here not followed through " + holder + ": " + e); Ok(_) => () }
         }
       }
-      Ok(false) => match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+      Ok(false) => {
+        if plugin_pre_remote is Some(true) { let _ = remote_connect_forget(data, id) }
+        match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
+      }
       Err(e) => {
+        if plugin_pre_remote is Some(true) { let _ = remote_connect_forget(data, id) }
         match plugin_plan { Some(plan) => abort_plugin_delete_cleanup(plan); None => () }
         io_eprintln(w,"connects: a connect another station holds now not let go here: " + e)
         if failed == "" { failed = e }
@@ -660,7 +684,7 @@ fn MoveHandle::drain(self : MoveHandle, w : World, data : String, plane : host_m
             }
             // `/connects/drain` moves only connects (chats stay on this station), so `awaiting` is intentionally empty
             // (matching Node `station/src/connects/workspace.ts:2334`).
-            let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws))
+            let r = host_upkeep::connect_move(w,data,here,home,id,to,there,stopped.get(id),fn(req : base_codec::Json) -> Result[base_codec::Json,host_upkeep::PeerFail] { ask_peer(lang,plane,ws,to,req) },tell_of(plane),stations_in(plane,ws),persist_remote=Some(fn(cid, _cws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }))
             host_upkeep::connect_asking_end(data,id)
             match r {
               Ok(_) => { cleanup_moved_plugin_media(data, ws, c); moved.push(base_codec::json_str(id)); self.dir_changed() }

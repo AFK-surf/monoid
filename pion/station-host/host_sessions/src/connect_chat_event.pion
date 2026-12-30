@@ -112,6 +112,17 @@ fn chat_event_of(
     if ev.from_bot { msg_fields.push(("fromBot", base_codec::json_bool(true))) }
     if ev.open_thread_id != "" { msg_fields.push(("openThreadId", base_codec::json_str(ev.open_thread_id))) }
     if ev.message_position != "" { msg_fields.push(("messagePosition", base_codec::json_str(ev.message_position))) }
+    if ev.kind == "plugin" {
+      match plugin_target_of(ev.surface, ev.connect_id) {
+        Some((pid, _)) => {
+          let ext_id = plugin_lookup_ext_msg_id(pid, ev.channel, ev.message_ts)
+          if ext_id != "" && ext_id != ev.message_ts {
+            msg_fields.push(("externalMessageId", base_codec::json_str(ext_id)))
+          }
+        }
+        None => ()
+      }
+    }
     if quoted_files_json != "" {
       match base_codec::json_parse(quoted_files_json) {
         Ok(Arr(qfs)) if qfs.length() > 0 => msg_fields.push(("quotedFiles", base_codec::json_arr(qfs)))
@@ -159,6 +170,10 @@ fn chat_event_inbound(db : sql_db::Db, c : host_connects::LiveConnectConfig, eve
     let files_json = match prop(m, "files") {
       Arr(fs) if fs.length() > 0 => if kind == "plugin" { sanitize_plugin_attachments("", base_codec::json_arr(fs)) } else { base_codec::json_stringify(base_codec::json_arr(fs)) }
       _ => ""
+    }
+    if kind == "plugin" && c.plugin_id != "" {
+      let ext_mid = field(m, "externalMessageId")
+      if ext_mid != "" && ext_mid != ts { plugin_note_ext_msg_id(c.plugin_id, channel, ts, ext_mid) }
     }
     return Ok(host_connects::ConnectInboundEvent::{
       ..base,

@@ -254,7 +254,7 @@ test "R6 #8 & #9: authorless edit message routing, pluginThreadId route export, 
   let rid = host_upkeep::plugin_route_id("ws_1", "acme.chat")
   // Claimed route -> st-a AND ordinary route -> st-c coexist in room-1
   r6_ck(db.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','@u1/a@example.com','st-a'),(?1,'room-1','room-1','st-c')", [base_codec::json_str(rid)]) is Ok(_), "routes")
-  record_plugin_msg_route_db(db, rid, "room-1", "m-claimed-1", "st-a", "@u1/a@example.com")
+  record_plugin_msg_route_db(db, rid, "room-1", "m-claimed-1", "@u1/a@example.com")
   let ev_edit = host_connects::ConnectInboundEvent::{
     kind: "plugin-edit", connect_id: "plugin:acme.chat", workspace: "ws_1", surface: "plugin:acme.chat",
     channel: "room-1", thread_ts: "room-1", message_ts: "m-claimed-1", author: "", text: "edited",

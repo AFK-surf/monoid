@@ -1,0 +1,337 @@
+// Regression tests for PR #18809 R7 review findings (#1–#6).
+
+import "base_codec"
+import "crypto"
+import "host_connects"
+import "host_plugins"
+import "host_runtime"
+import "host_upkeep"
+import "plugin_proto" as proto
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn r7_ck(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("R7 assertion failed: " + msg)
+  }
+}
+
+fn r7_db() -> sql_db::Db {
+  let db = match sql_db::Db::create("") {
+    Ok(d) => d
+    Err(e) => panic("db open: " + e.message)
+  }
+  r7_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  r7_ck(db.exec("CREATE INDEX IF NOT EXISTS sessions_models ON sessions (created_by, created_at, runtime, model);").is_ok(), "sessions_models")
+  db
+}
+
+fn r7_mkdata(tag : String) -> String {
+  let dir = station_sys::tmpdir() + "/r7-" + tag + "-" + station_sys::random_hex(6).unwrap_or("x")
+  r7_ck(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn r7_text(db : sql_db::Db, sql : String) -> String {
+  match db.first(sql, []) {
+    Ok(Some(r)) => text_column(r, "v")
+    _ => ""
+  }
+}
+
+test "R7 #1: dual explicit instances in same workspace channel create distinct sessions in both orders" (w : World) {
+  station_sys::set_world(w)
+  let _ = station_store::open_plugin_identities("ws_r7", ["acme.chat"], ["alice@example.com"], trusted=["acme.chat"])
+  for order in [["bot-a", "bot-b"], ["bot-b", "bot-a"]] {
+    let data = r7_mkdata("dual-ws-order")
+    let cfg = "{\"profiles\":[{\"id\":\"p1\",\"name\":\"P1\",\"runtimes\":[\"claude\"],\"models\":[\"sonnet\"],\"enabled\":true}],\"connects\":[{\"id\":\"bot-a\",\"kind\":\"plugin\",\"workspace\":\"ws_r7\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.chat\",\"config\":{}}},{\"id\":\"bot-b\",\"kind\":\"plugin\",\"workspace\":\"ws_r7\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.chat\",\"config\":{}}}]}"
+    r7_ck(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), 384), "write cfg")
+    let db = r7_db()
+    let base = host_connects::ConnectInboundEvent::{
+      kind: "plugin", connect_id: order[0], workspace: "ws_r7", surface: "plugin:acme.chat",
+      channel: "chan-shared", thread_ts: station_store::WORKSPACE_THREAD, message_ts: "m-1",
+      author: "alice@example.com", text: "hi from first", attachments: None, is_mention: true,
+      bind_runtime: "claude", bind_profile: "p1", explicit_runtime: "claude", explicit_model: "sonnet",
+      ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
+    }
+    let picked_run = Some(InboundRun::{
+      runtime: "claude", profile: "p1", profiles: base_codec::json_null(),
+      pinned: false, model: Some("sonnet"), effort: base_codec::json_null(),
+    })
+    match handle_connect_inbound_in_db(db, data, Some("ws_r7"), 100L, base, picked=picked_run) {
+      Ok(true) => ()
+      Ok(false) => panic("first inbound returned Ok(false) for " + order[0])
+      Err(e) => panic("first inbound err for " + order[0] + ": " + e)
+    }
+    let second = host_connects::ConnectInboundEvent::{ ..base, connect_id: order[1], message_ts: "m-2", text: "hi from second" }
+    match handle_connect_inbound_in_db(db, data, Some("ws_r7"), 101L, second, picked=picked_run) {
+      Ok(true) => ()
+      Ok(false) => panic("second inbound returned Ok(false) for " + order[1])
+      Err(e) => panic("second inbound err for " + order[1] + ": " + e)
+    }
+    let cnt = match db.first("SELECT COUNT(DISTINCT key) AS c FROM sessions", []) {
+      Ok(Some(r)) => match sql_db::row_val(r, "c") { Num(n, _) => n.to_int64(); _ => 0L }
+      _ => 0L
+    }
+    r7_ck(cnt == 2L, "expected 2 distinct sessions for " + order.join(",") + ", got " + cnt.to_string())
+    let has_a = r7_text(db, "SELECT key AS v FROM sessions WHERE connect='bot-a' LIMIT 1")
+    let has_b = r7_text(db, "SELECT key AS v FROM sessions WHERE connect='bot-b' LIMIT 1")
+    r7_ck(has_a != "" && has_b != "" && has_a != has_b, "bot-a and bot-b keep distinct session keys")
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  }
+  let _ = station_store::open_plugin_identities("ws_r7", [], [])
+}
+
+test "R7 #2: move persist_remote callback aborts on error & restart cleanup uses moving record" (w : World) {
+  station_sys::set_world(w)
+  let data = r7_mkdata("mv-persist")
+  let sdb = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  r7_ck(sdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  sdb.close()
+  let cfg = "{\"connects\":[{\"id\":\"bot-p\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.p\",\"config\":{}}}]}"
+  r7_ck(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes(), 384), "write cfg")
+  // Seed an unrelated concurrent remote connect entry that must survive move-out
+  let other_desc = base_codec::json_obj([("kind", base_codec::json_str("plugin")), ("workspace", base_codec::json_str("ws_a")), ("pluginId", base_codec::json_str("acme.other"))])
+  r7_ck(remote_connect_learn(data, "bot-other", "st-c", other_desc).is_ok(), "seed concurrent remote")
+
+  let entry = match host_upkeep::connect_entry(w, data, "bot-p") { Some(e) => e; None => panic("missing entry") }
+  let fp = crypto::sha256_hex(base_codec::json_stringify(entry).to_bytes())
+  // (a) When persist_remote fails, handed_off aborts BEFORE removing config.json or moving record
+  let fail_res = host_upkeep::connect_move(
+    w, data, "st-a", "ws_a", "bot-p", "st-b", Map::new(), Some(fp),
+    fn(_req) { Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) },
+    fn(_p, _m) { () },
+    ["st-b"],
+    persist_remote=Some(fn(_cid, _ws, _to, _desc) { Err("disk full") }),
+  )
+  r7_ck(fail_res is Err(e) && e.contains("disk full"), "persist_remote failure aborts move")
+  r7_ck(local_connect_entry(data, "bot-p").is_some(), "config.json retained on persist failure")
+  r7_ck(host_upkeep::connect_move_pending(data, "bot-p"), "moving record retained on persist failure")
+  r7_ck(remote_connect_of(data, "bot-other").is_some(), "concurrent remote entry preserved")
+
+  // (b) When persist_remote uses remote_connect_learn, both bot-p and bot-other survive
+  let ok_res = host_upkeep::connect_move(
+    w, data, "st-a", "ws_a", "bot-p", "st-b", Map::new(), Some(fp),
+    fn(_req) { Ok(base_codec::json_obj([("holds", base_codec::json_bool(true)), ("verified", base_codec::json_bool(true))])) },
+    fn(_p, _m) { () },
+    ["st-b"],
+    persist_remote=Some(fn(cid, _ws, cto, desc) { remote_connect_learn(data, cid, cto, desc) }),
+  )
+  r7_ck(ok_res.is_ok(), "retry move succeeds via remote_connect_learn")
+  r7_ck(remote_connect_of(data, "bot-other").is_some() && remote_connect_of(data, "bot-p").is_some(), "both remote entries retained")
+
+  // (c) Restart recovery after config.json already deleted: moving record keeps kind/pluginId and cleans media_dir
+  let data2 = r7_mkdata("mv-deleted-cfg")
+  r7_ck(station_sys::write_file_atomic(data2 + "/config.json", "{\"connects\":[]}".to_bytes(), 384), "empty cfg")
+  r7_ck(station_sys::mkdir_p(data2 + "/replica/connects-moving"), "mkdir moving")
+  let mv_key = crypto::sha256_hex("bot-gone".to_bytes()).slice(0, 32)
+  let mv_json = "{\"id\":\"bot-gone\",\"to\":\"st-b\",\"ws\":\"ws_a\",\"localsTo\":\"st-a\",\"transferId\":\"tr-1\",\"epoch\":1,\"kind\":\"plugin\",\"pluginId\":\"acme.gone\"}"
+  r7_ck(station_sys::write_file_atomic(data2 + "/replica/connects-moving/" + mv_key + ".json", mv_json.to_bytes(), 384), "write moving")
+  let mdir_gone = plugin_media_dir(data2, "ws_a", "bot-gone", is_singleton=false)
+  r7_ck(station_sys::mkdir_p(mdir_gone) && station_sys::write_file_atomic(mdir_gone + "/old", "1".to_bytes(), 384), "seed old media")
+  let pending = host_upkeep::moves_kept_plugins(w, data2, "")
+  r7_ck(pending.length() == 1 && pending[0] == ("ws_a", "acme.gone", "bot-gone"), "moves_kept_plugins recovers deleted config plugin")
+  cleanup_settled_plugin_moves(data2, pending)
+  r7_ck((station_jobs::sys_fs().stat)(mdir_gone + "/old").is_none(), "deleted-config plugin media cleaned on settle")
+
+  // Recreated instance with same id in config.json must NOT have its media dir deleted
+  r7_ck(station_sys::write_file_atomic(data2 + "/config.json", "{\"connects\":[{\"id\":\"bot-gone\",\"kind\":\"plugin\",\"workspace\":\"ws_a\",\"enabled\":true,\"plugin\":{\"pluginId\":\"acme.gone\",\"config\":{}}}]}".to_bytes(), 384), "recreate cfg")
+  r7_ck(station_sys::mkdir_p(mdir_gone) && station_sys::write_file_atomic(mdir_gone + "/new", "2".to_bytes(), 384), "seed new media")
+  cleanup_settled_plugin_moves(data2, pending)
+  r7_ck((station_jobs::sys_fs().stat)(mdir_gone + "/new").is_some(), "recreated instance media preserved")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data2)
+}
+
+test "R7 #3: card_posts phase=2 record_only person message blocks answer, withdraw, and supersede" {
+  let db = r7_db()
+  let now = 1700030000000L
+  let card = "{\"type\":\"options\",\"options\":[{\"label\":\"Go\"}]}"
+  r7_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.c','room-1','room-1',?1)", [sql_db::int64_to_json(now)]) is Ok(_), "t1")
+  r7_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','bot-1','s1','plugin:acme.c:u','claude','cc','/w','ws_1','tk1',0,0)", []) is Ok(_), "s1")
+  r7_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','bot-1',0)", []) is Ok(_), "ts1")
+  // Card at n=1, record_only person reply at n=2 (NO deliveries row!), newer card at n=3
+  r7_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,card,at) VALUES(1,1,'message','c1','agent','s1','q1',?1,?2),(1,2,'message','u2','person','plugin:acme.c:other','ok',NULL,?2),(1,3,'message','c3','agent','s1','q3',?1,?2)", [base_codec::json_str(card), sql_db::int64_to_json(now)]) is Ok(_), "entries")
+  // Populate real card_posts index with phase=2
+  r7_ck(db.run("CREATE TABLE IF NOT EXISTS card_posts(thread INTEGER, n INTEGER, PRIMARY KEY(thread, n))", []) is Ok(_), "card_posts")
+  r7_ck(db.run("INSERT OR REPLACE INTO card_posts(thread, n) VALUES(1,1),(1,3)", []) is Ok(_), "seed card_posts")
+  r7_ck(db.run("CREATE TABLE IF NOT EXISTS card_post_scopes(name TEXT PRIMARY KEY, phase INTEGER)", []) is Ok(_), "card_post_scopes")
+  r7_ck(db.run("INSERT OR REPLACE INTO card_post_scopes(name, phase) VALUES('entries', 2)", []) is Ok(_), "seed phase=2")
+
+  PLUGIN_CARDS.with_lock(fn(q) { q.clear() })
+  let sup : Array[PluginCardAnswer] = []
+  collect_plugin_superseded_cards_in_tx(db, "ws_1", 1L, 3L, "superseded", sup)
+  r7_ck(sup.length() == 0, "c1 already ended by record_only person msg; must not supersede")
+
+  let ev_ans = host_connects::ConnectInboundEvent::{
+    kind: "plugin-card", connect_id: "bot-1", workspace: "ws_1", surface: "plugin:acme.c",
+    channel: "room-1", thread_ts: "room-1", message_ts: "c1", author: "plugin:acme.c:u",
+    text: "Go", attachments: None, is_mention: false, bind_runtime: "", bind_profile: "",
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
+    from_bot: false, open_thread_id: "", message_position: "", card_choices: ["Go"],
+  }
+  r7_ck(!plugin_card_pressed(db, now + 5L, ev_ans, home_ws="ws_1"), "c1 answer refused after record_only person reply")
+
+  let tmap : Map[String, base_codec::Json] = Map::new()
+  tmap.set("id", sql_db::int64_to_json(1L))
+  tmap.set("surface", base_codec::json_str("plugin:acme.c"))
+  let w1 = withdraw_card(db, host_connects::CommaBridge::new(), "s1", tmap, "c1", home_ws="ws_1")
+  r7_ck(prop(w1, "isError") is Bool(true), "c1 withdraw refused after record_only person reply")
+  let w3 = withdraw_card(db, host_connects::CommaBridge::new(), "s1", tmap, "c3", home_ws="ws_1")
+  r7_ck(!(prop(w3, "isError") is Bool(true)), "open c3 withdraw succeeds once")
+  let emits = PLUGIN_CARDS.with_lock(fn(q) {
+    let n = q.length()
+    let id = if n > 0 { q[0].message_id } else { "" }
+    q.clear()
+    (n, id)
+  })
+  r7_ck(emits.0 == 1 && emits.1 == "c3", "only 1 terminal notice emitted (for c3)")
+  db.close()
+}
+
+test "R7 #4: msg route tracks current station, singleton exports T2+msg, and expected_station guards GoneDrop" (w : World) {
+  station_sys::set_world(w)
+  let data_a = r7_mkdata("rt-a")
+  let db_a = match sql_db::Db::create(data_a + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db_a: " + e.message) }
+  r7_ck(db_a.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema a")
+  let rid = host_upkeep::plugin_route_id("ws_1", "acme.rt")
+  r7_ck(db_a.run("INSERT INTO threads(id,surface,channel,thread_ts,links,created_at) VALUES(1,'plugin:acme.rt','room-1','T1','{\"pluginThreadId\":\"T2\"}',0)", []) is Ok(_), "t1")
+  r7_ck(db_a.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','plugin:acme.rt','s1','u','claude','p','/w','ws_1','tk',0,0)", []) is Ok(_), "s1")
+  r7_ck(db_a.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','plugin:acme.rt',0)", []) is Ok(_), "ts1")
+  r7_ck(db_a.run("INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,'room-1','@u1/a@example.com','st-a'),(?1,'room-1','room-1','st-c')", [base_codec::json_str(rid)]) is Ok(_), "ct a")
+  record_plugin_msg_route_db(db_a, rid, "room-1", "m-cl-1", "@u1/a@example.com")
+
+  let exported = match host_upkeep::plugin_connect_threads(data_a, "st-a", "ws_1", "ws_1", "acme.rt", "st-b") {
+    Ok(xs) => xs
+    Err(e) => panic("export failed: " + e)
+  }
+  let mut saw_t2 = false
+  let mut saw_msg = false
+  for j in exported {
+    if field(j, "threadTs") == "T2" { saw_t2 = true }
+    if field(j, "kind") == "msg" && field(j, "messageTs") == "m-cl-1" && field(j, "routedTs") == "@u1/a@example.com" { saw_msg = true }
+  }
+  r7_ck(saw_t2 && saw_msg, "singleton export includes pluginThreadId T2 and msg route")
+
+  // Restore onto station B and verify holder change updates authorless edit target to st-d
+  let data_b = r7_mkdata("rt-b")
+  let db_b = match sql_db::Db::create(data_b + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db_b: " + e.message) }
+  r7_ck(db_b.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema b")
+  r7_ck(host_upkeep::plugin_connect_claim(data_b, "st-a", "ws_1", "acme.rt").is_ok(), "claim a")
+  r7_ck(plugin_routes_kept(db_b, data_b, "st-b", "st-a", "ws_1", "acme.rt", base_codec::json_arr(exported)).is_ok(), "restore routes")
+  // Verify T2 hits st-a
+  r7_ck(r7_text(db_b, "SELECT station AS v FROM connect_threads WHERE connect='" + rid + "' AND thread_ts='T2'") == "st-a", "T2 routed to st-a")
+  // Re-pin claimed thread to st-d; authorless edit must follow st-d (NOT old st-a)
+  r7_ck(db_b.run("UPDATE connect_threads SET station='st-d' WHERE connect=?1 AND channel='room-1' AND thread_ts='@u1/a@example.com'", [base_codec::json_str(rid)]) is Ok(_), "repin to st-d")
+  let ev_edit = host_connects::ConnectInboundEvent::{
+    kind: "plugin-edit", connect_id: "plugin:acme.rt", workspace: "ws_1", surface: "plugin:acme.rt",
+    channel: "room-1", thread_ts: "room-1", message_ts: "m-cl-1", author: "", text: "ed",
+    attachments: None, is_mention: false, bind_runtime: "", bind_profile: "", explicit_runtime: "",
+    explicit_model: "", ack: None, files_json: "", quoted: "", from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
+  }
+  r7_ck(plugin_thread_station(db_b, "ws_1", "acme.rt", ev_edit) == ("st-d", "@u1/a@example.com"), "authorless edit follows current station st-d")
+
+  // expected_station="st-a" must NOT delete route already re-pinned to st-d
+  r7_ck(route_pin_and_intent_drop(db_b, rid, "room-1", "@u1/a@example.com", expected_station="st-a").is_ok(), "guarded drop ok")
+  r7_ck(r7_text(db_b, "SELECT station AS v FROM connect_threads WHERE connect='" + rid + "' AND thread_ts='@u1/a@example.com'") == "st-d", "st-d route preserved")
+  r7_ck(route_pin_and_intent_drop(db_b, rid, "room-1", "@u1/a@example.com", expected_station="st-d").is_ok(), "matching drop ok")
+  r7_ck(r7_text(db_b, "SELECT station AS v FROM connect_threads WHERE connect='" + rid + "' AND thread_ts='@u1/a@example.com'") == "", "st-d route dropped when matched")
+
+  db_a.close()
+  db_b.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_a)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data_b)
+}
+
+test "R7 #5: externalMessageId round-trips through chat_event_of/inbound across restart clear" {
+  let db = r7_db()
+  let raw_mid = "local-99"
+  let fb = plugin_fallback_msg_ts("acme.ext", "room-1", raw_mid)
+  plugin_note_ext_msg_id("acme.ext", "room-1", fb, raw_mid)
+  let ev = host_connects::ConnectInboundEvent::{
+    kind: "plugin", connect_id: "bot-1", workspace: "ws_1", surface: "plugin:acme.ext",
+    channel: "room-1", thread_ts: "room-1", message_ts: fb, author: "plugin:acme.ext:u1",
+    text: "hi", attachments: None, is_mention: true, bind_runtime: "", bind_profile: "",
+    explicit_runtime: "", explicit_model: "", ack: None, files_json: "", quoted: "",
+    from_bot: false, open_thread_id: "", message_position: "", card_choices: [],
+  }
+  let wire = chat_event_of(ev)
+  r7_ck(field(prop(wire, "message"), "externalMessageId") == raw_mid, "chat_event_of emits externalMessageId")
+  // Simulate restart by clearing in-memory map
+  PLUGIN_EXT_MSG_IDS.with_lock(fn(m) { m.clear() })
+  r7_ck(plugin_lookup_ext_msg_id("acme.ext", "room-1", fb) == "", "cleared in-memory map")
+  let cfg = host_connects::connects_of_config(base_codec::json_obj([
+    ("connects", base_codec::json_arr([base_codec::json_obj([
+      ("id", base_codec::json_str("bot-1")),
+      ("kind", base_codec::json_str("plugin")),
+      ("workspace", base_codec::json_str("ws_1")),
+      ("enabled", base_codec::json_bool(true)),
+      ("plugin", base_codec::json_obj([("pluginId", base_codec::json_str("acme.ext"))])),
+    ])]))
+  ]))[0]
+  match chat_event_inbound(db, cfg, wire) {
+    Ok(restored) => {
+      r7_ck(restored.message_ts == fb, "restored fallback ts")
+      r7_ck(plugin_lookup_ext_msg_id("acme.ext", "room-1", fb) == raw_mid, "externalMessageId restored into memory map")
+    }
+    Err(e) => panic("chat_event_inbound failed: " + e)
+  }
+  let patch = base_codec::json_stringify(base_codec::json_obj([("pluginMsgIds", base_codec::json_obj([(fb, base_codec::json_str(raw_mid))]))]))
+  let merged = station_store::merge_thread_links_json("{}", patch)
+  r7_ck(station_store::thread_links_external_msg_id(merged, fb) == raw_mid, "links.pluginMsgIds resolves external id")
+  db.close()
+}
+
+test "R7 #6: distinct plugin media refs keep separate caches/rows and rename swaps quota atomically" (w : World) {
+  station_sys::set_world(w)
+  let data = r7_mkdata("media-refs")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic("db: " + e.message) }
+  r7_ck(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
+  let mdir = plugin_media_dir_for(data, "ws_1", "acme.m", "bot-1")
+  r7_ck(station_sys::mkdir_p(mdir), "mkdir mdir")
+  r7_ck(station_sys::write_file_atomic(mdir + "/h1", "FIRST-BYTES".to_bytes(), 384), "write h1")
+  r7_ck(station_sys::write_file_atomic(mdir + "/h2", "SECOND-BYTES".to_bytes(), 384), "write h2")
+  let sess_ws = data + "/ws-s1"
+  r7_ck(station_sys::mkdir_p(sess_ws + "/uploads"), "mkdir uploads")
+  r7_ck(db.run("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'plugin:acme.m','room-1','room-1',0)", []) is Ok(_), "t1")
+  r7_ck(db.run("INSERT INTO sessions(key,connect,scope,created_by,runtime,profile,workspace,ws,token,created_at,last_active_at) VALUES('s1','bot-1','s1','u','claude','p',?1,'ws_1','tk',0,0)", [base_codec::json_str(sess_ws)]) is Ok(_), "s1")
+  r7_ck(db.run("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','bot-1',0)", []) is Ok(_), "ts1")
+  r7_ck(db.run("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','m1','person','u','f1',0),(1,2,'message','m2','person','u','f2',0)", []) is Ok(_), "entries")
+  // Same file_id `shared-f`, different URLs (handle+ref vs handle2+ref2)
+  r7_ck(db.run("INSERT INTO deferred_files(thread,n,file_id,name,size,url,ord,upload_name) VALUES(1,1,'shared-f','a.bin',11,'plugin-handle:h1|ref:r1',0,'shared.bin'),(1,2,'shared-f','a.bin',12,'plugin-handle:h2|ref:r2',0,'shared.bin')", []) is Ok(_), "deferred")
+  db.close()
+
+  let stop = host_runtime::CancelToken::new()
+  let p1 = match remote_or_local_download_inbound_files(w, stop, None, data, "s1", "room-1/room-1", ["shared-f"]) {
+    Ok(xs) => xs[0]
+    Err(e) => panic("dl1 failed: " + e)
+  }
+  let p2 = match remote_or_local_download_inbound_files(w, stop, None, data, "s1", "room-1/room-1", ["shared-f"]) {
+    Ok(xs) => xs[0]
+    Err(e) => panic("dl2 failed: " + e)
+  }
+  r7_ck(p1 != p2, "distinct refs get distinct saved paths: " + p1 + " vs " + p2)
+  let b1 = match station_sys::read_file_strict(p1) { Ok(b) => b.to_string(); Err(_) => "" }
+  let b2 = match station_sys::read_file_strict(p2) { Ok(b) => b.to_string(); Err(_) => "" }
+  r7_ck((b1 == "SECOND-BYTES" && b2 == "FIRST-BYTES") || (b1 == "FIRST-BYTES" && b2 == "SECOND-BYTES"), "both refs returned distinct real bytes: " + b1 + " / " + b2)
+
+  // Atomic rename+unreserve quota test: 180 committed + 20 staged fits in 200; 40 rejected
+  let qdir = r7_mkdata("atomic-quota")
+  r7_ck(station_sys::write_file_atomic(qdir + "/committed", Bytes::new(180), 384), "write 180")
+  let src20 = data + "/src20.bin"
+  let src40 = data + "/src40.bin"
+  r7_ck(station_sys::write_file_atomic(src20, Bytes::new(20), 384), "write src20")
+  r7_ck(station_sys::write_file_atomic(src40, Bytes::new(40), 384), "write src40")
+  let ok20 = stage_outbound_media_tracked(qdir, [src20], max_dir_bytes=200L)
+  r7_ck(ok20 is Ok(_), "180 + 20 succeeds atomically at 200 cap")
+  r7_ck(PLUGIN_MEDIA_QUOTA.with_lock(fn(m) { m.get(qdir).unwrap_or(0L) }) == 0L, "inflight bytes released atomically with rename")
+  let err40 = stage_outbound_media_tracked(qdir, [src40], max_dir_bytes=200L)
+  r7_ck(err40 is Err(_), "200 + 40 rejected over 200 cap")
+
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+  let _ = (station_jobs::sys_fs().remove_dir_all)(qdir)
+}

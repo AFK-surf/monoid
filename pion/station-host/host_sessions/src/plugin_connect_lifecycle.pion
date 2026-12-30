@@ -20,6 +20,7 @@ import "host_connects"
 import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
+import "sql_db"
 import "station_jobs"
 
 // A connect running here: what its driver is told through, and the tokens that end it (`stop` drains it, `hard` ends
@@ -587,6 +588,39 @@ fn finish_plugin_delete_cleanup(w : World, s : Scope, plan : PluginDeleteCleanup
   spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, "plugin_media_cleanup", fn(_s : Scope) -> Unit {
     let _ = complete_plugin_delete_cleanup(w, plan)
   }) })
+}
+
+/// Cleans media dirs for unsettled plugin move records once `settle_connect_moves` finishes,
+/// including moves whose `config.json` entry was already deleted before restart (skips recreated instances).
+fn cleanup_settled_plugin_moves(data : String, pending : Array[(String, String, String)]) -> Unit {
+  for p in pending {
+    let (ws, pid, id) = p
+    if id == "" || local_connect_entry(data, id).is_some() { continue }
+    if plugin_running_target_of_instance(ws, id).is_some() { continue }
+    if pid != "" && plugin_connect_run(ws, pid, instance_id=id).is_some() { continue }
+    cleanup_plugin_media_dir(data, ws, id, is_singleton=false)
+  }
+}
+
+/// Checks `CLOSED_CARD_AFTER_SQL` inside an open transaction so `plugin_card_pressed` shares the exact
+/// same terminal-state rule as `withdraw_card`, `plugin_card_replied`, and `collect_plugin_superseded_cards_in_tx`.
+fn plugin_card_closed_after_in_tx(t : sql_db::Db, tid_j : base_codec::Json, n_j : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
+  match t.first(CLOSED_CARD_AFTER_SQL, [tid_j, n_j])? {
+    Some(r) => Ok(match sql_db::row_val(r, "ended") { Num(v, _) => v.to_int64() != 0L; _ => false })
+    None => Ok(false)
+  }
+}
+
+/// Atomically runs the staged media rename and releases its in-flight byte reservation under `PLUGIN_MEDIA_QUOTA`
+/// so concurrent quota checks never double-count disk + in-flight bytes across the rename point.
+fn plugin_media_quota_commit(media_dir : String, byte_len : Int64, do_rename : () -> Bool) -> Bool {
+  PLUGIN_MEDIA_QUOTA.with_lock(fn(m) {
+    let ok = do_rename()
+    let cur = m.get(media_dir).unwrap_or(0L)
+    let next = cur - byte_len
+    if next > 0L { m.set(media_dir, next) } else { let _ = m.remove(media_dir) }
+    ok
+  })
 }
 
 /// Cleans up media directory for an explicit `kind: "plugin"` instance that was moved out of this station (P1-04).

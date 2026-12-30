@@ -479,8 +479,10 @@ fn handle_connect_inbound_in_db(
     }
     let body = fn() -> Result[Bool, sql_db::SqlError] {
       let key_connect = if workspace_channel(ev) {
-        let pid = match plugin_target_of(ev.surface, ev.connect_id) { Some((p, _)) => p; None => "" }
-        host_upkeep::plugin_route_id(target_ws_str, pid)
+        match plugin_target_of(ev.surface, ev.connect_id) {
+          Some((pid, "")) => host_upkeep::plugin_route_id(target_ws_str, pid)
+          _ => ev.connect_id
+        }
       } else { ev.connect_id }
       let default_key = key_connect + ":" + ev.channel + ":" + ev.thread_ts
       let key = if single {

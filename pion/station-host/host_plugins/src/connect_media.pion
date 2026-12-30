@@ -73,7 +73,8 @@ struct DiskStageState {
 
 /// Disk-backed `ConnectMediaHooks` storing files under `dir` using exclusive temp files (`0600`),
 /// incremental `crypto::Sha256`, atomic rename on `finish()`, and unlink on `abort()`.
-pub fn disk_media_hooks(dir : String) -> ConnectMediaHooks {
+/// Optional `commit_lock` wraps the final rename so callers can atomically swap in-flight quota for disk bytes.
+pub fn disk_media_hooks(dir : String, commit_lock~ : Option[((() -> Bool) -> Bool)] = None) -> ConnectMediaHooks {
   ConnectMediaHooks::{
     read_file: fn(file_id) {
       if !safe_media_id(file_id) {
@@ -138,7 +139,11 @@ pub fn disk_media_hooks(dir : String) -> ConnectMediaHooks {
             let _ = station_sys::unlink(st.tmp_path)
             return Err(proto::policy_err("media_io", "failed closing staged media file"))
           }
-          if !station_sys::replace_file(st.tmp_path, st.final_path) {
+          let committed = match commit_lock {
+            Some(with_lock) => with_lock(fn() { station_sys::replace_file(st.tmp_path, st.final_path) })
+            None => station_sys::replace_file(st.tmp_path, st.final_path)
+          }
+          if !committed {
             let _ = station_sys::unlink(st.tmp_path)
             return Err(proto::policy_err("media_io", "failed committing staged media file"))
           }

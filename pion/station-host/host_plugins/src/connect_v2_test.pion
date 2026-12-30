@@ -1234,3 +1234,39 @@ test "connect v2 (9): R3 stopped_auth abort, trap backoff, write order, caps/siz
     Err(e) => panic("post_v2 blocked or failed: " + e)
   }
 }
+
+test "MediaDownloadSlot D->T->R->S, T->D, and D->S->recv release staged handles strictly once" (w : World) {
+  station_sys::set_world(w)
+  let mdir = temp_data("cv2-r7-slot")
+  // (a) D -> T -> R -> S: driver stored result under lock (D), caller timed out (T) and called take_or_abandon (R) before notify (S).
+  let h_dtrs = "slot-dtrs"
+  ck(station_sys::write_file_atomic(mdir + "/" + h_dtrs, "dtrs".to_bytes(), mode=384), "write dtrs")
+  let s1 = MediaDownloadSlot::new(mdir)
+  s1.inner.with_lock(fn(st) {
+    st.result = Some(Ok(ConnectMediaResult::{ media_handle: h_dtrs, size: 4L, sha256: "", content_type: "application/octet-stream" }))
+  })
+  match s1.recv_timeout(1L) {
+    Err(_) => ()
+    Ok(_) => panic("expected timeout before notify send")
+  }
+  let _ = s1.notify.try_send(())
+  ck(station_sys::read_file_strict(mdir + "/" + h_dtrs) is Err(_), "D->T->R->S deleted staged handle on take_or_abandon")
+  ck(s1.inner.with_lock(fn(st) { st.abandoned && st.result.is_none() }), "slot marked abandoned and drained")
+  // (b) T -> D: caller times out first; late deliver immediately deletes staged handle.
+  let h_td = "slot-td"
+  ck(station_sys::write_file_atomic(mdir + "/" + h_td, "td".to_bytes(), mode=384), "write td")
+  let s2 = MediaDownloadSlot::new(mdir)
+  ck(s2.recv_timeout(1L) is Err(_), "T->D timeout")
+  s2.deliver(Ok(ConnectMediaResult::{ media_handle: h_td, size: 2L, sha256: "", content_type: "application/octet-stream" }))
+  ck(station_sys::read_file_strict(mdir + "/" + h_td) is Err(_), "T->D late deliver deleted handle")
+  // (c) D -> S -> recv: caller receives ownership and handle stays on disk for caller to read and release.
+  let h_ok = "slot-ok"
+  ck(station_sys::write_file_atomic(mdir + "/" + h_ok, "ok".to_bytes(), mode=384), "write ok")
+  let s3 = MediaDownloadSlot::new(mdir)
+  s3.deliver(Ok(ConnectMediaResult::{ media_handle: h_ok, size: 2L, sha256: "", content_type: "application/octet-stream" }))
+  match s3.recv_timeout(1000L) {
+    Ok(r) => ck(r.media_handle == h_ok && station_sys::read_file_strict(mdir + "/" + h_ok) is Ok(_), "normal recv keeps handle for caller")
+    Err(e) => panic("normal recv failed: " + e)
+  }
+  let _ = station_sys::unlink(mdir + "/" + h_ok)
+}

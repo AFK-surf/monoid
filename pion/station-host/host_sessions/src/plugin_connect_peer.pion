@@ -512,12 +512,11 @@ fn record_plugin_thread_route_db(data : String, route_id : String, channel : Str
   }
 }
 
-fn record_plugin_msg_route_db(db : sql_db::Db, route_id : String, channel : String, message_ts : String, station : String, routed_ts : String) -> Unit {
-  if route_id == "" || channel == "" || message_ts == "" || station == "" { return }
-  let encoded = station + "\u{1}" + routed_ts
+fn record_plugin_msg_route_db(db : sql_db::Db, route_id : String, channel : String, message_ts : String, routed_ts : String) -> Unit {
+  if route_id == "" || channel == "" || message_ts == "" || routed_ts == "" { return }
   let _ = db.run(
     "INSERT INTO connect_threads(connect,channel,thread_ts,station) VALUES(?1,?2,?3,?4) ON CONFLICT(connect,channel,thread_ts) DO UPDATE SET station=excluded.station",
-    [base_codec::json_str(route_id + "\u{1}msg"), base_codec::json_str(channel), base_codec::json_str(message_ts), base_codec::json_str(encoded)],
+    [base_codec::json_str(route_id + "\u{1}msg"), base_codec::json_str(channel), base_codec::json_str(message_ts), base_codec::json_str(routed_ts)],
   )
 }
 
@@ -535,7 +534,16 @@ fn plugin_thread_station(db : sql_db::Db, ws : String, id : String, ev : host_co
         Ok(Some(r)) => {
           let raw = text_column(r, "station")
           let sep = raw.index_of("\u{1}")
-          if sep > 0 { return (raw.slice(0, sep), raw.slice(sep + 1, raw.length())) }
+          let routed = if sep > 0 { raw.slice(sep + 1, raw.length()) } else { raw }
+          if routed != "" {
+            return match db.first(
+              "SELECT station FROM connect_threads WHERE connect=?1 AND channel=?2 AND thread_ts=?3 LIMIT 1",
+              [base_codec::json_str(route_id), base_codec::json_str(ev.channel), base_codec::json_str(routed)],
+            ) {
+              Ok(Some(tr)) => (text_column(tr, "station"), routed)
+              _ => none
+            }
+          }
         }
         _ => ()
       }
@@ -662,10 +670,20 @@ fn plugin_remote_event(ws : String, id : String, request : base_codec::Json) -> 
 /// the holder still, or no one's word is taken).
 fn plugin_routes_kept(db : sql_db::Db, data : String, here : String, peer : String, ws : String, id : String, threads : base_codec::Json) -> Result[base_codec::Json, String] {
   if host_upkeep::plugin_connect_holder(data, ws, id) != peer { return Err("no such connect") }
+  let route_id = host_upkeep::plugin_route_id(ws, id)
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for x in values(threads) {
+      if field(x, "kind") == "msg" {
+        let ch = field(x, "channel")
+        let mts = field(x, "messageTs")
+        let raw = field(x, "routedTs")
+        let sep = raw.index_of("\u{1}")
+        let routed = if sep > 0 { raw.slice(sep + 1, raw.length()) } else { raw }
+        if ch != "" && mts != "" && routed != "" { record_plugin_msg_route_db(t, route_id, ch, mts, routed) }
+        continue
+      }
       if field(x, "channel") == "" || field(x, "threadTs") == "" { continue }
-      match route_connect_thread_db(t, here, host_upkeep::plugin_route_id(ws, id), field(x, "channel"), field(x, "threadTs"), Some(field(x, "station"))) { Ok(_) => (); Err(e) => return Err(reject(e)) }
+      match route_connect_thread_db(t, here, route_id, field(x, "channel"), field(x, "threadTs"), Some(field(x, "station"))) { Ok(_) => (); Err(e) => return Err(reject(e)) }
     }
     Ok(())
   }) { Ok(_) => Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])); Err(e) => Err(e.message) }

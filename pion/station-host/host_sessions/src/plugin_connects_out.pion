@@ -210,7 +210,12 @@ fn plugin_connect_typing(ws : String, connect_id : String, channel : String, thr
   if !is_v2 || !caps.contains("typing") {
     return Ok(())
   }
-  let req = host_plugins::ConnectTypingReq::{ channel, thread_id, message_id, status }
+  let eff_message_id = if message_id.starts_with("p-") {
+    plugin_lookup_ext_msg_id(pid, channel, message_id)
+  } else {
+    message_id
+  }
+  let req = host_plugins::ConnectTypingReq::{ channel, thread_id, message_id: eff_message_id, status }
   let reply : Channel[Result[Unit, String]] = Channel::new(1)
   run.inbox.typing(req, reply)
   match reply.recv_timeout(5000L) {

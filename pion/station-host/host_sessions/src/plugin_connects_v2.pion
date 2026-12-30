@@ -332,7 +332,6 @@ pub fn stage_outbound_media_tracked(media_dir : String, staged_files : Array[Str
   if staged_files.length() == 0 {
     return Ok(([], []))
   }
-  let hooks = host_plugins::disk_media_hooks(media_dir)
   let descs : Array[String] = []
   let handles : Array[String] = []
   for path in staged_files {
@@ -354,6 +353,8 @@ pub fn stage_outbound_media_tracked(media_dir : String, staged_files : Array[Str
     }
     let ct = guess_media_mime(path)
     let name = nodepath::basename(peer_path_sep(), path)
+    let committed_lock : Array[Bool] = [false]
+    let hooks = host_plugins::disk_media_hooks(media_dir, commit_lock=Some(fn(do_rename) { committed_lock[0] = true; plugin_media_quota_commit(media_dir, byte_len, do_rename) }))
     let writer = match (hooks.begin_stage)(ct) {
       Ok(w) => w
       Err(pe) => {
@@ -375,12 +376,12 @@ pub fn stage_outbound_media_tracked(media_dir : String, staged_files : Array[Str
       Ok(x) => x
       Err(pe) => {
         (writer.abort)()
-        plugin_media_quota_unreserve(media_dir, byte_len)
+        if !committed_lock[0] { plugin_media_quota_unreserve(media_dir, byte_len) }
         release_staged_media_handles(media_dir, handles)
         return Err(pe.message)
       }
     }
-    plugin_media_quota_unreserve(media_dir, byte_len)
+    if !committed_lock[0] { plugin_media_quota_unreserve(media_dir, byte_len) }
     handles.push(handle)
     let desc = base_codec::json_obj([
       ("mediaHandle", base_codec::json_str(handle)),
@@ -765,7 +766,7 @@ fn plugin_card_pressed(
   let reply_ts = card_reply_prefix + crypto::sha256_hex((ev.author + "\n" + ans_key).to_bytes()).slice(0, 12)
   let inserted = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     if t.first("SELECT 1 FROM closed_cards WHERE thread=?1 AND n=?2", [tid_j, n_j])?.is_some() { return Ok(false) }
-    if card_ended_after_in_tx(t, tid_j, n_j)? { return Ok(false) }
+    if card_ended_after_in_tx(t, tid_j, n_j)? || plugin_card_closed_after_in_tx(t, tid_j, n_j)? { return Ok(false) }
     if t.first("SELECT 1 FROM entries WHERE thread=?1 AND ts LIKE ?2 LIMIT 1", [tid_j, base_codec::json_str(card_reply_prefix + "%")])?.is_some() { return Ok(false) }
     let msg = station_store::NewMessage::{
       thread: tid,

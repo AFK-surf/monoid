@@ -801,13 +801,24 @@ fn group_notify_live(
       }
       let connect_id = text_column(r, "connect")
       let eff_ws = text_column(r, "eff_ws")
+      let eff_trigger_ts = if surface.starts_with("plugin:") {
+        match trigger_ts {
+          Some(ts) if ts.starts_with("p-") => {
+            let ext = station_store::thread_links_external_msg_id(text_column(r, "links"), ts)
+            if ext != "" { Some(ext) } else { Some("") }
+          }
+          other => other
+        }
+      } else {
+        trigger_ts
+      }
       if space != "" && connect_id != "" {
         if data != "" && (remote_connect_of(data, connect_id).is_some() || surface.starts_with("feishu:") || surface == "feishu" || surface.starts_with("slack:") || surface.starts_with("telegram:") || surface.starts_with("plugin:")) {
           let page_url = session_page_for(data, db, session_key, (host_shim::wall_ms() / 1000L).to_double())
-          match remote_live { Some(f) => f(connect_id, eff_ws, space, thread_ts, status_text, trigger_ts, page_url); None => () }
+          match remote_live { Some(f) => f(connect_id, eff_ws, space, thread_ts, status_text, eff_trigger_ts, page_url); None => () }
         } else if surface.starts_with("group:") {
           let topic = host_connects::group_topic_of_thread(space, thread_ts)
-          let _ = bridge.notify_live(connect_id, eff_ws, space, topic, status_text, trigger_ts)
+          let _ = bridge.notify_live(connect_id, eff_ws, space, topic, status_text, eff_trigger_ts)
         }
       }
     }

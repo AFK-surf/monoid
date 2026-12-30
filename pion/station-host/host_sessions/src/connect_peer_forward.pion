@@ -498,9 +498,6 @@ fn maybe_forward_connect_inbound(
   let live = live_bot_ids_by_connect(connects)
   let bot_id = live.get(entry.id).unwrap_or("")
   let req = build_forward_connect_event(here, ws, entry, bot_id, ev, quoted=quoted, quoted_text=quoted_text, quoted_files_json=quoted_files_json, data=data)
-  if ev.kind == "plugin" && needs_existing_route && target != "" && ev.message_ts != "" {
-    record_plugin_msg_route_db(db, route_id, ev.channel, ev.message_ts, target, routed_ts)
-  }
   match owner_box {
     Some(box) => {
       // (read only where a fresh chat may be placed: a brand-new thread, or one whose station left. A store that cannot
@@ -847,11 +844,12 @@ fn settle_connect_route_core(
   // (true: the item is being routed again, so the thread's turn is not over and what waits behind it keeps waiting)
   on_local : (Scope, PendingInboundItem) -> Bool,
   on_replay : (Scope, PendingInboundItem) -> Unit,
+  expected_station~ : String = "",
 ) -> Unit {
   if taken_by != "" {
     match route_intent_taken(db, cid, ch, tts, taken_by) { Ok(_) => (); Err(e) => on_err(e) }
   } else if drop_old && cid != "" {
-    match route_pin_and_intent_drop(db, cid, ch, tts) { Ok(_) => (); Err(e) => on_err(e) }
+    match route_pin_and_intent_drop(db, cid, ch, tts, expected_station=expected_station) { Ok(_) => (); Err(e) => on_err(e) }
   }
   match take_settled_local_item(route_key) {
     Some(item) => if on_local(s, item) { return }
@@ -886,6 +884,11 @@ fn settle_connect_route_in_actor(
 ) -> Unit {
   let notify_delivered = fn(s : Scope) -> Unit {
     match on_delivered { Some(f) => f(w, s); None => () }
+  }
+  let expected_station = take_settled_drop_station(route_key)
+  match take_settled_plugin_msg_route(route_key) {
+    Some((mr_cid, mr_ch, mr_mts, mr_routed)) => record_plugin_msg_route_db(db, mr_cid, mr_ch, mr_mts, mr_routed)
+    None => ()
   }
   // (the job that placed the chat here by the scheduling policy, where one did: connect_peer_sched.pion)
   let placed = take_settled_local_job(route_key)
@@ -980,6 +983,7 @@ fn settle_connect_route_in_actor(
         }
       }
     },
+    expected_station=expected_station,
   )
 }
 

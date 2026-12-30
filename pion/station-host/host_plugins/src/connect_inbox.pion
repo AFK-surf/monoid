@@ -31,51 +31,93 @@ pub enum InboxItem {
   AsyncDone(Int64, String, String, ImmArray[String], Int)
 }
 
-/// Single-slot hand-off state machine for `media_download` (`0=Pending`, `1=Ready`, `2=Abandoned`).
-/// Ensures staged files produced after a caller timeout are immediately released by the driver (P1-10).
+struct MediaDownloadSlotInner {
+  mut abandoned : Bool
+  mut result : Option[Result[ConnectMediaResult, String]]
+}
+
+/// Single-slot hand-off state machine for `media_download`.
+/// Stores both `abandoned` and `result` under one mutex so every interleaving (including `D->T->R->S`)
+/// releases staged handles strictly once (P1-10).
 pub struct MediaDownloadSlot {
-  state : Mutex[Array[Int]]
+  inner : Mutex[MediaDownloadSlotInner]
   media_dir : String
-  reply : Channel[Result[ConnectMediaResult, String]]
+  notify : Channel[Unit]
 }
 
 pub fn MediaDownloadSlot::new(media_dir : String) -> MediaDownloadSlot {
-  MediaDownloadSlot::{ state: Mutex::new([0]), media_dir, reply: Channel::new(1) }
+  MediaDownloadSlot::{
+    inner: Mutex::new(MediaDownloadSlotInner::{ abandoned: false, result: None }),
+    media_dir,
+    notify: Channel::new(1),
+  }
 }
 
 pub fn MediaDownloadSlot::deliver(self : MediaDownloadSlot, res : Result[ConnectMediaResult, String]) -> Unit {
-  let won = self.state.with_lock(fn(s) {
-    if s[0] == 0 {
-      s[0] = 1
-      true
+  let drop_handle = self.inner.with_lock(fn(st) {
+    if st.abandoned || st.result.is_some() {
+      match res {
+        Ok(r) if r.media_handle != "" => Some(r.media_handle)
+        _ => None
+      }
     } else {
-      false
+      st.result = Some(res)
+      None
     }
   })
-  if won {
-    let _ = self.reply.send(res)
-  } else {
-    match res {
-      Ok(r) if r.media_handle != "" => release_staged_media(self.media_dir, [r.media_handle].to_imm())
-      _ => ()
+  match drop_handle {
+    Some(h) => release_staged_media(self.media_dir, [h].to_imm())
+    None => {
+      let _ = self.notify.try_send(())
     }
   }
 }
 
-pub fn MediaDownloadSlot::abandon(self : MediaDownloadSlot) -> Unit {
-  let raced_ready = self.state.with_lock(fn(s) {
-    if s[0] == 0 {
-      s[0] = 2
-      false
-    } else {
-      s[0] == 1
+pub fn MediaDownloadSlot::take_or_abandon(self : MediaDownloadSlot) -> Option[Result[ConnectMediaResult, String]] {
+  let (got, drop_handle) = self.inner.with_lock(fn(st) {
+    st.abandoned = true
+    match st.result {
+      Some(res) => {
+        st.result = None
+        let h = match res {
+          Ok(r) if r.media_handle != "" => Some(r.media_handle)
+          _ => None
+        }
+        (Some(res), h)
+      }
+      None => (None, None)
     }
   })
-  if raced_ready {
-    // Driver raced to state 1 (`Ready`); drain and release any handle it just delivered.
-    match self.reply.try_recv() {
-      Ok(Some(Ok(r))) if r.media_handle != "" => release_staged_media(self.media_dir, [r.media_handle].to_imm())
-      _ => ()
+  match drop_handle {
+    Some(h) => release_staged_media(self.media_dir, [h].to_imm())
+    None => ()
+  }
+  got
+}
+
+pub fn MediaDownloadSlot::abandon(self : MediaDownloadSlot) -> Unit {
+  let _ = self.take_or_abandon()
+}
+
+pub fn MediaDownloadSlot::recv_timeout(self : MediaDownloadSlot, timeout_ms : Int64) -> Result[ConnectMediaResult, String] {
+  match self.notify.recv_timeout(timeout_ms) {
+    Ok(Some(_)) => {
+      let got = self.inner.with_lock(fn(st) {
+        let out = st.result
+        st.result = None
+        out
+      })
+      match got {
+        Some(res) => res
+        None => {
+          let _ = self.take_or_abandon()
+          Err("plugin media download failed or timed out")
+        }
+      }
+    }
+    _ => {
+      let _ = self.take_or_abandon()
+      Err("plugin media download failed or timed out")
     }
   }
 }
@@ -283,13 +325,7 @@ pub fn media_download_owned(inbox : ConnectInbox, file_json : String, max_bytes 
   if !inbox.put(InboxItem::MediaDownloadOwned(file_json, max_bytes, slot)) {
     return Err("the plugin's connect is not running here")
   }
-  match slot.reply.recv_timeout(timeout_ms) {
-    Ok(Some(res)) => res
-    _ => {
-      slot.abandon()
-      Err("plugin media download failed or timed out")
-    }
-  }
+  slot.recv_timeout(timeout_ms)
 }
 
 pub fn ConnectInbox::card(self : ConnectInbox, channel : String, card : String, choice : String) -> Bool {

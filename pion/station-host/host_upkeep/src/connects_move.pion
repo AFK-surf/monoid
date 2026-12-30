@@ -30,11 +30,16 @@ pub struct ConnectMoving {
   pub transfer : String
   // The term the move gives it there (0: one kept before terms were kept with a move).
   pub epoch : Int64
+  // Persisted connect kind and plugin id so post-config-delete restart recovery still cleans plugin media dirs.
+  pub kind : String
+  pub plugin_id : String
 }
 
 fn ConnectMoving::to_json(self : ConnectMoving) -> base_codec::Json {
   let f : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(self.id)),("to",base_codec::json_str(self.to)),("ws",base_codec::json_str(self.ws)),("localsTo",base_codec::json_str(self.locals_to)),("transferId",base_codec::json_str(self.transfer))]
   if self.epoch > 0L { f.push(("epoch",base_codec::json_int64(self.epoch))) }
+  if self.kind != "" { f.push(("kind",base_codec::json_str(self.kind))) }
+  if self.plugin_id != "" { f.push(("pluginId",base_codec::json_str(self.plugin_id))) }
   base_codec::json_obj(f)
 }
 
@@ -155,8 +160,25 @@ fn moves_kept(w : World, data : String, peer : String) -> Array[ConnectMoving] {
   for name in fs_list_dir(w,moving_dir(data)) {
     if !name.ends_with(".json") { continue }
     match read_json(w,moving_dir(data) + "/" + name) {
-      Ok(j) if jstr(j,"id") != "" && jstr(j,"to") != "" && (peer == "" || jstr(j,"to") == peer) => out.push(ConnectMoving::{id:jstr(j,"id"),to:jstr(j,"to"),ws:jstr(j,"ws"),locals_to:jstr(j,"localsTo"),transfer:jstr(j,"transferId"),epoch:epoch_of(j,"epoch")})
+      Ok(j) if jstr(j,"id") != "" && jstr(j,"to") != "" && (peer == "" || jstr(j,"to") == peer) => out.push(ConnectMoving::{id:jstr(j,"id"),to:jstr(j,"to"),ws:jstr(j,"ws"),locals_to:jstr(j,"localsTo"),transfer:jstr(j,"transferId"),epoch:epoch_of(j,"epoch"),kind:jstr(j,"kind"),plugin_id:jstr(j,"pluginId")})
       _ => ()
+    }
+  }
+  out
+}
+
+/// Lists `(ws, plugin_id, id)` for unsettled plugin move records on disk (including records whose
+/// `config.json` entry was already removed before a crash/restart).
+pub fn moves_kept_plugins(w : World, data : String, peer : String) -> Array[(String, String, String)] {
+  let out : Array[(String, String, String)] = []
+  for m in moves_kept(w, data, peer) {
+    if m.kind == "plugin" {
+      out.push((m.ws, m.plugin_id, m.id))
+    } else if m.kind == "" {
+      match entry_of(w, data, m.id) {
+        Ok(Some(e)) if jstr(e, "kind") == "plugin" => out.push((m.ws, jstr(jget(e, "plugin"), "pluginId"), m.id))
+        _ => ()
+      }
     }
   }
   out
@@ -219,13 +241,13 @@ fn text_of(r : Map[String,base_codec::Json], k : String) -> String { match sql_d
 // `profiles`: the logins moved there, by their ids here and there (`mapped_of`): the one it is bound to (`bind.profile`)
 // named as that station names it; one neither here nor known there stops it. `drained`: the secret it had as this
 // station stopped it taking messages (`connect_fingerprint`), the one it must still have to be taken as drained.
-pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], drained : Option[String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String], awaiting~ : Array[String] = []) -> Result[Unit,String] {
+pub fn connect_move(w : World, data : String, here : String, home : String, id : String, to : String, profiles : Map[String,String], drained : Option[String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : Array[String], awaiting~ : Array[String] = [], persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None) -> Result[Unit,String] {
   let entry = match entry_of(w,data,id)? { Some(e) => e; None => return Err("unknown connect " + id) }
   let ws = connect_ws(entry,home)
   let transfer = match random_token() { Ok(t) => t; Err(e) => return Err(e) }
   // (one term past every one it saw: the directory's and its entry's)
   let term = next_claim_epoch(directory_epoch(w,data,here,ws,id),epoch_of(entry,"epoch"))
-  let m = ConnectMoving::{id:id,to:to,ws:ws,locals_to:here,transfer:transfer,epoch:term}
+  let m = ConnectMoving::{id:id,to:to,ws:ws,locals_to:here,transfer:transfer,epoch:term,kind:jstr(entry,"kind"),plugin_id:jstr(jget(entry,"plugin"),"pluginId")}
   // (one whose move is not settled yet: to another station, it goes nowhere else meanwhile (two could take it); to
   // this one, settled first: taken there already, its end here done again, never asked again)
   for k in moves_kept(w,data,"") {
@@ -233,7 +255,7 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
     if k.to != to { return Err("this connect's move to another station is not settled yet: it goes once that station answers") }
     match ask(holds_request(ws,id,here,entry,k.transfer)) {
       Ok(a) => match held_of(a) {
-        Yes => return handed_off(w,data,here,k,tell,others,takes_threads(a))
+        Yes => return handed_off(w,data,here,k,tell,others,takes_threads(a),persist_remote=persist_remote)
         No => done_moving(w,data,id)
         Unproven => return Err("the station it went to does not say it took this very hand-over: its move stays under way")
       }
@@ -285,20 +307,16 @@ pub fn connect_move(w : World, data : String, here : String, home : String, id :
   // (a station from before takes the connect and says nothing of its Feishu part: the one copy stays here)
   let threads_taken = threads_part is None || (base_codec::json_get(answer,"feishuThreadsTaken") is Some(Bool(true)))
   if !threads_taken { io_eprintln(w,"connects: the station connect " + id + " moved to did not say it took where its Feishu chats' words go: kept here") }
-  handed_off(w,data,here,m,tell,others,threads_taken)
+  handed_off(w,data,here,m,tell,others,threads_taken,persist_remote=persist_remote)
 }
 
-fn persist_moved_plugin_remote(data : String, id : String, ws : String, to : String, entry : base_codec::Json) -> Result[Unit,String] {
-  if data == "" || id == "" || ws == "" || to == "" || jstr(entry,"kind") != "plugin" { return Ok(()) }
+/// Builds the remote-connect descriptor for an explicit `kind: "plugin"` entry being moved out or yielded.
+pub fn moved_plugin_remote_described(ws : String, entry : base_codec::Json) -> Option[base_codec::Json] {
+  if ws == "" || jstr(entry,"kind") != "plugin" { return None }
   let pid = jstr(jget(entry,"plugin"),"pluginId")
-  if pid == "" { return Ok(()) }
-  let path = data + "/remote-connects.json"
-  let mut fields : Array[(String,base_codec::Json)] = match read_json_disk(path) {
-    Some(Obj(fs)) => fs
-    _ => []
-  }
+  if pid == "" { return None }
   let bind_rt = match jstr(jget(entry,"bind"),"runtime") { "" => "claude"; x => x }
-  let described = base_codec::json_obj([
+  Some(base_codec::json_obj([
     ("kind",base_codec::json_str("plugin")),
     ("workspace",base_codec::json_str(ws)),
     ("pluginId",base_codec::json_str(pid)),
@@ -315,7 +333,16 @@ fn persist_moved_plugin_remote(data : String, id : String, ws : String, to : Str
     ("mention",base_codec::json_arr([base_codec::json_str("<@"),base_codec::json_str(">")])),
     ("link",base_codec::json_null()),
     ("has",base_codec::json_arr([])),
-  ])
+  ]))
+}
+
+fn persist_moved_plugin_remote_raw(data : String, id : String, to : String, described : base_codec::Json) -> Result[Unit,String] {
+  if data == "" || id == "" || to == "" { return Ok(()) }
+  let path = data + "/remote-connects.json"
+  let mut fields : Array[(String,base_codec::Json)] = match read_json_disk(path) {
+    Some(Obj(fs)) => fs
+    _ => []
+  }
   let rec = base_codec::json_obj([("station",base_codec::json_str(to)),("described",described)])
   base_codec::json_obj_set(fields,id,rec)
   write_private(path,base_codec::json_stringify(base_codec::json_obj(fields)) + "\n")
@@ -324,15 +351,18 @@ fn persist_moved_plugin_remote(data : String, id : String, ws : String, to : Str
 // What ends a connect's move here once the other took it (workspace.ts `handedOff`): its entry dropped, its threads
 // the other's, the other stations told, the move no longer kept.
 // `drop_threads`: the other took its Feishu part (or none was sent, or it proved this very hand-over), so it goes here.
-fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell : (String,base_codec::Json) -> Unit, others : Array[String], drop_threads : Bool) -> Result[Unit,String] {
+fn handed_off(w : World, data : String, here : String, m : ConnectMoving, tell : (String,base_codec::Json) -> Unit, others : Array[String], drop_threads : Bool, persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None) -> Result[Unit,String] {
   // (the directory says the other holds it, in the term it was given, before its entry goes from here: never taken for a
   // delete; the taker tells it, a station pushing only claims it holds)
   match entry_of(w,data,m.id)? {
     Some(e) => {
       if jstr(e,"kind") == "plugin" && m.to != here {
-        match persist_moved_plugin_remote(data,m.id,m.ws,m.to,e) {
-          Ok(_) => ()
-          Err(err) => io_eprintln(w,"connects: moved plugin remote route not kept here: " + err)
+        match moved_plugin_remote_described(m.ws,e) {
+          Some(desc) => match persist_remote {
+            Some(f) => f(m.id,m.ws,m.to,desc)?
+            None => persist_moved_plugin_remote_raw(data,m.id,m.to,desc)?
+          }
+          None => ()
         }
       }
       if m.epoch > 0L {
@@ -587,7 +617,7 @@ fn fingerprint_of(entry : base_codec::Json) -> String {
 // True: one was settled (gone, or here again to run).
 // `whole`: whether the directory of the station a move went to came whole just now (connect_directory.pion): one that
 // says it holds it not settles nothing until it did, since it may have moved it on to a third station (H→S lost, S→T).
-pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None, order~ : SettleOrder = SettleOrder::new()) -> Bool {
+pub fn settle_connect_moves(w : World, data : String, here : String, peer : String, ask : (String,String,base_codec::Json) -> Result[base_codec::Json,PeerFail], tell : (String,base_codec::Json) -> Unit, others : (String) -> Array[String], whole : Option[(String) -> Bool] = None, order~ : SettleOrder = SettleOrder::new(), persist_remote~ : Option[(String,String,String,base_codec::Json) -> Result[Unit,String]] = None) -> Bool {
   let mut went = false
   let round = order.round("connects")
   // (one asked of a station that does not answer never keeps the others from being asked: settle_order.pion)
@@ -601,7 +631,7 @@ pub fn settle_connect_moves(w : World, data : String, here : String, peer : Stri
     }
     // (held there: its end here done, again where a stop cut it short (each step done once); not: it never moved)
     if holds {
-      match handed_off(w,data,here,m,tell,others(m.ws),threads_taken) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
+      match handed_off(w,data,here,m,tell,others(m.ws),threads_taken,persist_remote=persist_remote) { Ok(_) => went = true; Err(e) => io_eprintln(w,"connects: a move under way not settled yet: " + e) }
     } else {
       match whole { Some(f) if !f(m.to) => continue; _ => () }
       // (and the directory here says so too: one it says another holds, or removed, is let go, never run again here;
