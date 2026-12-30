@@ -258,7 +258,7 @@ test "wave7a: uncontended multi-leaf seal_batch does 1 locked C1 PUT, 0 P1 PUTs,
   ca_cleanup(rig.root)
 }
 
-test "wave7a: partial contention adopts unchanged prewritten leaves and falls back only on rotated leaf" (w : World) {
+test "wave7a: partial contention defers rotated leaf outside write lock and retries cleanly" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
   let t = rig.cloud().targets(true)[0]
@@ -308,19 +308,19 @@ test "wave7a: partial contention adopts unchanged prewritten leaves and falls ba
   }
   debug_assert(mutated_b0 && stale_b0_pw_path != "", "triggered B0 race after prewrite")
   debug_assert(receipts.length() == 12 && took == 12, "all 12 sessions sealed")
-  // Strictly 2 locked /idx/ PUTs: 1 fallback P1 write for B0 + 1 C1 root page.
-  debug_assert(locked_idx_puts.length() == 2,
-    "expected exactly 2 locked /idx/ PUTs (1 rotated B0 + 1 C1), got " + locked_idx_puts.length().to_string())
+  // Write-lock guard (`forbid_remote_leaf_reads=allow_contended_retry`) defers the rotated B0 cold read
+  // outside the lock via SealRetry, then re-prewrites unlocked so the commit performs 0 locked /idx/ PUTs.
+  debug_assert(locked_idx_puts.length() == 0,
+    "expected 0 locked /idx/ PUTs after SealRetry on rotated B0, got " + locked_idx_puts.length().to_string())
   debug_assert(locked_sleeps[0] == 0, "expected 0 locked pace.sleep calls")
   debug_assert(!rig.bucket.objects.contains(stale_b0_pw_path),
     "unadopted B0 prewritten leaf must be deleted outside lock")
-  let adopted_count = unlocked_idx_puts.length() - 1
   let mut kept_pw = 0
   for p in unlocked_idx_puts {
     if p != stale_b0_pw_path && rig.bucket.objects.contains(p) { kept_pw += 1 }
   }
-  debug_assert(kept_pw == adopted_count && adopted_count >= 12,
-    "all unchanged prewritten leaves must be adopted and kept")
+  debug_assert(kept_pw >= 12,
+    "retry prewritten leaves must be adopted and kept, got " + kept_pw.to_string())
   let reopened = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
   debug_assert(live_ok(reopened.get("x:" + b0_marker)) == Some(marker_val), "concurrent B0 marker preserved")
   sbu_verify_restore(rig, restores[0].0, restores[0].1, 2)
