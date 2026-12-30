@@ -590,7 +590,7 @@ moved_kept() {
   return 0
 }
 kept() {
-  local part=${1:?locks or rigs} n d f
+  local part=${1:?locks, rigs or one} n d f
   rm -rf $KEPT && mkdir -p $KEPT || return 0
   keep $RUN/cloud.log cloud.log
   keep $RUN/relay.log relay.log
