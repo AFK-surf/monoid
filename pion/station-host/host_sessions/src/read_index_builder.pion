@@ -2,6 +2,7 @@ import "builders_core"
 import "builders_index"
 import "builders_legacy"
 import "builders_requested"
+import "builders_search"
 import "builders_stateful"
 import "host_runtime"
 import "job_runs"
@@ -538,7 +539,7 @@ fn pick_rr_key(p : Map[String, Bool], q : Array[String], prefix : String) -> Opt
   picked
 }
 
-fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
+fn ReadIndexBuilder::next_work(self : ReadIndexBuilder, history_in_backoff~ : Bool = false) -> ReadIndexWork {
   self.take_search_asks()
   self.pending.with_lock(fn(p) {
     self.bg_keys.with_lock(fn(bg) {
@@ -676,6 +677,13 @@ fn ReadIndexBuilder::next_work(self : ReadIndexBuilder) -> ReadIndexWork {
                                           } else if p.contains(KEY_JOBS_SEARCH_SIDECAR) {
                                             ReadIndexWork::JobsSearchSidecar
                                           } else if p.contains(KEY_HISTORY_SIDECAR) {
+                                            ReadIndexWork::HistorySidecar
+                                          } else if !history_in_backoff &&
+                                          !host_runtime::cancelled(self.stop) &&
+                                          !host_runtime::cancelled(self.parent_stop) &&
+                                          (builders_search::history_sidecar_urgent_pending() > 0 || builders_search::has_history_sidecar_urgent_overflow()) {
+                                            p.set(KEY_HISTORY_SIDECAR, false)
+                                            bg.set(KEY_HISTORY_SIDECAR, true)
                                             ReadIndexWork::HistorySidecar
                                           } else {
                                             ReadIndexWork::NoneWork

@@ -46,8 +46,38 @@ fn HistorySidecarWorkerState::enqueue_racy_retry(
     }
   }
   let due = now + history_racy_retry_delay_ms(attempts)
+  let record_evict_rescan = fn(ev_raw_due : Int64) -> Unit {
+    if !self.scan_done {
+      self.racy_evict_saw_in_scan = true
+    }
+    if self.racy_evict_rescan_attempts < HISTORY_SIDECAR_RACY_RETRY_MAX_ATTEMPTS {
+      let backoff_due = now + history_racy_retry_delay_ms(self.racy_evict_rescan_attempts)
+      let raw_due = if ev_raw_due > backoff_due { ev_raw_due } else { backoff_due }
+      let ev_due = if raw_due > 0L { raw_due } else { 1L }
+      if self.racy_evict_rescan_due_ms == 0L || ev_due < self.racy_evict_rescan_due_ms {
+        self.racy_evict_rescan_due_ms = ev_due
+      }
+    }
+  }
   if self.racy_retry.length() >= HISTORY_SIDECAR_RACY_RETRY_CAP {
-    let _ = self.racy_retry.remove(0)
+    let mut victim = -1
+    for i in 0..<self.racy_retry.length() {
+      if !self.racy_retry[i].3 {
+        victim = i
+        break
+      }
+    }
+    if victim >= 0 {
+      let evicted = self.racy_retry.remove(victim)
+      record_evict_rescan(evicted.2)
+    } else if !force_rebuild {
+      // All 64 slots hold force_rebuild=true: retain them and schedule a bounded rescan for this item.
+      record_evict_rescan(due)
+      return
+    } else {
+      let evicted = self.racy_retry.remove(0)
+      record_evict_rescan(evicted.2)
+    }
   }
   self.racy_retry.push((fpath, rt, due, force_rebuild, attempts))
 }
@@ -103,8 +133,43 @@ fn HistorySidecarWorkerState::ensure_multi_unidx_heal_frozen(
   Ok(())
 }
 
+fn HistorySidecarWorkerState::reset_scan_keep_seal(self : HistorySidecarWorkerState) -> Unit {
+  self.scan_initialized = false
+  self.scan_done = false
+  self.racy_evict_saw_in_scan = false
+  self.logged_scan_err = false
+  self.scan_sessions = []
+  self.scan_sess_idx = 0
+  self.scan_paths = []
+  self.scan_path_idx = 0
+  self.scan_profiles = []
+  self.scan_profiles_loaded = false
+  self.scan_finder = None
+  self.scan_seen_paths.clear()
+}
+
+fn HistorySidecarWorkerState::consume_due_rescan_triggers(self : HistorySidecarWorkerState, now : Int64) -> Unit {
+  if builders_search::take_history_sidecar_urgent_overflow() {
+    self.racy_evict_rescan_attempts = 0
+    self.racy_evict_saw_in_scan = false
+    self.racy_evict_rescan_due_ms = 0L
+    self.reset_scan_keep_seal()
+    return
+  }
+  if self.scan_done && self.racy_evict_rescan_due_ms > 0L && now >= self.racy_evict_rescan_due_ms {
+    self.racy_evict_rescan_due_ms = 0L
+    if self.racy_evict_rescan_attempts < HISTORY_SIDECAR_RACY_RETRY_MAX_ATTEMPTS {
+      self.racy_evict_rescan_attempts = self.racy_evict_rescan_attempts + 1
+      self.racy_evict_saw_in_scan = false
+      self.reset_scan_keep_seal()
+    }
+  }
+}
+
 fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorkerState, now : Int64) -> Option[Int64] {
+  let has_evict_rescan = self.scan_done && self.racy_evict_rescan_due_ms > 0L
   let has_pending_work = builders_search::history_sidecar_urgent_pending() > 0 ||
+  builders_search::has_history_sidecar_urgent_overflow() ||
   self.has_pending_multi_unidx_heal() ||
   (self.backoff_retry_scan && (!self.scan_done || (self.active_gen > 0L && self.active_is_new))) ||
   (self.active_gen > 0L && self.active_is_new)
@@ -112,7 +177,7 @@ fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorke
     if rem <= 0L { 0L } else if rem < 50L { 50L } else { rem }
   }
   if self.backoff_until_ms > now {
-    if has_pending_work || self.racy_retry.length() > 0 {
+    if has_pending_work || self.racy_retry.length() > 0 || has_evict_rescan {
       return Some(clamp_rem(self.backoff_until_ms - now))
     }
     return None
@@ -120,14 +185,17 @@ fn HistorySidecarWorkerState::next_racy_retry_wait_ms(self : HistorySidecarWorke
   if (self.backoff_until_ms > 0L && has_pending_work) || self.has_pending_multi_unidx_heal() {
     return Some(0L)
   }
-  if self.racy_retry.length() == 0 {
+  if self.racy_retry.length() == 0 && !has_evict_rescan {
     return None
   }
-  let mut min_due = self.racy_retry[0].2
+  let mut min_due = if self.racy_retry.length() > 0 { self.racy_retry[0].2 } else { self.racy_evict_rescan_due_ms }
   for i in 1..<self.racy_retry.length() {
     if self.racy_retry[i].2 < min_due {
       min_due = self.racy_retry[i].2
     }
+  }
+  if has_evict_rescan && self.racy_evict_rescan_due_ms < min_due {
+    min_due = self.racy_evict_rescan_due_ms
   }
   Some(clamp_rem(min_due - now))
 }
@@ -140,6 +208,7 @@ fn HistorySidecarWorkerState::racy_idle_result(self : HistorySidecarWorkerState,
     return false
   }
   builders_search::history_sidecar_urgent_pending() == 0 &&
+  !builders_search::has_history_sidecar_urgent_overflow() &&
   self.next_racy_retry_wait_ms(now) != Some(0L)
 }
 
