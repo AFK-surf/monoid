@@ -194,3 +194,47 @@ test "half installed: installed again as the station starts, once, and only wher
   door.stop()
   h.end()
 }
+
+test "half installed: pi includes --ignore-scripts, dsh heals cleanly, and explicit removal is not reinstalled" (w : World) {
+  if station_sys::os_name() == "win32" { return }
+  for spec in [("pi", "@earendil-works/pi-coding-agent", "pi", true), ("dsh", "@deepseek-ai/dsh", "dsh", false)] {
+    let (kind, pkg, cmd, want_ignore_scripts) = spec
+    let h = si_new(w, "half-" + kind)
+    let fake_npm = "#!/bin/sh\nhere=$(dirname \"$0\")\nprefix=\nprev=\nfor a in \"$@\"; do [ \"$prev\" = --prefix ] && prefix=$a; prev=$a; done\nif [ \"$1\" = config ]; then echo \"$prefix/etc/npmrc\"; exit 0; fi\nprintf '%s\\n' \"$*\" >> \"$here/asked\"\np=\"$prefix/lib/node_modules/" + pkg + "\"\nmkdir -p \"$prefix/bin\" \"$p/bin\"\necho '{}' > \"$p/package.json\"\nprintf '#!/bin/sh\\necho " + cmd + " 1.0.0\\n' > \"$p/bin/" + cmd + ".js\"\nchmod 755 \"$p/bin/" + cmd + ".js\"\nln -sf \"../lib/node_modules/" + pkg + "/bin/" + cmd + ".js\" \"$prefix/bin/" + cmd + "\"\n"
+    cs_program(h.npm, fake_npm)
+    let install_plan = How::{ program: h.npm, args: (if want_ignore_scripts { ["install", "-g", "--ignore-scripts", pkg + "@latest", "--prefix", h.prefix] } else { ["install", "-g", pkg + "@latest", "--prefix", h.prefix] }).to_imm(), node: None, no_update: None }
+    let (ok0, out0, _) = run_lines(w, h.stop, install_plan, h.path(), [], 20000L, fn(_line : String) -> Unit { () })
+    debug_assert(ok0, kind + " initial npm: " + out0)
+    let half = fn() -> Option[How] { half_installed(w, h.path() + ":" + h.root + "/tools", h.root, h.root, kind) }
+    debug_assert(half() is None, kind + " complete install is not half-installed")
+
+    // Remove command launcher to simulate interrupted install.
+    let _ = station_sys::unlink(h.prefix + "/bin/" + cmd)
+    let heal_plan = match half() {
+      Some(p) => p
+      None => panic(kind + " half-install must be detected")
+    }
+    let heal_args = heal_plan.args.to_array()
+    debug_assert(heal_args.contains("--ignore-scripts") == want_ignore_scripts, kind + " --ignore-scripts parity: " + heal_args.join(" "))
+    debug_assert(heal_plan.program == h.npm, kind + " uses npm in prefix")
+
+    // Explicit removal marker suppresses auto-reinstall.
+    note_removing(h.root, kind, true)
+    debug_assert(half() is None, kind + " explicit removal is not reinstalled")
+    note_removing(h.root, kind, false)
+
+    // Heal side install puts command back cleanly.
+    let side = match side_plan(w, h.stop, heal_plan, kind, h.path()) { Some(x) => x; None => panic(kind + " side_plan") }
+    let (ok1, out1, _) = run_lines(w, h.stop, side.how, h.path(), [], 20000L, fn(_line : String) -> Unit { () })
+    debug_assert(ok1, kind + " side npm: " + out1)
+    debug_assert(side.place(w, h.stop, h.root, kind, h.path(), true) is None, kind + " healed")
+    let (ok2, ver_out, _) = run_lines(w, h.stop, How::{ program: h.prefix + "/bin/" + cmd, args: ["--version"].to_imm(), node: None, no_update: None }, h.path(), [], 20000L, fn(_line : String) -> Unit { () })
+    debug_assert(ok2 && ver_out.trim() == cmd + " 1.0.0", kind + " runs after heal: " + ver_out)
+
+    // Manual npm uninstall (both launcher and package removed) is not reinstalled.
+    let _ = station_sys::unlink(h.prefix + "/bin/" + cmd)
+    let _ = host_upkeep::remove_tree_under_root(h.root, h.prefix + "/lib/node_modules/" + pkg)
+    debug_assert(half() is None, kind + " uninstalled package is not reinstalled")
+    h.end()
+  }
+}

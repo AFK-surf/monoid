@@ -149,7 +149,7 @@ fn insert_path_before_any(path : String, dir : String, before_any : Array[String
 }
 
 /// Lists `<data>/node/global[/bin]` (if it exists) followed by every installed `<data>/node/node-v*` bin directory
-/// (newest first) whose npm exists.
+/// (newest first) whose npm and node both exist.
 pub fn own_node_bins_in(data : String, os : String, arch : String) -> Array[String] {
   let out : Array[String] = []
   if data == "" || (arch != "arm64" && arch != "x64") { return out }
@@ -167,11 +167,13 @@ pub fn own_node_bins_in(data : String, os : String, arch : String) -> Array[Stri
   own_sort_desc(names)
   let bin_sub = if os == "win32" { "" } else { "bin" }
   let npm_name = if os == "win32" { "npm.cmd" } else { "npm" }
+  let node_name = if os == "win32" { "node.exe" } else { "node" }
   for name in names {
     let at = own_join(sep, home, name)
     let bin = own_join(sep, at, bin_sub)
     let npm = own_join(sep, bin, npm_name)
-    if station_sys::stat_raw(npm).is_some() { out.push(bin) }
+    let node_exe = own_join(sep, bin, node_name)
+    if station_sys::stat_raw(npm).is_some() && station_sys::stat_raw(node_exe).is_some() { out.push(bin) }
   }
   out
 }
