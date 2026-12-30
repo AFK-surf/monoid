@@ -965,3 +965,49 @@ test "adbCard as sent is AdbCard: unlendable, off, elsewhere, connecting, and co
   if core_bus::view_read("adbCard", "{}") is Some(_) { panic("empty adbCard accepted") }
   if core_bus::view_read("adbCard", "{\"title\":\"Shared debugging\",\"line\":\"Not shared\",\"sharing\":false}") is Some(_) { panic("missing lendable accepted") }
 }
+
+test "drive transfers as sent are DriveTransfersView: empty, every state, move rename, and optional omission" {
+  let check_dt = fn(v : core_bus::TypedDriveTransfersView, what : String, full : Bool) {
+    let view = core_bus::TypedView::DriveTransfers(v)
+    let sent = cst_parse(core_bus::view_text(view).1)
+    let shaped = present::as_shaped("DriveTransfersView", sent)
+    if shaped is base_codec::Json::Null { panic(what + " is not a DriveTransfersView: " + base_codec::json_stringify(sent)) }
+    if !protocol::json_equal(shaped, sent) {
+      panic(what + " differs from DriveTransfersView: " + base_codec::json_stringify(sent) + " / " + base_codec::json_stringify(shaped))
+    }
+    if full {
+      if !base_codec::json_stringify(sent).contains("\"move\":true") { panic(what + " missing move:true") }
+    } else if base_codec::json_stringify(sent).contains("\"current\"") || base_codec::json_stringify(sent).contains("\"error\"") || base_codec::json_stringify(sent).contains("\"endedAt\"") {
+      panic(what + " leaked None optional: " + base_codec::json_stringify(sent))
+    }
+    guard core_bus::view_read("driveTransfers", base_codec::json_stringify(sent)) is Some(back) && core_bus::same_view(Some(back), Some(view)) else {
+      panic(what + " round-trip failed")
+    }
+  }
+  check_dt(views::project_drive_transfers("ws1", [("st1", "Maple", None)]), "empty", false)
+  let raw_full = cst_parse("{\"id\":\"t1\",\"state\":\"failed\",\"move\":true,\"total\":9007199254740991,\"copied\":-5,\"count\":3,\"files\":2,\"current\":\"b.png\",\"error\":\"disk full\",\"createdAt\":1792300000123,\"endedAt\":1792300000999,\"from\":{\"station\":\"st2\",\"root\":\"/src\",\"path\":\"dir\",\"names\":[\"a.png\",\"b.png\"]},\"to\":{\"root\":\"/dst\",\"path\":\"out\"}}")
+  let projected_full = views::project_drive_transfers("ws1", [("st1", "Maple", Some(views::DriveTransfersHeld::{ supported: true, transfers: [raw_full] })), ("st2", "Oak", None)])
+  check_dt(projected_full, "full failed move", true)
+  if !projected_full.supported || !projected_full.loaded || projected_full.transfers.length() != 1 {
+    panic("full failed move envelope wrong")
+  }
+  let full_row = projected_full.transfers.items[0]
+  if full_row.id != "t1" || full_row.state != "failed" || full_row.active || !full_row.is_move || full_row.current != Some("b.png") || full_row.error != Some("disk full") || full_row.ended_at != Some(1792300000999L) || full_row.total != 9007199254740991L || full_row.copied != -5L || full_row.count != 3L || full_row.files != 2L || full_row.created_at != 1792300000123L || full_row.names.length() != 2 || full_row.names.items[0] != "a.png" || full_row.names.items[1] != "b.png" {
+    panic("full failed move projected fields mismatch: " + core_bus::view_text(core_bus::TypedView::DriveTransfers(projected_full)).1)
+  }
+  for state in ["queued", "walking", "copying", "done", "cancelled"] {
+    let raw = cst_parse("{\"id\":\"t-" + state + "\",\"state\":\"" + state + "\",\"total\":4096,\"copied\":1024,\"count\":2,\"files\":1,\"createdAt\":100,\"from\":{\"names\":[\"a.txt\"]},\"to\":{\"root\":\"/data\",\"path\":\"\"}}")
+    check_dt(views::project_drive_transfers("ws1", [("st1", "Maple", Some(views::DriveTransfersHeld::{ supported: true, transfers: [raw] }))]), state, false)
+  }
+  // Multi-station merge keeps descending createdAt and preserves held order on ties.
+  let t_a = cst_parse("{\"id\":\"a\",\"state\":\"queued\",\"createdAt\":50,\"from\":{\"names\":[\"a\"]},\"to\":{\"root\":\"/d\"}}")
+  let t_b = cst_parse("{\"id\":\"b\",\"state\":\"queued\",\"createdAt\":100,\"from\":{\"names\":[\"b\"]},\"to\":{\"root\":\"/d\"}}")
+  let t_c = cst_parse("{\"id\":\"c\",\"state\":\"queued\",\"createdAt\":50,\"from\":{\"names\":[\"c\"]},\"to\":{\"root\":\"/d\"}}")
+  let merged = views::project_drive_transfers("ws1", [
+    ("st1", "Maple", Some(views::DriveTransfersHeld::{ supported: true, transfers: [t_a] })),
+    ("st2", "Oak", Some(views::DriveTransfersHeld::{ supported: false, transfers: [t_b, t_c] })),
+  ])
+  if merged.transfers.length() != 3 || merged.transfers.items[0].id != "b" || merged.transfers.items[1].id != "a" || merged.transfers.items[2].id != "c" {
+    panic("multi-station stable sort mismatch: " + core_bus::view_text(core_bus::TypedView::DriveTransfers(merged)).1)
+  }
+}

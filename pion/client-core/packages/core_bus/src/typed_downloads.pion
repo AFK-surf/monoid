@@ -90,3 +90,45 @@ pub struct TypedDownloadsView {
   #json(default = Rows::of([]))
   pub keeping : Rows[TypedKeeping]
 }
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Copies and moves between a workspace's stations (`driveTransfers`), matching `shared/shapes/drive.ts` 1:1.
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedDriveTransferShown {
+  pub id : String
+  pub station : String
+  pub station_name : String
+  pub from_station : String
+  pub from_station_name : String
+  pub from_root : String
+  pub from_path : String
+  pub names : Rows[String]
+  pub to_root : String
+  pub to_path : String
+  pub to_text : String
+  pub title : String
+  #json(rename = "move")
+  pub is_move : Bool
+  pub state : String
+  pub active : Bool
+  pub progress : Double
+  pub total : Int64
+  pub copied : Int64
+  pub count : Int64
+  pub files : Int64
+  pub current : Option[String]
+  pub status_text : String
+  pub error : Option[String]
+  pub created_at : Int64
+  pub ended_at : Option[Int64]
+}
+
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedDriveTransfersView {
+  pub supported : Bool
+  pub loaded : Bool
+  pub transfers : Rows[TypedDriveTransferShown]
+}

@@ -169,3 +169,77 @@ test "vaultGrants typed_view_same detects field changes and rejects missing requ
   ])
   if view_read("vaultGrants", "{}") is Some(_) { panic("missing workspace accepted") }
 }
+
+test "driveTransfers typed view omits None optionals, renames is_move to move, preserves Int64 and names, and round-trips" {
+  let mk = fn(is_move : Bool, current : Option[String], error : Option[String], ended_at : Option[Int64], total : Int64, copied : Int64, count : Int64, files : Int64, created_at : Int64, names : Array[String]) -> TypedDriveTransferShown {
+    TypedDriveTransferShown::{
+      id: "t1",
+      station: "ws1/st2",
+      station_name: "Maple",
+      from_station: "ws1/st1",
+      from_station_name: "Willow",
+      from_root: "/src",
+      from_path: "sub",
+      names: Rows::of(names),
+      to_root: "/dst",
+      to_path: "out",
+      to_text: "Maple › out",
+      title: "a.png + 2",
+      is_move,
+      state: if error.is_some() { "failed" } else { "copying" },
+      active: error.is_none(),
+      progress: 0.25,
+      total,
+      copied,
+      count,
+      files,
+      current,
+      status_text: "1.0 KB / 4.0 KB",
+      error,
+      created_at,
+      ended_at,
+    }
+  }
+  let plain_row = mk(false, None, None, None, 4096L, 1024L, 2L, 2L, 1792300000000L, ["a.png", "b.png"])
+  let plain_view = TypedView::DriveTransfers(TypedDriveTransfersView::{
+    supported: true,
+    loaded: true,
+    transfers: Rows::of([plain_row]),
+  })
+  let (name, plain_wire) = view_text(plain_view)
+  if name != "driveTransfers" { panic("bad view name: " + name) }
+  if !plain_wire.contains("\"move\":false") { panic("missing move:false: " + plain_wire) }
+  if plain_wire.contains("\"isMove\"") { panic("leaked isMove: " + plain_wire) }
+  if plain_wire.contains("\"current\"") || plain_wire.contains("\"error\"") || plain_wire.contains("\"endedAt\"") {
+    panic("None optionals must be omitted: " + plain_wire)
+  }
+  guard view_read("driveTransfers", plain_wire) is Some(plain_back) && typed_view_same(plain_back, plain_view) else {
+    panic("plain driveTransfers round-trip failed: " + plain_wire)
+  }
+  let full_row = mk(true, Some("b.png"), Some("disk full"), Some(9007199254740991L), 9007199254740991L, -5L, 3L, 2L, 1792300000123L, ["a.png", "b.png", "c.png"])
+  let full_view = TypedView::DriveTransfers(TypedDriveTransfersView::{
+    supported: true,
+    loaded: true,
+    transfers: Rows::of([full_row]),
+  })
+  let (_, full_wire) = view_text(full_view)
+  if !full_wire.contains("\"move\":true") || !full_wire.contains("\"current\":\"b.png\"") || !full_wire.contains("\"error\":\"disk full\"") || !full_wire.contains("\"endedAt\":9007199254740991") || !full_wire.contains("\"copied\":-5") {
+    panic("full wire fields wrong: " + full_wire)
+  }
+  guard view_read("driveTransfers", full_wire) is Some(full_back) && typed_view_same(full_back, full_view) else {
+    panic("full driveTransfers round-trip failed: " + full_wire)
+  }
+  if typed_view_same(plain_view, full_view) { panic("plain and full must differ") }
+  // Legacy / fixture JSON with explicit nulls decodes to None optionals.
+  let with_nulls = plain_wire.replace("\"statusText\":", "\"current\":null,\"error\":null,\"endedAt\":null,\"statusText\":")
+  guard view_read("driveTransfers", with_nulls) is Some(null_back) && typed_view_same(null_back, plain_view) else {
+    panic("explicit null optionals should decode as None: " + with_nulls)
+  }
+  // Missing required fields are rejected.
+  if view_read("driveTransfers", "{}") is Some(_) { panic("empty object accepted") }
+  if view_read("driveTransfers", "{\"supported\":true,\"loaded\":true,\"transfers\":[{\"id\":\"t1\"}]}") is Some(_) {
+    panic("incomplete transfer accepted")
+  }
+  let no_move = plain_wire.replace("\"move\":false,", "")
+  if view_read("driveTransfers", no_move) is Some(_) { panic("missing move accepted") }
+}

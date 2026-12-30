@@ -53,6 +53,7 @@ pub enum TypedView {
   Hub(TypedHubView)
   Doing(TypedDoingView)
   Downloads(TypedDownloadsView)
+  DriveTransfers(TypedDriveTransfersView)
   ConnectFlow(TypedConnectFlow)
   ProfileFlow(TypedProfileFlow)
   SlackTokens(TypedTokenForm)
@@ -576,6 +577,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Hub(x), TypedView::Hub(y)) => x == y
     (TypedView::Doing(x), TypedView::Doing(y)) => x == y
     (TypedView::Downloads(x), TypedView::Downloads(y)) => x == y
+    (TypedView::DriveTransfers(x), TypedView::DriveTransfers(y)) => x == y
     (TypedView::ConnectFlow(x), TypedView::ConnectFlow(y)) => x == y
     (TypedView::ProfileFlow(x), TypedView::ProfileFlow(y)) => x == y
     (TypedView::SlackTokens(x), TypedView::SlackTokens(y)) => x == y

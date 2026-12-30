@@ -18,7 +18,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "fleet" || name == "stationUpdates" ||
   name == "presets" || name == "preset" || name == "otherPresets" ||
   name == "stationNet" || name == "stationDiag" || name == "hub" ||
-  name == "doing" || name == "downloads" || name == "connectFlow" ||
+  name == "doing" || name == "downloads" || name == "driveTransfers" || name == "connectFlow" ||
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" || name == "vaultGrants" ||
@@ -62,6 +62,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Hub(v) => ("hub", json::to_string(v))
     TypedView::Doing(v) => ("doing", json::to_string(v))
     TypedView::Downloads(v) => ("downloads", json::to_string(v))
+    TypedView::DriveTransfers(v) => ("driveTransfers", strip_null_fields(json::to_string(v)))
     TypedView::ConnectFlow(v) => ("connectFlow", json::to_string(v))
     TypedView::ProfileFlow(v) => ("profileFlow", json::to_string(v))
     TypedView::SlackTokens(v) => ("slackTokens", json::to_string(v))
@@ -139,6 +140,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "hub" => read_as(text, fn(v : TypedHubView) -> TypedView { TypedView::Hub(v) }, unread)
     "doing" => read_as(text, fn(v : TypedDoingView) -> TypedView { TypedView::Doing(v) }, unread)
     "downloads" => read_as(text, fn(v : TypedDownloadsView) -> TypedView { TypedView::Downloads(v) }, unread)
+    "driveTransfers" => read_as(text, fn(v : TypedDriveTransfersView) -> TypedView { TypedView::DriveTransfers(v) }, unread)
     "connectFlow" => read_as(text, fn(v : TypedConnectFlow) -> TypedView { TypedView::ConnectFlow(v) }, unread)
     "profileFlow" => read_as(text, fn(v : TypedProfileFlow) -> TypedView { TypedView::ProfileFlow(v) }, unread)
     "slackTokens" => read_as(text, fn(v : TypedTokenForm) -> TypedView { TypedView::SlackTokens(v) }, unread)

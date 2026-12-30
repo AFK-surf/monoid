@@ -131,6 +131,11 @@ fn downloads_view_of(v : Option[codec::Json]) -> (ImmArray[core_bus::TypedDownlo
   match view_said("downloads", v) { Some(core_bus::TypedView::Downloads(x)) => (x.downloads.items, x.keeping.items); _ => (ImmArray::new(), ImmArray::new()) }
 }
 
+/// Transfers between stations in a workspace (`driveTransfers`), none while not answered.
+pub fn drive_transfers_of(v : Option[codec::Json]) -> Option[core_bus::TypedDriveTransfersView] {
+  match view_said("driveTransfers", v) { Some(core_bus::TypedView::DriveTransfers(x)) => Some(x); _ => Option::None }
+}
+
 /// Why a station is not reached (`stationDiag`), none while not answered or where it is.
 pub fn station_diag_of(v : Option[codec::Json]) -> Option[core_bus::TypedStationDiag] {
   match view_said("stationDiag", v) { Some(core_bus::TypedView::StationDiag(x)) => Some(x); _ => Option::None }
