@@ -522,10 +522,10 @@ test("AFK_OIDC_PRIMARY redirects browser sign-in directly to AFK and keeps /v1/a
   assert.equal(fallback.status, 200);
   const fallbackHtml = await fallback.text();
   assert.match(fallbackHtml, /value="afk"[\s\S]*value="google"[\s\S]*value="apple"[\s\S]*value="email"/);
-  assert.match(fallbackHtml, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
-  assert.match(fallbackHtml, /value="google"><svg[\s\S]*?<\/svg>Continue with Google<\/button>/);
+  assert.match(fallbackHtml, /value="afk"><svg(?:(?!<\/button>)[\s\S])*?M9 1 1 16h4l4-8 4 8h4z(?:(?!<\/button>)[\s\S])*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(fallbackHtml, /value="google"><svg(?:(?!<\/button>)[\s\S])*?#4285F4(?:(?!<\/button>)[\s\S])*?<\/svg>Continue with Google<\/button>/);
 
-  // Explicit ?choose=1 on an identity client also preserves distinct AFK and Google button labels.
+  // Explicit ?choose=1 on an identity client also preserves distinct AFK and Google button labels and icons.
   const idFallbackQuery = new URLSearchParams({
     client_id: "monoid-link",
     nonce: randomSecret(),
@@ -538,8 +538,8 @@ test("AFK_OIDC_PRIMARY redirects browser sign-in directly to AFK and keeps /v1/a
   const idFallback = await h.fetch(`/v1/auth/google/start?${idFallbackQuery}`, { redirect: "manual", headers: { "accept-language": "en" } });
   assert.equal(idFallback.status, 200);
   const idFallbackHtml = await idFallback.text();
-  assert.match(idFallbackHtml, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
-  assert.match(idFallbackHtml, /value="google"><svg[\s\S]*?<\/svg>Continue with Google<\/button>/);
+  assert.match(idFallbackHtml, /value="afk"><svg(?:(?!<\/button>)[\s\S])*?M9 1 1 16h4l4-8 4 8h4z(?:(?!<\/button>)[\s\S])*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(idFallbackHtml, /value="google"><svg(?:(?!<\/button>)[\s\S])*?#4285F4(?:(?!<\/button>)[\s\S])*?<\/svg>Continue with Google<\/button>/);
 
   // Identity client flow also redirects straight to AFK and exchanges for an identity_token.
   const idState = randomSecret(), idVerifier = randomSecret(), idNonce = randomSecret();
@@ -583,8 +583,8 @@ test("AFK_OIDC_PRIMARY falls back to chooser when AFK discovery fails", async t 
   assert.equal(response.status, 200);
   const html = await response.clone().text();
   assert.match(html, /AFK is unavailable/);
-  assert.match(html, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
-  assert.match(html, /value="google"><svg[\s\S]*?<\/svg>Continue with Google<\/button>/);
+  assert.match(html, /value="afk"><svg(?:(?!<\/button>)[\s\S])*?M9 1 1 16h4l4-8 4 8h4z(?:(?!<\/button>)[\s\S])*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(html, /value="google"><svg(?:(?!<\/button>)[\s\S])*?#4285F4(?:(?!<\/button>)[\s\S])*?<\/svg>Continue with Google<\/button>/);
   const post = await chooser(h, response);
   const google = await post("google");
   assert.equal(google.status, 302);
@@ -782,7 +782,7 @@ test("AFK_OIDC_PRIMARY skips custom OIDC discovery on single-button device page 
   assert.equal(fallbackPage.status, 200);
   const fallbackHtml = await fallbackPage.text();
   assert.match(fallbackHtml, /AFK is unavailable/);
-  assert.match(fallbackHtml, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(fallbackHtml, /value="afk"><svg(?:(?!<\/button>)[\s\S])*?M9 1 1 16h4l4-8 4 8h4z(?:(?!<\/button>)[\s\S])*?<\/svg>Continue with AFK<\/button>/);
   assert.match(fallbackHtml, /value="google">Continue with Example SSO<\/button>/);
   assert.equal(oidcCalls, 1);
 
@@ -796,8 +796,36 @@ test("AFK_OIDC_PRIMARY skips custom OIDC discovery on single-button device page 
   const idFallbackPage = await h.fetch("/v1/auth/device/" + idFallback, { headers: { "accept-language": "en" } });
   assert.equal(idFallbackPage.status, 200);
   const idFallbackHtml = await idFallbackPage.text();
-  assert.match(idFallbackHtml, /value="afk"><svg[\s\S]*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(idFallbackHtml, /value="afk"><svg(?:(?!<\/button>)[\s\S])*?M9 1 1 16h4l4-8 4 8h4z(?:(?!<\/button>)[\s\S])*?<\/svg>Continue with AFK<\/button>/);
   assert.match(idFallbackHtml, /value="google">Continue with Example SSO<\/button>/);
+
+  // Double outage (AFK 503 and custom OIDC 503): failed OIDC discovery is not cached, so this strictly verifies
+  // renderDevicePage does not fetch custom OIDC before choosePage falls back (strictly 1 call, never 2).
+  let bothFailOidcCalls = 0;
+  const bothFail = await harness({
+    afk: true,
+    afkPrimary: true,
+    oidc: true,
+    afkDiscovery: () => 503,
+    oidcDiscovery: () => {
+      bothFailOidcCalls++;
+      return 503;
+    },
+  });
+  t.after(() => bothFail.close());
+  const bothId = randomSecret(), bothVerifier = randomSecret();
+  await bothFail.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id: bothId, code_challenge: await digest(bothVerifier), name: "Double Outage CLI" }),
+  });
+  const bothPage = await bothFail.fetch("/v1/auth/device/" + bothId, { headers: { "accept-language": "en" } });
+  assert.equal(bothPage.status, 200);
+  const bothHtml = await bothPage.text();
+  assert.match(bothHtml, /AFK is unavailable/);
+  assert.match(bothHtml, /value="afk"><svg(?:(?!<\/button>)[\s\S])*?M9 1 1 16h4l4-8 4 8h4z(?:(?!<\/button>)[\s\S])*?<\/svg>Continue with AFK<\/button>/);
+  assert.match(bothHtml, new RegExp(`href="/v1/auth/login/${bothId}">Continue with Example SSO</a>`));
+  assert.equal(bothFailOidcCalls, 1);
 });
 
 test("AFK-only choosePage refreshes CSP afkOrigin after discovery recovers", async t => {
