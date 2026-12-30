@@ -155,7 +155,7 @@ function itemsOf(path: string, text: string): Item[] {
     const t = tokens[i]!;
     const first = t.line !== line;
     line = t.line;
-    if (first && depth === 0 && t.kind === "word" && /^(pub|extern|import|fn|let|val|struct|enum|trait|impl|type|test)$/.test(t.text)) {
+    if (first && depth === 0 && t.kind === "word" && /^(pub|extern|import|async|fn|let|val|struct|enum|trait|impl|type|test)$/.test(t.text)) {
       close(i);
       item = null;
       if (t.text === "import") {
