@@ -1162,7 +1162,7 @@ fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : A
     }
     // Each account keeps its own station order, even when another account read the head first.
     let x = match self.pc_station_head(rs, heads) {
-      Ok(h) => h.station
+      Ok(h) => if shown { present::ProfilesStation::{ ..h.station, online: self.pc_online(rs.address) } } else { h.station }
       Err(e) => return Err(e)
     }
     by.set(rs.address, x)

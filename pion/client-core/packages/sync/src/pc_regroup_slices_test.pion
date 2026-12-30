@@ -866,3 +866,25 @@ test "pc regroup slices: P1-2 single-station edit of 16 wide 30-station accounts
   prs_same_as_whole_with_ranks(core, rt, "p1-2 single-station 16x30 edit")
   core.stop()
 }
+
+test "pc regroup slices: 6th station adding 16 accounts budgets by net delta (5+1=6 -> 13 then 3)" {
+  let rt = effect::Runtime::new()
+  let (core, _, _) = prs_open_unsettled(rt, 6, fn(i : Int) -> String {
+    pss_overview(if i <= 5 { 16 } else { 0 }, 0, 1, 0)
+  })
+  let _ = prs_turns(core, rt)
+  let _ = core.db.flush_soon()
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 5") == 16, "init: 16 accounts of 5 members")
+  prs_write(core, 6, pss_overview(16, 0, 1, 0))
+  core.pc_settle(OPS_WS)
+  let first_at = match core.pc.regroup_left.get(OPS_WS) {
+    Some(l) => l.keys_at
+    None => -1
+  }
+  pcs_must(first_at == 13, "6th station add 16 (5+1=6/key): turn 1 counts 13 keys (78 rows), got " + first_at.to_string())
+  core.pc_settle(OPS_WS)
+  pcs_must(!core.pc.regroup_left.contains(OPS_WS) && core.pc_standing(OPS_WS, prs_roster(core)) == "fresh", "turn 2 clears remaining 3 keys")
+  pcs_must(pcs_int(core, "SELECT count(*) FROM pc_account WHERE members = 6") == 16, "all 16 accounts have 6 members")
+  prs_same_as_whole_with_ranks(core, rt, "6th station add 16 net delta")
+  core.stop()
+}

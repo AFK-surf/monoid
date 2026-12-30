@@ -25,7 +25,7 @@ pub let PC_REGROUP_ROWS : Int = 80
 
 /// What a making placed and counted, and what it left: of the roster `sig`, its unshared profiles to place from
 /// `plain_at` on, its shares to place from `shares_at` on, then its accounts to count from `keys_at` on (those a
-/// placement touches added as it goes), each key's known member-row weight (`key_rows`), the lists of whom their
+/// placement touches added as it goes), each key's net member-row delta (`key_delta`), the lists of whom their
 /// shares allow it wrote, and the stations' heads read so far.
 struct PcRegroupLeft {
   sig : String
@@ -36,14 +36,14 @@ struct PcRegroupLeft {
   keys : Array[String]
   keys_seen : Map[String, Bool]
   mut keys_at : Int
-  key_rows : Map[String, Int]
+  key_delta : Map[String, Int]
   key_known : Map[String, Int]
   allowed : Map[String, Array[String]]
   heads : Map[String, PcStationHead]
 }
 
-fn pc_add_row_weight(weights : Map[String, Int], key : String) -> Unit {
-  weights.set(key, weights.get(key).unwrap_or(0) + 1)
+fn pc_add_row_delta(deltas : Map[String, Int], key : String, delta : Int) -> Unit {
+  deltas.set(key, deltas.get(key).unwrap_or(0) + delta)
 }
 
 fn PcRegroupLeft::done(self : PcRegroupLeft) -> Bool {
@@ -102,7 +102,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     keys: t.keys,
     keys_seen: t.keys_seen,
     keys_at: 0,
-    key_rows: Map::new(),
+    key_delta: Map::new(),
     key_known: Map::new(),
     allowed: t.allowed,
     heads: t.heads,
@@ -115,6 +115,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
   for x in gone {
     let (key, m) = x
     pc_push_new(left.keys, left.keys_seen, key)
+    pc_add_row_delta(left.key_delta, key, -1)
     drop_gone.push((m.address, m.pid))
   }
   if store::pc_drop_members_batch(b, drop_gone) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
@@ -194,8 +195,7 @@ fn ClientCore::pc_regroup_step(
     while left.keys_at < left.keys.length() && shares.length() + keys.length() < PC_REGROUP_KEYS {
       let k = left.keys[left.keys_at]
       let existing = left.key_known.get(k).unwrap_or(0)
-      let touched = left.key_rows.get(k).unwrap_or(0)
-      let w = if existing > touched { existing } else { touched }
+      let w = existing + left.key_delta.get(k).unwrap_or(0)
       let step_w = if w > 0 { w } else { 1 }
       if (shares.length() > 0 || keys.length() > 0) && used_rows + step_w > PC_REGROUP_ROWS { break }
       keys.push(k)
@@ -307,12 +307,12 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
       None => None
     }
     match (was, key) {
-      (Some((w, _)), Some((_, k))) => {
-        pc_add_row_weight(left.key_rows, w)
-        if w != k { pc_add_row_weight(left.key_rows, k) }
+      (Some((w, _)), Some((_, k))) => if w != k {
+        pc_add_row_delta(left.key_delta, w, -1)
+        pc_add_row_delta(left.key_delta, k, 1)
       }
-      (Some((w, _)), None) => pc_add_row_weight(left.key_rows, w)
-      (None, Some((_, k))) => pc_add_row_weight(left.key_rows, k)
+      (Some((w, _)), None) => pc_add_row_delta(left.key_delta, w, -1)
+      (None, Some((_, k))) => pc_add_row_delta(left.key_delta, k, 1)
       (None, None) => ()
     }
     match key {
