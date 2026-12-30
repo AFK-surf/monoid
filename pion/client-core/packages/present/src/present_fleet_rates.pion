@@ -32,7 +32,7 @@ fn fr_finite_pos(n : Double) -> Bool {
 }
 
 /// `agent-rates.ts` `agentRates`.
-pub fn agent_rates(sources : Array[RateSource], lang : String) -> base_codec::Json {
+pub fn agent_rates(sources : Array[RateSource], lang : String) -> core_bus::TypedAgentRatesView {
   let present_idxs : Array[Int] = []
   let mut offline = 0
   let mut unsupported = 0
@@ -94,7 +94,7 @@ pub fn agent_rates(sources : Array[RateSource], lang : String) -> base_codec::Js
     total += h.rate
   }
   let cap = if all.length() < RATE_ROWS { all.length() } else { RATE_ROWS }
-  let rows : Array[base_codec::Json] = []
+  let rows : Array[core_bus::TypedAgentRateRow] = []
   for i in 0..<cap {
     let h = all[i]
     let s = sources[h.source_idx]
@@ -102,21 +102,21 @@ pub fn agent_rates(sources : Array[RateSource], lang : String) -> base_codec::Js
       Some(m) => if m.length() > 0 { s.name + " · " + m } else { s.name }
       None => s.name
     }
-    rows.push(base_codec::json_obj([
-      ("key", base_codec::json_str(h.full_key)),
-      ("title", base_codec::json_str(h.title)),
-      ("sub", base_codec::json_str(sub)),
-      ("rate", base_codec::json_str(i18n::tr(lang, "core-views.rates.value", [("n", usage_count_in(lang, h.rate))]))),
-      ("station", base_codec::json_str(s.address)),
-      ("chat", match h.chat { Some(ch) => base_codec::json_str(ch); None => base_codec::Json::Null }),
-    ]))
+    rows.push(core_bus::TypedAgentRateRow::{
+      key: h.full_key,
+      title: h.title,
+      sub,
+      rate: i18n::tr(lang, "core-views.rates.value", [("n", usage_count_in(lang, h.rate))]),
+      station: s.address,
+      chat: h.chat,
+    })
   }
-  let notes : Array[base_codec::Json] = []
+  let notes : Array[String] = []
   if offline > 0 {
-    notes.push(base_codec::json_str(i18n::tr(lang, "core-views.rates.offline", [("n", offline.to_string())])))
+    notes.push(i18n::tr(lang, "core-views.rates.offline", [("n", offline.to_string())]))
   }
   if unsupported > 0 {
-    notes.push(base_codec::json_str(i18n::tr(lang, "core-views.rates.unsupported", [("n", unsupported.to_string())])))
+    notes.push(i18n::tr(lang, "core-views.rates.unsupported", [("n", unsupported.to_string())]))
   }
   let none_present = present_idxs.length() == 0 && sources.length() > 0
   let status = if none_present {
@@ -126,20 +126,17 @@ pub fn agent_rates(sources : Array[RateSource], lang : String) -> base_codec::Js
   } else {
     i18n::tr(lang, "core-views.rates.empty")
   }
-  let fields : Array[(String, base_codec::Json)] = [
-    ("title", base_codec::json_str(i18n::tr(lang, "core-views.rates.title"))),
-    ("total", base_codec::json_str(if none_present { "—" } else { i18n::tr(lang, "core-views.rates.value", [("n", usage_count_in(lang, total))]) })),
-  ]
-  if !none_present {
-    fields.push(("totalRate", base_codec::json_num(total)))
+  core_bus::TypedAgentRatesView::{
+    title: i18n::tr(lang, "core-views.rates.title"),
+    total: if none_present { "—" } else { i18n::tr(lang, "core-views.rates.value", [("n", usage_count_in(lang, total))]) },
+    total_rate: if none_present || !total.is_finite() { None } else { Some(total) },
+    status,
+    basis: i18n::tr(lang, "core-views.rates.basis"),
+    rows: core_bus::Rows::of(rows),
+    active_count: all.length(),
+    more: if all.length() > RATE_ROWS { i18n::tr(lang, "core-views.rates.more", [("n", (all.length() - RATE_ROWS).to_string())]) } else { "" },
+    notes: core_bus::Rows::of(notes),
   }
-  fields.push(("status", base_codec::json_str(status)))
-  fields.push(("basis", base_codec::json_str(i18n::tr(lang, "core-views.rates.basis"))))
-  fields.push(("rows", base_codec::json_arr(rows)))
-  fields.push(("activeCount", base_codec::json_num(all.length().to_double())))
-  fields.push(("more", base_codec::json_str(if all.length() > RATE_ROWS { i18n::tr(lang, "core-views.rates.more", [("n", (all.length() - RATE_ROWS).to_string())]) } else { "" })))
-  fields.push(("notes", base_codec::json_arr(notes)))
-  base_codec::json_obj(fields)
 }
 
 // ── fleet.ts ──

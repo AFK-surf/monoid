@@ -23,7 +23,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "pluginChats" || name == "chatListPluginData" || name == "vaultItems" || name == "vaultUses" ||
   name == "drive" || name == "handover" || name == "memberships" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
-  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch"
+  name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "host" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces" || name == "chatGpus" || name == "previewLoad" || name == "joinable" || name == "chatFeedback" || name == "chatWatch" || name == "agentRates"
 }
 
 /// Whether `a` and `b` show the same, or neither is one.
@@ -96,6 +96,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Joinable(v) => ("joinable", strip_null_fields(json::to_string(v)))
     TypedView::ChatFeedback(v) => ("chatFeedback", json::to_string(v))
     TypedView::ChatWatch(v) => ("chatWatch", strip_null_fields(json::to_string(v)))
+    TypedView::AgentRates(v) => ("agentRates", json::to_string(v))
     _ => ("", "")
   }
 }
@@ -189,6 +190,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "joinable" => read_as(text, fn(v : TypedJoinableView) -> TypedView { TypedView::Joinable(v) }, unread)
     "chatFeedback" => read_as(text, fn(v : TypedChatFeedbackView) -> TypedView { TypedView::ChatFeedback(v) }, unread)
     "chatWatch" => read_as(text, fn(v : TypedChatWatchView) -> TypedView { TypedView::ChatWatch(v) }, unread)
+    "agentRates" => read_as(text, fn(v : TypedAgentRatesView) -> TypedView { TypedView::AgentRates(v) }, unread)
     _ => None
   }
 }
