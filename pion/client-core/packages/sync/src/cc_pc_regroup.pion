@@ -20,10 +20,13 @@ pub let PC_REGROUP_KEYS : Int = 16
 /// (and `pc_parse_ahead`) onto the last station's read or share/key counting in the same turn.
 pub let PC_REGROUP_PLAIN : Int = 128
 
+/// Most member rows placed or counted across shares and accounts in one turn (`5 * PC_REGROUP_KEYS == 80`).
+pub let PC_REGROUP_ROWS : Int = 80
+
 /// What a making placed and counted, and what it left: of the roster `sig`, its unshared profiles to place from
 /// `plain_at` on, its shares to place from `shares_at` on, then its accounts to count from `keys_at` on (those a
-/// placement touches added as it goes), the lists of whom their shares allow it wrote, and the stations' heads read
-/// so far (each read once a making: one whose link moves meanwhile is marked, and read again after).
+/// placement touches added as it goes), each key's known member-row weight (`key_rows`), the lists of whom their
+/// shares allow it wrote, and the stations' heads read so far.
 struct PcRegroupLeft {
   sig : String
   plain : Array[store::PcProfileRow]
@@ -33,8 +36,13 @@ struct PcRegroupLeft {
   keys : Array[String]
   keys_seen : Map[String, Bool]
   mut keys_at : Int
+  key_rows : Map[String, Int]
   allowed : Map[String, Array[String]]
   heads : Map[String, PcStationHead]
+}
+
+fn pc_add_row_weight(weights : Map[String, Int], key : String) -> Unit {
+  weights.set(key, weights.get(key).unwrap_or(0) + 1)
 }
 
 fn PcRegroupLeft::done(self : PcRegroupLeft) -> Bool {
@@ -93,6 +101,7 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
     keys: t.keys,
     keys_seen: t.keys_seen,
     keys_at: 0,
+    key_rows: Map::new(),
     allowed: t.allowed,
     heads: t.heads,
   }
@@ -112,6 +121,10 @@ fn ClientCore::pc_regroup(self : ClientCore, b : sql::Burst, ws : String, roster
   }
   // A profile can return through a station or share. Read its old place only after the removals.
   if self.pc_place(b, ws, roster, plain, Map::new(), left) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let share_est = if roster.list.length() > 1 { roster.list.length() } else { 1 }
+  if view_whole && t.changed && shares.length() * share_est > PC_REGROUP_ROWS {
+    return sql::SqlResult::Ok(left)
+  }
   match self.pc_regroup_step(b, ws, roster, left, fresh=t.sums) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     _ => sql::SqlResult::Ok(left)
@@ -145,18 +158,29 @@ fn ClientCore::pc_regroup_step(
     }
     return sql::SqlResult::Ok(said)
   }
+  let share_est = if roster.list.length() > 1 { roster.list.length() } else { 1 }
   let shares : Array[String] = []
   while left.shares_at < left.shares.length() && shares.length() < PC_REGROUP_KEYS {
+    if shares.length() > 0 && (shares.length() + 1) * share_est > PC_REGROUP_ROWS { break }
     shares.push(left.shares[left.shares_at])
     left.shares_at = left.shares_at + 1
   }
+  let mut used_rows = 0
   if shares.length() > 0 {
-    if self.pc_place_shares(b, ws, roster, shares, left) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+    match self.pc_place_shares(b, ws, roster, shares, left) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(n) => used_rows = n
+    }
   }
   if left.shares_at >= left.shares.length() {
     let keys : Array[String] = []
     while left.keys_at < left.keys.length() && shares.length() + keys.length() < PC_REGROUP_KEYS {
-      keys.push(left.keys[left.keys_at])
+      let k = left.keys[left.keys_at]
+      let w = left.key_rows.get(k).unwrap_or(1)
+      let step_w = if w > 0 { w } else { 1 }
+      if (shares.length() > 0 || keys.length() > 0) && used_rows + step_w > PC_REGROUP_ROWS { break }
+      keys.push(k)
+      used_rows = used_rows + step_w
       left.keys_at = left.keys_at + 1
     }
     if self.pc_count_again(b, ws, roster, keys, left.heads, left.allowed, fresh) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
@@ -171,9 +195,8 @@ fn ClientCore::pc_regroup_step(
   sql::SqlResult::Ok(said)
 }
 
-/// Shares `shares` of workspace `ws` placed again, in `b`: every profile of each (read here, their JSON a batch where
-/// not held), its identity worked out of those listed, each placed in its account (`pc_place`).
-fn ClientCore::pc_place_shares(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, shares : Array[String], left : PcRegroupLeft) -> sql::SqlResult[Unit] {
+/// Shares `shares` of workspace `ws` placed again, in `b` (returns the profile rows placed).
+fn ClientCore::pc_place_shares(self : ClientCore, b : sql::Burst, ws : String, roster : PcRoster, shares : Array[String], left : PcRegroupLeft) -> sql::SqlResult[Int] {
   let groups = match store::pc_profiles_of_shares(self.db, ws, shares) {
     sql::SqlResult::Ok(x) => x
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -209,7 +232,10 @@ fn ClientCore::pc_place_shares(self : ClientCore, b : sql::Burst, ws : String, r
     }
     identities.set(sh, present::account_share_of(pc_sort_placed(ins)))
   }
-  self.pc_place(b, ws, roster, all, identities, left)
+  match self.pc_place(b, ws, roster, all, identities, left) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(all.length())
+  }
 }
 
 /// Profiles `rs` of workspace `ws` each placed in its account, in `b`, its share's identity of `identities`: a member
@@ -260,6 +286,15 @@ fn ClientCore::pc_place(self : ClientCore, b : sql::Burst, ws : String, roster :
     let key = match rs_of {
       Some(x) => if present::account_listed(p, r.address, x.joined) && !present::account_dropped(p, identity, host_up) { Some((x, present::account_key(p, r.address, identity))) } else { None }
       None => None
+    }
+    match (was, key) {
+      (Some((w, _)), Some((_, k))) => {
+        pc_add_row_weight(left.key_rows, w)
+        if w != k { pc_add_row_weight(left.key_rows, k) }
+      }
+      (Some((w, _)), None) => pc_add_row_weight(left.key_rows, w)
+      (None, Some((_, k))) => pc_add_row_weight(left.key_rows, k)
+      (None, None) => ()
     }
     match key {
       Some((x, k)) => {
