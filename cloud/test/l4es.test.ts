@@ -374,9 +374,9 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   assert.deepEqual(await notLast.json(), { status: "running" });
   assert.equal(l4es.calls.slice(early).some((c) => c.path.startsWith(sandboxRead)), false);
   // (its volume last saved as the wake began or before; `last_sync_at` moves with a lease renewal and says nothing)
-  const saved = (secondsAgo: number) => {
+  const saved = (secondsAgo: number, epoch = 7) => {
     const at = (seconds: number) => new Date((h.now() - seconds) * 1000).toISOString();
-    l4es.state.volume = { status: 200, body: JSON.stringify({ last_sync_at: at(5), latest_checkpoint: { created_at: at(secondsAgo) } }) };
+    l4es.state.volume = { status: 200, body: JSON.stringify({ current_epoch: 7, last_sync_at: at(5), latest_checkpoint: { epoch, created_at: at(secondsAgo) } }) };
   };
   saved(1300);
   const stopped = (from: number) => l4es.calls.slice(from).some((c) => c.path.endsWith("/stop"));
@@ -387,8 +387,8 @@ test("A serverless station is made at L4ES with its enrollment, deleted there, a
   // why: a wake does nothing to one that runs, and the next one starts it anew.
   assert.deepEqual(l4es.calls.at(-1), { method: "POST", path: `${sandboxRead}/stop`, auth: `Bearer ${ACCESS}`, body: "" });
   // One that saved since works, though neither Hub nor this cloud reaches it: an agent's turn in it goes on. Nor is one
-  // stopped of which L4ES does not say when it saved.
-  for (const unsure of [() => saved(500), () => { l4es.state.volume = { status: 503, body: "{}" }; }, () => { l4es.state.volume = { status: 200, body: '{"latest_checkpoint":null}' }; }]) {
+  // stopped of which L4ES does not say when it saved, or whose last save is of an earlier run of its sandbox.
+  for (const unsure of [() => saved(500), () => saved(7200, 6), () => { l4es.state.volume = { status: 503, body: "{}" }; }, () => { l4es.state.volume = { status: 200, body: '{"latest_checkpoint":null}' }; }]) {
     unsure();
     const from = l4es.calls.length;
     await failure(await wake(station.id, hubKey, {}, 3), 409, "station_not_connecting");
