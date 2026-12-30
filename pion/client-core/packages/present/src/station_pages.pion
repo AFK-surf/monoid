@@ -2,6 +2,7 @@
 // (`connectSessions`, `connectCandidates`) and `client/core-ts/src/present.ts` `modeChanges` / `slackSections` say them.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 import "views"
 
@@ -36,32 +37,169 @@ let SLACK_SECTIONS : Array[(String, Array[(String, String, String, String)])] = 
   ]),
 ]
 
-/// `slackSections`: each section's title and its groups, each named, what it lets the app do, what Slack's admins must
-/// allow of it (its tip says both) and whether it is always on.
-pub fn slack_sections(lang : String) -> base_codec::Json {
-  let out : Array[base_codec::Json] = []
+/// `slackSections` as typed structs for `TypedSlackAppView`.
+pub fn slack_sections_typed(lang : String) -> core_bus::Rows[core_bus::TypedSlackAppSection] {
+  let out : Array[core_bus::TypedSlackAppSection] = []
   for sec in SLACK_SECTIONS {
-    let groups : Array[base_codec::Json] = []
+    let groups : Array[core_bus::TypedSlackAppGroup] = []
     for g in sec.1 {
       let (id, label, about, only) = g
       let description = i18n::tr(lang, about)
       let admin = if only == "" { None } else { Some(i18n::tr(lang, only)) }
+      let tip = match admin { Some(a) => description + " " + a; None => description }
+      groups.push(core_bus::TypedSlackAppGroup::{
+        id,
+        label: i18n::tr(lang, label),
+        description,
+        admin,
+        tip,
+        fixed: id == "base",
+      })
+    }
+    out.push(core_bus::TypedSlackAppSection::{ title: i18n::tr(lang, sec.0), groups: core_bus::Rows::of(groups) })
+  }
+  core_bus::Rows::of(out)
+}
+
+/// `slackSections`: JSON form built from `slack_sections_typed` for malformed-object fallback and parity tests.
+pub fn slack_sections(lang : String) -> base_codec::Json {
+  let out : Array[base_codec::Json] = []
+  for sec in slack_sections_typed(lang).items {
+    let groups : Array[base_codec::Json] = []
+    for g in sec.groups.items {
       groups.push(base_codec::json_obj([
-        ("id", base_codec::json_str(id)),
-        ("label", base_codec::json_str(i18n::tr(lang, label))),
-        ("description", base_codec::json_str(description)),
-        ("admin", match admin { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
-        ("tip", base_codec::json_str(match admin { Some(a) => description + " " + a; None => description })),
-        ("fixed", base_codec::json_bool(id == "base")),
+        ("id", base_codec::json_str(g.id)),
+        ("label", base_codec::json_str(g.label)),
+        ("description", base_codec::json_str(g.description)),
+        ("admin", match g.admin { Some(a) => base_codec::json_str(a); None => base_codec::Json::Null }),
+        ("tip", base_codec::json_str(g.tip)),
+        ("fixed", base_codec::json_bool(g.fixed)),
       ]))
     }
-    out.push(base_codec::json_obj([("title", base_codec::json_str(i18n::tr(lang, sec.0))), ("groups", base_codec::json_arr(groups))]))
+    out.push(base_codec::json_obj([("title", base_codec::json_str(sec.title)), ("groups", base_codec::json_arr(groups))]))
   }
   base_codec::json_arr(out)
 }
 
+fn sa_links_canonical(v : base_codec::Json) -> Result[Option[core_bus::TypedSlackAppLinks], Unit] {
+  match v {
+    base_codec::Json::Null => Ok(None)
+    base_codec::Json::Obj(fs) => {
+      if fs.length() != 4 { return Err(()) }
+      match (fs[0], fs[1], fs[2], fs[3]) {
+        (
+          ("settings", base_codec::Json::Str(s)),
+          ("install", base_codec::Json::Str(i)),
+          ("appToken", base_codec::Json::Str(a)),
+          ("oauth", base_codec::Json::Str(o)),
+        ) => Ok(Some(core_bus::TypedSlackAppLinks::{ settings: s, install: i, app_token: a, oauth: o }))
+        _ => Err(())
+      }
+    }
+    _ => Err(())
+  }
+}
+
+fn sa_settings_canonical(v : base_codec::Json) -> Result[Option[core_bus::TypedSlackAppSettings], Unit] {
+  match v {
+    base_codec::Json::Null => Ok(None)
+    base_codec::Json::Obj(fs) => {
+      if fs.length() != 6 { return Err(()) }
+      match (fs[0], fs[1], fs[2], fs[3], fs[4], fs[5]) {
+        (
+          ("name", base_codec::Json::Str(name)),
+          ("displayName", base_codec::Json::Str(display_name)),
+          ("description", base_codec::Json::Str(description)),
+          ("longDescription", base_codec::Json::Str(long_description)),
+          ("backgroundColor", base_codec::Json::Str(background_color)),
+          ("groups", base_codec::Json::Obj(gs)),
+        ) => {
+          let pairs : Array[(String, Bool)] = []
+          let seen : Map[String, Bool] = Map::new()
+          for g in gs {
+            if seen.contains(g.0) { return Err(()) }
+            match g.1 {
+              base_codec::Json::Bool(b) => {
+                seen.set(g.0, true)
+                pairs.push((g.0, b))
+              }
+              _ => return Err(())
+            }
+          }
+          Ok(Some(core_bus::TypedSlackAppSettings::{
+            name,
+            display_name,
+            description,
+            long_description,
+            background_color,
+            groups: core_bus::TypedSlackGroups::from_pairs(pairs),
+          }))
+        }
+        _ => Err(())
+      }
+    }
+    _ => Err(())
+  }
+}
+
+fn sa_groups_arr(v : base_codec::Json) -> Result[core_bus::Rows[String], Unit] {
+  guard v is base_codec::Json::Arr(xs) else { return Err(()) }
+  let out : Array[String] = []
+  for x in xs {
+    match x {
+      base_codec::Json::Str(s) => out.push(s)
+      _ => return Err(())
+    }
+  }
+  Ok(core_bus::Rows::of(out))
+}
+
+/// Build `TypedSlackAppView` only when `v` is a lossless canonical station `GET /connects/<id>/slack-app` object
+/// whose `WriteJson` representation matches legacy `cj_with(v, "sections", slack_sections(lang))` byte-for-byte
+/// (no missing required keys, no explicit `null` for omitted-on-None `groups`/`error`, no extension or duplicate keys,
+/// no pre-existing `sections`, canonical key order). Anything else returns `None` to keep the legacy `Value` path.
+pub fn slack_app_shown_typed(v : base_codec::Json, lang : String) -> Option[core_bus::TypedSlackAppView] {
+  guard v is base_codec::Json::Obj(fs) else { return None }
+  if fs.length() < 4 || fs.length() > 6 { return None }
+  let state = match fs[0] { ("state", base_codec::Json::Str(s)) => s; _ => return None }
+  let app_id = match fs[1] {
+    ("appId", base_codec::Json::Str(s)) => Some(s)
+    ("appId", base_codec::Json::Null) => None
+    _ => return None
+  }
+  let links = match fs[2] {
+    ("links", lv) => match sa_links_canonical(lv) { Ok(x) => x; Err(_) => return None }
+    _ => return None
+  }
+  let settings = match fs[3] {
+    ("settings", sv) => match sa_settings_canonical(sv) { Ok(x) => x; Err(_) => return None }
+    _ => return None
+  }
+  let mut idx = 4
+  let mut groups : Option[core_bus::Rows[String]] = None
+  if idx < fs.length() && fs[idx].0 == "groups" {
+    groups = match sa_groups_arr(fs[idx].1) { Ok(gs) => Some(gs); Err(_) => return None }
+    idx = idx + 1
+  }
+  let mut error : Option[String] = None
+  if idx < fs.length() && fs[idx].0 == "error" {
+    error = match fs[idx].1 { base_codec::Json::Str(s) => Some(s); _ => return None }
+    idx = idx + 1
+  }
+  if idx != fs.length() { return None }
+  Some(core_bus::TypedSlackAppView::{
+    state,
+    app_id,
+    links,
+    settings,
+    groups,
+    error,
+    sections: slack_sections_typed(lang),
+  })
+}
+
 /// The `slackApp` topic's value (`present.ts` `slackApp`): what the station said of a connect's app with its
-/// permissions' sections.
+/// permissions' sections. Kept for malformed-value fallback and parity tests.
 pub fn slack_app_shown(v : base_codec::Json, lang : String) -> base_codec::Json {
   if cj_is_obj(v) { cj_with(v, "sections", slack_sections(lang)) } else { v }
 }

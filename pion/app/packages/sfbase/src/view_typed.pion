@@ -466,6 +466,108 @@ pub fn share_in_view(v : Option[codec::Json]) -> Option[core_bus::TypedShareInVi
   match view_said("shareIn", v) { Some(core_bus::TypedView::ShareIn(x)) => Some(x); _ => Option::None }
 }
 
+/// Fallback fields read from a non-typed `slackApp` `codec::Json` value (legacy tolerant semantics),
+/// keeping `raw_settings` untouched so the form baseline and PUT `from` never lose extension fields or pad defaults.
+pub struct SlackAppRaw {
+  pub state : String
+  pub error : Option[String]
+  pub links : Option[core_bus::TypedSlackAppLinks]
+  pub settings : Option[core_bus::TypedSlackAppSettings]
+  pub raw_settings : Option[codec::Json]
+  pub groups : Option[core_bus::Rows[String]]
+  pub sections : core_bus::Rows[core_bus::TypedSlackAppSection]
+}
+
+fn sa_raw_str(m : collections::OrderedMap[String, codec::Json], k : String) -> String {
+  match collections::ordered_map_get_mapkey(m, k) {
+    Some(codec::Json::String(s)) => s
+    _ => ""
+  }
+}
+
+fn sa_raw_opt_str(m : collections::OrderedMap[String, codec::Json], k : String) -> Option[String] {
+  match collections::ordered_map_get_mapkey(m, k) {
+    Some(codec::Json::String(s)) => Some(s)
+    _ => Option::None
+  }
+}
+
+fn sa_raw_sections(v : Option[codec::Json]) -> core_bus::Rows[core_bus::TypedSlackAppSection] {
+  let out : Array[core_bus::TypedSlackAppSection] = []
+  guard v is Some(codec::Json::Array(xs)) else { return core_bus::Rows::of(out) }
+  for x in xs {
+    let got : Option[core_bus::TypedSlackAppSection] = part_of(Some(x))
+    match got {
+      Some(sec) => out.push(sec)
+      Option::None => ()
+    }
+  }
+  core_bus::Rows::of(out)
+}
+
+/// Native/cached `TypedSlackAppView` without JSON coercion, so non-canonical fallback `Value`s
+/// with missing `settings.*` defaults or extension keys keep their raw JSON in `slack_app_fallback`.
+pub fn slack_app_typed(v : Option[codec::Json]) -> Option[core_bus::TypedSlackAppView] {
+  match view_typed_existing(v) { Some(core_bus::TypedView::SlackApp(x)) => Some(x); _ => Option::None }
+}
+
+/// A Slack connect's app (`slackApp`) as its struct, from the native bus, `last_said`, or JSON wire/fixture.
+pub fn slack_app_view(v : Option[codec::Json]) -> Option[core_bus::TypedSlackAppView] {
+  match view_said("slackApp", v) { Some(core_bus::TypedView::SlackApp(x)) => Some(x); _ => Option::None }
+}
+
+/// Read legacy fields from a non-typed `slackApp` `Value`. Returns `None` ONLY when `v` is `None` (truly no value yet).
+pub fn slack_app_fallback(v : Option[codec::Json]) -> Option[SlackAppRaw] {
+  guard v is Some(value) else { return Option::None }
+  guard value is codec::Json::Object(m) else {
+    return Some(SlackAppRaw::{
+      state: "",
+      error: Option::None,
+      links: Option::None,
+      settings: Option::None,
+      raw_settings: Option::None,
+      groups: Option::None,
+      sections: core_bus::Rows::of([]),
+    })
+  }
+  let links = match collections::ordered_map_get_mapkey(m, "links") {
+    Some(codec::Json::Object(lm)) =>
+    Some(core_bus::TypedSlackAppLinks::{
+      settings: sa_raw_str(lm, "settings"),
+      install: sa_raw_str(lm, "install"),
+      app_token: sa_raw_str(lm, "appToken"),
+      oauth: sa_raw_str(lm, "oauth"),
+    })
+    _ => Option::None
+  }
+  // Preserve ANY present `settings` JSON value (including non-objects like `[]`/`[1]` and explicit `null`)
+  // as raw baseline / PUT `from`, while decoding `settings` strictly via `part_of` so bad fields aren't coerced.
+  let raw_settings = collections::ordered_map_get_mapkey(m, "settings")
+  let settings : Option[core_bus::TypedSlackAppSettings] = match raw_settings {
+    Some(codec::Json::Object(_)) => part_of(raw_settings)
+    _ => Option::None
+  }
+  let groups = match collections::ordered_map_get_mapkey(m, "groups") {
+    Some(codec::Json::Array(xs)) => {
+      let gs : Array[String] = []
+      for x in xs {
+        match x { codec::Json::String(s) => gs.push(s); _ => () }
+      }
+      Some(core_bus::Rows::of(gs))
+    }
+    _ => Option::None
+  }
+  Some(SlackAppRaw::{
+    state: sa_raw_str(m, "state"),
+    error: sa_raw_opt_str(m, "error"),
+    links,
+    settings,
+    raw_settings,
+    groups,
+    sections: sa_raw_sections(collections::ordered_map_get_mapkey(m, "sections")),
+  })
+}
+
 fn settings_seq_of(v : Option[codec::Json], key : String, get : (core_bus::TypedSettingsView) -> Int64) -> Option[Int64] {
   guard v is Some(value) else { return Option::None }
   if view_typed_existing(v) is Some(core_bus::TypedView::Settings(s)) {

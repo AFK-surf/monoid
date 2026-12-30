@@ -7,6 +7,7 @@
 // it is shown where none is held (as the TypeScript core reads it again after an authorization boundary).
 
 import "base_codec"
+import "core_bus"
 import "present"
 import "protocol"
 
@@ -96,7 +97,11 @@ fn ClientCore::evaluate_slack_app_topic(self : ClientCore, id : Int64, topic : p
   }
   let connect = topic_text(topic, "connect")
   match self.slack_app_kept(st, connect) {
-    Some(v) => return Some(protocol::CoreEvent::Value(id, present::slack_app_shown(v, self.lang), None))
+    Some(v) =>
+    match present::slack_app_shown_typed(v, self.lang) {
+      Some(tv) => return Some(protocol::CoreEvent::View(id, core_bus::TypedView::SlackApp(tv)))
+      None => return Some(protocol::CoreEvent::Value(id, present::slack_app_shown(v, self.lang), None))
+    }
     None => ()
   }
   match self.drive_offline(st) {

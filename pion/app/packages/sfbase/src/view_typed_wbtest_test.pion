@@ -1115,3 +1115,25 @@ test "share_in_view reads native mark, last_said, and wire JSON, and rejects inv
   }
   if share_in_view(Option::None) is Some(_) || share_in_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "slack_app_view reads native mark, last_said, and wire JSON, and rejects invalid shapes" {
+  let raw = "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"https://api.slack.com/apps/A1\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":{\"name\":\"Helper\",\"displayName\":\"Helper\",\"description\":\"d\",\"longDescription\":\"\",\"backgroundColor\":\"#F3E3D3\",\"groups\":{\"base\":true,\"files\":false}},\"groups\":[\"base\",\"files\"],\"sections\":[{\"title\":\"Messages\",\"groups\":[{\"id\":\"base\",\"label\":\"Base\",\"description\":\"Base desc\",\"admin\":null,\"tip\":\"Base desc\",\"fixed\":true}]}]}"
+  guard slack_app_view(Some(tt_codec(raw))) is Some(sv) else { panic("wire slackApp not decoded") }
+  if sv.state != "ok" || sv.app_id != Some("A1") || sv.settings is None || sv.links is None || sv.error.is_some() || sv.sections.length() != 1 {
+    panic("slackApp top fields mismatch")
+  }
+  let mark = codec::Json::String("slackApp mark 1")
+  guard core_bus::view_read("slackApp", raw) is Some(view) else { panic("slackApp view_read") }
+  if core_bus::view_is_sensitive(view) { panic("slackApp must not be sensitive") }
+  guard dl_marked(mark, view, fn() { slack_app_view(Some(mark)) }) == Some(sv) else { panic("slackApp native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "slackApp", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = slack_app_view(Some(mark))
+  last_said.v = last
+  guard kept == Some(sv) else { panic("slackApp last_said mismatch") }
+  for s in ["{}", "{\"state\":123,\"sections\":[]}", "{\"state\":\"ok\"}"] {
+    if slack_app_view(Some(tt_codec(s))) is Some(_) { panic("invalid slackApp accepted: " + s) }
+  }
+  if slack_app_view(Option::None) is Some(_) || slack_app_view(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

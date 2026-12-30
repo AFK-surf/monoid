@@ -1,0 +1,158 @@
+// A Slack connect's app (`slackApp`), as the core makes it (`GET /connects/<id>/slack-app` + `slack_sections`)
+// and the app reads it, whole (`view_pipe.pion`). Reuses `TypedSlackAppSettings` and `TypedSlackGroups` from
+// `typed_connect_flow.pion`. Field names, order, and `null`/omission semantics match `connects_calls.pion`,
+// `station_pages.pion`, and `shapes_gen.pion` (`SlackAppLinks`) 1:1.
+
+import "json"
+
+/// Links to Slack's app configuration pages (`SlackAppLinks`).
+#derive(Eq, Json)
+#json(rename_all = "camelCase")
+pub struct TypedSlackAppLinks {
+  pub settings : String
+  pub install : String
+  pub app_token : String
+  pub oauth : String
+}
+
+/// One permission group entry in `slackApp.sections[].groups[]` (`description` and `admin:null` kept on wire).
+#derive(Eq)
+pub struct TypedSlackAppGroup {
+  pub id : String
+  pub label : String
+  pub description : String
+  pub admin : Option[String]
+  pub tip : String
+  pub fixed : Bool
+}
+
+#derive(Json)
+struct SlackAppGroupWire {
+  id : String
+  label : String
+  description : String
+  admin : Option[String]
+  tip : String
+  fixed : Bool
+}
+
+pub impl json::WriteJson for TypedSlackAppGroup {
+  fn write_json(self : TypedSlackAppGroup, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"id\":")
+    json::write_json_string(sb, self.id)
+    sb.write_string(",\"label\":")
+    json::write_json_string(sb, self.label)
+    sb.write_string(",\"description\":")
+    json::write_json_string(sb, self.description)
+    sb.write_string(",\"admin\":")
+    match self.admin {
+      Some(a) => json::write_json_string(sb, a)
+      None => sb.write_string("null")
+    }
+    sb.write_string(",\"tip\":")
+    json::write_json_string(sb, self.tip)
+    sb.write_string(",\"fixed\":")
+    sb.write_string(if self.fixed { "true" } else { "false" })
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSlackAppGroup {
+  fn read_json(r : json::Reader) -> Result[TypedSlackAppGroup, json::DecodeError] {
+    let w = SlackAppGroupWire::read_json(r)?
+    Ok(TypedSlackAppGroup::{
+      id: w.id,
+      label: w.label,
+      description: w.description,
+      admin: w.admin,
+      tip: w.tip,
+      fixed: w.fixed,
+    })
+  }
+}
+
+/// One permission section in `slackApp.sections[]`.
+#derive(Eq, Json)
+pub struct TypedSlackAppSection {
+  pub title : String
+  pub groups : Rows[TypedSlackAppGroup]
+}
+
+/// Full `slackApp` topic value (`GET /connects/<id>/slack-app` with `sections` appended by `present`).
+/// `appId`, `links`, and `settings` serialize as `null` when `None`; `groups` and `error` omit when `None`.
+#derive(Eq)
+pub struct TypedSlackAppView {
+  pub state : String
+  pub app_id : Option[String]
+  pub links : Option[TypedSlackAppLinks]
+  pub settings : Option[TypedSlackAppSettings]
+  pub groups : Option[Rows[String]]
+  pub error : Option[String]
+  pub sections : Rows[TypedSlackAppSection]
+}
+
+#derive(Json)
+#json(rename_all = "camelCase")
+struct SlackAppViewWire {
+  state : String
+  app_id : Option[String]
+  links : Option[TypedSlackAppLinks]
+  settings : Option[TypedSlackAppSettings]
+  groups : Option[Rows[String]]
+  error : Option[String]
+  sections : Rows[TypedSlackAppSection]
+}
+
+pub impl json::WriteJson for TypedSlackAppView {
+  fn write_json(self : TypedSlackAppView, sb : StringBuilder) -> Unit {
+    sb.write_string("{\"state\":")
+    json::write_json_string(sb, self.state)
+    sb.write_string(",\"appId\":")
+    match self.app_id {
+      Some(a) => json::write_json_string(sb, a)
+      None => sb.write_string("null")
+    }
+    sb.write_string(",\"links\":")
+    match self.links {
+      Some(l) => l.write_json(sb)
+      None => sb.write_string("null")
+    }
+    sb.write_string(",\"settings\":")
+    match self.settings {
+      Some(s) => s.write_json(sb)
+      None => sb.write_string("null")
+    }
+    match self.groups {
+      Some(gs) => {
+        sb.write_string(",\"groups\":")
+        gs.write_json(sb)
+      }
+      None => ()
+    }
+    match self.error {
+      Some(e) => {
+        sb.write_string(",\"error\":")
+        json::write_json_string(sb, e)
+      }
+      None => ()
+    }
+    sb.write_string(",\"sections\":")
+    self.sections.write_json(sb)
+    sb.write_char('}')
+  }
+}
+
+pub impl json::FromJson for TypedSlackAppView {
+  fn read_json(r : json::Reader) -> Result[TypedSlackAppView, json::DecodeError] {
+    let w = SlackAppViewWire::read_json(r)?
+    Ok(TypedSlackAppView::{
+      state: w.state,
+      app_id: w.app_id,
+      links: w.links,
+      settings: w.settings,
+      groups: w.groups,
+      error: w.error,
+      sections: w.sections,
+    })
+  }
+}

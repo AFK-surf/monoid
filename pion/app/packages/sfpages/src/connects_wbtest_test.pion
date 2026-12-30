@@ -1178,3 +1178,239 @@ test "connects and connect: real TypedView::Connects and TypedView::Connect rend
   if !saw_list { panic("connects page must render typed rows from stripped scalar head: " + cw_words(t1)) }
   if !saw_detail { panic("connect page must render typed connect and sessions from stripped scalar head: " + cw_words(t2)) }
 }
+
+test "Slack app fallback Value: no_config_token with empty links shows add-token card, never loading" {
+  let raw = settings::obj([("state", settings::str("no_config_token")), ("links", settings::obj([]))])
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, platform=0, h=1400.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "slackApp" { sfbase::Topic::{ value: Some(raw), error: Option::None, version: 1 } }
+      else { base.topic(name, params).get().snapshot() }
+    } }
+  })
+  t.draw()
+  let (x, y, bw, bh) = collections::opt_unwrap(t.query(view::Role::Link, label="Slack app")).rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let add_btn = sf::t("web-pages.slackApp.addToken")
+  let loading = sf::t("web-pages.slackApp.loading")
+  if t.query(.Button, label=add_btn) is None {
+    panic("fallback no_config_token must show add-token button, got: " + cw_words(t))
+  }
+  if t.find(loading) is Some(_) {
+    panic("fallback no_config_token must NOT stay on loading state")
+  }
+}
+
+test "Slack app fallback Value: partial settings preserve raw baseline and PUT from, and extension change resets draft" {
+  let doc1 = settings::obj([("state", settings::str("ok")), ("settings", settings::obj([("name", settings::str("N")), ("extra", codec::Json::Number(1.0, Some("1")))])), ("sections", codec::Json::Array([]))])
+  let doc2 = settings::obj([("state", settings::str("ok")), ("settings", settings::obj([("name", settings::str("N")), ("extra", codec::Json::Number(2.0, Some("2")))])), ("sections", codec::Json::Array([]))])
+  let cur = signals::signal(doc1)
+  let sent_from : Array[String] = []
+  let sent_input : Array[String] = []
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, platform=0, h=1400.0, over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "slackApp" { sfbase::Topic::{ value: Some(cur.get()), error: Option::None, version: 1 } }
+        else { base.topic(name, params).get().snapshot() }
+      },
+      call: fn(name, params, done) {
+        if name == "connect.putSlackApp" {
+          match settings::field(Some(params), "from") {
+            Some(f) => sent_from.push(f.stringify())
+            None => sent_from.push("<missing>")
+          }
+          match settings::field(Some(params), "input") {
+            Some(inp) => sent_input.push(inp.stringify())
+            None => sent_input.push("<missing>")
+          }
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.draw()
+  let (x, y, bw, bh) = collections::opt_unwrap(t.query(view::Role::Link, label="Slack app")).rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let draft_key = "slack-app/ws1/st1/k1"
+  guard collections::ordered_map_get_mapkey(sa_drafts, draft_key) is Some(d) else {
+    panic("fallback ok with partial settings must open form draft")
+  }
+  if d.name_field.text() != "N" { panic("expected draft name N, got: " + d.name_field.text()) }
+  d.desc_field.set("Updated")
+  t.frame()
+  let apply_lbl = sf::t("web-pages.slackApp.apply")
+  let (ax, ay, aw, ah) = collections::opt_unwrap(t.query(.Button, label=apply_lbl)).rect
+  t.tap(ax + aw / 2.0, ay + ah / 2.0)
+  t.frame()
+  if sent_from.length() != 1 || sent_from[0] != "{\"name\":\"N\",\"extra\":1}" {
+    panic("PUT from must keep raw settings without padded defaults, got: " + sent_from.join(","))
+  }
+  if sent_input.length() != 1 || !sent_input[0].contains("\"description\":\"Updated\"") {
+    panic("PUT input missing edited description: " + sent_input.join(","))
+  }
+  // Changing only extension field extra:1 -> extra:2 must reset the draft.
+  d.name_field.set("Dirty")
+  cur.set(doc2)
+  t.frame()
+  if d.name_field.text() != "N" {
+    panic("extension field change in fallback settings must reset draft, got: " + d.name_field.text())
+  }
+}
+
+test "Slack app fallback Value: null description fails strict settings decode, skips malformed section, and preserves raw from" {
+  let bad_desc = settings::obj([
+    ("state", settings::str("ok")),
+    ("settings", settings::obj([("name", settings::str("N")), ("description", codec::Json::Null)])),
+    ("sections", codec::Json::Array([settings::obj([("title", settings::str("BadSec")), ("groups", codec::Json::Array([settings::obj([])]))])])),
+  ])
+  let sent_from : Array[String] = []
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, platform=0, h=1400.0, over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "slackApp" { sfbase::Topic::{ value: Some(bad_desc), error: Option::None, version: 1 } }
+        else { base.topic(name, params).get().snapshot() }
+      },
+      call: fn(name, params, done) {
+        if name == "connect.putSlackApp" {
+          match settings::field(Some(params), "from") {
+            Some(f) => sent_from.push(f.stringify())
+            None => sent_from.push("<missing>")
+          }
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.draw()
+  let (x, y, bw, bh) = collections::opt_unwrap(t.query(view::Role::Link, label="Slack app")).rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let draft_key = "slack-app/ws1/st1/k1"
+  guard collections::ordered_map_get_mapkey(sa_drafts, draft_key) is Some(d) else {
+    panic("expected draft for fallback ok")
+  }
+  if d.name_field.text() != "" {
+    panic("invalid settings with description:null must leave draft empty, got name: " + d.name_field.text())
+  }
+  if t.find("BadSec") is Some(_) {
+    panic("malformed section with empty group object must be skipped whole")
+  }
+  let perm_zero = sf::t("web-pages.slackApp.permissions", args=[("on", "0"), ("all", "0")])
+  if t.find(perm_zero) is Some(_) {
+    panic("malformed section must be skipped completely (no permissions row), got: " + cw_words(t))
+  }
+  d.desc_field.set("Hi")
+  t.frame()
+  let apply_lbl = sf::t("web-pages.slackApp.apply")
+  let (ax, ay, aw, ah) = collections::opt_unwrap(t.query(.Button, label=apply_lbl)).rect
+  t.tap(ax + aw / 2.0, ay + ah / 2.0)
+  t.frame()
+  if sent_from.length() != 1 || sent_from[0] != "{\"name\":\"N\",\"description\":null}" {
+    panic("PUT from must keep raw settings with description:null, got: " + sent_from.join(","))
+  }
+}
+
+test "Slack app fallback Value: non-object settings [] vs [1], explicit null vs absent key keep distinct baselines and PUT from" {
+  let s_arr0 = settings::obj([("state", settings::str("ok")), ("settings", codec::Json::Array([])), ("sections", codec::Json::Array([]))])
+  let s_arr1 = settings::obj([("state", settings::str("ok")), ("settings", codec::Json::Array([codec::Json::Number(1.0, Some("1"))])), ("sections", codec::Json::Array([]))])
+  let s_null = settings::obj([("state", settings::str("ok")), ("settings", codec::Json::Null), ("sections", codec::Json::Array([]))])
+  let s_absent = settings::obj([("state", settings::str("ok")), ("sections", codec::Json::Array([]))])
+  let cur = signals::signal(s_arr0)
+  let sent_from : Array[String] = []
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, platform=0, h=1400.0, over=fn(base) {
+    sfbase::Source::{
+      ..base,
+      topic_read: fn(name, params) {
+        if name == "slackApp" { sfbase::Topic::{ value: Some(cur.get()), error: Option::None, version: 1 } }
+        else { base.topic(name, params).get().snapshot() }
+      },
+      call: fn(name, params, done) {
+        if name == "connect.putSlackApp" {
+          match settings::field(Some(params), "from") {
+            Some(f) => sent_from.push(f.stringify())
+            None => sent_from.push("<missing>")
+          }
+          done(Ok(codec::Json::Object(collections::ordered_map_new())))
+        } else {
+          (base.call)(name, params, done)
+        }
+      },
+    }
+  })
+  t.draw()
+  let (x, y, bw, bh) = collections::opt_unwrap(t.query(view::Role::Link, label="Slack app")).rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let key = "slack-app/ws1/st1/k1"
+  guard collections::ordered_map_get_mapkey(sa_drafts, key) is Some(d) else { panic("missing draft") }
+  if collections::ordered_map_get_mapkey(sa_started, key) != Some("[]") {
+    panic("expected baseline '[]', got: " + collections::ordered_map_get_mapkey(sa_started, key).unwrap_or("<none>"))
+  }
+  d.name_field.set("Dirty1")
+  t.frame()
+  let apply_lbl = sf::t("web-pages.slackApp.apply")
+  let (ax, ay, aw, ah) = collections::opt_unwrap(t.query(.Button, label=apply_lbl)).rect
+  t.tap(ax + aw / 2.0, ay + ah / 2.0)
+  t.frame()
+  if sent_from.length() != 1 || sent_from[0] != "[]" { panic("PUT from expected '[]', got: " + sent_from.join(",")) }
+  // [] -> [1] must reset draft and update baseline.
+  cur.set(s_arr1)
+  t.frame()
+  if collections::ordered_map_get_mapkey(sa_started, key) != Some("[1]") || d.name_field.text() != "" {
+    panic("expected baseline '[1]' and reset draft")
+  }
+  d.name_field.set("Dirty2")
+  t.frame()
+  let (ax2, ay2, aw2, ah2) = collections::opt_unwrap(t.query(.Button, label=apply_lbl)).rect
+  t.tap(ax2 + aw2 / 2.0, ay2 + ah2 / 2.0)
+  t.frame()
+  if sent_from.length() != 2 || sent_from[1] != "[1]" { panic("PUT from expected '[1]', got: " + sent_from.join(",")) }
+  // [1] -> explicit null -> absent key must keep distinct baselines ("null" vs "").
+  cur.set(s_null)
+  t.frame()
+  if collections::ordered_map_get_mapkey(sa_started, key) != Some("null") || d.name_field.text() != "" {
+    panic("expected baseline 'null' and reset draft")
+  }
+  d.name_field.set("Dirty3")
+  cur.set(s_absent)
+  t.frame()
+  if collections::ordered_map_get_mapkey(sa_started, key) != Some("") || d.name_field.text() != "" {
+    panic("expected baseline '' for absent settings key and reset draft")
+  }
+}
+
+test "Slack app typed view with settings:None uses 'null' baseline" {
+  let raw_tv = core_bus::view_read("slackApp", "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":null,\"settings\":null,\"sections\":[]}")
+  let head = codec::Json::String("view sa_null_settings")
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::chats_typed_lookup.v = fn(v) {
+    if physical_equal(v, head) { raw_tv } else { Option::None }
+  }
+  let t = setting_tester(.Connect("ws1/st1", "k1"), 1280.0, platform=0, h=1400.0, over=fn(base) {
+    sfbase::Source::{ ..base, topic_read: fn(name, params) {
+      if name == "slackApp" { sfbase::Topic::{ value: Some(head), error: Option::None, version: 1 } }
+      else { base.topic(name, params).get().snapshot() }
+    } }
+  })
+  t.draw()
+  let (x, y, bw, bh) = collections::opt_unwrap(t.query(view::Role::Link, label="Slack app")).rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let got = collections::ordered_map_get_mapkey(sa_started, "slack-app/ws1/st1/k1")
+  sfbase::chats_typed_lookup.v = was
+  if got != Some("null") {
+    panic("typed slackApp with settings:None must use 'null' baseline, got: " + got.unwrap_or("<none>"))
+  }
+}

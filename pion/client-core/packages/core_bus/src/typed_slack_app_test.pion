@@ -1,0 +1,115 @@
+// Contract, boundary, and duplicate-key tests for `TypedView::SlackApp` (`typed_slack_app.pion`).
+
+test "slackApp view codec: all states, byte-for-byte round-trip, null vs omitted, unknown fields, and same_view" {
+  if !is_view_topic("slackApp") { panic("slackApp must be a view topic") }
+  let sec_json = "[{\"title\":\"Messages\",\"groups\":[{\"id\":\"base\",\"label\":\"Base\",\"description\":\"Base desc\",\"admin\":null,\"tip\":\"Base desc\",\"fixed\":true},{\"id\":\"connect\",\"label\":\"Connect\",\"description\":\"Desc\",\"admin\":\"Admin only\",\"tip\":\"Desc Admin only\",\"fixed\":false}]}]"
+  let ok_with_groups = "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"https://app.slack.com/app-settings/T1/A1\",\"install\":\"https://app.slack.com/app-settings/T1/A1/install-on-team\",\"appToken\":\"https://app.slack.com/app-settings/T1/A1/socket-mode\",\"oauth\":\"https://app.slack.com/app-settings/T1/A1/oauth\"},\"settings\":{\"name\":\"Helper\",\"displayName\":\"Helper\",\"description\":\"Desc\",\"longDescription\":\"\",\"backgroundColor\":\"#F3E3D3\",\"groups\":{\"base\":true,\"files\":false}},\"groups\":[\"base\",\"files\"],\"sections\":" + sec_json + "}"
+  guard view_read("slackApp", ok_with_groups) is Some(TypedView::SlackApp(v)) else {
+    panic("expected TypedView::SlackApp for ok payload")
+  }
+  if view_is_sensitive(TypedView::SlackApp(v)) { panic("slackApp must not be sensitive") }
+  let (nm, text) = view_text(TypedView::SlackApp(v))
+  if nm != "slackApp" || text != ok_with_groups {
+    panic("ok round-trip mismatch:\n  got : " + text + "\n  want: " + ok_with_groups)
+  }
+
+  // Fixture-style ok payload omitting top-level groups keeps it omitted on write.
+  let ok_no_groups = "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":{\"name\":\"Bot\",\"displayName\":\"Bot\",\"description\":\"d\",\"longDescription\":\"\",\"backgroundColor\":\"#112233\",\"groups\":{\"base\":true}},\"sections\":" + sec_json + "}"
+  guard view_read("slackApp", ok_no_groups) is Some(TypedView::SlackApp(vng)) else { panic("ok without groups") }
+  if vng.groups.is_some() || view_text(TypedView::SlackApp(vng)).1 != ok_no_groups {
+    panic("ok without groups round-trip mismatch: " + view_text(TypedView::SlackApp(vng)).1)
+  }
+
+  // no_app (without and with error), no_config_token, error.
+  let cases = [
+    ("no_app", "{\"state\":\"no_app\",\"appId\":null,\"links\":null,\"settings\":null,\"groups\":[\"base\"],\"sections\":[]}"),
+    ("no_app_err", "{\"state\":\"no_app\",\"appId\":null,\"links\":null,\"settings\":null,\"groups\":[\"base\"],\"error\":\"invalid token\",\"sections\":[]}"),
+    ("no_config_token", "{\"state\":\"no_config_token\",\"appId\":\"A1\",\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":null,\"groups\":[\"base\"],\"sections\":[]}"),
+    ("error", "{\"state\":\"error\",\"appId\":\"A1\",\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":null,\"groups\":[\"base\"],\"error\":\"slack down\",\"sections\":[]}"),
+  ]
+  for c in cases {
+    guard view_read("slackApp", c.1) is Some(TypedView::SlackApp(cv)) else { panic("failed " + c.0) }
+    let got = view_text(TypedView::SlackApp(cv)).1
+    if got != c.1 { panic(c.0 + " mismatch:\n  got : " + got + "\n  want: " + c.1) }
+  }
+
+  // Unknown fields (including overflow number 1e400) are skipped.
+  let with_extra = "{\"state\":\"no_app\",\"extra\":1e400,\"appId\":null,\"links\":null,\"settings\":null,\"error\":null,\"sections\":[{\"title\":\"S\",\"extraS\":true,\"groups\":[{\"id\":\"base\",\"label\":\"L\",\"description\":\"D\",\"admin\":null,\"tip\":\"D\",\"fixed\":true,\"extraG\":1e400}]}]}"
+  guard view_read("slackApp", with_extra) is Some(TypedView::SlackApp(ev)) else {
+    panic("unknown fields (including 1e400) must be skipped")
+  }
+  if ev.state != "no_app" || ev.app_id.is_some() || ev.error.is_some() || ev.sections.length() != 1 || ev.sections.items[0].groups.length() != 1 {
+    panic("unknown field decode mismatch")
+  }
+
+  // Equality via same_view.
+  guard view_read("slackApp", ok_with_groups) is Some(TypedView::SlackApp(v_copy)) else { panic("copy") }
+  if !same_view(Some(TypedView::SlackApp(v)), Some(TypedView::SlackApp(v_copy))) { panic("equal views") }
+  if same_view(Some(TypedView::SlackApp(v)), Some(TypedView::SlackApp(TypedSlackAppView::{ ..v, state: "error" }))) { panic("state diff") }
+  if same_view(Some(TypedView::SlackApp(v)), Some(TypedView::SlackApp(TypedSlackAppView::{ ..v, error: Some("x") }))) { panic("error diff") }
+  if same_view(Some(TypedView::SlackApp(v)), Some(TypedView::LockLive(true))) { panic("variant diff") }
+  if same_view(Some(TypedView::SlackApp(v)), None) { panic("none diff") }
+}
+
+test "slackApp view codec: strict rejections and duplicate keys (plain, escaped, null-then-duplicate)" {
+  let bad_cases = [
+    "{}",
+    "null",
+    "[]",
+    "{\"sections\":[]}",
+    "{\"state\":123,\"sections\":[]}",
+    "{\"state\":\"ok\"}",
+    "{\"state\":\"ok\",\"sections\":null}",
+    "{\"state\":\"ok\",\"appId\":42,\"sections\":[]}",
+    "{\"state\":\"ok\",\"error\":false,\"sections\":[]}",
+    "{\"state\":\"ok\",\"groups\":[1],\"sections\":[]}",
+    "{\"state\":\"ok\",\"links\":\"bad\",\"sections\":[]}",
+    "{\"state\":\"ok\",\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\"},\"sections\":[]}",
+    "{\"state\":\"ok\",\"links\":{\"settings\":1,\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"sections\":[]}",
+    "{\"state\":\"ok\",\"settings\":\"bad\",\"sections\":[]}",
+    "{\"state\":\"ok\",\"settings\":{\"groups\":{\"base\":\"yes\"}},\"sections\":[]}",
+    "{\"state\":\"ok\",\"sections\":[{\"title\":\"S\"}]}",
+    "{\"state\":\"ok\",\"sections\":[{\"groups\":[]}]}",
+    "{\"state\":\"ok\",\"sections\":[{\"title\":\"S\",\"groups\":[{\"id\":\"base\",\"label\":\"L\",\"description\":\"D\",\"admin\":null,\"tip\":\"D\"}]}]}",
+    "{\"state\":\"ok\",\"sections\":[{\"title\":\"S\",\"groups\":[{\"id\":\"base\",\"label\":\"L\",\"description\":\"D\",\"admin\":9,\"tip\":\"D\",\"fixed\":true}]}]}",
+    "{\"state\":\"ok\",\"sections\":[{\"title\":\"S\",\"groups\":[{\"id\":\"base\",\"label\":\"L\",\"description\":\"D\",\"admin\":null,\"tip\":\"D\",\"fixed\":\"true\"}]}]}",
+    // Duplicate known keys: plain, \uXXXX escaped-equivalent, null-then-duplicate on every struct
+    "{\"state\":\"ok\",\"state\":\"error\",\"sections\":[]}",
+    "{\"state\":\"ok\",\"st\\u0061te\":\"error\",\"sections\":[]}",
+    "{\"state\":\"ok\",\"appId\":null,\"appId\":\"A1\",\"sections\":[]}",
+    "{\"state\":\"ok\",\"appId\":null,\"app\\u0049d\":\"A1\",\"sections\":[]}",
+    "{\"state\":\"ok\",\"error\":null,\"er\\u0072or\":\"boom\",\"sections\":[]}",
+    "{\"state\":\"ok\",\"groups\":null,\"groups\":[],\"sections\":[]}",
+    "{\"state\":\"ok\",\"links\":{\"settings\":\"a\",\"settings\":\"b\",\"install\":\"i\",\"appToken\":\"t\",\"oauth\":\"o\"},\"sections\":[]}",
+    "{\"state\":\"ok\",\"links\":{\"settings\":\"a\",\"se\\u0074tings\":\"b\",\"install\":\"i\",\"appToken\":\"t\",\"oauth\":\"o\"},\"sections\":[]}",
+    "{\"state\":\"ok\",\"sections\":[{\"title\":\"A\",\"title\":\"B\",\"groups\":[]}]}",
+    "{\"state\":\"ok\",\"sections\":[{\"title\":\"A\",\"ti\\u0074le\":\"B\",\"groups\":[]}]}",
+    "{\"state\":\"ok\",\"sections\":[{\"title\":\"A\",\"groups\":[{\"id\":\"base\",\"label\":\"L\",\"description\":\"D\",\"admin\":null,\"ad\\u006din\":\"X\",\"tip\":\"D\",\"fixed\":true}]}]}",
+    "{\"state\":\"ok\",\"sections\":[{\"title\":\"A\",\"groups\":[{\"id\":\"base\",\"id\":\"dm\",\"label\":\"L\",\"description\":\"D\",\"admin\":null,\"tip\":\"D\",\"fixed\":true}]}]}",
+    "{\"state\":\"ok\",\"sections\":[{\"title\":\"A\",\"groups\":[{\"id\":\"base\",\"label\":\"L\",\"description\":\"D\",\"admin\":null,\"tip\":\"D\",\"fixed\":true,\"fi\\u0078ed\":false}]}]}",
+  ]
+  for bad in bad_cases {
+    if view_read("slackApp", bad) is Some(_) {
+      panic("slackApp accepted invalid or duplicate-key json: " + bad)
+    }
+  }
+}
+
+test "slackApp dynamic settings.groups deduplicates escaped-equivalent keys keeping first position and last value" {
+  let raw = "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":{\"name\":\"N\",\"displayName\":\"N\",\"description\":\"\",\"longDescription\":\"\",\"backgroundColor\":\"\",\"groups\":{\"a\":true,\"b\":true,\"\\u0061\":false}},\"groups\":[\"a\",\"b\"],\"sections\":[]}"
+  guard view_read("slackApp", raw) is Some(TypedView::SlackApp(v)) else {
+    panic("escaped-equivalent dynamic group key must decode")
+  }
+  guard v.settings is Some(st) else { panic("missing settings") }
+  let want = TypedSlackGroups::from_pairs([("a", true), ("b", true), ("a", false)])
+  if st.groups != want {
+    panic("dynamic groups dedup mismatch")
+  }
+  if st.groups.items.length() != 2 || st.groups.items[0] != ("a", false) || st.groups.items[1] != ("b", true) {
+    panic("expected first position / last value (a=false, b=true)")
+  }
+  let text = view_text(TypedView::SlackApp(v)).1
+  if !text.contains("\"groups\":{\"a\":false,\"b\":true}") {
+    panic("unexpected serialized dynamic groups: " + text)
+  }
+}

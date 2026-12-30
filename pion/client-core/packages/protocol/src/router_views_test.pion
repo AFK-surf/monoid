@@ -2108,3 +2108,125 @@ test "router views: shareIn normalizes off-bus (keyed=false and keyed=true) with
   }
   rv_must(ev.items.length() == 1 && ev.stations.length() == 1 && ev.kept is Some(_), "unknown field decode mismatch")
 }
+
+test "router views: slackApp emits non-empty Delta off-bus (keyed=false apply and keyed=true apply_keyed) without view tag, keeps native TypedView::SlackApp" {
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let sec = core_bus::Rows::of([
+    core_bus::TypedSlackAppSection::{
+      title: "Messages",
+      groups: core_bus::Rows::of([
+        core_bus::TypedSlackAppGroup::{ id: "base", label: "Base", description: "Base desc", admin: None, tip: "Base desc", fixed: true },
+      ]),
+    },
+  ])
+  let links = core_bus::TypedSlackAppLinks::{ settings: "https://api.slack.com/apps/A1", install: "i", app_token: "a", oauth: "o" }
+  let settings0 = core_bus::TypedSlackAppSettings::{
+    name: "Helper",
+    display_name: "Helper",
+    description: "Before",
+    long_description: "",
+    background_color: "#F3E3D3",
+    groups: core_bus::TypedSlackGroups::{ items: [("base", true)].take_imm() },
+  }
+  let settings_small = core_bus::TypedSlackAppSettings::{ ..settings0, description: "After" }
+  let base = core_bus::TypedView::SlackApp(core_bus::TypedSlackAppView::{
+    state: "ok",
+    app_id: Some("A1"),
+    links: Some(links),
+    settings: Some(settings0),
+    groups: Some(core_bus::Rows::of(["base"])),
+    error: None,
+    sections: sec,
+  })
+  let small_updated = core_bus::TypedView::SlackApp(core_bus::TypedSlackAppView::{
+    state: "ok",
+    app_id: Some("A1"),
+    links: Some(links),
+    settings: Some(settings_small),
+    groups: Some(core_bus::Rows::of(["base"])),
+    error: None,
+    sections: sec,
+  })
+  let updated = core_bus::TypedView::SlackApp(core_bus::TypedSlackAppView::{
+    state: "error",
+    app_id: Some("A1"),
+    links: Some(links),
+    settings: None,
+    groups: Some(core_bus::Rows::of(["base"])),
+    error: Some("token expired"),
+    sections: sec,
+  })
+  let want0 = rv_parse_json("{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"https://api.slack.com/apps/A1\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":{\"name\":\"Helper\",\"displayName\":\"Helper\",\"description\":\"Before\",\"longDescription\":\"\",\"backgroundColor\":\"#F3E3D3\",\"groups\":{\"base\":true}},\"groups\":[\"base\"],\"sections\":[{\"title\":\"Messages\",\"groups\":[{\"id\":\"base\",\"label\":\"Base\",\"description\":\"Base desc\",\"admin\":null,\"tip\":\"Base desc\",\"fixed\":true}]}]}")
+  let want_small = rv_parse_json("{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"https://api.slack.com/apps/A1\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":{\"name\":\"Helper\",\"displayName\":\"Helper\",\"description\":\"After\",\"longDescription\":\"\",\"backgroundColor\":\"#F3E3D3\",\"groups\":{\"base\":true}},\"groups\":[\"base\"],\"sections\":[{\"title\":\"Messages\",\"groups\":[{\"id\":\"base\",\"label\":\"Base\",\"description\":\"Base desc\",\"admin\":null,\"tip\":\"Base desc\",\"fixed\":true}]}]}")
+  let want1 = rv_parse_json("{\"state\":\"error\",\"appId\":\"A1\",\"links\":{\"settings\":\"https://api.slack.com/apps/A1\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":null,\"groups\":[\"base\"],\"error\":\"token expired\",\"sections\":[{\"title\":\"Messages\",\"groups\":[{\"id\":\"base\",\"label\":\"Base\",\"description\":\"Base desc\",\"admin\":null,\"tip\":\"Base desc\",\"fixed\":true}]}]}")
+  let cur = [base]
+  let whole_flag = [false]
+  let topic = Topic::{ name: "slackApp", params: [("station", base_codec::json_str("ws1/st1")), ("connect", base_codec::json_str("c1"))] }
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] { Some(CoreEvent::View(id, cur[0])) })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "slackApp" }, fn(_) { () })
+  rv_must(wire_delta_view("slackApp", false) && wire_delta_view("slackApp", true), "wire_delta_view must cover slackApp keyed=false and keyed=true")
+  // 1. Off-bus unkeyed (`keyed=false`): small description change MUST emit non-empty Delta replayed by `apply`.
+  match r.handle(CoreRequest::Subscribe(1L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(1L, v, None)) => {
+      rv_must(json_equal(v, want0), "unkeyed first slackApp mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(1L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed slackApp Value frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected unkeyed Value first for slackApp")
+  }
+  rv_must(r.refresh_sub(1L) is None, "identical slackApp refresh must stay silent")
+  cur[0] = small_updated
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      rv_must(ops.length() > 0, "unkeyed slackApp description change must emit non-empty Delta")
+      rv_must(json_equal(apply(want0, ops), want_small), "unkeyed slackApp delta replay mismatch")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops, None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "unkeyed slackApp Delta frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected non-empty Delta on unkeyed slackApp description edit")
+  }
+  // 2. Off-bus keyed (`keyed=true`): small description change MUST emit non-empty Delta replayed by `apply_keyed`.
+  cur[0] = base
+  match r.handle(CoreRequest::Subscribe(2L, topic, true, None, None, SubGen::none())) {
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want0), "keyed first slackApp mismatch: " + base_codec::json_stringify(v))
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Value(2L, v, None), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed slackApp Value frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected keyed Value first for slackApp")
+  }
+  rv_must(r.refresh_sub(2L) is None, "identical keyed slackApp refresh must stay silent")
+  cur[0] = small_updated
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(ops.length() > 0, "keyed slackApp description change must emit non-empty Delta")
+      rv_must(json_equal(apply_keyed(want0, ops), want_small), "keyed slackApp delta replay mismatch")
+      let (wire, _) = encode_sub_event_with_auth(CoreEvent::Delta(2L, ops, None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None })
+      rv_must(!wire.contains("\"view\":"), "keyed slackApp Delta frame has no view tag: " + wire)
+    }
+    _ => rv_must(false, "expected non-empty Delta on keyed slackApp description edit")
+  }
+  cur[0] = updated
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => {
+      rv_must(json_equal(apply_keyed(want_small, ops), want1), "keyed slackApp error delta replay mismatch")
+    }
+    Some(CoreEvent::Value(2L, v, None)) => {
+      rv_must(json_equal(v, want1), "keyed slackApp error value fallback mismatch")
+    }
+    _ => rv_must(false, "expected Delta or Value on keyed slackApp error transition")
+  }
+  // 3. Native bus (`typed_whole`) keeps TypedView::SlackApp
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, topic, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::SlackApp(v))) => rv_must(v.state == "error" && v.error == Some("token expired"), "native first TypedView::SlackApp")
+    _ => rv_must(false, "expected native TypedView::SlackApp first")
+  }
+  cur[0] = base
+  match r.refresh_sub(3L) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::SlackApp(v))) => rv_must(v.state == "ok" && v.settings is Some(_) && v.error is None, "native update stays TypedView::SlackApp")
+    _ => rv_must(false, "expected native TypedView::SlackApp update")
+  }
+}

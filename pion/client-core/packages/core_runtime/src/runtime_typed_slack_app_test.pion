@@ -1,0 +1,291 @@
+// Native typed-bus regression test for `slackApp` through a real `RuntimeSession` + `ClientCore`.
+
+import "base_codec"
+import "core_bus"
+
+fn rtsa_check(errs : Array[String], cond : Bool, msg : String) -> Unit {
+  if !cond {
+    errs.push(msg)
+  }
+}
+
+fn rtsa_kind_tag(kind : core_bus::CoreFrameKind) -> Int {
+  match kind {
+    core_bus::CoreFrameKind::Value(_, _) => 118
+    core_bus::CoreFrameKind::Delta(_, _, _, _) => 100
+    core_bus::CoreFrameKind::Waiting(_) => 119
+    core_bus::CoreFrameKind::Same(_) => 115
+    core_bus::CoreFrameKind::Unsubscribed(_, _) => 117
+    core_bus::CoreFrameKind::Ok(_, _) => 111
+    core_bus::CoreFrameKind::Err(_, _) => 101
+    core_bus::CoreFrameKind::Typed(_, _) => 116
+  }
+}
+
+fn rtsa_get_only_transport(st : RlhStation, errs : Array[String]) -> sync::StationTransport {
+  let inner = st.transport()
+  sync::StationTransport::{
+    request_k: fn(m : String, p : String, h : Array[(String, String)], b : Bytes, k : (effect::Exit[sync::HttpReply]) -> Unit) -> Unit {
+      if m != "GET" {
+        errs.push("slackApp transport expected GET, got " + m + " for " + p)
+      }
+      (inner.request_k)(m, p, h, b, k)
+    },
+    stream_k: inner.stream_k,
+  }
+}
+
+fn rtsa_id_forbidden(forbid : Array[Int64], id : Int64) -> Bool {
+  for fid in forbid {
+    if fid == id { return true }
+  }
+  false
+}
+
+fn rtsa_parse_emitted(errs : Array[String], target_id : Int64, stage : String, forbid : Array[Int64] = []) -> (Array[core_bus::TypedSlackAppView], String, Int) {
+  let out : Array[core_bus::TypedSlackAppView] = []
+  let other = StringBuilder::new()
+  let mut raw_for_target = 0
+  let seen_markers : Map[String, Bool] = Map::new()
+  for full in emitted_text().split("\n") {
+    if full == "" { continue }
+    if full.code_unit_at(0) == 1 {
+      let tab = full.index_of("\t")
+      let mark = full.slice(0, if tab >= 0 { tab } else { full.length() })
+      guard core_bus::parse_marker(mark) is Some((g, s, mid, mtag)) else {
+        errs.push(stage + ": malformed bus marker: " + mark)
+        continue
+      }
+      let mkey = g.to_string() + ":" + s.to_string()
+      if seen_markers.contains(mkey) {
+        errs.push(stage + ": duplicate bus marker: " + mkey)
+        continue
+      }
+      seen_markers.set(mkey, true)
+      guard core_bus::take(g, s) is Some(f) else {
+        errs.push(stage + ": missing/dropped bus frame for marker: " + mark)
+        continue
+      }
+      if core_bus::frame_id(f) != mid {
+        errs.push(stage + ": marker id mismatch: mark=" + mid.to_string() + " frame=" + core_bus::frame_id(f).to_string())
+        continue
+      }
+      if rtsa_kind_tag(f.kind) != mtag {
+        errs.push(stage + ": marker tag mismatch: mark=" + mtag.to_string() + " frame=" + rtsa_kind_tag(f.kind).to_string())
+        continue
+      }
+      if rtsa_id_forbidden(forbid, mid) {
+        errs.push(stage + ": forbidden stale bus frame for id " + mid.to_string())
+        continue
+      }
+      if mid != target_id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::SlackApp(v)) => out.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        core_bus::CoreFrameKind::Waiting(_) => other.write_string("w")
+        core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+        core_bus::CoreFrameKind::Err(_, _) => other.write_string("e")
+        _ => other.write_string("?")
+      }
+    } else {
+      match base_codec::json_parse_strict(full) {
+        base_codec::JsonParseResult::Ok(j) =>
+        match base_codec::json_get(j, "id") {
+          Some(base_codec::Json::Num(d, _)) => {
+            if d == target_id.to_double() {
+              raw_for_target = raw_for_target + 1
+            } else {
+              for fid in forbid {
+                if d == fid.to_double() {
+                  errs.push(stage + ": forbidden stale raw JSON frame for id " + fid.to_string() + ": " + full)
+                }
+              }
+            }
+          }
+          _ => ()
+        }
+        base_codec::JsonParseResult::Err(e) =>
+        errs.push(stage + ": non-marker line is not valid strict JSON: " + e + " line=" + full)
+      }
+    }
+  }
+  if raw_for_target != 0 {
+    errs.push(stage + ": unexpected raw JSON frame(s) for id " + target_id.to_string() + ": " + raw_for_target.to_string())
+  }
+  (out, other.to_string(), raw_for_target)
+}
+
+test "runtime: slackApp enforces auth, exact request counts, strict marker parsing, cached resubscribe, malformed Value fallback, and recovery" {
+  let errs : Array[String] = []
+  let h = Harness::new()
+  let station = IT_WS1 + "/" + IT_ST1
+
+  // Snapshot global mock accounts raw bytes BEFORE signed_in_session (never via ptr_to_string).
+  let acc_dir = ".".to_bytes()
+  let prev_accounts_st = unsafe { pion_core_accounts_read(bytes_data_ptr(acc_dir), acc_dir.length().to_int64()) }
+  let prev_accounts_bytes : Option[Bytes] = if prev_accounts_st == 1 {
+    let n = unsafe { pion_core_accounts_len() }.to_int()
+    Some(if n > 0 { unsafe { bytes_from_ptr(pion_core_accounts_data(), n) } } else { Bytes::new(0) })
+  } else {
+    None
+  }
+  let _ = acc_dir.length()
+
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let st_mock = rlh_station()
+  sess.core.attach_station_transport(station, rtsa_get_only_transport(st_mock, errs), workspace=IT_WS1)
+  sess.station_online.set(station, true)
+  let _ = h.rt.run_ready()
+  let _ = core_bus::enable(typed=true)
+  let sa_path = "/connects/c1/slack-app"
+
+  // 1) Unauthorized station returns strictly 1 Err marker and 0 GETs.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":201,\"subscribe\":{\"topic\":\"slackApp\",\"station\":\"other/nope\",\"connect\":\"c1\"}}")
+  let _ = drain_and_emit(sess)
+  let (u_views, u_other, _) = rtsa_parse_emitted(errs, 201L, "unauthorized")
+  rtsa_check(errs, st_mock.count(sa_path) == 0, "unauthorized must not issue station GET")
+  rtsa_check(errs, u_views.length() == 0 && u_other == "e", "unauthorized must emit one Err: len=" + u_views.length().to_string() + " other=" + u_other)
+
+  // 2) Authorized subscribe emits strictly 1 Waiting marker and issues exactly 1 GET.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":202,\"subscribe\":{\"topic\":\"slackApp\",\"station\":\"" + station + "\",\"connect\":\"c1\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (w_views, w_other, _) = rtsa_parse_emitted(errs, 202L, "initial-waiting")
+  rtsa_check(errs, st_mock.count(sa_path) == 1, "initial subscribe must issue exactly 1 GET, got " + st_mock.count(sa_path).to_string())
+  rtsa_check(errs, w_views.length() == 0 && w_other == "w", "absent slackApp must emit one Waiting: len=" + w_views.length().to_string() + " other=" + w_other)
+
+  // 3) First canonical reply delivers strictly 1 native TypedView::SlackApp marker.
+  let ok_raw = "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"https://app.slack.com/app-settings/T1/A1\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":{\"name\":\"Helper\",\"displayName\":\"Helper\",\"description\":\"Before\",\"longDescription\":\"\",\"backgroundColor\":\"#F3E3D3\",\"groups\":{\"base\":true,\"files\":false}},\"groups\":[\"base\",\"files\"]}"
+  unsafe { pion_rt_test_emitted_clear() }
+  if st_mock.count(sa_path) == 1 {
+    st_mock.answer(sa_path, 200, ok_raw)
+    let _ = h.rt.run_ready()
+    let _ = drain_and_emit(sess)
+    let (s0s, s0o, _) = rtsa_parse_emitted(errs, 202L, "first-typed")
+    rtsa_check(errs, s0s.length() == 1 && s0o == "", "initial reply must emit one Typed frame: len=" + s0s.length().to_string() + " other=" + s0o)
+    if s0s.length() == 1 {
+      let v0 = s0s[0]
+      rtsa_check(errs, v0.state == "ok" && v0.app_id == Some("A1") && v0.sections.length() == 5 && v0.error is None, "initial slackApp fields mismatch")
+      if v0.settings is Some(st) {
+        rtsa_check(errs, st.name == "Helper" && st.description == "Before", "initial slackApp settings mismatch")
+      } else {
+        rtsa_check(errs, false, "initial slackApp settings missing")
+      }
+    }
+  }
+
+  // 4) Unchanged refresh issues exactly +1 GET and emits 0 frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "slackApp")
+  sess.core.slack_apps_shown_again(station)
+  let _ = h.rt.run_ready()
+  rtsa_check(errs, st_mock.count(sa_path) == 2, "unchanged refresh must issue exactly +1 GET (total 2), got " + st_mock.count(sa_path).to_string())
+  if st_mock.count(sa_path) == 2 {
+    st_mock.answer(sa_path, 200, ok_raw)
+    let _ = h.rt.run_ready()
+  }
+  let _ = drain_and_emit(sess)
+  let (ssame, ssame_o, _) = rtsa_parse_emitted(errs, 202L, "unchanged-refresh")
+  rtsa_check(errs, ssame.length() == 0 && ssame_o == "", "unchanged slackApp must stay quiet: len=" + ssame.length().to_string() + " other=" + ssame_o)
+
+  // 5) Updated canonical reply issues exactly +1 GET and emits strictly 1 updated Typed frame.
+  let err_raw = "{\"state\":\"error\",\"appId\":\"A1\",\"links\":{\"settings\":\"https://app.slack.com/app-settings/T1/A1\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":null,\"groups\":[\"base\"],\"error\":\"token expired\"}"
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.slack_apps_shown_again(station)
+  let _ = h.rt.run_ready()
+  rtsa_check(errs, st_mock.count(sa_path) == 3, "update refresh must issue exactly +1 GET (total 3), got " + st_mock.count(sa_path).to_string())
+  if st_mock.count(sa_path) == 3 {
+    st_mock.answer(sa_path, 200, err_raw)
+    let _ = h.rt.run_ready()
+  }
+  let _ = drain_and_emit(sess)
+  let (s1s, s1o, _) = rtsa_parse_emitted(errs, 202L, "updated-typed")
+  rtsa_check(errs, s1s.length() == 1 && s1o == "", "updated slackApp must emit one Typed frame: len=" + s1s.length().to_string() + " other=" + s1o)
+  if s1s.length() == 1 {
+    rtsa_check(errs, s1s[0].state == "error" && s1s[0].error == Some("token expired") && s1s[0].settings is None, "updated slackApp fields mismatch")
+  }
+
+  // 6) Unsubscribe + re-subscribe delivers cached Typed immediately and stays quiet after identical conditional GET.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":202,\"unsubscribe\":true}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  rtsa_check(errs, sess.core.router.active_sub(202L).is_none(), "202 must not remain active after unsubscribe")
+  rtsa_check(errs, st_mock.count(sa_path) == 3, "unsubscribe must not issue GET, got " + st_mock.count(sa_path).to_string())
+  let (un_views, un_other, _) = rtsa_parse_emitted(errs, 202L, "unsubscribe")
+  rtsa_check(errs, un_views.length() == 0 && un_other == "", "unsubscribe must emit no 202 frames: len=" + un_views.length().to_string() + " other=" + un_other)
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":203,\"subscribe\":{\"topic\":\"slackApp\",\"station\":\"" + station + "\",\"connect\":\"c1\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (rc_views, rc_other, _) = rtsa_parse_emitted(errs, 203L, "resubscribe-cached", forbid=[202L])
+  rtsa_check(errs, st_mock.count(sa_path) == 4, "resubscribe must issue exactly +1 conditional GET (total 4), got " + st_mock.count(sa_path).to_string())
+  rtsa_check(errs, rc_views.length() == 1 && rc_other == "", "resubscribe must emit cached Typed immediately: len=" + rc_views.length().to_string() + " other=" + rc_other)
+  if rc_views.length() == 1 {
+    rtsa_check(errs, rc_views[0].state == "error" && rc_views[0].error == Some("token expired"), "cached resubscribe payload mismatch")
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  if st_mock.count(sa_path) == 4 {
+    st_mock.answer(sa_path, 200, err_raw)
+    let _ = h.rt.run_ready()
+  }
+  let _ = drain_and_emit(sess)
+  let (rc_same, rc_same_o, _) = rtsa_parse_emitted(errs, 203L, "resubscribe-same", forbid=[202L])
+  rtsa_check(errs, rc_same.length() == 0 && rc_same_o == "", "identical conditional reply must emit 0 frames: len=" + rc_same.length().to_string() + " other=" + rc_same_o)
+
+  // 7) Non-canonical fallback reply emits strictly 1 Value marker ('v'), never Waiting ('w') or Typed ('t').
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.slack_apps_shown_again(station)
+  let _ = h.rt.run_ready()
+  rtsa_check(errs, st_mock.count(sa_path) == 5, "fallback refresh must issue exactly +1 GET (total 5), got " + st_mock.count(sa_path).to_string())
+  if st_mock.count(sa_path) == 5 {
+    st_mock.answer(sa_path, 200, "{\"state\":\"no_config_token\",\"links\":{}}")
+    let _ = h.rt.run_ready()
+  }
+  let _ = drain_and_emit(sess)
+  let (fb_views, fb_other, _) = rtsa_parse_emitted(errs, 203L, "malformed-fallback", forbid=[202L])
+  rtsa_check(errs, fb_views.length() == 0 && fb_other == "v", "non-canonical slackApp must emit Value marker: len=" + fb_views.length().to_string() + " other=" + fb_other)
+
+  // 8) Recovery to canonical reply emits strictly 1 TypedView::SlackApp marker ('t').
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.slack_apps_shown_again(station)
+  let _ = h.rt.run_ready()
+  rtsa_check(errs, st_mock.count(sa_path) == 6, "recovery refresh must issue exactly +1 GET (total 6), got " + st_mock.count(sa_path).to_string())
+  if st_mock.count(sa_path) == 6 {
+    st_mock.answer(sa_path, 200, ok_raw)
+    let _ = h.rt.run_ready()
+  }
+  let _ = drain_and_emit(sess)
+  let (rec_views, rec_other, _) = rtsa_parse_emitted(errs, 203L, "recovery-typed", forbid=[202L])
+  rtsa_check(errs, rec_views.length() == 1 && rec_other == "", "recovery must emit one Typed frame: len=" + rec_views.length().to_string() + " other=" + rec_other)
+  if rec_views.length() == 1 {
+    rtsa_check(errs, rec_views[0].state == "ok" && rec_views[0].app_id == Some("A1"), "recovery payload mismatch")
+  }
+
+  // Unconditional global cleanup BEFORE any panic.
+  stop_runtime_session(sess)
+  core_bus::disable()
+  set_current_session(None)
+  match prev_accounts_bytes {
+    Some(b) => {
+      unsafe { pion_rt_test_accounts_set(bytes_data_ptr(b), b.length().to_int64()) }
+      let _ = b.length()
+    }
+    None => {
+      let d = ".".to_bytes()
+      let _ = unsafe { pion_core_accounts_remove_atomic(bytes_data_ptr(d), d.length().to_int64()) }
+      let _ = d.length()
+    }
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic(errs.join("\n"))
+  }
+}

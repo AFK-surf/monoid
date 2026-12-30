@@ -2567,3 +2567,140 @@ test "shareIn as sent is ShareInView: conforms_shape, parity with present::share
   }
   alias_core.stop()
 }
+
+test "slackApp matches independent legacy EN sections byte-for-byte and falls back losslessly for non-canonical payloads" {
+  // Independently pinned from `client/i18n/catalog/en/web-pages.json` (NOT generated via `slack_sections` / `slack_sections_typed`).
+  let legacy_en_sections = "[{\"title\":\"Messages\",\"groups\":[{\"id\":\"base\",\"label\":\"Read and reply\",\"description\":\"Get @-mentions and /sf, read messages in its channels, DMs and group chats, and reply. Required.\",\"admin\":null,\"tip\":\"Get @-mentions and /sf, read messages in its channels, DMs and group chats, and reply. Required.\",\"fixed\":true},{\"id\":\"public\",\"label\":\"Post in any public channel\",\"description\":\"Reply in public channels without an invite\",\"admin\":null,\"tip\":\"Reply in public channels without an invite\",\"fixed\":false},{\"id\":\"dm\",\"label\":\"Start DMs\",\"description\":\"Open DMs with one or more people\",\"admin\":null,\"tip\":\"Open DMs with one or more people\",\"fixed\":false},{\"id\":\"customize\",\"label\":\"Custom name and avatar\",\"description\":\"Set a display name and avatar per message\",\"admin\":null,\"tip\":\"Set a display name and avatar per message\",\"fixed\":false},{\"id\":\"reactions\",\"label\":\"Reactions, pins, bookmarks\",\"description\":\"Mark progress with emoji, pin messages, manage bookmarks\",\"admin\":null,\"tip\":\"Mark progress with emoji, pin messages, manage bookmarks\",\"fixed\":false}]},{\"title\":\"Channels\",\"groups\":[{\"id\":\"channels\",\"label\":\"Manage channels\",\"description\":\"Create channels, invite members, and see joins and new channels\",\"admin\":null,\"tip\":\"Create channels, invite members, and see joins and new channels\",\"fixed\":false},{\"id\":\"topics\",\"label\":\"Topics and invites\",\"description\":\"Set topics and purposes of channels and DMs, and invite people to channels\",\"admin\":null,\"tip\":\"Set topics and purposes of channels and DMs, and invite people to channels\",\"fixed\":false},{\"id\":\"connect\",\"label\":\"Slack Connect channels\",\"description\":\"View, send and accept invites to channels shared with other companies\",\"admin\":\"Accepting invites needs the app installed by someone who can approve Slack Connect channels (admins, by default); sending them depends on workspace settings, and paid plans only\",\"tip\":\"View, send and accept invites to channels shared with other companies Accepting invites needs the app installed by someone who can approve Slack Connect channels (admins, by default); sending them depends on workspace settings, and paid plans only\",\"fixed\":false}]},{\"title\":\"Files and docs\",\"groups\":[{\"id\":\"files\",\"label\":\"Files\",\"description\":\"Read attachments, upload screenshots, logs and other files\",\"admin\":null,\"tip\":\"Read attachments, upload screenshots, logs and other files\",\"fixed\":false},{\"id\":\"canvases\",\"label\":\"Canvases\",\"description\":\"Create, edit and read canvases, e.g. plans and reports in a channel\",\"admin\":null,\"tip\":\"Create, edit and read canvases, e.g. plans and reports in a channel\",\"fixed\":false},{\"id\":\"lists\",\"label\":\"Lists\",\"description\":\"Create, edit and read Slack Lists, e.g. task lists\",\"admin\":null,\"tip\":\"Create, edit and read Slack Lists, e.g. task lists\",\"fixed\":false}]},{\"title\":\"People and search\",\"groups\":[{\"id\":\"people\",\"label\":\"Member profiles\",\"description\":\"Read emails, profiles, user groups, workspace info and custom emoji\",\"admin\":null,\"tip\":\"Read emails, profiles, user groups, workspace info and custom emoji\",\"fixed\":false},{\"id\":\"usergroups\",\"label\":\"User groups and calls\",\"description\":\"Create user groups, edit members, start and update Slack calls\",\"admin\":\"Creating and editing user groups requires workspace settings to allow it, and many workspaces limit it to admins; user groups are on paid plans only\",\"tip\":\"Create user groups, edit members, start and update Slack calls Creating and editing user groups requires workspace settings to allow it, and many workspaces limit it to admins; user groups are on paid plans only\",\"fixed\":false},{\"id\":\"search\",\"label\":\"Search messages and people\",\"description\":\"Search public messages and files and find people by name, to gather context\",\"admin\":null,\"tip\":\"Search public messages and files and find people by name, to gather context\",\"fixed\":false}]},{\"title\":\"Other\",\"groups\":[{\"id\":\"extras\",\"label\":\"Previews, reminders, status\",\"description\":\"Unfurl links, set reminders, read DND and call status\",\"admin\":null,\"tip\":\"Unfurl links, set reminders, read DND and call status\",\"fixed\":false},{\"id\":\"more\",\"label\":\"Status, metadata\",\"description\":\"Set its presence, read message metadata and workspace settings, embed video links\",\"admin\":null,\"tip\":\"Set its presence, read message metadata and workspace settings, embed video links\",\"fixed\":false}]}]"
+  let raw_cases = [
+    ("ok", "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"https://app.slack.com/app-settings/T1/A1\",\"install\":\"https://app.slack.com/app-settings/T1/A1/install-on-team\",\"appToken\":\"https://app.slack.com/app-settings/T1/A1/socket-mode\",\"oauth\":\"https://app.slack.com/app-settings/T1/A1/oauth\"},\"settings\":{\"name\":\"Helper\",\"displayName\":\"Helper\",\"description\":\"Desc\",\"longDescription\":\"\",\"backgroundColor\":\"#F3E3D3\",\"groups\":{\"base\":true,\"files\":false}},\"groups\":[\"base\",\"files\"]}"),
+    ("ok_no_groups", "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":{\"name\":\"Helper\",\"displayName\":\"Helper\",\"description\":\"Desc\",\"longDescription\":\"\",\"backgroundColor\":\"#F3E3D3\",\"groups\":{\"base\":true}}}"),
+    ("no_app", "{\"state\":\"no_app\",\"appId\":null,\"links\":null,\"settings\":null,\"groups\":[\"base\"]}"),
+    ("no_app_err", "{\"state\":\"no_app\",\"appId\":null,\"links\":null,\"settings\":null,\"groups\":[\"base\"],\"error\":\"bad bot token\"}"),
+    ("no_config_token", "{\"state\":\"no_config_token\",\"appId\":\"A1\",\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":null,\"groups\":[\"base\"]}"),
+    ("error", "{\"state\":\"error\",\"appId\":\"A1\",\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\"},\"settings\":null,\"groups\":[\"base\"],\"error\":\"slack refused\"}"),
+  ]
+  for c in raw_cases {
+    let (what, raw_str) = c
+    let raw = cst_parse(raw_str)
+    let want_independent = raw_str.slice(0, raw_str.length() - 1) + ",\"sections\":" + legacy_en_sections + "}"
+    let legacy = base_codec::json_stringify(present::slack_app_shown(raw, "en"))
+    if legacy != want_independent {
+      panic(what + ": legacy slack_sections drifted from independent EN catalog:\n  got : " + legacy + "\n  want: " + want_independent)
+    }
+    guard present::slack_app_shown_typed(raw, "en") is Some(tv) else {
+      panic(what + ": slack_app_shown_typed returned None for canonical shape")
+    }
+    let (name, wire) = core_bus::view_text(core_bus::TypedView::SlackApp(tv))
+    if name != "slackApp" || wire != want_independent {
+      panic(what + ": byte-for-byte mismatch vs independent EN catalog:\n  typed: " + wire + "\n  want : " + want_independent)
+    }
+    guard core_bus::view_read("slackApp", wire) is Some(core_bus::TypedView::SlackApp(back)) && back == tv else {
+      panic(what + ": view_read round-trip mismatch")
+    }
+  }
+  // Real evaluator: unauthorized -> Err, absent -> Waiting, canonical -> TypedView::SlackApp, non-canonical -> lossless Value fallback.
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  core.lang = "en"
+  dt_put_workspace(core)
+  let bad_topic = protocol::Topic::{ name: "slackApp", params: [("station", base_codec::json_str("other/nope")), ("connect", base_codec::json_str("c1"))] }
+  match core.evaluate_slack_app_topic(50L, bad_topic) {
+    Some(protocol::CoreEvent::Err(50L, _)) => ()
+    _ => panic("unauthorized slackApp must emit Err")
+  }
+  let topic = protocol::Topic::{ name: "slackApp", params: [("station", base_codec::json_str(OPS_WS + "/st1")), ("connect", base_codec::json_str("c1"))] }
+  match core.evaluate_slack_app_topic(51L, topic) {
+    Some(protocol::CoreEvent::Waiting(51L)) => ()
+    _ => panic("absent slackApp must emit Waiting")
+  }
+  let ok_raw = cst_parse(raw_cases[0].1)
+  core.keep_card(OPS_WS + "/st1", "slackApp\nc1", ok_raw)
+  match core.evaluate_slack_app_topic(52L, topic) {
+    Some(protocol::CoreEvent::View(52L, core_bus::TypedView::SlackApp(tv))) => {
+      let want = raw_cases[0].1.slice(0, raw_cases[0].1.length() - 1) + ",\"sections\":" + legacy_en_sections + "}"
+      let got = core_bus::view_text(core_bus::TypedView::SlackApp(tv)).1
+      if got != want { panic("evaluator slackApp wire mismatch:\n  got : " + got + "\n  want: " + want) }
+    }
+    _ => panic("valid kept slackApp must emit CoreEvent::View(TypedView::SlackApp)")
+  }
+  // Non-canonical shapes (missing fields, explicit null on groups/error, extra extension fields, out-of-order keys,
+  // incomplete links/settings, pre-existing sections, malformed state, duplicate escaped group keys) MUST stay Value.
+  let fallback_cases = [
+    ("missing_fields_and_partial_settings", "{\"state\":\"ok\",\"settings\":{\"name\":\"N\"}}"),
+    ("explicit_null_groups_error_extra", "{\"state\":\"ok\",\"settings\":{\"name\":\"N\"},\"groups\":null,\"error\":null,\"extra\":1}"),
+    ("extra_only", "{\"state\":\"ok\",\"appId\":null,\"links\":null,\"settings\":null,\"extra\":1}"),
+    ("extra_only_changed", "{\"state\":\"ok\",\"appId\":null,\"links\":null,\"settings\":null,\"extra\":2}"),
+    ("explicit_null_error", "{\"state\":\"no_app\",\"appId\":null,\"links\":null,\"settings\":null,\"error\":null}"),
+    ("out_of_order_top", "{\"appId\":null,\"state\":\"no_app\",\"links\":null,\"settings\":null,\"groups\":[\"base\"]}"),
+    ("empty_links", "{\"state\":\"no_config_token\",\"links\":{}}"),
+    ("extra_in_links", "{\"state\":\"ok\",\"appId\":\"A1\",\"links\":{\"settings\":\"s\",\"install\":\"i\",\"appToken\":\"a\",\"oauth\":\"o\",\"x\":1},\"settings\":null}"),
+    ("partial_settings", "{\"state\":\"ok\",\"appId\":null,\"links\":null,\"settings\":{\"name\":\"N\"}}"),
+    ("extra_in_settings", "{\"state\":\"ok\",\"appId\":null,\"links\":null,\"settings\":{\"name\":\"N\",\"displayName\":\"N\",\"description\":\"\",\"longDescription\":\"\",\"backgroundColor\":\"\",\"groups\":{},\"x\":1}}"),
+    ("preexisting_sections", "{\"state\":\"no_app\",\"appId\":null,\"links\":null,\"settings\":null,\"sections\":[]}"),
+    ("bad_state_type", "{\"state\":42}"),
+  ]
+  let mut seq_id = 53L
+  for fc in fallback_cases {
+    let (label, raw_s) = fc
+    let parsed = cst_parse(raw_s)
+    if present::slack_app_shown_typed(parsed, core.lang).is_some() {
+      panic(label + ": non-canonical slackApp must NOT coerce into TypedSlackAppView")
+    }
+    core.keep_card(OPS_WS + "/st1", "slackApp\nc1", parsed)
+    match core.evaluate_slack_app_topic(seq_id, topic) {
+      Some(protocol::CoreEvent::Value(got_id, v, None)) if got_id == seq_id => {
+        let want = base_codec::json_stringify(present::slack_app_shown(parsed, core.lang))
+        if base_codec::json_stringify(v) != want {
+          panic(label + ": fallback Value mismatch:\n  got : " + base_codec::json_stringify(v) + "\n  want: " + want)
+        }
+      }
+      _ => panic(label + ": non-canonical kept slackApp must preserve Value fallback, never Typed or Waiting")
+    }
+    seq_id = seq_id + 1L
+  }
+  // Escaped-equivalent dynamic groups key: `base_codec::json_parse` deduplicates first-position/last-value,
+  // matching `core_bus::TypedSlackGroups::read_json` byte-for-byte; raw duplicate `Json::Obj` pairs fall back to Value.
+  let esc_raw = "{\"state\":\"ok\",\"appId\":null,\"links\":null,\"settings\":{\"name\":\"N\",\"displayName\":\"N\",\"description\":\"\",\"longDescription\":\"\",\"backgroundColor\":\"\",\"groups\":{\"a\":true,\"b\":true,\"\\u0061\":false}}}"
+  let esc_parsed = cst_parse(esc_raw)
+  guard present::slack_app_shown_typed(esc_parsed, "en") is Some(esc_tv) else {
+    panic("escaped-equivalent dynamic groups parsed by base_codec must stay lossless typed")
+  }
+  let esc_typed_wire = core_bus::view_text(core_bus::TypedView::SlackApp(esc_tv)).1
+  let esc_legacy_wire = base_codec::json_stringify(present::slack_app_shown(esc_parsed, "en"))
+  if esc_typed_wire != esc_legacy_wire || !esc_typed_wire.contains("\"groups\":{\"a\":false,\"b\":true}") {
+    panic("escaped-equivalent dynamic groups parity mismatch:\n  typed : " + esc_typed_wire + "\n  legacy: " + esc_legacy_wire)
+  }
+  guard core_bus::view_read("slackApp", esc_raw.slice(0, esc_raw.length() - 1) + ",\"sections\":" + legacy_en_sections + "}") is Some(core_bus::TypedView::SlackApp(esc_wire_tv)) && esc_wire_tv == esc_tv else {
+    panic("present::slack_app_shown_typed and core_bus::view_read must agree on escaped dynamic group keys")
+  }
+  let raw_dup_obj = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("appId", base_codec::Json::Null),
+    ("links", base_codec::Json::Null),
+    ("settings", base_codec::json_obj([
+      ("name", base_codec::json_str("N")),
+      ("displayName", base_codec::json_str("N")),
+      ("description", base_codec::json_str("")),
+      ("longDescription", base_codec::json_str("")),
+      ("backgroundColor", base_codec::json_str("")),
+      ("groups", base_codec::Json::Obj([("a", base_codec::json_bool(true)), ("b", base_codec::json_bool(true)), ("a", base_codec::json_bool(false))])),
+    ])),
+  ])
+  if present::slack_app_shown_typed(raw_dup_obj, "en").is_some() {
+    panic("raw duplicate Json::Obj keys in settings.groups must fall back to Value")
+  }
+  // Ensure extra:1 vs extra:2 produce distinct Value outputs (never suppressed).
+  let ex1 = base_codec::json_stringify(present::slack_app_shown(cst_parse("{\"state\":\"ok\",\"appId\":null,\"links\":null,\"settings\":null,\"extra\":1}"), core.lang))
+  let ex2 = base_codec::json_stringify(present::slack_app_shown(cst_parse("{\"state\":\"ok\",\"appId\":null,\"links\":null,\"settings\":null,\"extra\":2}"), core.lang))
+  if ex1 == ex2 || !ex1.contains("\"extra\":1") || !ex2.contains("\"extra\":2") {
+    panic("extension field changes must remain distinct on fallback path")
+  }
+  let bad_scalar = cst_parse("\"not-an-object\"")
+  core.keep_card(OPS_WS + "/st1", "slackApp\nc1", bad_scalar)
+  match core.evaluate_slack_app_topic(seq_id, topic) {
+    Some(protocol::CoreEvent::Value(got_id, v, None)) if got_id == seq_id => {
+      if base_codec::json_stringify(v) != "\"not-an-object\"" { panic("scalar slackApp fallback mismatch") }
+    }
+    _ => panic("scalar kept slackApp must preserve Value fallback, never Waiting")
+  }
+}
