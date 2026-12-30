@@ -403,3 +403,97 @@ test "pc_dirty_batch failed rollback recovery keeps dirty_retry and recovers on 
   core.stop()
   s.dispose()
 }
+
+test "pc_dirty_batch SQLITE_FULL during retry preserves earlier dirty_soon and retry sets" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  core.set_frame_driven(fn() -> Bool { true })
+  let ids = [1, 2]
+  psr_put_roster(core, ids, [], 1)
+  for i in ids {
+    psr_add_station(core, st, i)
+    pss_write(core, i, psd_overview(0))
+  }
+  psd_sub(core, pl_window())
+  pcs_turns(rt)
+  let _ = pcb_ok(core.db.flush_soon())
+  let a = pcs_address(1)
+  let b = pcs_address(2)
+  core.pc_station_confirmed(a)
+  pcs_must(core.db.has_soon_open() && core.pc.dirty_soon.contains(a), "station A held in dirty_soon")
+  s.refuse.set("sql.run", "temporary write error")
+  core.pc_station_confirmed(b)
+  pcs_must(core.pc.dirty_retry.contains(b) && core.pc.dirty_soon.contains(a), "station B held in dirty_retry while A stays in dirty_soon")
+  s.refuse.set("sql.run", "SQLITE_FULL: database or disk is full")
+  core.pc_sync_losses()
+  pcs_must(core.pc.dirty_retry.contains(a) && core.pc.dirty_retry.contains(b) && core.pc.dirty_retry.length() == 2, "SQLITE_FULL rollback merged A and B into dirty_retry: len=" + core.pc.dirty_retry.length().to_string() + " has_a=" + core.pc.dirty_retry.contains(a).to_string() + " has_b=" + core.pc.dirty_retry.contains(b).to_string())
+  s.refuse.remove("sql.run")
+  core.pc_sync_losses()
+  let _ = pcb_ok(core.db.flush_soon())
+  pcs_must(core.pc.dirty_retry.length() == 0 && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 2, "both A and B persisted after recovery")
+  core.stop()
+  s.dispose()
+}
+
+test "pc_dirty_batch read_only skips clearing dirty_retry" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  core.set_frame_driven(fn() -> Bool { true })
+  let ids = [1]
+  psr_put_roster(core, ids, [], 1)
+  psr_add_station(core, st, 1)
+  pss_write(core, 1, psd_overview(0))
+  psd_sub(core, pl_window())
+  pcs_turns(rt)
+  let _ = pcb_ok(core.db.flush_soon())
+  let a = pcs_address(1)
+  s.refuse.set("sql.run", "temporary write error")
+  core.pc_station_confirmed(a)
+  pcs_must(core.pc.dirty_retry.contains(a), "queued in dirty_retry")
+  s.refuse.remove("sql.run")
+  core.db.set_read_only(true)
+  core.pc_sync_losses()
+  pcs_must(core.pc.dirty_retry.contains(a), "read_only must not clear dirty_retry")
+  core.db.set_read_only(false)
+  core.pc_sync_losses()
+  let _ = pcb_ok(core.db.flush_soon())
+  pcs_must(core.pc.dirty_retry.length() == 0 && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 1, "recovered after leaving read_only")
+  core.stop()
+  s.dispose()
+}
+
+test "pc_dirty_batch persistent refusal stays stale with bounded scheduling" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let st = FileStation::new()
+  let core = dk_open(rt, s, st)
+  core.set_frame_driven(fn() -> Bool { true })
+  let ids = [1, 2]
+  psr_put_roster(core, ids, [], 1)
+  for i in ids {
+    psr_add_station(core, st, i)
+    pss_write(core, i, psd_overview(0))
+  }
+  psd_sub(core, pl_window())
+  pcs_turns(rt)
+  let _ = pcb_ok(core.db.flush_soon())
+  let roster = match core.pc_roster(OPS_WS) { Some(r) => r; None => panic("missing roster") }
+  s.refuse.set("sql.run", "disk full")
+  let start = s.ran.length()
+  core.pc_station_confirmed(pcs_address(1))
+  core.pc_station_confirmed(pcs_address(2))
+  let (st1, _) = core.pc_standing_part(OPS_WS, roster)
+  pcs_turns(rt)
+  let attempts = psf_asked(s, start, "INSERT OR IGNORE INTO pc_dirty (address) SELECT value FROM json_each", "")
+  pcs_must(st1 == "stale" && attempts <= 5 && core.pc.dirty_retry.length() == 2 && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "persistent refusal bounded: state=" + st1 + " attempts=" + attempts.to_string() + " retry=" + core.pc.dirty_retry.length().to_string())
+  s.refuse.remove("sql.run")
+  let (st2, _) = core.pc_standing_part(OPS_WS, roster)
+  let _ = pcb_ok(core.db.flush_soon())
+  pcs_must(st2 == "stale" && core.pc.dirty_retry.length() == 0 && pcs_int(core, "SELECT count(*) FROM pc_dirty") == 2, "recovered both stations once refusal lifted")
+  core.stop()
+  s.dispose()
+}

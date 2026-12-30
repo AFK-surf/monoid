@@ -67,6 +67,7 @@ fn ClientCore::pc_check_profile_generation(self : ClientCore) -> Unit {
 /// before any station is read again.
 fn ClientCore::pc_settle(self : ClientCore, ws : String) -> Unit {
   self.pc_sync_losses()
+  if self.pc.dirty_retry.length() > 0 { return }
   self.pc_check_profile_generation()
   let roster = match self.pc_roster(ws) {
     Some(r) => r
@@ -468,11 +469,15 @@ fn ClientCore::pc_write_dirty(self : ClientCore, stations : Array[String]) -> Un
   for st in self.pc.dirty_retry.keys() { pc_push_new(batch, seen, st) }
   for st in stations { pc_push_new(batch, seen, st) }
   let db0 = self.db
+  if db0.is_read_only() {
+    for st in batch { self.pc.dirty_retry.set(st, true) }
+    return
+  }
   let r = self.cache_step_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Int] {
     store::pc_mark_dirty(b, batch)
   })
   if self.db.id != db0.id { return }
-  if r is sql::SqlResult::Ok(_) {
+  if r is sql::SqlResult::Ok(_) && !db0.is_read_only() {
     self.pc.dirty_retry.clear()
     if db0.has_soon_open() {
       if !self.pc.soon_pending {
@@ -484,5 +489,6 @@ fn ClientCore::pc_write_dirty(self : ClientCore, stations : Array[String]) -> Un
     }
   } else {
     for st in batch { self.pc.dirty_retry.set(st, true) }
+    self.pc_sync_losses_at(false)
   }
 }
