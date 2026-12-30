@@ -230,7 +230,7 @@ struct HubThread {
 
 // Ends what the Hub handed here as its notice did: ticked off once the thread was told, else given again. The Hub says
 // alike of a platform that took no post just now and of one that never will, so no error ends it here: a message whose
-// notice fails for a day is given up as any other is (host_mesh `GIVE_UP_AGE_MS`).
+// notice goes on failing is given up as any other is (host_mesh `GIVE_UP_FAILURES`, `GIVE_UP_AGE_MS`).
 fn HubThread::told_done(self : HubThread, told : Result[base_codec::Json, String]) -> Unit {
   match (self.asked, told) {
     (Some((req, why)), Ok(_)) => req.reject(why)
@@ -239,8 +239,9 @@ fn HubThread::told_done(self : HubThread, told : Result[base_codec::Json, String
   }
 }
 
-// What the Hub knows a post of this notice by: a message has one notice however often it is given here, so one that was
-// posted and whose answer was lost is not posted twice. "": of no message, a notice of its own each time.
+// What the Hub knows a post of this notice by: one key a message, however often it is given here, so a post whose
+// answer was lost is not made again while the Hub keeps that answer (some 15 minutes; a message given again after that
+// is told again). "": of no message, a key of its own each time.
 fn HubThread::notice_key(self : HubThread) -> String {
   let key = match self.asked { Some((req, _)) => req.hub_inbox_key(); None => None }
   match key { Some(k) => "refused:" + k.workspace_id + ":" + k.seq.to_string() + ":" + k.msg_id; None => "" }
