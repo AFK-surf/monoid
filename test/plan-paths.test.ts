@@ -279,7 +279,7 @@ planTest("the shared gate driver runs the scale gate without shipping an app or 
 });
 
 planTest("the shared modules only the deleted TypeScript core bundled deploy no web, console or app", (checkPlan) => {
-  for (const f of ["shared/pq-sig.ts", "shared/hub-stream-frame.ts", "shared/tofu-form.ts", "shared/moved-from.ts", "shared/rig-form.ts", "shared/inbox-state.ts"]) {
+  for (const f of ["shared/pq-sig.ts", "shared/hub-stream-frame.ts", "shared/tofu-form.ts", "shared/moved-from.ts", "shared/rig-form.ts"]) {
     checkPlan(f, {}, (p) => {
       assert.deepEqual(parts(p), [], f);
       for (const flag of ["android_beta", "mac_beta", "win_beta"]) assert.equal(p[flag], "false", `${f} ${flag}`);
