@@ -155,3 +155,20 @@ test "Kimi device logins in the overview flag the account only when all its stat
     fb170_must(j_bool(items[0], "look") == (up == "") && j_bool(items[0], "usable") == (up != ""), "availability", items)
   }
 }
+
+test "Kimi device logins distinguish a red check from an account problem on another online station" {
+  let entry = fn(extra : String) -> String {
+    "{\"id\":\"ki\",\"name\":\"Kimi Code\",\"runtime\":\"claude\",\"access\":{\"kind\":\"env\",\"login\":true,\"provider\":\"kimi-code\"},\"account\":\"abc\"," + extra + "}"
+  }
+  let healthy = entry("\"checkTone\":\"green\"")
+  for trouble in [false, true] {
+    let other = entry("\"checkTone\":\"red\",\"checkText\":\"check failed\"" + if trouble { ",\"trouble\":{\"title\":\"sign in\"}" } else { "" })
+    for first in [true, false] {
+      let fake = Batch3FakeDb::new()
+      fb170_station(fake, "a", [if first { healthy } else { other }])
+      fb170_station(fake, "b", [if first { other } else { healthy }])
+      let items = fb170_items(fake, "kimi-check-" + first.to_string() + trouble.to_string(), true)
+      fb170_must(items.length() == 1 && j_bool(items[0], "look") == trouble, "mixed health", items)
+    }
+  }
+}

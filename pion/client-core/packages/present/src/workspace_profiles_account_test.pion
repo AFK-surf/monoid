@@ -104,3 +104,19 @@ test "workspace profiles: Kimi accounts with identical names and allowances stay
   ]
   wpac_must(wpac_keys(stations), "login:kimi-code-global:account:abc login:kimi-code:account:abc login:kimi-code:account:def w/d/ki w/e/ki", "Kimi users, regions and unmarked stations")
 }
+
+test "workspace profiles: Kimi keeps an online member's trouble visible but a check alone needs no attention" {
+  let healthy = wprs_json(wpac_kimi("kimi-code", "abc"))
+  let red = cj_with(cj_with(healthy, "checkTone", base_codec::json_str("red")), "checkText", base_codec::json_str("check failed"))
+  for trouble in [false, true] {
+    let other = if trouble { cj_with(red, "trouble", wprs_json("{\"title\":\"sign in\"}")) } else { red }
+    for first in [true, false] {
+      let stations = [
+        wprs_station("a", "One", true, base_codec::json_stringify(if first { healthy } else { other })),
+        wprs_station("b", "Two", true, base_codec::json_stringify(if first { other } else { healthy })),
+      ]
+      let items = cj_arr(workspace_profiles(stations, "zh", ""), "items")
+      if items.length() != 1 || cj_true(items[0], "look") != trouble { panic("unexpected Kimi attention state") }
+    }
+  }
+}

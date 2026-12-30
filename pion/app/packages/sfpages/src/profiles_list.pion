@@ -76,6 +76,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
   let stations_topic = fn() { settings::stations_of(core, here()) }
   let source = fn(row : ProfileRow) -> String {
     if row.pooled { return profile_pool_label() }
+    if only != "" { return "" }
     pl_login_station(row, fn() {
       match stations_topic().value {
         Some(codec::Json::Array(xs)) => xs
@@ -637,11 +638,12 @@ pub fn sort_keys_says() -> Array[String] {
 }
 
 ///|
-/// A Kimi login with the station-local key has no account mark. Name its station even when offline.
+/// In a workspace with several stations, name an unmarked Kimi login's station even when offline.
 /// A grouped account already lists its stations in the details.
 fn pl_login_station(row : ProfileRow, stations : () -> Array[codec::Json]) -> String {
   if row.group == "kimi" && row.key == row.station + "/" + row.id {
-    pm_station_name(stations(), row.station)
+    let all = stations()
+    if all.length() > 1 { pm_station_name(all, row.station) } else { "" }
   } else {
     ""
   }

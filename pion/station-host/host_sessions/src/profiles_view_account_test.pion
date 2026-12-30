@@ -85,6 +85,10 @@ fn pva_kimi_login(user : String, device : String, subject : String) -> base_code
     ("user_id", base_codec::json_str(user)), ("sub", base_codec::json_str(subject)),
     ("device_id", base_codec::json_str(device)),
   ])
+  pva_kimi_doc(claims, device)
+}
+
+fn pva_kimi_doc(claims : base_codec::Json, device : String) -> base_codec::Json {
   let payload = base_codec::base64url_encode(base_codec::json_stringify(claims).to_bytes())
   base_codec::json_obj([
     ("access", base_codec::json_str("header." + payload + ".signature")),
@@ -114,7 +118,11 @@ test "profiles view: Kimi sign-ins on different devices identify one account onl
     view(pva_kimi_login("user-bo", "private-desktop", "user-bo"), "home", "kimi-code", true)] {
     if field(v, "account") == mark || field(v, "account") == "" { panic("unrelated Kimi accounts need distinct marks") }
   }
-  for v in [view(first, "home", "kimi-code", false), view(first, "", "kimi-code", true),
+  pva_must(view(first, "", "kimi-code", true), "", mark, "empty viewer workspace uses home")
+  if profile_view_workspace(Some(""), Some("joined"), Some("home")) != "joined" ||
+  profile_view_workspace(None, Some(""), Some("home")) != "home" ||
+  profile_view_workspace(None, None, None) != "" { panic("wrong workspace fallback") }
+  for v in [view(first, "home", "kimi-code", false),
     view(pva_kimi_login("user-lin", "private-desktop", "other"), "home", "kimi-code", true),
     view(ac_json("{\"access\":\"opaque\"}"), "home", "kimi-code", true), view(base_codec::json_null(), "home", "kimi-code", true)] {
     if prop(v, "account") is Str(_) { panic("unexpected Kimi mark without an account") }
@@ -145,4 +153,46 @@ test "profiles view: the Kimi cache isolates workspaces and follows a new login"
   ds_write(path, base_codec::json_stringify(pva_kimi_login("another-user", "desktop", "another-user")))
   if mark(ProfileEmails::new(next.current), "home") == home { panic("stale Kimi account") }
   ds_rm_rf(root)
+}
+
+test "profiles view: Kimi renewals can omit optional claims without changing the account" {
+  let full = pva_kimi_login("user-lin", "desktop", "user-lin")
+  let minimal = base_codec::json_obj([
+    ("iss", base_codec::json_str("kimi-auth")), ("client_id", base_codec::json_str(KIMI_CLIENT_ID)),
+    ("user_id", base_codec::json_str("user-lin")),
+  ])
+  let renewed = pva_kimi_doc(minimal, "laptop")
+  for provider in ["kimi-code", "kimi-code-global"] {
+    let mark = kimi_account_mark(full, provider, "home").unwrap_or("")
+    if mark == "" || kimi_account_mark(renewed, provider, "home").unwrap_or("") != mark {
+      panic("the provider and user still identify the same subscription")
+    }
+  }
+  let read = fn(_ : String) -> Result[base_codec::Json, String] { Ok(renewed) }
+  if read_kimi_account(None, "test", "kimi-code", "", read) is Str(_) { panic("mark without a workspace") }
+}
+
+test "profiles view: Kimi rejections give only fixed reasons without login values" {
+  let sample = fn(issuer : String, client : String, user : String, subject : String, device : String) -> base_codec::Json {
+    pva_kimi_doc(base_codec::json_obj([
+      ("iss", base_codec::json_str(issuer)), ("client_id", base_codec::json_str(client)),
+      ("user_id", base_codec::json_str(user)), ("sub", base_codec::json_str(subject)),
+      ("device_id", base_codec::json_str(device)),
+    ]), "desktop")
+  }
+  for pair in [
+    (sample("private-issuer", KIMI_CLIENT_ID, "lin", "", ""), "unexpected issuer"),
+    (sample("kimi-auth", "private-client", "lin", "", ""), "unexpected client"),
+    (sample("kimi-auth", KIMI_CLIENT_ID, "  ", "", ""), "missing user_id"),
+    (sample("kimi-auth", KIMI_CLIENT_ID, "lin", "private-subject", ""), "inconsistent subject"),
+    (sample("kimi-auth", KIMI_CLIENT_ID, "lin", "", "private-device"), "inconsistent device"),
+    (ac_json("{\"access\":\"private-access\"}"), "malformed access token"),
+    (ac_json("{\"access\":\"x.eA.y\"}"), "malformed access claims"),
+    (ac_json("{\"authBase\":\"https://private.example\"}"), "unexpected auth origin"),
+  ] {
+    match kimi_account_mark(pair.0, "kimi-code", "home") {
+      Err(reason) if reason == pair.1 => ()
+      _ => panic("unexpected mark or rejection reason")
+    }
+  }
 }

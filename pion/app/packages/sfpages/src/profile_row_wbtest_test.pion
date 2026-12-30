@@ -241,9 +241,16 @@ test "an allowance that cannot be read shows what was last read, grey and with i
 
 ///|
 test "Kimi rows name the station for an unmarked login even when it is offline" {
-  let stations = fn() { [pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":false}")] }
+  let willow = pool_test_json("{\"station\":\"ws1/st1\",\"id\":\"st1\",\"name\":\"Willow\",\"online\":true}")
+  let maple = pool_test_json("{\"station\":\"ws1/st2\",\"id\":\"st2\",\"name\":\"Maple\",\"online\":false}")
+  let stations = fn() { [willow, maple] }
   let row = ProfileRow::{ ..no_profile_row, id: "ki", group: "kimi", station: "ws1/st2", key: "ws1/st2/ki" }
   if pl_login_station(row, stations) != "Maple" { panic("missing station label") }
+  if pl_login_station(row, fn() { [] }) != "" || pl_login_station(row, fn() { [maple] }) != "" {
+    panic("unexpected station label before loading or in a single-station workspace")
+  }
+  let online = ProfileRow::{ ..row, station: "ws1/st1", key: "ws1/st1/ki", usable: true }
+  if pl_login_station(online, stations) != "Willow" { panic("missing online station label") }
   let grouped = ProfileRow::{ ..row, key: "login:kimi-code:account:abc", several: true }
   if !(pl_profile_page(grouped) is .ProfileAccount(k) && k == grouped.key) { panic("expected all logins") }
   if !(pl_profile_page(row) is .Profile("ws1/st2", "ki")) { panic("expected the station profile") }
