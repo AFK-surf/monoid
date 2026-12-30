@@ -1179,6 +1179,40 @@ test "text reply card submit shortcuts: command mode, soft keyboard, IME composi
 }
 
 ///|
+test "a text card's reply on its way: nothing typed in it and no caret meanwhile; not sent, written on at once with a computer's keyboard, a phone's keyboard away till the field is tapped" {
+  for comma in [true, false] {
+    for platform in [0, 2] {
+      sf::presenters_reset()
+      rows_reset()
+      decision_reply_reset()
+      let pending : signals::Ref[Option[(Result[codec::Json, codec::Json]) -> Unit]] = signals::ref_new(Option::None)
+      let src = dec_src_with_send_key(signals::signal(Option::None), [], signals::signal("enter"), hold=pending)
+      let t = dec_new(390.0, fn() { dec_view() }, platform=platform, begun=fn() { sf::set_comma_look(comma) }, fn(f, here) {
+        message_decision_node(f, src, here, fn() { dec_msg("text") })
+      })
+      t.run_for(ui::move_most_ms)
+      t.click(.TextField, label="比如：对话页更顺滑了")
+      t.type_text("一")
+      t.draw()
+      // (as faded as its field)
+      let caret = fn() { collections::arr_any(t.drawn_rects(), fn(r) { r.2 <= 3.0 && r.4 >> 8 == sf::theme().p.accent >> 8 }) }
+      let before = caret()
+      t.click(.Button, label="回复")
+      t.type_text("二")
+      t.draw()
+      let carets = (before, caret())
+      (collections::opt_unwrap(pending.v))(Err(codec::Json::Null))
+      t.draw()
+      t.type_text("三")
+      t.draw()
+      let got = (dec_reply_field_value(t), t.ime().0)
+      sf::set_comma_look(false)
+      if carets != (true, false) || got != (if platform == 0 { ("一三", true) } else { ("一", false) }) { panic("Comma \{comma}, platform \{platform}: \{got.0}, its keyboard up \{got.1}, its caret \{carets.0} and then \{carets.1}") }
+    }
+  }
+}
+
+///|
 test "decision multi-select: the button counts what is ticked, 回复 then 回复 3 项, one box through all of it" {
   for c in [(false, "zh"), (false, "en"), (true, "zh"), (true, "en")] {
     let (comma, lang) = c
