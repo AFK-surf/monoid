@@ -811,6 +811,42 @@ test "runtime store: 64-boundary cloud_from_batch own_from foreground branch kee
   stop_runtime_session(sess)
 }
 
+test "runtime store: 64-boundary reverse order (64 status then cloud_committed_told) queues 65 then yields <= 64" {
+  let c = cgr_scene()
+  dispatch_to_core(c.sess, protocol::CoreRequest::Subscribe(204L, protocol::Topic::{ name: "archive", params: [] }, false, None, None, protocol::SubGen::none()))
+  fsl_wakes(c.sess)
+  c.sess.refreshes.let_go()
+  let arch = [0]
+  let eval = match c.sess.core.router.topic_evaluator { Some(e) => e; None => panic("no evaluator") }
+  c.sess.core.router.set_topic_evaluator(fn(id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
+    if id == 204L && topic.name == "archive" { arch[0] += 1 }
+    eval(id, topic)
+  })
+  unsafe { pion_rt_test_emitted_clear() }
+  c.retitle(1, "Reverse 64 Boundary")
+  for _ in 0..<64 { refresh_later(c.sess, "status") }
+  let q = c.sess.refreshes
+  cgr_must(q.left() == FRAME_REFRESHES_MOST && !q.cloud_in_waiting, "rev: 64 ordinary status queued first")
+  cloud_committed_told(c.sess, [IT_WS1])
+  cgr_must(q.left() == FRAME_REFRESHES_MOST + 1 && q.cloud_in_waiting, "rev: cloud token enters at tail (instant left() == 65), got " + q.left().to_string())
+  cgr_wait(1L, 1L)
+  let _ = unsafe { pion_core_runtime_on_wake() }
+  cgr_must(q.left() <= FRAME_REFRESHES_MOST, "rev: after on_wake yield left() <= 64, got " + q.left().to_string())
+  cgr_quiet()
+  let mut w = 0
+  while frame_refreshes_left([c.sess]) && w < 200 {
+    let _ = unsafe { pion_core_runtime_on_wake() }
+    cgr_must(q.left() <= FRAME_REFRESHES_MOST, "rev: left exceeded 64 during drain: " + q.left().to_string())
+    w += 1
+  }
+  cgr_must(!frame_refreshes_left([c.sess]), "rev: drained via on_wake")
+  c.sess.core.rt.advance(50)
+  let _ = c.sess.core.rt.run_ready()
+  cgr_must(cgr_said(202, "Reverse 64 Boundary") == 1 && cgr_said(203, "Reverse 64 Boundary") == 1, "rev: both chat lists delivered exactly once")
+  cgr_must(arch[0] == 1, "rev: archive evaluated exactly once, got " + arch[0].to_string())
+  stop_runtime_session(c.sess)
+}
+
 test "runtime store: pion_core_runtime_on_wake returns 0L when cloud refresh slice expires" {
   let h = Harness::new()
   let sess = signed_in_session(h)

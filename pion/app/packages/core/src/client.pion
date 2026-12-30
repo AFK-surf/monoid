@@ -449,7 +449,10 @@ fn Client::held_retain(self : Client, v : codec::Json) -> Unit {
 
 ///|
 fn Client::held_release(self : Client, v : codec::Json) -> Unit {
-  guard v is codec::Json::String(s) else { return }
+  guard v is codec::Json::String(s) else {
+    self.non_str_release_gen += 1
+    return
+  }
   match self.held_by_str.get(s) {
     Some((existing, count)) if physical_equal(existing, v) => {
       if count > 1 {
@@ -800,6 +803,7 @@ pub struct Client {
   priv drag_deferred_ids : Array[Int]
   priv held_by_str : Map[String, (codec::Json, Int)]
   priv held_collisions : Array[(codec::Json, Int)]
+  priv mut non_str_release_gen : Int
 }
 
 ///|
@@ -885,6 +889,7 @@ pub fn Client::new(send : (String) -> Unit, send_bytes? : (String, Bytes) -> Uni
     drag_deferred_ids: [],
     held_by_str: Map::new(),
     held_collisions: [],
+    non_str_release_gen: 0,
   }
 }
 
@@ -4357,6 +4362,7 @@ pub fn Client::reset(self : Client) -> Unit {
   self.kept_clear_all()
   self.held_by_str.clear()
   self.held_collisions.clear()
+  self.non_str_release_gen += 1
   if physical_equal(self, client) {
     typed_on_client_reset()
   }
