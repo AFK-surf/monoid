@@ -1280,3 +1280,34 @@ test "tx_owner R9: preserve bare owner and taint on SAVEPOINT+ROLLBACK TO multi-
   db.set_read_only(false)
   db.close()
 }
+
+test "tx_owner R10: ambiguous RELEASE probe bumps bare tx_gen while confirmed open keeps borrowed burst" {
+  let st = TxoStand::new()
+  let db = txo_ok(Sql::open(st.shell, "txo-r10"), "open")
+
+  // Ambiguous probe Err and Ok(None) on RELEASE must bump tx_gen so old borrowed Burst cannot write into a later SAVEPOINT.
+  for mode in [1, 2] {
+    st.probe_mode = 0
+    txo_ok(db.exec("SAVEPOINT a"), "r10 open a " + mode.to_string())
+    let old_b = Burst::in_step(db)
+    st.on_driver = fn(op : String, s : String) -> Unit {
+      if op == "sql.exec" && s == "RELEASE a" { st.in_tx = false; st.probe_mode = mode }
+    }
+    txo_ok(db.exec("RELEASE a"), "r10 release a " + mode.to_string())
+    st.on_driver = fn(_ : String, _ : String) -> Unit {}
+    st.probe_mode = 0
+    txo_ok(db.exec("SAVEPOINT b; ROLLBACK TO b"), "r10 open b " + mode.to_string())
+    let m = txo_err(old_b.run("INSERT INTO t VALUES (1)"), "r10 old burst rejected " + mode.to_string())
+    txo_must(m.contains("owner changed"), "r10 err: " + m)
+    txo_ok(db.exec("ROLLBACK"), "r10 cleanup " + mode.to_string())
+  }
+
+  // Confirmed still-open probe Ok(Some(true)) on inner RELEASE preserves the borrowed Burst.
+  txo_ok(db.exec("BEGIN"), "r10-ok begin")
+  let keep_b = Burst::in_step(db)
+  txo_ok(db.exec("SAVEPOINT inner_sp"), "r10-ok inner sp")
+  txo_ok(db.exec("RELEASE inner_sp"), "r10-ok inner release")
+  let _ = txo_ok(keep_b.run("INSERT INTO t VALUES (2)"), "r10-ok borrowed still valid")
+  txo_ok(db.exec("ROLLBACK"), "r10-ok cleanup")
+  db.close()
+}

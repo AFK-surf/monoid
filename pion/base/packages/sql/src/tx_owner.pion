@@ -410,8 +410,16 @@ fn Sql::note_tx_sql(self : Sql, sql : String, ro_before : Int64 = 0L, allow_mult
     StmtKind::TxBegin | StmtKind::Savepoint => if self.tx_owner is TxOwner::Idle { self.enter_bare_tx(ro_before) }
     StmtKind::TxCommit | StmtKind::TxRollback => if self.tx_owner is TxOwner::Bare(_) && sql_is_plain_tx_end(sql) { self.tx_owner = TxOwner::Idle }
     StmtKind::Release =>
-    if (self.tx_owner is TxOwner::Bare(_)) && self.sp_depth() == 0 && !self.closed && (self.probe_tx_open() is SqlResult::Ok(Some(false))) {
-      self.tx_owner = TxOwner::Idle
+    if (self.tx_owner is TxOwner::Bare(_)) && self.sp_depth() == 0 && !self.closed {
+      match self.probe_tx_open() {
+        SqlResult::Ok(Some(false)) => { let _ = self.next_tx_gen(); self.tx_owner = TxOwner::Idle }
+        SqlResult::Ok(Some(true)) => ()
+        _ => {
+          let keep_taint = self.is_tx_tainted()
+          self.enter_bare_tx(ro_before)
+          if keep_taint { self.taint_current_tx() }
+        }
+      }
     }
     StmtKind::MultiStmt =>
     if allow_multi && multi_stmt_has_kind(sql, false) {
