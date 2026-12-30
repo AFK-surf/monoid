@@ -19,6 +19,14 @@ fn ws_no_claude_artifacts(cloud : base_codec::Json, ws : String) -> Bool {
   }
 }
 
+fn ws_no_claude_artifacts_for(cloud : base_codec::Json, ws : Option[String], home : Option[String]) -> Bool {
+  let eff_ws = match ws {
+    Some(v) if v != "" => v
+    _ => home.unwrap_or("")
+  }
+  ws_no_claude_artifacts(cloud, eff_ws)
+}
+
 /// Apply org-level `agent_limits.no_claude_artifacts` to a parsed launch profile.
 /// Fast-path: non-Claude runtimes, already-disabled profiles, and workspaces without the limit return unchanged.
 fn effective_launch_profile_artifacts(
@@ -29,11 +37,7 @@ fn effective_launch_profile_artifacts(
   home : Option[String],
 ) -> station_drivers::Profile {
   if runtime != "claude" || !profile.claude_artifacts { return profile }
-  let eff_ws = match ws {
-    Some(v) if v != "" => v
-    _ => home.unwrap_or("")
-  }
-  if ws_no_claude_artifacts(cloud, eff_ws) {
+  if ws_no_claude_artifacts_for(cloud, ws, home) {
     station_drivers::Profile::{ ..profile, claude_artifacts: false }
   } else {
     profile
@@ -81,7 +85,8 @@ fn env_explicitly_disables_claude_artifacts_in(cfg : base_codec::Json, profile_i
 }
 
 /// True iff this launch disabled Claude Artifacts solely because `ws_no_claude_artifacts == true`
-/// (own profile allows Artifacts, and neither `agentEnv` nor `profile.env` explicitly set `CLAUDE_CODE_DISABLE_ARTIFACT=1`).
+/// (without org restriction it would not have disabled Artifacts, and neither `agentEnv` nor `profile.env`
+/// explicitly set `CLAUDE_CODE_DISABLE_ARTIFACT=1`).
 fn launch_org_artifacts_overridden(
   w : World,
   data : String,
@@ -89,19 +94,17 @@ fn launch_org_artifacts_overridden(
   profile_id : String,
   spec : station_drivers::DriverLaunchSpec,
 ) -> Bool {
-  if !(spec.runtime is Claude) || spec.opening_meta_json is None || data == "" { return false }
-  let eff_ws = match optional(text_column(row, "ws")) {
-    Some(v) if v != "" => v
-    _ => home_workspace(w, data).unwrap_or("")
-  }
-  if !ws_no_claude_artifacts(cloud_of(data), eff_ws) { return false }
+  if !(spec.runtime is Claude) || data == "" { return false }
+  if !ws_no_claude_artifacts_for(cloud_of(data), optional(text_column(row, "ws")), home_workspace(w, data)) { return false }
   let cfg = read_config_json_full(data)
-  profile_allows_claude_artifacts_in(cfg, profile_id) && !env_explicitly_disables_claude_artifacts_in(cfg, profile_id)
+  let is_takeover = spec.opening_meta_json is None
+  let base_enabled = if is_takeover { true } else { profile_allows_claude_artifacts_in(cfg, profile_id) }
+  base_enabled && !env_explicitly_disables_claude_artifacts_in(cfg, profile_id)
 }
 
 /// Pure helper: inject `CLAUDE_CODE_DISABLE_ARTIFACT=1` and `"enableArtifact":false` into a Claude `DriverLaunchSpec`.
 fn force_spec_claude_artifacts_disabled(spec : station_drivers::DriverLaunchSpec) -> station_drivers::DriverLaunchSpec {
-  if !(spec.runtime is Claude) || spec.opening_meta_json is None { return spec }
+  if !(spec.runtime is Claude) { return spec }
   let has_env = spec.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1")
   let has_setting = spec.settings_json.unwrap_or("").contains("\"enableArtifact\":false")
   if has_env && has_setting { return spec }
@@ -159,11 +162,11 @@ fn force_spec_claude_artifacts_disabled(spec : station_drivers::DriverLaunchSpec
 
 /// Bidirectional re-verification of `agent_limits.no_claude_artifacts` right before a deferred Windows
 /// runner launch (`handle_runner_ready`):
-/// - `false -> true`: inject `CLAUDE_CODE_DISABLE_ARTIFACT=1` and merge `"enableArtifact":false` into `--settings`.
+/// - `false -> true`: inject `CLAUDE_CODE_DISABLE_ARTIFACT=1` and merge `"enableArtifact":false` into `--settings`
+///   (including terminal takeover sessions in restricted workspaces).
 /// - `true -> false`: ONLY when `org_artifacts_overridden == true` (never touching explicit `agentEnv`/`profile.env`,
-///   pool profiles, or manually-disabled profiles), strip `CLAUDE_CODE_DISABLE_ARTIFACT` and remove `"enableArtifact"`
-///   from `--settings` (removing `--settings` entirely if it becomes `{}`).
-/// Terminal takeover (`opening_meta_json is None`) is always left untouched.
+///   pool profiles, or manually-disabled non-takeover profiles), strip `CLAUDE_CODE_DISABLE_ARTIFACT` and remove
+///   `"enableArtifact"` from `--settings` (removing `--settings` entirely if it becomes `{}`).
 fn enforce_deferred_claude_artifacts_with(
   spec : station_drivers::DriverLaunchSpec,
   cloud : base_codec::Json,
@@ -171,12 +174,8 @@ fn enforce_deferred_claude_artifacts_with(
   home : Option[String],
   org_artifacts_overridden~ : Bool = false,
 ) -> station_drivers::DriverLaunchSpec {
-  if !(spec.runtime is Claude) || spec.opening_meta_json is None { return spec }
-  let eff_ws = match ws {
-    Some(v) if v != "" => v
-    _ => home.unwrap_or("")
-  }
-  if ws_no_claude_artifacts(cloud, eff_ws) {
+  if !(spec.runtime is Claude) { return spec }
+  if ws_no_claude_artifacts_for(cloud, ws, home) {
     return force_spec_claude_artifacts_disabled(spec)
   }
   if !org_artifacts_overridden { return spec }
@@ -237,7 +236,7 @@ fn enforce_deferred_claude_artifacts(
   org_artifacts_overridden : Bool,
   spec : station_drivers::DriverLaunchSpec,
 ) -> station_drivers::DriverLaunchSpec {
-  if !(spec.runtime is Claude) || spec.opening_meta_json is None || data == "" { return spec }
+  if !(spec.runtime is Claude) || data == "" { return spec }
   enforce_deferred_claude_artifacts_with(
     spec,
     cloud_of(data),
@@ -260,12 +259,8 @@ fn align_left_only_claude_artifacts_with(
   home : Option[String],
   spec : station_drivers::DriverLaunchSpec,
 ) -> station_drivers::DriverLaunchSpec {
-  if !(spec.runtime is Claude) || spec.opening_meta_json is None { return spec }
-  let eff_ws = match ws {
-    Some(v) if v != "" => v
-    _ => home.unwrap_or("")
-  }
-  if ws_no_claude_artifacts(cloud, eff_ws) { return spec }
+  if !(spec.runtime is Claude) { return spec }
+  if ws_no_claude_artifacts_for(cloud, ws, home) { return spec }
   if !left_claude_artifacts_enabled(runners, id) {
     force_spec_claude_artifacts_disabled(spec)
   } else {
@@ -280,7 +275,7 @@ fn align_left_only_claude_artifacts(
   row : Map[String, base_codec::Json],
   spec : station_drivers::DriverLaunchSpec,
 ) -> station_drivers::DriverLaunchSpec {
-  if !(spec.runtime is Claude) || spec.opening_meta_json is None || data == "" { return spec }
+  if !(spec.runtime is Claude) || data == "" { return spec }
   let id = station_drivers::runner_id(spec.runtime, key)
   align_left_only_claude_artifacts_with(
     station_drivers::runners_dir(data, "/"),
@@ -451,7 +446,7 @@ fn terminal_context_cleared_checked(db : sql_db::Db, row : Map[String, base_code
   }
 }
 
-/// Recycle or mark stale non-takeover Claude processes belonging to workspaces whose
+/// Recycle or mark stale Claude processes (including terminal takeover runners) belonging to workspaces whose
 /// `agent_limits.no_claude_artifacts` flag flipped (or on startup reconciliation after home ws reconcile).
 fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines : String) -> Result[Int, String] {
   let flipped : Map[String, Bool] = Map::new()
@@ -511,7 +506,7 @@ fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines
     let ws_disabled = ws_no_claude_artifacts(cloud, eff_ws)
     let profile_id = text_column(row, "profile")
     match owner.warm.get(key) {
-      Some(r) if !host_runtime::cancelled(r.stop) && !r.is_takeover => {
+      Some(r) if !host_runtime::cancelled(r.stop) => {
         if ws_disabled {
           if r.claude_artifacts {
             r.signature = ""
@@ -523,11 +518,18 @@ fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines
             }
             recycled = recycled + 1
           }
-        } else if !r.claude_artifacts && !owner.active.contains(key) && !has_suspended_turn(owner, key) && !r.holding_background && !owner.failover.going_tasks.contains(key) && profile_allows_claude_artifacts_in(cfg, profile_id) {
-          r.signature = ""
-          if r.id != "" { mark_who_stale(runners, r.id) }
-          host_runtime::cancel(r.stop)
-          recycled = recycled + 1
+        } else {
+          let allow_on_lift = if r.is_takeover {
+            !env_explicitly_disables_claude_artifacts_in(cfg, profile_id)
+          } else {
+            profile_allows_claude_artifacts_in(cfg, profile_id) && !env_explicitly_disables_claude_artifacts_in(cfg, profile_id)
+          }
+          if !r.claude_artifacts && !owner.active.contains(key) && !has_suspended_turn(owner, key) && !r.holding_background && !owner.failover.going_tasks.contains(key) && allow_on_lift {
+            r.signature = ""
+            if r.id != "" { mark_who_stale(runners, r.id) }
+            host_runtime::cancel(r.stop)
+            recycled = recycled + 1
+          }
         }
       }
       _ => ()
@@ -535,37 +537,40 @@ fn recycle_claude_for_org_artifacts(db : sql_db::Db, owner : TurnOwner, ws_lines
     match left_by_key.get(key) {
       Some(left_ids) => {
         for id in left_ids {
-          let is_takeover = match who_bool(runners, id, "takeover") {
-            Some(b) => Ok(b)
-            None => if text_column(row, "cwd") == "" {
-              Ok(false)
-            } else {
-              match terminal_context_cleared_checked(db, row) {
-                Ok(cleared) => Ok(!cleared)
-                Err(e) => Err(e)
-              }
-            }
-          }
-          match is_takeover {
-            Err(e) => if first_err is None { first_err = Some(e) }
-            Ok(true) => ()
-            Ok(false) => {
-              let left_enabled = left_claude_artifacts_enabled(runners, id)
-              let should_end = if ws_disabled {
-                left_enabled
+          let left_enabled = left_claude_artifacts_enabled(runners, id)
+          let should_end = if ws_disabled {
+            left_enabled
+          } else if !left_enabled && !owner.failover.going_tasks.contains(key) {
+            let is_takeover = match who_bool(runners, id, "takeover") {
+              Some(b) => Ok(b)
+              None => if text_column(row, "cwd") == "" {
+                Ok(false)
               } else {
-                !left_enabled && !owner.failover.going_tasks.contains(key) && profile_allows_claude_artifacts_in(cfg, profile_id)
-              }
-              if should_end {
-                mark_who_stale(runners, id)
-                if owner.data == "" {
-                  owner.left_drop(id)
-                } else if !owner.end_left_one(id) {
-                  owner.keep_left(id, owner.mono_ms())
+                match terminal_context_cleared_checked(db, row) {
+                  Ok(cleared) => Ok(!cleared)
+                  Err(e) => Err(e)
                 }
-                recycled = recycled + 1
               }
             }
+            match is_takeover {
+              Err(e) => {
+                if first_err is None { first_err = Some(e) }
+                false
+              }
+              Ok(true) => !env_explicitly_disables_claude_artifacts_in(cfg, profile_id)
+              Ok(false) => profile_allows_claude_artifacts_in(cfg, profile_id) && !env_explicitly_disables_claude_artifacts_in(cfg, profile_id)
+            }
+          } else {
+            false
+          }
+          if should_end {
+            mark_who_stale(runners, id)
+            if owner.data == "" {
+              owner.left_drop(id)
+            } else if !owner.end_left_one(id) {
+              owner.keep_left(id, owner.mono_ms())
+            }
+            recycled = recycled + 1
           }
         }
       }

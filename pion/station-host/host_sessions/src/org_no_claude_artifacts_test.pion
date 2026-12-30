@@ -93,22 +93,26 @@ test "org agent_limits no_claude_artifacts: launch, helper, multi-workspace view
   debug_assert(!prof_home_fallback.claude_artifacts, "empty ws falls back to home ws_org")
   debug_assert(prof_normal.claude_artifacts, "ws_normal preserves claude_artifacts=true")
 
-  let make_opts = fn(p : station_drivers::Profile, instructions : String, tui : Bool, text_only : Bool) -> station_drivers::OpenOptions {
+  let make_opts = fn(p : station_drivers::Profile, instructions : String, tui : Bool, text_only : Bool, force_disable : Bool) -> station_drivers::OpenOptions {
     station_drivers::OpenOptions::{
       ..station_drivers::OpenOptions::new("s-art", p, root, "http://127.0.0.1:9999/mcp", "tok", root, fn(_) { false }, fn() { "11111111-1111-4111-8111-111111111111" }),
       instructions: instructions,
       tui: tui,
       text_only: text_only,
+      force_disable_claude_artifacts: force_disable,
       os_name: "linux",
       data_dir: root,
     }
   }
-  let spec_org_p = match station_drivers::build_claude_launch(make_opts(prof_org, "system instructions", false, false)) { Ok(s) => s; Err(e) => panic(e) }
-  let spec_org_tui = match station_drivers::build_claude_launch(make_opts(prof_org, "system instructions", true, false)) { Ok(s) => s; Err(e) => panic(e) }
-  let spec_org_helper = match station_drivers::build_driver_launch(station_drivers::RuntimeKind::Claude, make_opts(prof_org, "title helper instructions", false, true)) { Ok(s) => s; Err(e) => panic(e) }
-  let spec_org_takeover = match station_drivers::build_claude_launch(make_opts(prof_org, "", false, false)) { Ok(s) => s; Err(e) => panic(e) }
-  let spec_normal_p = match station_drivers::build_claude_launch(make_opts(prof_normal, "system instructions", false, false)) { Ok(s) => s; Err(e) => panic(e) }
-  let spec_normal_helper = match station_drivers::build_driver_launch(station_drivers::RuntimeKind::Claude, make_opts(prof_normal, "title helper instructions", false, true)) { Ok(s) => s; Err(e) => panic(e) }
+  let org_force = ws_no_claude_artifacts_for(cloud, Some("ws_org"), Some("ws_org"))
+  let normal_force = ws_no_claude_artifacts_for(cloud, Some("ws_normal"), Some("ws_org"))
+  let spec_org_p = match station_drivers::build_claude_launch(make_opts(prof_org, "system instructions", false, false, org_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_tui = match station_drivers::build_claude_launch(make_opts(prof_org, "system instructions", true, false, org_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_helper = match station_drivers::build_driver_launch(station_drivers::RuntimeKind::Claude, make_opts(prof_org, "title helper instructions", false, true, org_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_org_takeover = match station_drivers::build_claude_launch(make_opts(prof_org, "", false, false, org_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_normal_p = match station_drivers::build_claude_launch(make_opts(prof_normal, "system instructions", false, false, normal_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_normal_helper = match station_drivers::build_driver_launch(station_drivers::RuntimeKind::Claude, make_opts(prof_normal, "title helper instructions", false, true, normal_force)) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_normal_takeover = match station_drivers::build_claude_launch(make_opts(station_drivers::Profile::{ ..prof_normal, claude_artifacts: false }, "", false, false, normal_force)) { Ok(s) => s; Err(e) => panic(e) }
 
   debug_assert(spec_org_p.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "ws_org -p sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
   debug_assert(spec_org_p.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "ws_org -p passes enableArtifact:false")
@@ -116,9 +120,13 @@ test "org agent_limits no_claude_artifacts: launch, helper, multi-workspace view
   debug_assert(spec_org_tui.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "ws_org TUI passes enableArtifact:false")
   debug_assert(spec_org_helper.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "P1-1: ws_org helper sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
   debug_assert(spec_org_helper.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "P1-1: ws_org helper passes enableArtifact:false")
-  debug_assert(spec_org_takeover.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "terminal takeover stays untouched")
+  debug_assert(spec_org_takeover.opening_meta_json is None, "ws_org terminal takeover keeps opening_meta_json None")
+  debug_assert(spec_org_takeover.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "ws_org terminal takeover sets CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  debug_assert(spec_org_takeover.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "ws_org terminal takeover passes enableArtifact:false")
   debug_assert(spec_normal_p.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "ws_normal -p keeps Artifacts enabled")
   debug_assert(spec_normal_helper.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "ws_normal helper keeps Artifacts enabled")
+  debug_assert(spec_normal_takeover.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "ws_normal terminal takeover stays untouched")
+  debug_assert(!spec_normal_takeover.settings_json.unwrap_or("").contains("\"enableArtifact\""), "ws_normal terminal takeover omits enableArtifact")
 
   let row : Map[String, base_codec::Json] = Map::new()
   row.set("profile", base_codec::json_str("cc-own"))
@@ -284,26 +292,43 @@ test "org agent_limits no_claude_artifacts: P1-2 takeover with runtime_session_i
   debug_assert(saw_org_changed == Some("ws_org"), "OrgArtifactsTell must emit OrgArtifactsChanged(ws_org)")
   debug_assert(!saw_extra_overview, "P2-1: OrgArtifactsTell must not emit redundant PersonChangedOverview")
 
+  oal_seed_chat(db, "s_normal_takeover", "tok7", "ws_normal", "kai@example.com", "u2", "kai@example.com", "C2", "2.2", "Normal Takeover")
+  debug_assert(db.run("UPDATE sessions SET cwd='/tmp/proj-normal', runtime_session_id='rs-normal-takeover', profile='cc-own' WHERE key='s_normal_takeover'", []).is_ok(), "seed normal takeover session")
+  let (w_normal_takeover, stop_normal_takeover) = onca_mk_warm("claude-normal-takeover", claude_artifacts=true, is_takeover=true)
+  owner.warm.set("s_normal_takeover", w_normal_takeover)
+  // Leftover takeover runner in ws_org must also be ended when policy flips false -> true.
+  oal_seed_chat(db, "s_org_left_takeover", "tok8", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.6", "Org Left Takeover")
+  debug_assert(db.run("UPDATE sessions SET cwd='/tmp/proj-left', runtime_session_id='rs-left-takeover', profile='cc-own' WHERE key='s_org_left_takeover'", []).is_ok(), "seed left takeover session")
+  owner.left.set("claude-left-takeover", LeftRunner::{ due: 999999L, key: "s_org_left_takeover", agent: "" })
+
   let recycled = match recycle_claude_for_org_artifacts(db, owner, "ws_org") { Ok(n) => n; Err(e) => panic(e) }
-  debug_assert(recycled == 3, "expected 3 recycled (s_org_idle + s_org_cleared_term + s_org_left), got " + recycled.to_string())
+  debug_assert(recycled == 5, "expected 5 recycled (s_org_idle + s_org_takeover + s_org_cleared_term + s_org_left + s_org_left_takeover), got " + recycled.to_string())
   debug_assert(host_runtime::cancelled(stop_idle), "ws_org non-compliant idle Claude must be cancelled")
   debug_assert(host_runtime::cancelled(stop_cleared_term), "P1-2: cleared terminal context managed Claude must be cancelled")
-  debug_assert(!host_runtime::cancelled(stop_takeover), "P1-2: terminal takeover with is_takeover=true must NOT be cancelled")
+  debug_assert(host_runtime::cancelled(stop_takeover), "restricted ws_org terminal takeover with claude_artifacts=true must be cancelled")
   debug_assert(!host_runtime::cancelled(stop_pool), "P1-3: already-disabled pool Claude with background work must NOT be cancelled")
   debug_assert(!host_runtime::cancelled(stop_normal), "ws_normal Claude must NOT be cancelled")
+  debug_assert(!host_runtime::cancelled(stop_normal_takeover), "ws_normal terminal takeover must NOT be cancelled")
   debug_assert(!owner.left.contains("claude-left-org"), "P1-3: owner.left Claude runner must be ended/removed")
+  debug_assert(!owner.left.contains("claude-left-takeover"), "ws_org owner.left terminal takeover runner must be ended/removed")
 
   // P1-3: Flip true -> false must NOT interrupt holding_background warm runner or going_tasks owner.left runner,
-  // but DOES recycle idle non-bg warm runner whose profile allows Artifacts.
+  // but DOES recycle idle non-bg warm runners (including force-disabled takeover runners) to restore unrestricted behavior.
   oal_write(root + "/mesh/cloud.json", before_json)
   host_native::cloud_changed(root + "/mesh/cloud.json")
   let (w_idle_off, stop_idle_off) = onca_mk_warm("claude-idle-off", claude_artifacts=false, holding_background=false)
+  let (w_takeover_off, stop_takeover_off) = onca_mk_warm("claude-takeover-off", claude_artifacts=false, holding_background=false, is_takeover=true)
+  let (w_takeover_bg, stop_takeover_bg) = onca_mk_warm("claude-takeover-bg", claude_artifacts=false, holding_background=true, is_takeover=true)
   owner.warm.set("s_org_idle", w_idle_off)
+  owner.warm.set("s_org_takeover", w_takeover_off)
+  owner.warm.set("s_org_left_takeover", w_takeover_bg)
   owner.left.set("claude-left-bg", LeftRunner::{ due: 999999L, key: "s_org_left", agent: "" })
   background_left(owner, "s_org_left", "bg-1")
   let recycled_back = match recycle_claude_for_org_artifacts(db, owner, "ws_org") { Ok(n) => n; Err(e) => panic(e) }
-  debug_assert(recycled_back == 1, "true->false recycles only idle non-bg runner whose profile allows Artifacts")
+  debug_assert(recycled_back == 2, "true->false recycles idle non-bg normal and takeover runners, got " + recycled_back.to_string())
   debug_assert(host_runtime::cancelled(stop_idle_off), "idle disabled runner recycled when policy lifts")
+  debug_assert(host_runtime::cancelled(stop_takeover_off), "idle force-disabled takeover runner recycled when policy lifts")
+  debug_assert(!host_runtime::cancelled(stop_takeover_bg), "holding_background takeover runner not interrupted when policy lifts")
   debug_assert(!host_runtime::cancelled(stop_pool), "holding_background runner not interrupted when policy lifts")
   debug_assert(owner.left.contains("claude-left-bg"), "P1-3: owner.left runner with going_tasks must NOT be killed on true->false")
 
@@ -365,12 +390,25 @@ test "org agent_limits no_claude_artifacts: P1-4 deferred Windows RunnerPending 
   debug_assert(kept_explicit.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "P1-2: org_artifacts_overridden=false preserves explicit agentEnv/pool disable")
   debug_assert(kept_explicit.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "P1-2: org_artifacts_overridden=false preserves enableArtifact:false")
 
-  // Terminal takeover (opening_meta_json == None) stays untouched even after flip.
+  // Terminal takeover (opening_meta_json == None) in restricted ws_org MUST be force-disabled on flip,
+  // restored when policy lifts if org_artifacts_overridden == true, and left untouched in unrestricted ws_normal.
+  oal_write(root + "/config.json", cfg_str)
   oal_write(root + "/mesh/cloud.json", cloud_on)
   host_native::cloud_changed(root + "/mesh/cloud.json")
   let takeover_spec = match station_drivers::build_claude_launch(station_drivers::OpenOptions::{ ..opts, instructions: "" }) { Ok(s) => s; Err(e) => panic(e) }
   let takeover_after = enforce_deferred_claude_artifacts(w, root, row, false, takeover_spec)
-  debug_assert(takeover_after.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "P1-4: deferred terminal takeover stays untouched")
+  debug_assert(takeover_after.opening_meta_json is None, "deferred terminal takeover keeps opening_meta_json None")
+  debug_assert(takeover_after.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "deferred terminal takeover in restricted ws_org enforces CLAUDE_CODE_DISABLE_ARTIFACT=1")
+  debug_assert(takeover_after.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "deferred terminal takeover in restricted ws_org enforces enableArtifact:false")
+  debug_assert(launch_org_artifacts_overridden(w, root, row, "cc-own", takeover_after), "restricted takeover without explicit agentEnv sets org_artifacts_overridden=true")
+
+  oal_write(root + "/mesh/cloud.json", cloud_off)
+  host_native::cloud_changed(root + "/mesh/cloud.json")
+  let takeover_lifted = enforce_deferred_claude_artifacts(w, root, row, true, takeover_after)
+  debug_assert(takeover_lifted.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "true->false strips CLAUDE_CODE_DISABLE_ARTIFACT from overridden takeover")
+  debug_assert(!takeover_lifted.settings_json.unwrap_or("").contains("\"enableArtifact\""), "true->false strips enableArtifact from overridden takeover")
+  let takeover_unrestricted = enforce_deferred_claude_artifacts(w, root, row, false, takeover_spec)
+  debug_assert(takeover_unrestricted.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") is None, "unrestricted deferred terminal takeover stays untouched")
 
   let _ = (station_jobs::sys_fs().remove_dir_all)(root)
 }
@@ -390,13 +428,21 @@ test "org agent_limits no_claude_artifacts: P0 self_started real-time check, P1-
   let engine = r2_test_engine(root, owner.events)
 
   // P0: Even before OrgArtifactsChanged arrives (signature != "" and recycle_on_end == false, idle, no active turn),
-  // self_started checks live cloud.json, refuses the turn, marks stale, and cancels idle runner.
+  // self_started checks live cloud.json, refuses the turn, marks stale, and cancels idle runner (normal and takeover).
   let (w_self, stop_self) = onca_mk_warm("claude-self", claude_artifacts=true)
   owner.warm.set("s_self", w_self)
   debug_assert(self_started(w, engine, db, owner, "s_self", w_self.stamp) is None, "P0: self_started refuses when live cloud.json has no_claude_artifacts=true")
   debug_assert(w_self.signature == "", "P0: self_started clears stale signature")
   debug_assert(w_self.recycle_on_end, "P0: self_started sets recycle_on_end=true")
   debug_assert(host_runtime::cancelled(stop_self), "P0: self_started cancels idle non-compliant runner")
+
+  oal_seed_chat(db, "s_self_takeover", "tok-st", "ws_org", "lin@example.com", "u1", "lin@example.com", "C1", "1.10", "Self Takeover")
+  let (w_self_tk, stop_self_tk) = onca_mk_warm("claude-self-tk", claude_artifacts=true, is_takeover=true)
+  owner.warm.set("s_self_takeover", w_self_tk)
+  debug_assert(self_started(w, engine, db, owner, "s_self_takeover", w_self_tk.stamp) is None, "self_started refuses restricted takeover runner")
+  debug_assert(w_self_tk.signature == "", "self_started clears stale signature on restricted takeover runner")
+  debug_assert(w_self_tk.recycle_on_end, "self_started sets recycle_on_end=true on restricted takeover runner")
+  debug_assert(host_runtime::cancelled(stop_self_tk), "self_started cancels idle restricted takeover runner")
 
   // P1-1 & P1-5: left_followed consumes recycle_on_end when not leaving AND clears going_tasks (no leak).
   let (w_fol, _stop_fol) = onca_mk_warm("claude-followed", claude_artifacts=true)
@@ -482,6 +528,23 @@ test "org agent_limits no_claude_artifacts: P0 self_started real-time check, P1-
   let aligned = align_left_only_claude_artifacts_with(runners, rid, cloud_lifted, Some("ws_org"), Some("ws_org"), spec_on)
   debug_assert(aligned.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "P1-3: left_only adoption keeps CLAUDE_CODE_DISABLE_ARTIFACT=1 when policy lifted so runs_as passes")
   debug_assert(aligned.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "P1-3: left_only adoption preserves enableArtifact:false")
+
+  // Takeover leftover background runner: preserves disabled Artifacts on policy lift, never relaxes when restricted.
+  let opts_tk_on = station_drivers::OpenOptions::{ ..opts_on, key: "s_bg_left_tk", instructions: "" }
+  let opts_tk_off = station_drivers::OpenOptions::{ ..opts_tk_on, force_disable_claude_artifacts: true }
+  let spec_tk_on = match station_drivers::build_claude_launch(opts_tk_on) { Ok(s) => s; Err(e) => panic(e) }
+  let spec_tk_off = match station_drivers::build_claude_launch(opts_tk_off) { Ok(s) => s; Err(e) => panic(e) }
+  let rid_tk = station_drivers::runner_id(station_drivers::RuntimeKind::Claude, "s_bg_left_tk")
+  oal_write(runners + "/" + rid_tk + ".json", "{\"runner\":424243}")
+  debug_assert(write_who(runners, rid_tk, 424243, spec_tk_off, "sig-tk-off", profile_id="cc-own").is_ok(), "write_who takeover succeeds")
+  debug_assert(who_bool(runners, rid_tk, "claudeArtifacts") == Some(false), "takeover .who persists claudeArtifacts=false")
+  debug_assert(who_bool(runners, rid_tk, "takeover") == Some(true), "takeover .who persists takeover=true")
+  let aligned_tk_lifted = align_left_only_claude_artifacts_with(runners, rid_tk, cloud_lifted, Some("ws_org"), Some("ws_org"), spec_tk_on)
+  debug_assert(aligned_tk_lifted.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "left_only takeover adoption preserves CLAUDE_CODE_DISABLE_ARTIFACT=1 on lift")
+  debug_assert(aligned_tk_lifted.settings_json.unwrap_or("").contains("\"enableArtifact\":false"), "left_only takeover adoption preserves enableArtifact:false on lift")
+  let cloud_restricted = match base_codec::json_parse(cloud_on) { Ok(j) => j; Err(_) => panic("bad json") }
+  let aligned_tk_restricted = align_left_only_claude_artifacts_with(runners, rid_tk, cloud_restricted, Some("ws_org"), Some("ws_org"), spec_tk_off)
+  debug_assert(aligned_tk_restricted.env_var("CLAUDE_CODE_DISABLE_ARTIFACT") == Some("1"), "left_only takeover adoption never relaxes when restricted")
 
   engine.close()
   store.close()
