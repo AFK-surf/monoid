@@ -201,9 +201,6 @@ fn sql_kw_span(sql : String, start : Int, end : Int) -> (Int, Int) {
   (p, i)
 }
 
-/// Split SQL into top-level statement spans `(start, end)`, respecting quotes, comments, and
-/// `CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... END` bodies (with nested `CASE ... END` and dotted names).
-/// Returns `None` on NUL or unclosed quote/comment/trigger body.
 /// Scan one statement span starting at `pos`: `(-2, 0, n)` on error, `(-1, 0, n)` at EOF.
 fn sql_scan_stmt_at(sql : String, pos : Int, n : Int) -> (Int, Int, Int) {
   let start = sql_skip_trivia(sql, pos, n); if start < 0 { return (-2, 0, n) }; if start >= n { return (-1, 0, n) }
@@ -232,6 +229,9 @@ fn sql_scan_stmt_at(sql : String, pos : Int, n : Int) -> (Int, Int, Int) {
   if trig == 3 { (-2, 0, n) } else { (start, stmt_end, i) }
 }
 
+/// Split SQL into top-level statement spans `(start, end)`, respecting quotes, comments, and
+/// `CREATE [TEMP|TEMPORARY] TRIGGER ... BEGIN ... END` bodies (with nested `CASE ... END` and dotted names).
+/// Returns `None` on NUL or unclosed quote/comment/trigger body.
 fn sql_scan_stmts(sql : String) -> Option[Array[(Int, Int)]] {
   let n = sql.length(); let out : Array[(Int, Int)] = []; let mut pos = 0
   while pos < n {
@@ -314,7 +314,8 @@ fn classify_stmt(sql : String) -> StmtKind {
   let n = sql.length()
   let (s0, e0) = sql_kw_span(sql, 0, n)
   if s0 >= 0 && (sql_eq_ascii(sql, s0, e0, "select") || sql_eq_ascii(sql, s0, e0, "values") || sql_eq_ascii(sql, s0, e0, "explain")) &&
-  !sql.contains(";") && !sql.contains("\u{0}") && !sql.contains("--") && !sql.contains("/*") {
+  !sql.contains(";") && !sql.contains("\u{0}") && !sql.contains("--") && !sql.contains("/*") &&
+  !sql.contains("'") && !sql.contains("\"") && !sql.contains("`") && !sql.contains("[") {
     return StmtKind::ReadOnly
   }
   let (st0, en0, next0) = sql_scan_stmt_at(sql, 0, n)
