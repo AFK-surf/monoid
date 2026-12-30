@@ -47,6 +47,7 @@
 #   STILLFAIL_PREBUILT_LIB / STILLFAIL_PREBUILT_RT  windows/linux: verified prebuilt staticlib and pion_rt object (skips rebuild)
 #   STILLFAIL_PREBUILT_DIR    windows/linux: prebuilt metadata dir (compat/moonbit.h, objects/, sys-args.txt; skips pionc fetch)
 #   STILLFAIL_EXPORT_RT       1 with --export-prebuilt-meta: compile pion_rt.o/.obj into the exported dir alongside pionc fetch
+#   STILLFAIL_FETCH_OFFLINE_ONLY 1: fail closed if `pionc fetch --locked --offline pion/app` fails (never run online fetch)
 #   PION_NO_ICF               1: disable lld safe ICF (-fuse-ld=lld -Wl,--icf=safe) on Android and Linux
 set -eu
 
@@ -333,9 +334,29 @@ for a in out:
 ' "$STILLFAIL_PREBUILT_DIR/sys-args.txt" "$PREBUILT_DIR_WIN" | tr -d '\r')"
   [ -n "$SYS_ARGS" ] || { echo "link-stillfail.sh: empty prebuilt sys-args.txt in $STILLFAIL_PREBUILT_DIR" >&2; exit 1; }
 else
-  # `pionc fetch pion/app` (overlapped with pion_rt.c above).
+  # `pionc fetch pion/app` (overlapped with pion_rt.c above). Try locked offline fetch first so warm caches avoid
+  # network/git round-trips; callers running in parallel set STILLFAIL_FETCH_OFFLINE_ONLY=1 to fail closed instead of
+  # touching ~/.cache/pion/git online.
   FETCH="$WORK/link-fetch.json"
-  (cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH" 2> "$WORK/link-fetch.err" &
+  FETCH_ERR="$WORK/link-fetch.err"
+  FETCH_OFFLINE_OUT="$WORK/link-fetch.offline.json"
+  FETCH_OFFLINE_ERR="$WORK/link-fetch.offline.err"
+  (
+    rm -f "$FETCH_OFFLINE_OUT" "$FETCH_OFFLINE_ERR"
+    if (cd "$REPO_ROOT" && "$PIONC_BIN" fetch --locked --offline pion/app) > "$FETCH_OFFLINE_OUT" 2> "$FETCH_OFFLINE_ERR" &&
+      [ -s "$FETCH_OFFLINE_OUT" ]; then
+      mv -f "$FETCH_OFFLINE_OUT" "$FETCH"
+      mv -f "$FETCH_OFFLINE_ERR" "$FETCH_ERR"
+      exit 0
+    fi
+    if [ "${STILLFAIL_FETCH_OFFLINE_ONLY:-0}" = 1 ]; then
+      mv -f "$FETCH_OFFLINE_OUT" "$FETCH" 2>/dev/null || : > "$FETCH"
+      mv -f "$FETCH_OFFLINE_ERR" "$FETCH_ERR" 2>/dev/null || : > "$FETCH_ERR"
+      exit 1
+    fi
+    rm -f "$FETCH_OFFLINE_OUT" "$FETCH_OFFLINE_ERR"
+    (cd "$REPO_ROOT" && "$PIONC_BIN" fetch pion/app) > "$FETCH" 2> "$FETCH_ERR"
+  ) &
   PID_FETCH=$!
   RC_RT=0
   if [ -n "$PID_RT" ]; then
@@ -345,8 +366,8 @@ else
   RC_FETCH=0
   wait "$PID_FETCH" || RC_FETCH=$?
   trap - INT TERM
-  if [ -s "$WORK/link-fetch.err" ]; then
-    cat "$WORK/link-fetch.err" >&2
+  if [ -s "$FETCH_ERR" ]; then
+    cat "$FETCH_ERR" >&2
   fi
   [ "$RC_RT" -eq 0 ] || exit "$RC_RT"
   [ "$RC_FETCH" -eq 0 ] || exit "$RC_FETCH"
@@ -553,7 +574,7 @@ PY
     mkdir -p "$OUT/compat"
     cp -f "$HOST_DIR/compat/moonbit.h" "$OUT/compat/moonbit.h"
     printf '%s\n' "$SYS_ARGS" > "$OUT/sys-args.txt"
-    rm -f "$WORK/link-fetch.json" "$WORK/link-fetch.err" "$WORK/link-sys-args.py"
+    rm -f "$WORK/link-fetch.json" "$WORK/link-fetch.err" "$WORK/link-fetch.offline.json" "$WORK/link-fetch.offline.err" "$WORK/link-sys-args.py"
     exit 0
   fi
   SYS_ARGS="$("$PY" "$WORK/link-sys-args.py" "$FETCH" "$HOST_PKG" "$OS" "$TARGET" "$WEAK" | tr -d '\r')"
