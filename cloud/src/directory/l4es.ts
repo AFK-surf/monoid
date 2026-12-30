@@ -83,11 +83,6 @@ export function parsePlatformL4es(env: Pick<Env, "L4ES_PLATFORM_JSON">): L4esAcc
   return { url: cleanUrl, org_id: orgId, token };
 }
 
-/** Boolean check for whether `L4ES_PLATFORM_JSON` is validly configured (never exposes credentials to callers). */
-export function hasPlatformL4es(env: Pick<Env, "L4ES_PLATFORM_JSON">): boolean {
-  return parsePlatformL4es(env) !== null;
-}
-
 /** Refreshes sibling personal workspaces sharing the same creator's account-level cloud station quota. */
 export function notifyCloudQuotaSiblings(db: DirectoryDb, host: DirectoryHost, workspace: string, createdBy: string | null): void {
   if (!createdBy) return;
@@ -505,7 +500,9 @@ export class DirectoryCompute {
     this.#db.ctx.storage.transactionSync(() => {
       const now = nowSeconds();
       const row = this.#db.one("SELECT enrollment, pool, station FROM managed_stations WHERE workspace = ? AND id = ?", workspace, id);
-      const cancelling = Boolean(this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ?", id));
+      const cleanupRow = this.#db.one("SELECT reason FROM platform_l4es_cleanup WHERE id = ?", id);
+      const cancelling = Boolean(cleanupRow);
+      const userCancelling = cancelling && cleanupRow!.reason !== "expired";
       const expired = row?.pool === "platform" && Boolean(this.#db.one(
         "SELECT 1 AS x FROM workspaces WHERE id = ? AND cloud_stations_expires_at IS NOT NULL AND cloud_stations_expires_at <= ?",
         workspace,
@@ -515,13 +512,24 @@ export class DirectoryCompute {
         if (row && row.station === null) {
           hadHub = Boolean(this.#host.hubUrlForWorkspace(workspace, wsHub));
           if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL", workspace, id);
-          removedPlatform = row.pool === "platform";
+          if (userCancelling) {
+            this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL", workspace, id);
+            removedPlatform = row.pool === "platform";
+          } else {
+            // Expired unenrolled station keeps its local placeholder row until platformCleanupDone confirms L4ES deletion.
+            this.#db.run("UPDATE managed_stations SET enrollment = NULL WHERE workspace = ? AND id = ? AND station IS NULL", workspace, id);
+          }
         }
         if (cancelling) {
-          this.#db.run("UPDATE platform_l4es_cleanup SET at = ? WHERE id = ?", now, id);
+          this.#db.run("UPDATE platform_l4es_cleanup SET at = ?, claimed_at = COALESCE(claimed_at, ?) WHERE id = ?", now, now, id);
         } else if (expired) {
-          this.#db.run("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at, reason) VALUES (?, ?, 'expired')", id, now);
+          this.#db.run(
+            `INSERT INTO platform_l4es_cleanup (id, at, reason, claimed_at) VALUES (?, ?, 'expired', ?)
+             ON CONFLICT(id) DO UPDATE SET at = excluded.at, claimed_at = COALESCE(platform_l4es_cleanup.claimed_at, excluded.claimed_at)`,
+            id,
+            now,
+            now,
+          );
         }
         return;
       }
@@ -563,7 +571,9 @@ export class DirectoryCompute {
       }
       return;
     }
-    const cancelling = Boolean(this.#db.one("SELECT 1 AS x FROM platform_l4es_cleanup WHERE id = ?", id));
+    const cleanupRow = this.#db.one("SELECT reason FROM platform_l4es_cleanup WHERE id = ?", id);
+    const cancelling = Boolean(cleanupRow);
+    const userCancelling = cancelling && cleanupRow!.reason !== "expired";
     const expired = row?.pool === "platform" && Boolean(this.#db.one(
       "SELECT 1 AS x FROM workspaces WHERE id = ? AND cloud_stations_expires_at IS NOT NULL AND cloud_stations_expires_at <= ?",
       workspace,
@@ -575,14 +585,19 @@ export class DirectoryCompute {
       this.#db.ctx.storage.transactionSync(() => {
         if (row) {
           if (row.enrollment) this.#db.run("DELETE FROM enrollments WHERE token_hash = ?", row.enrollment);
-          this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL", workspace, id);
+          if (userCancelling) {
+            this.#db.run("DELETE FROM managed_stations WHERE workspace = ? AND id = ? AND station IS NULL", workspace, id);
+          } else {
+            // Expired unenrolled station keeps its local placeholder row until platformCleanupDone confirms L4ES deletion.
+            this.#db.run("UPDATE managed_stations SET enrollment = NULL WHERE workspace = ? AND id = ? AND station IS NULL", workspace, id);
+          }
         }
         // Keep the existing grace window (uncertain 5xx/timeout may land upstream shortly after).
         this.#db.run(
           "INSERT OR IGNORE INTO platform_l4es_cleanup (id, at, reason) VALUES (?, ?, ?)",
           id,
           nowSeconds() + PLATFORM_CLEANUP_GRACE_SEC,
-          cancelling ? null : "expired",
+          userCancelling ? null : "expired",
         );
       });
       if (!row) return;
@@ -897,8 +912,7 @@ export class DirectoryCompute {
     const row = this.#db.one("SELECT id, external_id, pool FROM managed_stations WHERE workspace = ? AND station = ? AND provider = 'l4es'", workspace, station);
     if (row?.pool === "platform") {
       if (
-        !hasPlatformL4es(this.#db.env)
-        || !canPlatformStationUseHub(this.#db, workspace, station, nowSeconds(), (ws, hubEn) => Boolean(this.#host.hubUrlForWorkspace(ws, hubEn)))
+        !canPlatformStationUseHub(this.#db, workspace, station, nowSeconds(), (ws, hubEn) => Boolean(this.#host.hubUrlForWorkspace(ws, hubEn)))
       ) {
         return { error: "station_not_managed" };
       }

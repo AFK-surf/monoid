@@ -509,9 +509,10 @@ export class DirectoryAdmin {
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run(`UPDATE workspaces SET ${sets.join(", ")} WHERE id = ?`, ...args, workspace);
       if (hasCloudCount && typeof nextCloud === "number" && nextCloud > 0) {
-        // Cancel unclaimed expiry cleanups when an admin renews/promotes the grant; never revive stations already claimed for remote deletion.
+        // Cancel unclaimed expiry cleanups only for enrolled stations when an admin renews/promotes the grant;
+        // never revive stations already claimed for remote deletion or unenrolled stations whose token was revoked.
         this.#db.run(
-          "DELETE FROM platform_l4es_cleanup WHERE reason = 'expired' AND claimed_at IS NULL AND id IN (SELECT id FROM managed_stations WHERE workspace = ? AND pool = 'platform')",
+          "DELETE FROM platform_l4es_cleanup WHERE reason = 'expired' AND claimed_at IS NULL AND id IN (SELECT id FROM managed_stations WHERE workspace = ? AND pool = 'platform' AND station IS NOT NULL)",
           workspace,
         );
       }

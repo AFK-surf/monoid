@@ -127,6 +127,7 @@ function fakePlatformL4es() {
     deleteVolumeStatus: null as null | number,
     sandboxCreateReply: null as null | { status: number; body: Record<string, unknown> },
     beforeCreate: null as null | ((name: string, payload: any) => Promise<void>),
+    beforeDeleteSandbox: null as null | ((name: string) => Promise<void>),
   };
   const respond = async (request: OutboundRequest) => {
     const url = new URL(request.url);
@@ -156,8 +157,9 @@ function fakePlatformL4es() {
       return json(200, { id: sbx.id, name: sbx.name, state: "running", metadata: { monoid_workspace: sbx.workspace, monoid_pool: "platform" } });
     }
     if (request.method === "DELETE" && url.pathname.startsWith(`/api/workspaces/${PLATFORM_ORG}/sandboxes/`)) {
-      if (state.deleteSandboxStatus !== null) return { status: state.deleteSandboxStatus };
       const name = decodeURIComponent(url.pathname.split("/").at(-1)!);
+      if (state.beforeDeleteSandbox) await state.beforeDeleteSandbox(name);
+      if (state.deleteSandboxStatus !== null) return { status: state.deleteSandboxStatus };
       if (!sandboxes.delete(name)) return json(404, { error: `There is no sandbox named ${name}.` });
       return { status: 204 };
     }
@@ -597,7 +599,8 @@ test("R1 P0 regressions: admin reset leaves zero zombie rows, admin renew cancel
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", mReset.id))[0] as any).n, 0, "admin reset must not leave zombie managed_stations row");
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND station = ?", wsReset, stReset.id))[0] as any).n, 0, "admin reset must not leave zombie station_members row");
 
-  // (b) Expired station queued (unclaimed) -> admin renews with cloud_stations: 1 -> expires_at cleared, unclaimed cleanup cancelled, cron does NOT delete station!
+  // (b) Real alarm sweep renewal:
+  // (b1) Enrolled station queued (unclaimed) by real alarm sweep -> admin renews with cloud_stations: 1 -> expires_at cleared, unclaimed cleanup cancelled, cron keeps station.
   const carolTokens = await h.login("carol");
   const carol = h.as(carolTokens);
   const wsRenew = ((await (await carol("POST", "/v1/workspaces", { name: "RenewRace", invite_code: await issueTimed(30) })).json()) as { id: string }).id;
@@ -608,20 +611,82 @@ test("R1 P0 regressions: admin reset leaves zero zombie rows, admin renew cancel
   const stRenew = await enrollWithToken(h, tokRenew);
   assert.equal(stRenew.status, 200);
 
+  // (b2) Unenrolled station queued (unclaimed) by real alarm sweep -> admin renews with cloud_stations: 1 -> cleanup MUST NOT be cancelled; cron deletes remote & local placeholder with zero orphans!
+  const erinTokens = await h.login("erin");
+  const erin = h.as(erinTokens);
+  const wsRenewUnenrolled = ((await (await erin("POST", "/v1/workspaces", { name: "RenewUnenrolled", invite_code: await issueTimed(30) })).json()) as { id: string }).id;
+  const madeUnenrolled = await erin("POST", `/v1/workspaces/${wsRenewUnenrolled}/serverless-stations`, { pool: "platform" });
+  assert.equal(madeUnenrolled.status, 200);
+  const mUnenrolled = ((await madeUnenrolled.json()) as any).managed;
+
   await advanceClock(h, 35);
-  // Seed an unclaimed expiry cleanup entry (as produced by alarm sweep before cron claims it).
-  await dir.sqlRun("INSERT OR IGNORE INTO platform_l4es_cleanup (id, at, reason, claimed_at) VALUES (?, ?, 'expired', NULL)", mRenew.id, h.now());
+  // Trigger REAL Directory alarm sweep (queues platform_l4es_cleanup with reason='expired', claimed_at=NULL).
+  const sweepRing = await dir.ring();
+  assert.equal(sweepRing.failed, null);
+  const renewQueueBefore = (await dir.sqlRows("SELECT reason, claimed_at FROM platform_l4es_cleanup WHERE id = ?", mRenew.id))[0] as any;
+  assert.equal(renewQueueBefore.reason, "expired");
+  assert.equal(renewQueueBefore.claimed_at, null);
+  const unenrolledQueueBefore = (await dir.sqlRows("SELECT reason, claimed_at FROM platform_l4es_cleanup WHERE id = ?", mUnenrolled.id))[0] as any;
+  assert.equal(unenrolledQueueBefore.reason, "expired");
+  assert.equal(unenrolledQueueBefore.claimed_at, null);
+
   assert.equal((await admin("POST", `/v1/admin/workspaces/${wsRenew}/limits`, { cloud_stations: 1 })).status, 200);
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsRenewUnenrolled}/limits`, { cloud_stations: 1 })).status, 200);
   const wsRenewRow = (await dir.sqlRows("SELECT cloud_stations, cloud_stations_expires_at FROM workspaces WHERE id = ?", wsRenew))[0] as any;
   assert.equal(wsRenewRow.cloud_stations, 1);
   assert.equal(wsRenewRow.cloud_stations_expires_at, null, "positive adminSetLimits must clear cloud_stations_expires_at");
-  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", mRenew.id))[0] as any).n, 0, "unclaimed expiry cleanup must be cancelled on admin renew");
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", mRenew.id))[0] as any).n, 0, "unclaimed expiry cleanup for enrolled station must be cancelled on admin renew");
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", mUnenrolled.id))[0] as any).n, 1, "expiry cleanup for unenrolled station must NOT be cancelled on admin renew");
+
   await cronMinute(h);
-  assert.equal(plat.sandboxes.has(`monoid-${mRenew.id}`), true, "renewed station must not be deleted by cron");
+  assert.equal(plat.sandboxes.has(`monoid-${mRenew.id}`), true, "renewed enrolled station must not be deleted by cron");
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", mRenew.id))[0] as any).n, 1);
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND station = ?", wsRenew, stRenew.id))[0] as any).n, 1);
+  assert.equal(plat.sandboxes.has(`monoid-${mUnenrolled.id}`), false, "expired unenrolled station must be deleted by cron even after admin renew");
+  assert.equal(plat.volumes.has(`monoid-${mUnenrolled.id}`), false);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", mUnenrolled.id))[0] as any).n, 0);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", mUnenrolled.id))[0] as any).n, 0, "expired unenrolled station must leave zero orphan rows after cron confirms deletion");
 
-  // (c) In-flight platform create colliding with expiry: keeps 90s grace window, blocks late enroll with 404, and cleans up after 90s grace!
+  // (c) P0 barrier test: station enrolls while unexpired, then L4ES create 201 lands right after expiry -> managedMade stamps claimed_at atomically;
+  // adminSetLimits({ cloud_stations: 1 }) during paused direct DELETE must NOT cancel cleanup; after DELETE finishes, remote & local state are 100% consistent!
+  const frankTokens = await h.login("frank");
+  const frank = h.as(frankTokens);
+  const wsBarrier = ((await (await frank("POST", "/v1/workspaces", { name: "BarrierRace", invite_code: await issueTimed(20) })).json()) as { id: string }).id;
+  let barrierManagedId = "";
+  let barrierStationId = "";
+  let barrierHit = false;
+  plat.state.beforeCreate = async (sbxName: string, payload: any) => {
+    barrierManagedId = sbxName.replace(/^monoid-/, "");
+    // Station enrolls while workspace is still unexpired!
+    const st = await enrollWithToken(h, payload.secrets.STILLFAIL_ENROLL_TOKEN as string);
+    assert.equal(st.status, 200);
+    barrierStationId = st.id;
+    // Now workspace expires right before L4ES create returns 201!
+    await advanceClock(h, 25);
+  };
+  plat.state.beforeDeleteSandbox = async (sbxName: string) => {
+    if (sbxName !== `monoid-${barrierManagedId}`) return;
+    barrierHit = true;
+    // Cleanup row MUST already be claimed by managedMade!
+    const qRow = (await dir.sqlRows("SELECT reason, claimed_at FROM platform_l4es_cleanup WHERE id = ?", barrierManagedId))[0] as any;
+    assert.equal(qRow.reason, "expired");
+    assert.ok(typeof qRow.claimed_at === "number", "managedMade must atomically stamp claimed_at before direct remote DELETE");
+    // Admin renews during paused direct DELETE -> must NOT cancel claimed cleanup!
+    assert.equal((await admin("POST", `/v1/admin/workspaces/${wsBarrier}/limits`, { cloud_stations: 1 })).status, 200);
+    assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", barrierManagedId))[0] as any).n, 1, "claimed direct-delete cleanup must survive admin renew");
+  };
+  const barrierRes = await frank("POST", `/v1/workspaces/${wsBarrier}/serverless-stations`, { pool: "platform" });
+  plat.state.beforeCreate = null;
+  plat.state.beforeDeleteSandbox = null;
+  assert.equal(barrierRes.status, 404);
+  assert.equal(barrierHit, true);
+  assert.equal(plat.sandboxes.has(`monoid-${barrierManagedId}`), false);
+  assert.equal(plat.volumes.has(`monoid-${barrierManagedId}`), false);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", barrierManagedId))[0] as any).n, 0);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", barrierManagedId))[0] as any).n, 0, "no zombie managed_stations after direct-delete + concurrent admin renew");
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM station_members WHERE workspace = ? AND station = ?", wsBarrier, barrierStationId))[0] as any).n, 0, "no zombie station_members after direct-delete + concurrent admin renew");
+
+  // (d) In-flight platform create colliding with expiry: keeps 90s grace window AND keeps local placeholder row until remote deletion confirmed!
   const daveTokens = await h.login("dave");
   const dave = h.as(daveTokens);
   const wsFlight = ((await (await dave("POST", "/v1/workspaces", { name: "InFlightExp", invite_code: await issueTimed(20) })).json()) as { id: string }).id;
@@ -642,16 +707,12 @@ test("R1 P0 regressions: admin reset leaves zero zombie rows, admin renew cancel
   assert.equal(flightRes.status, 502);
   assert.ok(inFlightId !== "" && capturedEnrollTok !== "");
 
-  // Cleanup entry MUST remain queued under 90s grace even after an early cron!
+  // Cleanup entry AND local managed_stations placeholder MUST remain queued under 90s grace even after an early cron!
   await cronMinute(h);
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", inFlightId))[0] as any).n, 1, "in-flight create hitting expiry must keep 90s grace window");
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", inFlightId))[0] as any).n, 1, "expired unenrolled station must keep local placeholder until L4ES delete confirmed");
 
-  // Old enrollment token cannot enroll after expiry!
-  const lateEnroll = await enrollWithToken(h, capturedEnrollTok);
-  assert.equal(lateEnroll.status, 404);
-  assert.equal((lateEnroll.body as any)?.error, "enrollment_not_found");
-
-  // Upstream lands late during grace window; once 90s grace elapses, cron cleans up remote sandbox & volume and dequeues!
+  // Upstream lands late during grace window; once 90s grace elapses, cron cleans up remote sandbox & volume, local placeholder, and dequeues!
   plat.sandboxes.set(`monoid-${inFlightId}`, { id: 888, name: `monoid-${inFlightId}`, workspace: wsFlight, payload: {} });
   plat.volumes.add(`monoid-${inFlightId}`);
   await advanceClock(h, 95);
@@ -659,6 +720,25 @@ test("R1 P0 regressions: admin reset leaves zero zombie rows, admin renew cancel
   assert.equal(plat.sandboxes.has(`monoid-${inFlightId}`), false);
   assert.equal(plat.volumes.has(`monoid-${inFlightId}`), false);
   assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM platform_l4es_cleanup WHERE id = ?", inFlightId))[0] as any).n, 0);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM managed_stations WHERE id = ?", inFlightId))[0] as any).n, 0);
+
+  // (e) Late enroll hits stations.ts expiry branch directly BEFORE any cron/alarm sweep (while enrollment row is still in DB):
+  // returns 404 enrollment_not_found AND deletes the enrollment token!
+  const graceTokens = await h.login("grace");
+  const grace = h.as(graceTokens);
+  const wsLate = ((await (await grace("POST", "/v1/workspaces", { name: "LateEnrollDirect", invite_code: await issueTimed(20) })).json()) as { id: string }).id;
+  const madeLate = await grace("POST", `/v1/workspaces/${wsLate}/serverless-stations`, { pool: "platform" });
+  assert.equal(madeLate.status, 200);
+  const mLate = ((await madeLate.json()) as any).managed;
+  const tokLate = plat.sandboxes.get(`monoid-${mLate.id}`)!.payload.secrets.STILLFAIL_ENROLL_TOKEN as string;
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM enrollments WHERE workspace = ?", wsLate))[0] as any).n, 1);
+  // Advance clock past expiry WITHOUT running cron or alarm!
+  await advanceClock(h, 25);
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM enrollments WHERE workspace = ?", wsLate))[0] as any).n, 1, "enrollment row must still exist before direct late enroll");
+  const directLate = await enrollWithToken(h, tokLate);
+  assert.equal(directLate.status, 404);
+  assert.equal((directLate.body as any)?.error, "enrollment_not_found");
+  assert.equal(((await dir.sqlRows("SELECT COUNT(*) AS n FROM enrollments WHERE workspace = ?", wsLate))[0] as any).n, 0, "stations.ts expiry fence must delete the enrollment token");
 });
 
 test("R1 P1/P2 matrix: paid account redeem, standard backward-compat with ordinary codes, beta mix 400, concurrency race, too_many_workspaces preserves code, hub.mode=all, rig refusal, zero-station expiry event, member WS filter, and index EQP", async (t) => {
@@ -760,16 +840,23 @@ test("R1 P1/P2 matrix: paid account redeem, standard backward-compat with ordina
   assert.equal("platform_hub_opt_in" in memView, false, "member GET view must omit platform_hub_opt_in");
   const memEvents = await listenEvents(h, memTokens.access_token);
   await memEvents.take();
-  // Toggle platform_hub_opt_in false -> true; member's incremental WS event must NEVER include platform_hub_opt_in!
+  // Toggle platform_hub_opt_in false -> true AND rename workspace so member receives real incremental WS events;
+  // assert events are non-empty and NEVER include platform_hub_opt_in!
   assert.equal((await admin("POST", `/v1/admin/workspaces/${wsModeAll}/hub`, { platform_hub_opt_in: false })).status, 200);
   assert.equal((await admin("POST", `/v1/admin/workspaces/${wsModeAll}/hub`, { platform_hub_opt_in: true })).status, 200);
+  assert.equal((await otherUser("PATCH", `/v1/workspaces/${wsModeAll}`, { name: "ModeAllWs-Renamed" })).status, 200);
   const memDiffEvents = await memEvents.take();
+  assert.ok(
+    memDiffEvents.some((ev) => ev.type === "workspace" && ev.id === wsModeAll),
+    "plain member must receive non-empty incremental workspace WS events",
+  );
   for (const ev of memDiffEvents) {
     assert.equal(JSON.stringify(ev).includes("platform_hub_opt_in"), false, "member incremental WS event must not leak platform_hub_opt_in");
   }
   memEvents.ws.close();
 
-  // 8. Zero-station timed workspace expiring pushes `changed` event over /v1/events WS once (no alarm loop).
+  // 8. Zero-station timed workspace expiring via REAL Directory alarm (dir.ring()) pushes `changed` event over /v1/events WS once (no alarm loop),
+  // AND preserves #18743 storage_gib / replica_monthly_puts overrides on the same workspace!
   const zeroTokens = await h.login("zerostation");
   const zeroClient = h.as(zeroTokens);
   const zeroCode = ((await (await admin("POST", "/v1/admin/invite-codes", {
@@ -778,6 +865,8 @@ test("R1 P1/P2 matrix: paid account redeem, standard backward-compat with ordina
     platform_hub_opt_in: true,
   })).json()) as { code: string }).code;
   const wsZero = ((await (await zeroClient("POST", "/v1/workspaces", { name: "ZeroStationExp", invite_code: zeroCode })).json()) as { id: string }).id;
+  // Set #18743 replica storage quotas alongside timed cloud_stations on the same workspace.
+  assert.equal((await admin("POST", `/v1/admin/workspaces/${wsZero}/limits`, { storage_gib: 25, replica_monthly_puts: 5000 })).status, 200);
   // Seed told view via a workspace mutation so incremental diff is tracked.
   const zeroBefore = (await (await zeroClient("PATCH", `/v1/workspaces/${wsZero}`, { name: "ZeroStationExp-Seeded" })).json()) as any;
   assert.equal(zeroBefore.cloud_station.limit, 1);
@@ -785,17 +874,28 @@ test("R1 P1/P2 matrix: paid account redeem, standard backward-compat with ordina
   const zeroEvents = await listenEvents(h, zeroTokens.access_token);
   await zeroEvents.take();
   await advanceClock(h, 30);
-  await cronMinute(h);
+  // Trigger standalone Directory alarm directly (NOT cronMinute)!
+  const ring1 = await dir.ring();
+  assert.equal(ring1.failed, null);
   const zeroAfterEvents = await zeroEvents.take();
   assert.ok(
     zeroAfterEvents.some((ev) => ev.type === "workspace" && ev.id === wsZero && Array.isArray(ev.unset) && ev.unset.includes("cloud_station")),
-    "zero-station expired workspace must push incremental workspace changed event unsetting cloud_station",
+    "zero-station expired workspace alarm must push incremental workspace changed event unsetting cloud_station",
   );
-  // Second cron does NOT push duplicate expiry event.
-  await cronMinute(h);
+  // Alarm must NOT re-arm immediately for this already-notified zero-station workspace.
+  const ring2 = await dir.ring();
+  assert.equal(ring2.failed, null);
   const zeroDupEvents = await zeroEvents.take();
   assert.equal(zeroDupEvents.filter((ev) => ev.type === "workspace" && ev.id === wsZero).length, 0, "zero-station expiry must notify once without looping");
   zeroEvents.ws.close();
+
+  // #18743 coexistence: storage_gib & replica_monthly_puts remain intact after cloud_stations expiry!
+  const wsZeroAfterRow = (await dir.sqlRows("SELECT storage_gib, replica_monthly_puts, cloud_stations_expired_notified_at FROM workspaces WHERE id = ?", wsZero))[0] as any;
+  assert.equal(wsZeroAfterRow.storage_gib, 25, "storage_gib must remain intact after timed cloud_stations expiry");
+  assert.equal(wsZeroAfterRow.replica_monthly_puts, 5000, "replica_monthly_puts must remain intact after timed cloud_stations expiry");
+  assert.ok(typeof wsZeroAfterRow.cloud_stations_expired_notified_at === "number");
+  const wsZeroAfterView = (await (await zeroClient("GET", `/v1/workspaces/${wsZero}`)).json()) as any;
+  assert.equal("cloud_station" in wsZeroAfterView, false);
 
   // 9. P2: EXPLAIN QUERY PLAN uses partial index `managed_stations_platform_by_station`.
   const planRows = await dir.sqlRows(
