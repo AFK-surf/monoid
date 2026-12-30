@@ -64,6 +64,7 @@ pub struct ReadIndexBuilder {
   handover_open : AtomicInt
   fg_writes : AtomicInt
   bg_busy : AtomicInt
+  last_work_was_bg : AtomicInt
   woken : AtomicInt
   started : AtomicInt
   wake : Channel[Bool]
@@ -225,6 +226,7 @@ pub fn ReadIndexBuilder::new(
     handover_open: AtomicInt::new(if handover_open { 1 } else { 0 }),
     fg_writes: AtomicInt::new(0),
     bg_busy: AtomicInt::new(0),
+    last_work_was_bg: AtomicInt::new(0),
     woken: AtomicInt::new(0),
     started: AtomicInt::new(0),
     wake: Channel::new(1),
@@ -320,6 +322,7 @@ pub fn ReadIndexBuilder::start_with_gate(
   let b = ReadIndexBuilder::new(db_path, parent_stop, handover_open=handover_open)
   b.started.store(1)
   b.activate()
+  // Intentionally do not lower OS priority: this thread holds `stillfail.db` write locks, so it uses off-lock cooperative yielding to avoid SQLITE_BUSY priority inversion.
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("read_index_builder", fn() -> Unit { b.run(w) }) })
   b
 }
@@ -788,10 +791,12 @@ fn ReadIndexBuilder::run_work_with(
     ScheduleUnboundIndex | ScheduleSessionIndex | ThreadsLiveIndex | OpenedChatsLedWaitingIndex | JobEnds | JobEndedTime | JobWorkloadEnded | TurnWorkloadEnded | WorkspaceActivity | AwakeWaits | LegacySaid | LegacyAgent | LegacyLogin | LegacyEdits | ChatShare | SearchScope | SessionListAudit | SearchSidecar | JobsSearchSidecar | HistorySidecar => true
     _ => false
   }
+  self.last_work_was_bg.store(if is_bg_lane { 1 } else { 0 })
   if is_bg_lane {
     self.bg_busy.store(1)
     if self.fg_writes.load() > 0 {
       self.bg_busy.store(0)
+      self.last_work_was_bg.store(0)
       return Ok(false)
     }
   }
@@ -934,6 +939,28 @@ fn ReadIndexBuilder::run_work_with(
       }
     }
   }
+}
+
+fn ReadIndexBuilder::has_fg_waiters(self : ReadIndexBuilder) -> Bool {
+  self.waiters.with_lock(fn(ws_map) {
+    for k in ws_map.keys() {
+      match ws_map.get(k) {
+        Some(ws) => {
+          for waiter in ws {
+            if !host_runtime::cancelled(waiter.cancel) {
+              return true
+            }
+          }
+        }
+        None => ()
+      }
+    }
+    false
+  })
+}
+
+fn ReadIndexBuilder::should_yield_for_fg_reads(self : ReadIndexBuilder) -> Bool {
+  self.last_work_was_bg.load() != 0 && !self.has_fg_waiters()
 }
 
 fn ReadIndexBuilder::run(self : ReadIndexBuilder, w : World) -> Unit {

@@ -316,10 +316,12 @@ fn format_resources_snapshot(w : World, data : String, names : Map[String, Strin
     Ok(d) => d
     Err(e) => return said(503, e.message)
   }
-  let named = answer_read(w, pool_read_conn(db), data, names, reader_lang(ask.headers), "resourceChats", [
-    ("sessions", base_codec::json_arr(sessions_arr)),
-    ("viewer", viewer_json(ask.viewer)),
-  ])
+  let named = host_upkeep::with_fg_read(fn() -> host_http::Reply {
+    answer_read(w, pool_read_conn(db), data, names, reader_lang(ask.headers), "resourceChats", [
+      ("sessions", base_codec::json_arr(sessions_arr)),
+      ("viewer", viewer_json(ask.viewer)),
+    ])
+  })
   db.close()
   if named.status != 200 { return named }
   let chats_json = match base_codec::json_parse(named.body) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }

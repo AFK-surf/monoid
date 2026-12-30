@@ -327,26 +327,32 @@ fn restored_preview(db : sql_db::Db, data : String, key : String, ws : String, b
 }
 
 fn MemberSessionFile::run(self : MemberSessionFile) -> Unit {
-  if self.thumb == "restored" {
-    let version = stat_preview_version(self.uploads_dir+"/"+self.base).unwrap_or("1")
-    match station_sys::file_open_ro_under_nofollow(self.uploads_dir,self.base) {
-      Ok(ro) => {
-        let (status,headers,body) = read_session_ro_file(ro,self.base,self.kind,content_type=if self.base.ends_with(".png") { "image/png" } else { "image/jpeg" },preview_version=version)
-        if !self.base.ends_with(".poster.jpg") { headers.push(("stillfail-thumb-only","1")) }
-        self.ask.answer_headers(status,headers,body)
+  let run_read = fn() -> (Int, Array[(String, String)], String) {
+    if self.thumb == "restored" {
+      let version = stat_preview_version(self.uploads_dir+"/"+self.base).unwrap_or("1")
+      match station_sys::file_open_ro_under_nofollow(self.uploads_dir,self.base) {
+        Ok(ro) => {
+          let (status,headers,body) = read_session_ro_file(ro,self.base,self.kind,content_type=if self.base.ends_with(".png") { "image/png" } else { "image/jpeg" },preview_version=version)
+          if !self.base.ends_with(".poster.jpg") { headers.push(("stillfail-thumb-only","1")) }
+          (status,headers,body)
+        }
+        Err(_) => (404,[("content-type","application/json")],coded_body("station.files.notFound","station.files.notFound"))
       }
-      Err(_) => self.ask.answer(404,"application/json",coded_body("station.files.notFound","station.files.notFound"))
+    } else {
+      read_session_upload_disk(
+        self.uploads_dir,
+        self.base,
+        self.base,
+        self.kind,
+        thumb=self.thumb,
+        thumbs_dir=self.thumbs_dir,
+      )
     }
-    return
   }
-  let (status, hdrs, body) = read_session_upload_disk(
-    self.uploads_dir,
-    self.base,
-    self.base,
-    self.kind,
-    thumb=self.thumb,
-    thumbs_dir=self.thumbs_dir,
-  )
+  let (status, hdrs, body) = match self.ask {
+    FileAsk::Member(_) => host_upkeep::with_fg_read(run_read)
+    _ => run_read()
+  }
   self.ask.answer_headers(status, hdrs, body)
 }
 
@@ -408,7 +414,13 @@ fn read_session_archive_disk(
 }
 
 fn MemberArchiveRead::run(self : MemberArchiveRead) -> Unit {
-  let (status, hdrs, body) = read_session_archive_disk(self.room, self.out_name, self.base, self.kind, thumb=self.thumb)
+  let run_read = fn() -> (Int, Array[(String, String)], String) {
+    read_session_archive_disk(self.room, self.out_name, self.base, self.kind, thumb=self.thumb)
+  }
+  let (status, hdrs, body) = match self.ask {
+    FileAsk::Member(_) => host_upkeep::with_fg_read(run_read)
+    _ => run_read()
+  }
   let _ = station_sys::unlink(self.out_path)
   let _ = self.lock_h.unlock()
   self.ask.answer_headers(status, hdrs, body)

@@ -3,6 +3,9 @@
 // Verified under plain -Wall -Wextra -Werror, -fsanitize=address,undefined, and -fsanitize=thread.
 
 #if !defined(_WIN32) && !defined(__APPLE__)
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #define _POSIX_C_SOURCE 200809L
 #endif
 
@@ -20,6 +23,13 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#elif defined(__APPLE__)
+#include <pthread/qos.h>
+#include <sys/resource.h>
+#endif
 
 typedef void (*sf_complete)(
     void *ctx,
@@ -962,6 +972,68 @@ static void test_start_ignores_sigpipe(void) {
 }
 #endif
 
+static void *bg_io_worker(void *arg) {
+    int32_t *rc_out = (int32_t *)arg;
+#if defined(__linux__)
+    errno = 0;
+    int nice_before = getpriority(PRIO_PROCESS, 0);
+    assert(errno == 0);
+#endif
+    int32_t rc = sth_set_thread_bg_io();
+#if defined(__linux__)
+    assert(rc == 0);
+    errno = 0;
+    int nice_val = getpriority(PRIO_PROCESS, 0);
+    assert(errno == 0 && nice_val >= 10);
+    if (nice_before < 10) {
+        assert(nice_val == 10);
+    }
+#if defined(SYS_ioprio_get)
+    long ioprio = syscall(SYS_ioprio_get, 1, 0);
+    assert(ioprio == ((2 << 13) | 7));
+#endif
+#elif defined(__APPLE__)
+    assert(rc == 0);
+    // XNU applies both utility CPU scheduling and IOPOL_UTILITY disk tier through
+    // QOS_CLASS_UTILITY (leaving the separate IOPOL_SCOPE_THREAD override at IOPOL_DEFAULT).
+    assert(qos_class_self() == QOS_CLASS_UTILITY);
+#endif
+    *rc_out = rc;
+    return NULL;
+}
+
+static void test_thread_bg_io(void) {
+#if defined(__linux__)
+    errno = 0;
+    int main_nice_before = getpriority(PRIO_PROCESS, 0);
+    assert(errno == 0);
+#if defined(SYS_ioprio_get)
+    long main_ioprio_before = syscall(SYS_ioprio_get, 1, 0);
+#endif
+#elif defined(__APPLE__)
+    qos_class_t main_qos_before = qos_class_self();
+    int main_iopol_before = getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD);
+#endif
+    int32_t worker_rc = -99;
+    pthread_t t;
+    assert(pthread_create(&t, NULL, bg_io_worker, &worker_rc) == 0);
+    assert(pthread_join(t, NULL) == 0);
+#if defined(__linux__)
+    assert(worker_rc == 0);
+    errno = 0;
+    assert(getpriority(PRIO_PROCESS, 0) == main_nice_before);
+#if defined(SYS_ioprio_get)
+    assert(syscall(SYS_ioprio_get, 1, 0) == main_ioprio_before);
+#endif
+#elif defined(__APPLE__)
+    assert(worker_rc == 0);
+    assert(qos_class_self() == main_qos_before);
+    assert(getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD) == main_iopol_before);
+#else
+    (void)worker_rc;
+#endif
+}
+
 int main(void) {
     test_power();
 #ifdef __linux__
@@ -981,6 +1053,7 @@ int main(void) {
     test_event_enqueue_time();
     test_process_utils();
     sth_disable_thp();
+    test_thread_bg_io();
     sth_malloc_trim();
     test_malloc_stats();
     test_read_file_slice();
