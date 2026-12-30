@@ -1356,11 +1356,15 @@ test "hub wire sleeping lifecycle, single flight wake, and viewer refusal" {
       fn(ex) { stream.push(ex); done(effect::Exit::Succeeded(())) })
   })
   h.drain()
-  hub_must(h.text.length() == 4 && h.sent.length() == 0, "one wake and no OPEN yet")
-  let first = h.text[3]
-  hub_must(j_str(first, "type") == "client.wake" && j_str(first, "workspace") == "a" && j_str(first, "station") == "station", "valid wake request")
-  let id = j_str(first, "id")
-  h.control("{\"type\":\"client.wake.err\",\"id\":\"" + id + "\",\"code\":\"forbidden\",\"error\":\"viewer\"}")
+  hub_must(h.text.length() == 5 && h.sent.length() == 0, "one wake for each kind of request and no OPEN yet")
+  let asked = [h.text[3], h.text[4]]
+  for wake in asked {
+    hub_must(j_str(wake, "type") == "client.wake" && j_str(wake, "workspace") == "a" && j_str(wake, "station") == "station", "valid wake request")
+  }
+  hub_must(j_str(asked[0], "for") == "POST /threads/:id/messages" && j_str(asked[1], "for") == "GET /preview/:port/:path", "each says what it is for")
+  for wake in asked {
+    h.control("{\"type\":\"client.wake.err\",\"id\":\"" + j_str(wake, "id") + "\",\"code\":\"forbidden\",\"error\":\"viewer\"}")
+  }
   hub_must(out.length() == 6 && stream.length() == 1 && h.fallback.length() == 0 && h.sent.length() == 0,
     "both transports finish without opening a route")
   for got in [out[4], out[5]] {
@@ -1378,14 +1382,14 @@ test "hub wire sleeping lifecycle, single flight wake, and viewer refusal" {
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\",\"mode\":\"serverless\"}")
   let passive : Array[effect::Exit[HttpReply]] = []
   h.get("/overview", passive)
-  hub_must(h.sent.length() == 0 && h.fallback.length() == 0 && h.text.length() == 4, "passive reads never dial an offline serverless station")
+  hub_must(h.sent.length() == 0 && h.fallback.length() == 0 && h.text.length() == 5, "passive reads never dial an offline serverless station")
   match passive[0] {
     effect::Exit::Failed(effect::EffectError::Custom("station_sleeping")) => ()
     _ => panic("an offline serverless station should report station_sleeping")
   }
   let failed : Array[effect::Exit[HttpReply]] = []
   h.request("POST", "/threads/1/messages", failed, headers=[(WAKE_HEADER, "1"), ("idempotency-key", "wake-test")])
-  let rejected = j_str(h.text[4], "id")
+  let rejected = j_str(h.text[5], "id")
   h.control("{\"type\":\"client.wake.err\",\"id\":\"" + rejected + "\",\"code\":\"error\"}")
   hub_must(failed.length() == 1 && failed[0] is effect::Exit::Failed(effect::EffectError::Custom("station_wake_failed")) &&
     h.sent.length() == 0 && h.fallback.length() == 0, "a failed wake opens neither route")
@@ -1393,9 +1397,9 @@ test "hub wire sleeping lifecycle, single flight wake, and viewer refusal" {
   h.request("GET", "/chats?shared=1", out, headers=[(WAKE_HEADER, "1")])
   h.request("POST", "/threads/1/messages", out)
   h.request("GET", "/preview/80/page", direct, headers=[(WAKE_HEADER, "1")])
-  hub_must(h.text.length() == 6 && h.sent.length() == 0 && h.fallback.length() == 0 && direct.length() == 0,
-    "both Hub opens and the mesh preview wait on one wake")
-  let next = j_str(h.text[5], "id")
+  hub_must(h.text.length() == 9 && h.sent.length() == 0 && h.fallback.length() == 0 && direct.length() == 0,
+    "both Hub opens and the mesh preview wait on the wake")
+  let next = j_str(h.text[6], "id")
   h.control("{\"type\":\"client.wake.ok\",\"id\":\"" + next + "\",\"status\":\"online\"}")
   hub_must(h.station.hub_serves, "a successful wake restores the online Hub route")
   hub_must(h.sent.length() == 2 && h.fallback == ["/preview/80/page"] && hub_test_status(direct, 0) == 200, "the two Hub streams and the mesh preview start after wake")
@@ -1407,7 +1411,7 @@ test "hub wire sleeping lifecycle, single flight wake, and viewer refusal" {
   h.control("{\"type\":\"client.life\",\"workspace\":\"a\",\"station\":\"station\",\"status\":\"offline\",\"mode\":\"resident\"}")
   hub_must(!h.station.hub_serves, "an offline event drops the online Hub route")
   h.get("/overview", passive)
-  hub_must(h.fallback == ["/preview/80/page", "/overview"] && h.text.length() == 6, "an offline resident station keeps existing mesh routing")
+  hub_must(h.fallback == ["/preview/80/page", "/overview"] && h.text.length() == 9, "an offline resident station keeps existing mesh routing")
   h.stop()
 }
 

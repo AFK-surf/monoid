@@ -70,6 +70,8 @@ struct HubLife {
 
 struct HubWake {
   id : String
+  // the station (`<workspace>/<station>`), which several requests may wait for at once (`wake_k`)
+  key : String
   reply : effect::Deferred[Unit]
 }
 
