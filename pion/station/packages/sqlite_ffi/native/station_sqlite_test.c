@@ -1276,6 +1276,51 @@ static void test_rest(void) {
     REQUIRE(stq_db_rest(db) == 21 && stq_db_rest(0) == 21);
 }
 
+// `stq_refresh_cache_mem`: updates only the slot's cached page-cache bytes immediately (no 64-tick wait), does not
+// walk schema/stmt status or clear stale flags or advance the tick counter, and returns 0 on closed/invalid handles.
+static void test_refresh_cache_mem(void) {
+    int64_t before = stq_db_memory_used();
+    int64_t db = stq_open("refresh_cache.db", 2 | 64 | 32768, 250);
+    REQUIRE(db > 0);
+    sqlite3 *conn = __atomic_load_n(&g_last_opened, __ATOMIC_RELAXED);
+    int32_t rc = 0;
+    int64_t sel = stq_prepare(db, "SELECT a FROM t", -1, &rc);
+    REQUIRE(sel > 0 && rc == 0);
+    // Tick 0: refreshes schema (2048), stmt (0), cache (0).
+    REQUIRE(stq_step(sel) == 101 && stq_reset(sel) == 0);
+    int64_t base_slot = stq_db_memory_used() - before;
+    REQUIRE(base_slot == 2048);
+    int schema_reads = conn->schema_reads;
+    int stmt_reads = conn->stmt_reads;
+
+    // Tick 1: DDL marks schema stale without re-reading schema yet; grow mock schema to verify stale survives.
+    conn->schema_grown = 1024;
+    REQUIRE(stq_exec(db, "CREATE TABLE x(a)") == 0);
+    REQUIRE(conn->schema_reads == schema_reads && conn->stmt_reads == stmt_reads);
+
+    // Fill 64 pages (no 64-tick statement run): stq_db_memory_used stays stale until stq_refresh_cache_mem.
+    mock_fill_cache(conn, 64);
+    REQUIRE(stq_db_memory_used() == before + 2048);
+    int64_t refreshed = stq_refresh_cache_mem(db);
+    REQUIRE(refreshed == 2048 + 64 * 4096);
+    REQUIRE(stq_db_memory_used() == before + refreshed);
+    REQUIRE(conn->schema_reads == schema_reads && conn->stmt_reads == stmt_reads);
+
+    // Tick counter untouched: 61 more steps (ticks 2..62) do not re-read schema; 62nd step (tick 63) doesn't; tick 64 does.
+    for (int i = 0; i < 62; i++) {
+        REQUIRE(stq_step(sel) == 101 && stq_reset(sel) == 0);
+        REQUIRE(conn->schema_reads == schema_reads);
+    }
+    REQUIRE(stq_step(sel) == 101 && stq_reset(sel) == 0);
+    REQUIRE(conn->schema_reads == schema_reads + 1);
+    REQUIRE(stq_db_memory_used() == before + 2048 + 1024 + 64 * 4096);
+
+    REQUIRE(stq_finalize(sel) == 0 && stq_close(db) == 0);
+    REQUIRE(stq_refresh_cache_mem(db) == 0);
+    REQUIRE(stq_refresh_cache_mem(0) == 0);
+    REQUIRE(stq_refresh_cache_mem(-1) == 0);
+}
+
 static void *sum_db_memory(void *arg) {
     int64_t most = 0;
     for (int i = 0; i < 2000; i++) {
@@ -1577,6 +1622,7 @@ int main(void) {
     test_db_memory_stmts();
     test_release_memory();
     test_rest();
+    test_refresh_cache_mem();
     test_budgets();
     test_stop_word();
     test_unlocked_lookups();

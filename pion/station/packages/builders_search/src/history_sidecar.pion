@@ -3895,6 +3895,10 @@ pub fn HistorySidecarReader::can_reuse(self : HistorySidecarReader, expected_fid
   self.core.db.opened_file_id() == Some(expected_fid)
 }
 
+pub fn HistorySidecarReader::refresh_cache_mem(self : HistorySidecarReader) -> Unit {
+  if !self.core.closed { let _ = self.core.db.refresh_cache_mem() }
+}
+
 // ── Row decoding helpers ──
 
 fn read_history_gram(cur : sql_db::RowCursor, col : Int) -> Option[Int] {
