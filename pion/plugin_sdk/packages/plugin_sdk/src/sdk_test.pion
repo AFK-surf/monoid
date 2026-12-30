@@ -484,3 +484,122 @@ test "sdk: runtime raw and batch bypass outer JSON parsing" {
   }
   ck(runtime_http_stream_opened(opened, 2L) is None, "absent stream id")
 }
+
+fn connect_v2_plugin() -> Plugin {
+  Plugin::new().with_connect_v2(ConnectV2Plugin::{
+    start: fn(_ctx) {
+      let fx = effects()
+      let _ = fx.connect_event(proto::obj([("type", proto::js("status")), ("state", proto::js("connected"))]))
+      fx.finish()
+    },
+    stop: fn(_ctx) { done(proto::Json::Null) },
+    post: fn(_ctx, msg) { connect_post_done(proto::jstr_or(msg, "id", "m1"), thread_id=proto::jstr_or(msg, "thread", "")) },
+    card: fn(_ctx, _card) { done(proto::Json::Null) },
+    ws_frame: fn(_ctx, conn, frame) { done(proto::obj([("conn", proto::ji(conn)), ("frame", proto::js(frame))])) },
+    timer: fn(_ctx, tid) { done(proto::obj([("timer", proto::ji(tid))])) },
+    ws_closed: fn(_ctx, conn, code, reason) {
+      done(proto::obj([("conn", proto::ji(conn)), ("code", proto::ji(code)), ("reason", proto::js(reason))]))
+    },
+    edit: fn(_ctx, msg) { done(msg) },
+    delete: fn(_ctx, msg) { done(msg) },
+    typing: fn(_ctx, ch, tid, status) {
+      done(proto::obj([("channel", proto::js(ch)), ("threadId", proto::js(tid)), ("status", proto::js(status))]))
+    },
+    verify: fn(_ctx, locale) {
+      let fx = effects()
+      let _ = fx.connect_http_poll("GET", "https://api.example.com/me", [], "", "tok", 5000L)
+      fx.then("verify:" + locale)
+    },
+    media_download: fn(_ctx, file, max_bytes) {
+      let fx = effects()
+      let _ = fx.connect_http_download_media(proto::jstr_or(file, "url", "https://api.example.com/f"), [], "tok", timeout_ms=max_bytes)
+      fx.then("dl")
+    },
+    resume: fn(_ctx, state, results) {
+      match media_staged_result(results, 1L) {
+        Some((st, handle, size, sha, ct)) =>
+        done(proto::obj([("state", proto::js(state)), ("status", proto::ji(st.to_int64())), ("handle", proto::js(handle)), ("size", proto::ji(size)), ("sha", proto::js(sha)), ("ct", proto::js(ct))]))
+        None => done(proto::obj([("state", proto::js(state))]))
+      }
+    },
+  })
+}
+
+test "sdk: ConnectV2Plugin dispatches 0x0401..0x040C and effect helpers" {
+  let p = connect_v2_plugin()
+  match answer(p, proto::OP_CONNECT_START, "{}") {
+    proto::InvokeResult::Pending(es, "") => ck(es[0] is proto::Effect::EmitConnectEvent(1L, _), "connect_event emitted")
+    _ => ck(false, "expected pending connect_event")
+  }
+  match answer(p, proto::OP_CONNECT_POST, "{\"message\":{\"id\":\"ext-9\",\"thread\":\"th-1\"}}") {
+    proto::InvokeResult::Done(d) =>
+    ck(proto::jstr_or(d, "messageId", "") == "ext-9" && proto::jstr_or(d, "threadId", "") == "th-1", "connect_post_done")
+    _ => ck(false, "expected done")
+  }
+  match answer(p, proto::OP_CONNECT_WS_CLOSED, "{\"conn\":3,\"code\":1006,\"reason\":\"eof\"}") {
+    proto::InvokeResult::Done(d) =>
+    ck(proto::jint_or(d, "conn", 0L) == 3L && proto::jint_or(d, "code", 0L) == 1006L && proto::jstr_or(d, "reason", "") == "eof", "ws_closed")
+    _ => ck(false, "expected done")
+  }
+  ck(answer(p, proto::OP_CONNECT_EDIT, "{\"message\":{\"id\":\"1\"}}") is proto::InvokeResult::Done(_), "edit")
+  ck(answer(p, proto::OP_CONNECT_DELETE, "{\"message\":{\"id\":\"1\"}}") is proto::InvokeResult::Done(_), "delete")
+  match answer(p, proto::OP_CONNECT_TYPING, "{\"channel\":\"c1\",\"threadId\":\"t1\",\"status\":\"typing\"}") {
+    proto::InvokeResult::Done(d) => ck(proto::jstr_or(d, "status", "") == "typing", "typing")
+    _ => ck(false, "expected done")
+  }
+  match answer(p, proto::OP_CONNECT_VERIFY, "{\"locale\":\"zh\"}") {
+    proto::InvokeResult::Pending(es, st) => {
+      ck(st == "connect_v2:verify:zh", "verify tagged state: " + st)
+      ck(es[0] is proto::Effect::ConnectHttp(1L, _), "connect_http_poll")
+    }
+    _ => ck(false, "expected pending verify")
+  }
+  match answer(p, proto::OP_CONNECT_MEDIA_DOWNLOAD, "{\"file\":{\"url\":\"https://api.example.com/a\"},\"maxBytes\":1000}") {
+    proto::InvokeResult::Pending(es, st) => {
+      ck(st == "connect_v2:dl", "dl tagged state")
+      match es[0] {
+        proto::Effect::ConnectHttp(1L, r) => ck(r.response_mode == "stage_media" && r.timeout_ms == 1000L, "download helper")
+        _ => ck(false, "expected ConnectHttp")
+      }
+    }
+    _ => ck(false, "expected pending dl")
+  }
+  let staged = [proto::AsyncResult::MediaStaged(1L, 200, [], "mh-1", 55L, "abcd", "image/png")]
+  match answer(p, proto::OP_ASYNC_COMPLETE, proto::json_text(proto::async_request_json("connect_v2:dl", staged, 9L))) {
+    proto::InvokeResult::Done(d) =>
+    ck(proto::jstr_or(d, "handle", "") == "mh-1" && proto::jint_or(d, "size", 0L) == 55L, "media_staged_result helper")
+    _ => ck(false, "expected done")
+  }
+
+  // Upload helpers
+  let fx = effects()
+  let _ = fx.connect_http_upload_file("PUT", "https://api.example.com/u", [], "tok", "f1", "application/octet-stream", timeout_ms=2000L)
+  let _ = fx.connect_http_upload_multipart("https://api.example.com/m", [], "tok", "f2", "file", "a.png", "image/png", [("k", "v")], timeout_ms=3000L)
+  match fx.then("up") {
+    proto::InvokeResult::Pending(es, _) => {
+      ck(es.length() == 2, "two uploads")
+      match (es[0], es[1]) {
+        (proto::Effect::ConnectHttp(1L, r1), proto::Effect::ConnectHttp(2L, r2)) => {
+          ck(r1.body_file is Some(_) && r1.timeout_ms == 2000L, "upload_file")
+          ck(r2.body_file is Some(_) && r2.timeout_ms == 3000L, "upload_multipart")
+        }
+        _ => ck(false, "expected ConnectHttp")
+      }
+    }
+    _ => ck(false, "expected pending")
+  }
+
+  // v1alpha1 ConnectPlugin refuses 0x0407..0x040C instead of routing to timer
+  let v1 = Plugin::new().with_connect(ConnectPlugin::{
+    start: fn(_ctx) { done(proto::Json::Null) },
+    stop: fn(_ctx) { done(proto::Json::Null) },
+    post: fn(_ctx, _m) { done(proto::Json::Null) },
+    card: fn(_ctx, _c) { done(proto::Json::Null) },
+    ws_frame: fn(_ctx, _conn, _f) { done(proto::Json::Null) },
+    timer: fn(_ctx, _tid) { done(proto::obj([("wrong", proto::Json::Bool(true))])) },
+    resume: fn(_ctx, _s, _rs) { done(proto::Json::Null) },
+  })
+  for op in [proto::OP_CONNECT_WS_CLOSED, proto::OP_CONNECT_EDIT, proto::OP_CONNECT_DELETE, proto::OP_CONNECT_TYPING, proto::OP_CONNECT_VERIFY, proto::OP_CONNECT_MEDIA_DOWNLOAD] {
+    ck(err_code(answer(v1, op, "{}")) == "unsupported_op", "v1alpha1 refuses op " + op.to_string())
+  }
+}

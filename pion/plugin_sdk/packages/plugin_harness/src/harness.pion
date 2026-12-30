@@ -902,6 +902,9 @@ fn Harness::inject(self : Harness, secret_ref : String, u : proto::ParsedUrl, he
     return Ok(())
   }
   let plan = proto::plan_secret(self.manifest, secret_ref, u)?
+  if plan.location == "url_path" {
+    return Err(proto::policy_err("secret_location", "a `url_path` secret requires URL placeholder substitution"))
+  }
   match self.secrets.get(plan.secret_key) {
     Some(v) => {
       proto::check_secret_value(v)?
@@ -1176,6 +1179,8 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
     }
     proto::Effect::RuntimeIoWrite(id, _) | proto::Effect::RuntimeEmit(id, _) | proto::Effect::RuntimeHttpStreamOpen(id, _, _, _, _, _, _) | proto::Effect::RuntimeHttpStreamClose(id, _) =>
     proto::AsyncResult::Failed(id, "unsupported_surface", "use RuntimeDriver for provider.runtime sessions")
+    proto::Effect::EmitConnectEvent(id, _) | proto::Effect::ConnectHttp(id, _) =>
+    proto::AsyncResult::Failed(id, "unsupported_surface", "use a connect v1alpha2 host for connect_event/connect_http")
   }
 }
 

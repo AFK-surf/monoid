@@ -67,6 +67,8 @@ pub struct InjectPlan {
   pub secret_key : String
   pub header : String
   pub prefix : String
+  /// `header` (default) or `url_path`.
+  pub location : String
 }
 
 fn default_port(scheme : String) -> Int {
@@ -996,7 +998,8 @@ pub fn plan_secret(m : Manifest, secret_ref : String, u : ParsedUrl) -> Result[I
     }
     for h in spec.hosts {
       if h == u.host && u.ip.is_none() {
-        return Ok(InjectPlan::{ secret_key: s.key, header: spec.header, prefix: spec.prefix })
+        let loc = if spec.location.length() > 0 { spec.location } else { "header" }
+        return Ok(InjectPlan::{ secret_key: s.key, header: spec.header, prefix: spec.prefix, location: loc })
       }
     }
     return Err(policy_err("secret_host", "secret `" + secret_ref + "` may not be sent to " + u.host))

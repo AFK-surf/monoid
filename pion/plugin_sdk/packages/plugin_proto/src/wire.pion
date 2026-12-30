@@ -85,6 +85,12 @@ pub fn op_wires() -> Array[OpWire] {
     wire(OP_CONNECT_CARD, "connect", connect(["card"]), []),
     wire(OP_CONNECT_WS_FRAME, "connect", connect(["conn", "frame"]), []),
     wire(OP_CONNECT_TIMER, "connect", connect(["timer"]), []),
+    wire(OP_CONNECT_WS_CLOSED, "connect", connect(["conn", "code", "reason"]), []),
+    wire(OP_CONNECT_EDIT, "connect", connect(["message"]), []),
+    wire(OP_CONNECT_DELETE, "connect", connect(["message"]), []),
+    wire(OP_CONNECT_TYPING, "connect", connect(["channel", "threadId", "status"]), []),
+    wire(OP_CONNECT_VERIFY, "connect", ["config", "locale", "nowMs", "hostApi", "capabilities"], []),
+    wire(OP_CONNECT_MEDIA_DOWNLOAD, "connect", connect(["file", "maxBytes"]), []),
     wire(OP_HOOK_EVENT, "hooks", ["event", "body", "nowMs", "config", "hostApi", "capabilities"], []),
     wire(OP_CRED_REQUEST, "provider.credentials", ["key", "host", "workspace", "plugin", "nowMs", "config", "hostApi", "capabilities"], ["value"]),
     wire(
@@ -231,6 +237,27 @@ pub fn surface_capabilities_for_slot(m : Manifest, cls : OpClass, slot : String)
   }
   if may(Effect::EmitConnectMessage(1L, "", "", "")) && m.contributes.connect.is_some() {
     out.push("connect.message")
+  }
+  if may(Effect::EmitConnectEvent(1L, Json::Null)) && connect_v2(m) {
+    out.push("connect.event")
+  }
+  let empty_connect_http = ConnectHttpReq::{
+    method: "GET",
+    url: "",
+    headers: [],
+    body: "",
+    secret_ref: "",
+    body_encoding: BODY_UTF8,
+    timeout_ms: 0L,
+    body_file: None,
+    response_mode: "",
+  }
+  if may(Effect::ConnectHttp(1L, empty_connect_http)) && connect_v2(m) && caps.http.outbound.length() > 0 {
+    out.push("connect.http")
+  }
+  if connect_v2(m) && cls == OpClass::Connect &&
+  (connect_has_capability(m, "attachments_in") || connect_has_capability(m, "attachments_out")) {
+    out.push("connect.media")
   }
   if may(Effect::EmitSchedSignal(1L, "", "", "", 0L)) && caps.sched_signal_prefix.is_some() {
     out.push("sched.signal")
