@@ -89,6 +89,7 @@ pub enum TypedView {
   Terminals(TypedTerminalsView)
   Projects(TypedProjectsView)
   Project(TypedProjectDetailView)
+  Live(TypedLiveView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -626,6 +627,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Terminals(x), TypedView::Terminals(y)) => x == y
     (TypedView::Projects(x), TypedView::Projects(y)) => x == y
     (TypedView::Project(x), TypedView::Project(y)) => x == y
+    (TypedView::Live(x), TypedView::Live(y)) => x == y
     _ => false
   }
 }

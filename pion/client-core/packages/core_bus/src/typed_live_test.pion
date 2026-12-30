@@ -1,0 +1,109 @@
+test "live round-trips empty and full shapes, handles omitted/null optionals, validates exact i64, skips unknown keys, is non-sensitive" {
+  // Empty view (no transcript) serializes as "{}".
+  let empty = TypedLiveView::{ activity: None }
+  let (en, et) = view_text(TypedView::Live(empty))
+  if en != "live" || et != "{}" { panic("empty live wire mismatch: " + et) }
+  if !is_view_topic("live") { panic("live must be a view topic") }
+  if view_is_sensitive(TypedView::Live(empty)) { panic("live must not be sensitive") }
+  guard view_read("live", "{}") is Some(TypedView::Live(e1)) && e1.activity is None else {
+    panic("empty live not read")
+  }
+  guard view_read("live", "{\"activity\":null,\"rate\":42,\"steps\":[]}") is Some(TypedView::Live(e2)) && e2.activity is None else {
+    panic("null activity with extra keys rejected")
+  }
+  if !same_view(Some(TypedView::Live(e1)), Some(TypedView::Live(e2))) {
+    panic("omitted vs null activity differed")
+  }
+
+  // Full view round-trips with exact schema field order.
+  let full = "{\"activity\":{\"now\":{\"key\":\"bash\",\"text\":\"npm test\",\"mono\":true,\"important\":false,\"since\":1791000000000,\"lastProgressAt\":1791000040000,\"lastProgressClock\":\"14:20\"}}}"
+  guard view_read("live", full) is Some(TypedView::Live(v)) else { panic("full live not read") }
+  guard v.activity is Some(act) else { panic("missing activity") }
+  let n = act.now
+  if n.key != "bash" || n.text != "npm test" || n.mono != Some(true) || n.important != Some(false) ||
+  n.since != Some(1791000000000L) || n.last_progress_at != Some(1791000040000L) || n.last_progress_clock != Some("14:20") {
+    panic("live fields mismatch")
+  }
+  let (name, text) = view_text(TypedView::Live(v))
+  if name != "live" || text != full { panic("full live round-trip mismatch: " + text) }
+
+  // Unknown extra keys skipped on all three structs; explicit nulls normalize to None and re-emit null per keepNone: true.
+  let extra = "{\"rate\":12,\"activity\":{\"extra\":1,\"now\":{\"key\":\"think\",\"text\":\"Thinking\",\"mono\":null,\"important\":null,\"since\":null,\"lastProgressAt\":null,\"lastProgressClock\":null,\"z\":true}}}"
+  guard view_read("live", extra) is Some(TypedView::Live(ex)) else { panic("extra/null live rejected") }
+  let want_ex = "{\"activity\":{\"now\":{\"key\":\"think\",\"text\":\"Thinking\",\"mono\":null,\"important\":null,\"since\":null,\"lastProgressAt\":null,\"lastProgressClock\":null}}}"
+  if view_text(TypedView::Live(ex)).1 != want_ex {
+    panic("extra/null live wire mismatch: " + view_text(TypedView::Live(ex)).1)
+  }
+  guard view_read("live", "{\"activity\":{\"now\":{\"key\":\"think\",\"text\":\"Thinking\"}}}") is Some(TypedView::Live(min_v)) && same_view(Some(TypedView::Live(ex)), Some(TypedView::Live(min_v))) else {
+    panic("null vs omitted optionals differed")
+  }
+  if view_text(TypedView::Live(min_v)).1 != want_ex {
+    panic("omitted optionals live wire mismatch: " + view_text(TypedView::Live(min_v)).1)
+  }
+
+  // Exact integer representations: -0.0, 2.0, 1e2, i64 MIN/MAX.
+  let exact_nums = [
+    ("{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":-0.0,\"lastProgressAt\":2.0}}}", 0L, 2L),
+    ("{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1e2,\"lastProgressAt\":-9223372036854775808}}}", 100L, -9223372036854775808L),
+    ("{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":9223372036854775807,\"lastProgressAt\":9223372036854775807.0}}}", 9223372036854775807L, 9223372036854775807L),
+  ]
+  for tc in exact_nums {
+    guard view_read("live", tc.0) is Some(TypedView::Live(lv)) && lv.activity is Some(la) &&
+    la.now.since == Some(tc.1) && la.now.last_progress_at == Some(tc.2) else {
+      panic("exact integer rejected: " + tc.0)
+    }
+  }
+
+  // Invalid shapes rejected.
+  let bad = [
+    "null",
+    "[]",
+    "{\"activity\":[]}",
+    "{\"activity\":{}}",
+    "{\"activity\":{\"now\":null}}",
+    "{\"activity\":{\"now\":{}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\"}}}",
+    "{\"activity\":{\"now\":{\"text\":\"t\"}}}",
+    "{\"activity\":{\"now\":{\"key\":1,\"text\":\"t\"}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":null}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"mono\":1}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"important\":\"true\"}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1.5}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":9223372036854775808}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":-9223372036854775809}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1e20}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":\"100\"}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":false}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"lastProgressAt\":1.5}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"lastProgressAt\":9223372036854775808}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"lastProgressAt\":true}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"lastProgressClock\":14}}}",
+  ]
+  for s in bad {
+    if view_read("live", s) is Some(_) { panic("invalid live accepted: " + s) }
+  }
+
+  // Equality checks across fields.
+  let copy_v = TypedLiveView::{
+    activity: Some(TypedActivity::{
+      now: TypedActivityNow::{
+        key: n.key,
+        text: n.text,
+        mono: n.mono,
+        important: n.important,
+        since: n.since,
+        last_progress_at: n.last_progress_at,
+        last_progress_clock: n.last_progress_clock,
+      },
+    }),
+  }
+  if !same_view(Some(TypedView::Live(v)), Some(TypedView::Live(copy_v))) { panic("equal live differed") }
+  if same_view(Some(TypedView::Live(v)), Some(TypedView::Live(empty))) { panic("full vs empty live matched") }
+  if same_view(Some(TypedView::Live(v)), Some(TypedView::Live(TypedLiveView::{ activity: Some(TypedActivity::{ now: TypedActivityNow::{ ..n, text: "other" } }) }))) {
+    panic("same_view ignored text change")
+  }
+  if same_view(Some(TypedView::Live(v)), Some(TypedView::Live(TypedLiveView::{ activity: Some(TypedActivity::{ now: TypedActivityNow::{ ..n, last_progress_at: Some(1L) } }) }))) {
+    panic("same_view ignored last_progress_at change")
+  }
+  if same_view(Some(TypedView::Live(v)), None) { panic("same_view equated Some and None") }
+}

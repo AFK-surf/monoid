@@ -5,6 +5,7 @@
 // again, and nothing of it once the workspace is taken away.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "sql"
 import "store"
@@ -504,4 +505,90 @@ test "runtime: a session chat with no thread reports its station's 404 on the he
   let _ = drain_and_emit(sess)
   rlh_must(emitted_text().contains("\"id\":96,\"error\":{\"code\":\"http_404\",\"message\":\"对话不存在\""),
     "the existing session page reports the missing chat: " + emitted_text())
+}
+
+test "runtime: live goes whole and typed on the native bus, stays quiet when unchanged, and updates on cross-minute progress" {
+  let h = Harness::new()
+  rlh_transcripts(h)
+  let sess = signed_in_session(h)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  let station = IT_WS1 + "/" + IT_ST1
+  let st = rlh_station()
+  sess.core.attach_station_transport(station, st.transport(), workspace=IT_WS1)
+  let base_ms = 1796082670000L
+  sess.core.set_choose_host(fn(addr : String) -> Bool { is_station_online(sess, addr) }, fn() -> Int64 { base_ms + h.rt.now() })
+  let _ = h.rt.run_ready()
+  let _ = core_bus::enable(typed=true)
+  let take_live = fn(id : Int64) -> (Array[core_bus::TypedLiveView], String) {
+    let views : Array[core_bus::TypedLiveView] = []
+    let other = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Live(v)) => views.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        core_bus::CoreFrameKind::Ok(_, _) => ()
+        _ => other.write_string("?")
+      }
+    }
+    (views, other.to_string())
+  }
+  // 1) Initial subscribe before timeline arrives delivers one Typed(Live) frame (no Value/Delta).
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":80,\"subscribe\":{\"topic\":\"live\",\"station\":\"" + station + "\",\"key\":\"k1\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (init_v, init_o) = take_live(80L)
+  rlh_must(init_v.length() == 1 && init_o == "", "initial live must be one Typed frame: " + init_o)
+  rlh_must(init_v[0].activity is None, "initial live before timeline must have activity: None")
+  // 2) Timeline reply + phase event emits Typed(Live) on native bus.
+  unsafe { pion_rt_test_emitted_clear() }
+  st.answer(RLH_LATEST, 200, rlh_page(300, 200, 500))
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (loaded_v, loaded_o) = take_live(80L)
+  rlh_must(loaded_v.length() == 1 && loaded_o == "", "timeline load must emit one Typed frame: " + loaded_o)
+  rlh_must(loaded_v[0].activity is Some(_), "timeline load must populate activity")
+  // Send a phase event at the current clock minute.
+  let phase_ev = base_codec::json_obj([
+    ("key", base_codec::json_str("k1")),
+    ("type", base_codec::json_str("step")),
+    ("event", base_codec::json_obj([("kind", base_codec::json_str("phase")), ("phase", base_codec::json_str("requesting"))])),
+  ])
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.station_memory_told(station, "live", phase_ev)
+  let _ = drain_and_emit(sess)
+  let (p1_v, p1_o) = take_live(80L)
+  rlh_must(p1_v.length() == 1 && p1_o == "", "phase event must emit one Typed frame: " + p1_o)
+  guard p1_v[0].activity is Some(a1) && a1.now.key == "requesting" else { panic("expected requesting activity") }
+  rlh_must(a1.now.last_progress_at == Some(1796082660000L), "p1 last_progress_at must floor base_ms")
+  // 3) Repeating the same event within the same minute emits 0 frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.station_memory_told(station, "live", phase_ev)
+  let _ = drain_and_emit(sess)
+  let (dup1_v, dup1_o) = take_live(80L)
+  rlh_must(dup1_v.length() == 0 && dup1_o == "", "unchanged live in same minute must emit 0 frames: " + dup1_o)
+  // 4) Progress crossing a minute boundary emits one Typed(Live) frame (no Value/Delta).
+  h.rt.advance(60000)
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.station_memory_told(station, "live", phase_ev)
+  let _ = drain_and_emit(sess)
+  let (p2_v, p2_o) = take_live(80L)
+  rlh_must(p2_v.length() == 1 && p2_o == "", "cross-minute progress must emit one Typed frame: " + p2_o)
+  guard p2_v[0].activity is Some(a2) && a2.now.key == "requesting" && a2.now.text == a1.now.text else {
+    panic("expected requesting activity with same text across minute boundary")
+  }
+  rlh_must(a2.now.last_progress_at == Some(1796082720000L) && a2.now.last_progress_at != a1.now.last_progress_at, "last_progress_at must advance across minute")
+  // 5) Repeating again in the new minute stays silent (0 frames).
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.station_memory_told(station, "live", phase_ev)
+  let _ = drain_and_emit(sess)
+  let (dup2_v, dup2_o) = take_live(80L)
+  rlh_must(dup2_v.length() == 0 && dup2_o == "", "unchanged live after minute bump must emit 0 frames: " + dup2_o)
+  core_bus::disable()
 }

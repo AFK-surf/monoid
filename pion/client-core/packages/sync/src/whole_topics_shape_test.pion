@@ -1792,3 +1792,121 @@ test "projects and project as sent are ProjectsView and ProjectDetailView: empty
     panic("core_bus accepted 2^63 overflow in ProjectDetailView")
   }
 }
+
+test "live as sent is Live: empty, full activity.now, producer non-finite/fractional/overflow Double handling, and evaluator check" {
+  let sent = fn(v : core_bus::TypedLiveView, what : String, want : String) {
+    ans_is("Live", "live", core_bus::TypedView::Live(v), what, full=true)
+    let (tname, wire) = core_bus::view_text(core_bus::TypedView::Live(v))
+    if tname != "live" || wire != want {
+      panic("live wire mismatch for " + what + ": want " + want + " got " + wire)
+    }
+  }
+  sent(core_bus::TypedLiveView::{ activity: None }, "empty", "{}")
+  let full = core_bus::TypedLiveView::{
+    activity: Some(core_bus::TypedActivity::{
+      now: core_bus::TypedActivityNow::{
+        key: "bash",
+        text: "npm test",
+        mono: Some(true),
+        important: Some(true),
+        since: Some(1791000000000L),
+        last_progress_at: Some(1791000040000L),
+        last_progress_clock: Some("14:20"),
+      },
+    }),
+  }
+  sent(full, "full", "{\"activity\":{\"now\":{\"key\":\"bash\",\"text\":\"npm test\",\"mono\":true,\"important\":true,\"since\":1791000000000,\"lastProgressAt\":1791000040000,\"lastProgressClock\":\"14:20\"}}}")
+  // Producer check: non-finite / fractional / out-of-range Double timestamps are omitted cleanly instead of overflowing or forging 0/00:00.
+  let base = present::history_activity_timeline([], [], "en")
+  let want_odd = "{\"activity\":{\"now\":{\"key\":\"requesting\",\"text\":\"Requesting\",\"mono\":null,\"important\":null,\"since\":null,\"lastProgressAt\":null,\"lastProgressClock\":null}}}"
+  let odd_since = [1.5, 1.0 / 0.0, 0.0 / 0.0, 9223372036854775808.0, 1e25]
+  for ts in odd_since {
+    let live_in = base_codec::json_obj([
+      ("phase", base_codec::json_obj([("phase", base_codec::json_str("requesting")), ("since", base_codec::Json::Num(ts, ""))])),
+    ])
+    let act = present::history_activity_typed(live_in, base, "en")
+    if act.now.since is Some(_) || act.now.last_progress_at is Some(_) || act.now.last_progress_clock is Some(_) {
+      panic("invalid timestamp must omit since/lastProgressAt/lastProgressClock")
+    }
+    sent(core_bus::TypedLiveView::{ activity: Some(act) }, "odd double", want_odd)
+  }
+  // Valid earlier progress is preserved when a later flight step carries a fractional startedAt=1.5.
+  let mixed_in = base_codec::json_obj([
+    ("steps", base_codec::json_arr([base_codec::json_obj([("step", base_codec::json_str("text")), ("startedAt", base_codec::json_num(1.5))])])),
+    ("phase", base_codec::json_obj([("phase", base_codec::json_str("starting")), ("since", base_codec::json_num(1791000010000.0))])),
+  ])
+  let mixed_act = present::history_activity_typed(mixed_in, base, "en", offset_min=0)
+  if mixed_act.now.since is Some(_) || mixed_act.now.last_progress_at != Some(1791000000000L) || mixed_act.now.last_progress_clock != Some("04:00") {
+    panic("valid progress must not be clobbered by fractional startedAt")
+  }
+  sent(core_bus::TypedLiveView::{ activity: Some(mixed_act) }, "mixed valid+fractional", "{\"activity\":{\"now\":{\"key\":\"write\",\"text\":\"Writing\",\"mono\":null,\"important\":null,\"since\":null,\"lastProgressAt\":1791000000000,\"lastProgressClock\":\"04:00\"}}}")
+  // Large Int64 near 2^63 with positive timezone offset uses pure Int64 floor + double day-modulo (no Double rounding, no overflow).
+  let big_act = present::history_activity_typed(base_codec::json_obj([
+    ("phase", base_codec::json_obj([("phase", base_codec::json_str("starting")), ("since", base_codec::json_num(9223372036854774784.0))])),
+  ]), base, "en", offset_min=480)
+  if big_act.now.since != Some(9223372036854774784L) || big_act.now.last_progress_at != Some(9223372036854720000L) || big_act.now.last_progress_clock != Some("15:12") {
+    panic("large Int64 minute/clock wrong")
+  }
+  sent(core_bus::TypedLiveView::{ activity: Some(big_act) }, "large Int64 +480", "{\"activity\":{\"now\":{\"key\":\"starting\",\"text\":\"Starting\",\"mono\":null,\"important\":null,\"since\":9223372036854774784,\"lastProgressAt\":9223372036854720000,\"lastProgressClock\":\"15:12\"}}}")
+  // Negative timestamps floor downward cleanly in Int64.
+  let neg_cases = [(-1.0, 0, -60000L, "23:59"), (-60000.0, 0, -60000L, "23:59"), (-60001.0, 480, -120000L, "07:58")]
+  for nc in neg_cases {
+    let na = present::history_activity_typed(base_codec::json_obj([
+      ("phase", base_codec::json_obj([("phase", base_codec::json_str("starting")), ("since", base_codec::json_num(nc.0))])),
+    ]), base, "en", offset_min=nc.1)
+    if na.now.last_progress_at != Some(nc.2) || na.now.last_progress_clock != Some(nc.3) {
+      panic("negative Int64 minute/clock wrong")
+    }
+  }
+  // Valid integer timestamp passes both present::conforms_shape and core_bus::view_read.
+  let ok_act = present::history_activity_typed(base_codec::json_obj([
+    ("phase", base_codec::json_obj([("phase", base_codec::json_str("starting")), ("since", base_codec::json_num(1791000010000.0))])),
+  ]), base, "en", offset_min=0)
+  if ok_act.now.since != Some(1791000010000L) || ok_act.now.last_progress_at != Some(1791000000000L) || ok_act.now.last_progress_clock != Some("04:00") {
+    panic("valid live activity timestamps wrong")
+  }
+  ans_is("Live", "live", core_bus::TypedView::Live(core_bus::TypedLiveView::{ activity: Some(ok_act) }), "producer", full=true)
+  // Evaluator check: absent transcript returns TypedView::Live(activity: None).
+  let r = cgk_rig(1, 1)
+  let st = r.addrs[0]
+  let t = gpu_test_topic(st, "missing", false, live=true)
+  match r.core.evaluate_live_topic(1L, t) {
+    Some(protocol::CoreEvent::View(1L, core_bus::TypedView::Live(v))) => {
+      if v.activity is Some(_) { panic("missing transcript must yield activity: None") }
+      ans_is("Live", "live", core_bus::TypedView::Live(v), "eval empty", full=true)
+    }
+    _ => panic("evaluate_live_topic must emit CoreEvent::View(_, TypedView::Live(_))")
+  }
+  let _ = r.core.transcript_view_or_new(st, "main")
+  let t2 = gpu_test_topic(st, "main", false, live=true)
+  match r.core.evaluate_live_topic(2L, t2) {
+    Some(protocol::CoreEvent::View(2L, core_bus::TypedView::Live(v))) => {
+      if v.activity is None { panic("present transcript must yield activity: Some(_)") }
+      ans_is("Live", "live", core_bus::TypedView::Live(v), "eval present", full=true)
+    }
+    _ => panic("evaluate_live_topic must emit CoreEvent::View(_, TypedView::Live(_))")
+  }
+  let accepted = [
+    "{}",
+    "{\"activity\":null}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"mono\":null,\"important\":null,\"since\":null,\"lastProgressAt\":null,\"lastProgressClock\":null}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":2.0,\"lastProgressAt\":1e2}}}",
+  ]
+  for raw in accepted {
+    if !present::conforms_shape("Live", cst_parse(raw)) { panic("present rejected valid Live: " + raw) }
+    if core_bus::view_read("live", raw) is None { panic("core_bus rejected valid Live: " + raw) }
+  }
+  let rejected = [
+    "{\"activity\":{}}",
+    "{\"activity\":{\"now\":{}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\"}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1.5}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"since\":1e20}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"lastProgressAt\":\"10\"}}}",
+    "{\"activity\":{\"now\":{\"key\":\"k\",\"text\":\"t\",\"mono\":1}}}",
+  ]
+  for raw in rejected {
+    if present::conforms_shape("Live", cst_parse(raw)) { panic("present accepted invalid Live: " + raw) }
+    if core_bus::view_read("live", raw) is Some(_) { panic("core_bus accepted invalid Live: " + raw) }
+  }
+}
