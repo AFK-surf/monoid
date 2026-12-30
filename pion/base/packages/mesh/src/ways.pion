@@ -1143,6 +1143,9 @@ fn Mesh::retire(self : Mesh, place : Place, link : Link) -> Unit {
   }
   ws.all = kept
   self.retiring.push(link)
+  if !link.close_sent && !link.gone.is_done() {
+    let _ = link.retiring.succeed(())
+  }
   self.linked_end(link)
   let _ = self.fibers.fork_named("mesh retire", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     effect::sleep_later_k(retire_ms, true, fn(ex : effect::Exit[Unit]) -> Unit {
