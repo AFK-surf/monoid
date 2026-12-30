@@ -333,12 +333,12 @@ test "r2 p1-5: manual trigger blocked on non-live sessions and command failures 
   js_must(jsz_check_row(db, "j_arch").1.is_none(), "archived check clears deadline")
   js_must(entries_count(db) == 0, "no alert entries for non-live schedules")
 
-  // Non-schedule watch=1 job retains existing behavior.
+  // Non-schedule watch=1 jobs do not record job_checks or emit human alert entries.
   occ_run(db, "INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES('j_watch','live','w','true','/tmp','tok-w','running',1,0,'/tmp/w.log',1)")
   da_ok(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    job_check_note_in_tx(t, "j_watch", CheckFailed, t0 + 30L, dir, urgent=true)
+    job_check_note_in_tx(t, "j_watch", CheckFailed, t0 + 30L, dir)
   }), "watch check")
-  js_must(jsz_check_row(db, "j_watch").0 == 2L && entries_count(db) == 1, "watch=1 still alerts")
+  js_must(db.first("SELECT 1 FROM job_checks WHERE job_id='j_watch'", []).unwrap_or(None).is_none() && entries_count(db) == 0, "watch=1 writes no job_checks row and does not alert")
   db.close()
   occ_rm(dir)
 }

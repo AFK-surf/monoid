@@ -28,10 +28,10 @@ test "job checks alert once for silence and recover only on a report" (w : World
   debug_assert(entries_count(db) == 0, "an explicit clean report stays quiet")
   exited(21L, 1)
   exited(23L, 1)
-  debug_assert(entries_count(db) == 1, "nonzero watch exits open one incident")
-  said("watch", "ok", 24L)
-  said("watch", "noop", 25L)
-  debug_assert(entries_count(db) == 2, "success recovers once")
+  debug_assert(entries_count(db) == 0, "non-schedule watch exits do not alert humans")
+  said("watch", "failed", 24L)
+  said("watch", "failed", 25L)
+  debug_assert(entries_count(db) == 0, "non-schedule watch reports do not alert humans")
   let notices = InboxNotices::new()
   let jobs = station_jobs::JobManager::new(data, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
   let command = fn(code : Int, at : Int64) {
@@ -43,25 +43,53 @@ test "job checks alert once for silence and recover only on a report" (w : World
   }
   command(0, 29L)
   command(1, 30L)
-  debug_assert(entries_count(db) == 2, "one ordinary failure stays quiet")
+  debug_assert(entries_count(db) == 0, "one ordinary failure stays quiet")
   command(1, 31L)
   command(1, 32L)
-  debug_assert(entries_count(db) == 3, "consecutive failures alert once")
+  debug_assert(entries_count(db) == 1, "consecutive failures alert once")
+  match db.first("SELECT notice, change FROM entries ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => {
+      let notice_raw = text_column(r, "notice")
+      let change_raw = text_column(r, "change")
+      js_must(notice_raw.contains("\"key\":\"station.notice.jobCheckFailed\""), "failed alert code key: " + notice_raw)
+      js_must(notice_raw.contains("\"failed\":true"), "failed alert flag: " + notice_raw)
+      js_must(change_raw.contains("\"jobId\":\"schedule\""), "failed alert carries change.jobId: " + change_raw)
+    }
+    _ => panic("missing failed alert entry")
+  }
   command(0, 33L)
   command(0, 34L)
-  debug_assert(entries_count(db) == 4, "the scheduled check recovers")
+  debug_assert(entries_count(db) == 2, "the scheduled check recovers")
+  match db.first("SELECT notice, change FROM entries ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => {
+      let notice_raw = text_column(r, "notice")
+      js_must(notice_raw.contains("\"key\":\"station.notice.jobCheckRecovered\""), "recovered alert code key: " + notice_raw)
+      js_must(!notice_raw.contains("\"failed\":true"), "recovered alert is not failed: " + notice_raw)
+    }
+    _ => panic("missing recovered alert entry")
+  }
   debug_assert(db.run("UPDATE job_checks SET deadline=100 WHERE job_id='schedule'", []).is_ok(), "schedule deadline")
   debug_assert(expire_job_checks(db, 99L, data).is_ok(), "before deadline")
-  debug_assert(entries_count(db) == 4, "a pending check is quiet before its deadline")
+  debug_assert(entries_count(db) == 2, "a pending check is quiet before its deadline")
   debug_assert(expire_job_checks(db, 100L, data).is_ok(), "on deadline")
   debug_assert(expire_job_checks(db, 101L, data).is_ok(), "after deadline")
-  debug_assert(entries_count(db) == 5, "a missed run alerts once")
+  debug_assert(entries_count(db) == 3, "a missed run alerts once")
+  match db.first("SELECT notice, change FROM entries ORDER BY n DESC LIMIT 1", []) {
+    Ok(Some(r)) => {
+      let notice_raw = text_column(r, "notice")
+      let change_raw = text_column(r, "change")
+      js_must(notice_raw.contains("\"key\":\"station.notice.jobCheckMissed\""), "missed alert code key: " + notice_raw)
+      js_must(notice_raw.contains("\"failed\":true"), "missed alert flag: " + notice_raw)
+      js_must(change_raw.contains("\"jobId\":\"schedule\""), "missed alert carries change.jobId: " + change_raw)
+    }
+    _ => panic("missing missed alert entry")
+  }
   said("schedule", "ok", 102L)
   said("schedule", "ok", 103L)
-  debug_assert(entries_count(db) == 6, "a late report recovers once")
+  debug_assert(entries_count(db) == 4, "a late report recovers once")
   said("watch", "failed", 104L)
   said("watch", "failed", 105L)
-  debug_assert(entries_count(db) == 7, "a watch explicitly reporting failure alerts once")
+  debug_assert(entries_count(db) == 4, "non-schedule watch failure report stays quiet to humans")
   let wake = fn(at : Int64, outcome : String, declared : Option[String]) {
     let ok = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       let run = job_runs::job_run_open_in_tx(t, "schedule", "schedule", at, "")?
@@ -82,10 +110,11 @@ test "job checks alert once for silence and recover only on a report" (w : World
   wake(107L, "failed", None)
   wake(108L, "failed", None)
   wake(109L, "failed", None)
-  js_must(entries_count(db) == 8, "failed wakes alert once")
+  js_must(entries_count(db) == 5, "failed wakes alert once")
   wake(110L, "completed", Some("waiting"))
   wake(111L, "completed", Some("all_done"))
-  js_must(entries_count(db) == 9, "successful wake recovers once")
+  js_must(entries_count(db) == 6, "successful wake recovers once")
+  js_must(db.first("SELECT 1 FROM job_checks WHERE job_id='watch'", []).unwrap_or(None).is_none(), "non-schedule watch writes no job_checks row")
   db.close()
 }
 

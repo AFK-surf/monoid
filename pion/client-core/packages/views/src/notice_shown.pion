@@ -290,6 +290,8 @@ fn notice_typed_of(j : base_codec::Json) -> core_bus::TypedNoticeShown {
     count: None,
     last_seq: None,
     opened_chat: tv_bool(j, "openedChat"),
+    job_action: None,
+    job_id: None,
   }
 }
 
@@ -309,6 +311,18 @@ pub fn notice_fields_of(
     _ => None
   }
   let mut notice_j = notice_shown(text, code, profile.is_some(), name, lang, ctx.origin)
+  let job_flag = j_bool(notice_j, "jobAction")
+  let job_id = if job_flag {
+    match base_codec::json_get(raw, "change") {
+      Some(c) => match j_opt_str(c, "jobId") {
+        Some(id) if id != "" => Some(id)
+        _ => None
+      }
+      None => None
+    }
+  } else {
+    None
+  }
   match (ctx.run_change, base_codec::json_get(raw, "change")) {
     (Some(show), Some(change)) => {
       for field in show(change, lang) {
@@ -318,6 +332,14 @@ pub fn notice_fields_of(
     _ => ()
   }
   let mut notice = notice_typed_of(notice_j)
+  if job_flag {
+    let label = if job_id.is_some() {
+      i18n::tr(lang, "core-views.notice.openJobLog")
+    } else {
+      i18n::tr(lang, "core-views.notice.openJobs")
+    }
+    notice = core_bus::TypedNoticeShown::{ ..notice, job_action: Some(label), job_id }
+  }
   let coded = match code {
     Some(c) => notice_code_says(c, profile.is_some())
     None => None
@@ -416,7 +438,7 @@ pub fn settle_notices(
 /// Whether a notice offers anything to press of its own.
 fn notice_offers(n : core_bus::TypedNoticeShown) -> Bool {
   if n.software.is_some() { return true }
-  for offer in [n.profile_action, n.proxy_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
+  for offer in [n.profile_action, n.proxy_action, n.job_action, n.retry_session, n.again_session, n.continue_session, n.compact_session, n.reassign_session] {
     if offer.unwrap_or("") != "" { return true }
   }
   false

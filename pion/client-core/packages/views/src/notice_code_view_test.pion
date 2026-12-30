@@ -391,6 +391,25 @@ test "opened-chat notices are marked openedChat in both coded and legacy paths" 
   ncc_must(j_bool(ncc_notice(ms[4]), "openedChat"), "legacy en opened chat sets openedChat")
 }
 
+test "scheduled job check alerts carry jobAction and jobId while recovered stays a plain fact" {
+  let failed_with_id = ncc_msg(1, "⚠️ nightly-health-check：检查失败或没有回执。请查看任务日志。", code="{\"key\":\"station.notice.jobCheckFailed\",\"args\":{\"name\":\"nightly-health-check\"},\"failed\":true}", extra=",\"change\":{\"jobId\":\"sched-1\"}") // non-ui: fixture text
+  let missed_legacy = ncc_msg(2, "⚠️ nightly-health-check：检查逾期或结束时没有回执。请查看任务日志。", code="{\"key\":\"station.notice.jobCheckMissed\",\"args\":{\"name\":\"nightly-health-check\"},\"failed\":true}") // non-ui: fixture text
+  let recovered = ncc_msg(3, "nightly-health-check：检查已恢复并报告成功。", code="{\"key\":\"station.notice.jobCheckRecovered\",\"args\":{\"name\":\"nightly-health-check\"}}") // non-ui: fixture text
+  let ms = ncc_chat([failed_with_id, missed_legacy, recovered], "zh")
+  let n0 = ncc_notice(ms[0])
+  let n1 = ncc_notice(ms[1])
+  let n2 = ncc_notice(ms[2])
+  ncc_must(j_bool(n0, "failed"), "jobCheckFailed failed=true")
+  ncc_must(j_opt_str(n0, "jobAction") == Some("查看任务日志"), "with change.jobId label: " + base_codec::json_stringify(n0)) // non-ui: zh assertion
+  ncc_must(j_opt_str(n0, "jobId") == Some("sched-1"), "with change.jobId id: " + base_codec::json_stringify(n0))
+  ncc_must(j_bool(n1, "failed"), "jobCheckMissed failed=true")
+  ncc_must(j_opt_str(n1, "jobAction") == Some("打开后台任务"), "legacy without jobId label: " + base_codec::json_stringify(n1)) // non-ui: zh assertion
+  ncc_must(base_codec::json_get(n1, "jobId").is_none(), "legacy without jobId omits jobId")
+  ncc_must(!j_bool(n2, "failed"), "jobCheckRecovered is not failed")
+  ncc_must(base_codec::json_get(n2, "jobAction").is_none(), "jobCheckRecovered has no action button")
+  ncc_must(base_codec::json_get(n2, "jobId").is_none(), "jobCheckRecovered omits jobId")
+}
+
 test "only a region refusal routes the profile action to the station environment" {
   let profile = ",\"profile\":\"subscription\""
   let refused = ncc_msg(1, "provider failure", code="{\"key\":\"station.notice.refused\",\"failed\":true}", extra=profile)
