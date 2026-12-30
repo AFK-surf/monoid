@@ -302,14 +302,17 @@ test "poster: valid JPEG bytes failing to write/rename into thumbs_dir and unsta
   let ask1 = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=missing.mp4", "{}", "", 95L, inbox1)
   run_session_poster_with(miss_work, data + "/missing.mp4", thumbs, ask1)
   let (st1, _) = sw_take_reply(inbox1, 95L)
-  // 2) Valid JPEG bytes whose rename target is a directory -> 503 (works even as root).
+  // 2) Valid JPEG bytes whose rename target becomes a directory during generation -> 503 (works even as root).
   let blocked_thumbs = data + "/blocked-thumbs"
   let blocked_target = poster_path_for(film, blocked_thumbs)
-  debug_assert(station_sys::mkdir_p(blocked_target), "dir at poster path")
+  debug_assert(station_sys::mkdir_p(blocked_thumbs), "blocked thumbs dir")
   let rename_work = video_fixture_work_on(
     w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L,
     fn(_args : Array[String], _ms : Int) -> Result[String, String] { Err("ENOENT: unused") },
-    run_bytes=fn(_args : Array[String], _ms : Int) -> Result[Bytes, String] { Ok(jpeg) },
+    run_bytes=fn(_args : Array[String], _ms : Int) -> Result[Bytes, String] {
+      debug_assert(station_sys::mkdir_p(blocked_target), "dir at poster path")
+      Ok(jpeg)
+    },
   )
   let inbox_ren = host_mesh::PlaneInbox::new()
   let ask_ren = host_mesh::MemberAsk::new(pft_viewer("member", "ws1"), "GET", "/sessions/s1/poster?name=clip.mp4", "{}", "", 97L, inbox_ren)
@@ -620,6 +623,13 @@ test "poster: unreadable cached JPEG returns 503 instead of 404 when ffmpeg is m
   let cache = poster_path_for(film, thumbs)
   debug_assert(station_sys::write_file_mode(cache, jpeg, 420, false), "cache")
   debug_assert(station_sys::chmod(cache, 0), "chmod cache 000")
+  let cache_unreadable = match station_sys::file_open_ro(cache) {
+    Ok(f) => {
+      let _ = f.close()
+      false
+    }
+    Err(_) => true
+  }
   let state = poster_cache_state(cache)
   let work = video_fixture_work_on(w, PosterFlight::new(), host_runtime::CancelToken::new(), 0L, fn(_args : Array[String], _ms : Int) -> Result[String, String] {
     Err("ENOENT: ffmpeg")
@@ -630,8 +640,8 @@ test "poster: unreadable cached JPEG returns 503 instead of 404 when ffmpeg is m
   let (st, _) = sw_take_reply(inbox, 106L)
   let _ = station_sys::chmod(cache, 420)
   clone_rm_rf(data)
-  if state is PosterCache::IoError && st != 503 {
-    panic("expected 503 for unreadable cached JPEG, got " + st.to_string())
+  if cache_unreadable && (!(state is PosterCache::IoError) || st != 503) {
+    panic("expected PosterCache::IoError and 503 for unreadable cached JPEG, got " + st.to_string())
   }
 }
 

@@ -4313,6 +4313,8 @@ pub fn video_still_node(v : view::View, src : Source, station : String, owner : 
         first.set(Some(first_frame_node(v, src, station, owner, a, thumb)))
       } else if !collections::ordered_map_contains_mapkey(pv_first, thumb) {
         first_frame_start(v, thumb, a.size, fn() { first_player(src, station, owner, a) })
+      } else {
+        pv_first_arm(v, thumb)
       }
     }
   })

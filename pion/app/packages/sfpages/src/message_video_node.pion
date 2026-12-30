@@ -275,7 +275,7 @@ fn message_video_node(parent : view::View, src : sfbase::Source, tips : sf::TipL
           mark.flight_mark(loc="src/sfpages/message_video_node.pion@stillfail") |> ignore
           let label = fn() { sf::t("common.retry") }
           let retry = fn() {
-            sfbase::video_first_frame_retry(thumb())
+            sfbase::video_first_frame_retry(file_id())
             src.images.retry_poster(poster_id())
           }
           if narrow {

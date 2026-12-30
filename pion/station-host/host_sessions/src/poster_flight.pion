@@ -232,9 +232,10 @@ fn poster_ensure_outcome_with(
               outcome = PosterOutcome::Failed
             } else {
               let made_out = make(poster_path)
-              outcome = if poster_ready(poster_path) {
-                PosterOutcome::Ready(poster_path)
-              } else {
+              outcome = match poster_cache_state(poster_path) {
+                PosterCache::Ready => PosterOutcome::Ready(poster_path)
+                PosterCache::IoError => PosterOutcome::Failed
+                PosterCache::Missing | PosterCache::Corrupt =>
                 match made_out {
                   PosterOutcome::Ready(_) => PosterOutcome::Failed
                   other => other

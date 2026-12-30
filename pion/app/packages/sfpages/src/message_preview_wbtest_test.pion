@@ -946,7 +946,7 @@ test "video with failed grabbed frame falls back to ready station poster and dro
   }
 }
 
-test "small video first frame decode failure shows retry and clicking retry re-grabs once" {
+fn run_small_video_first_frame_retry(at_pos : String, miss : Result[(codec::Json, Option[Bytes]), codec::Json], fail_bytes : Bytes) -> Unit {
   sfbase::file_viewer_reset()
   let images = sfbase::ChatImages::new()
   let replies : Array[(Result[(codec::Json, Option[Bytes]), codec::Json]) -> Unit] = []
@@ -968,7 +968,7 @@ test "small video first frame decode failure shows retry and clicking retry re-g
       let col = v.box(fn(c) { c.width(.Is(Some(390.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail").padding(.Is((0.0, 200.0, 0.0, 0.0)), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
       let popup = v.box(fn(p) { p.over(.Is(true), loc="src/sfpages/message_preview_wbtest_test.pion@stillfail") |> ignore }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
       let tips = sf::TipLayer::new(fn() { Some(popup) })
-      message_files_node(col, src, tips, files_place(), fn() { if shown.get() { [video] } else { [] } }, fn() { false }, fn() { Option::None }, fn() { "" })
+      message_files_node(col, src, tips, files_place(), fn() { if shown.get() { [video] } else { [] } }, fn() { false }, fn() { Option::None }, fn() { at_pos })
       sfbase::viewer_node(v, src, fn() { v.window() })
     }, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
     |> ignore
@@ -976,45 +976,50 @@ test "small video first frame decode failure shows retry and clicking retry re-g
   }, w=390.0, h=844.0, platform=1, finish=true, loc="src/sfpages/message_preview_wbtest_test.pion@stillfail")
   shown.set(true)
   t.run_for(ui::move_most_ms)
-  // 1) Station returns 404 (missing poster) -> hidden player grabs first frame -> corrupt bytes enter image_state == -1.
-  let miss = Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_404")), ("status", codec::Json::Number(404.0, Option::None))])))
+  // 1) Station returns missing poster -> hidden player grabs first frame -> fails (corrupt bytes or empty reply).
   (replies[0])(miss)
   t.draw()
   let first_asks = collections::arr_filter(t.views(), fn(l) { l.starts_with("control ") && l.ends_with(" 21 0") }).length()
   if first_asks != 1 {
-    panic("expected first hidden player grab request, got \{first_asks}")
+    panic("expected first hidden player grab request at \{at_pos}, got \{first_asks}")
   }
   let view1 = 1
-  if !t.view_said("{\"still\":{\"view\":\{view1}},\"b\":\"\{pv_hex("MBRAWPRE".to_bytes())}\"}") {
-    panic("corrupt first frame reply")
+  if !t.view_said("{\"still\":{\"view\":\{view1}},\"b\":\"\{pv_hex(fail_bytes)}\"}") {
+    panic("failed first frame reply at \{at_pos}")
   }
   t.draw()
   t.run_for(ui::move_most_ms)
   let retry = sf::t("common.retry")
   if t.all(.ProgressBar).length() != 0 || t.query(.Button, label=retry) is Option::None {
-    panic("failed small video first frame must stop spinner and offer retry")
+    panic("failed small video first frame must stop spinner and offer retry at \{at_pos}")
   }
-  // 2) Click retry, station returns 404 again -> second hidden player grab succeeds and clears retry + spinner.
+  // 2) Click retry, station returns missing poster again -> second hidden player grab succeeds and clears retry + spinner.
   t.click(.Button, label=retry)
   t.draw()
   if replies.length() < 2 {
-    panic("expected retry poster request")
+    panic("expected retry poster request at \{at_pos}")
   }
   (replies[1])(miss)
   t.draw()
   let second_asks = collections::arr_filter(t.views(), fn(l) { l.starts_with("control ") && l.ends_with(" 21 0") }).length()
   if second_asks != 2 {
-    panic("expected second hidden player grab request after retry, got \{second_asks}")
+    panic("expected second hidden player grab request after retry at \{at_pos}, got \{second_asks}")
   }
   let view2 = 2
   if !t.view_said("{\"still\":{\"view\":\{view2}},\"b\":\"\{pv_hex(pv_png())}\"}") {
-    panic("valid retry first frame reply")
+    panic("valid retry first frame reply at \{at_pos}")
   }
   t.draw()
   t.run_for(ui::move_most_ms)
   if t.all(.ProgressBar).length() != 0 || t.query(.Button, label=retry) is Some(_) || pv_seen(t).length() != 1 {
-    panic("retried first frame must render cleanly with no retry button or spinner")
+    panic("retried first frame must render cleanly with no retry button or spinner at \{at_pos}")
   }
+}
+
+test "small video first frame decode failure shows retry and clicking retry re-grabs once" {
+  let miss_404 = Err(codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("http_404")), ("status", codec::Json::Number(404.0, Option::None))])))
+  run_small_video_first_frame_retry("m:1/f", miss_404, "MBRAWPRE".to_bytes())
+  run_small_video_first_frame_retry("m:2/q:0", Ok((codec::Json::Null, Option::None)), Bytes::new(0))
 }
 
 ///|
