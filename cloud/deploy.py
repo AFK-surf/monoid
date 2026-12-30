@@ -102,6 +102,7 @@ REVIEW = DEPLOY / "review-accounts.json"
 AFK_OIDC = DEPLOY / "afk-oidc.json"
 APPLE = DEPLOY / "apple.json"
 L4ES_OAUTH = DEPLOY / "l4es-oauth.json"
+L4ES_PLATFORM = DEPLOY / "l4es-platform.json"
 FEEDBACK = DEPLOY / "feedback-token"
 STRIPE_CONFIG = DEPLOY / "stripe-config.json"
 AFK_CAN_DELETE_TOKEN = DEPLOY / "afk-can-delete-token"
@@ -359,7 +360,7 @@ def wrangler(*args, env=None, capture=False, input=None):
 
 # The API's secrets that are there only while something is (src/move.ts MOVING, src/guests.ts the rest): `secret bulk`
 # only adds and changes, so one this deploy does not give is taken away, else a cloud once MOVING stays so.
-SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "AFK_OIDC_PRIMARY", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN")
+SWITCHED = ("AFK_OIDC_ISSUER", "AFK_OIDC_CLIENT_ID", "AFK_OIDC_CLIENT_SECRET", "AFK_OIDC_NAME", "AFK_OIDC_PRIMARY", "MOVING", "FORWARD_TO", "FORWARD_SECRET", "GUESTS", "CI_NATIVE_R2_SIGNER", "L4ES_CLIENT_ID", "L4ES_CLIENT_SECRET", "L4ES_PLATFORM_JSON", "STRIPE_CONFIG", "AFK_CAN_DELETE_TOKEN")
 
 
 def drop_unset(given: dict, local: Path, env) -> None:
@@ -602,6 +603,33 @@ def l4es() -> dict:
     if not isinstance(data, dict) or not all(isinstance(data.get(k), str) and data[k].strip() for k in ("client_id", "client_secret")):
         sys.exit(f"{L4ES_OAUTH}: expected {{client_id, client_secret}}")
     return {"L4ES_CLIENT_ID": data["client_id"].strip(), "L4ES_CLIENT_SECRET": data["client_secret"].strip()}
+
+
+def l4es_platform() -> dict:
+    if not L4ES_PLATFORM.exists():
+        print(f"note: {L4ES_PLATFORM} is missing; platform cloud stations are disabled")
+        return {}
+    raw = L4ES_PLATFORM.read_text().strip()
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        sys.exit(f"{L4ES_PLATFORM}: expected {{url, org_id, token}}")
+    if not isinstance(data, dict):
+        sys.exit(f"{L4ES_PLATFORM}: expected {{url, org_id, token}}")
+    raw_url = data.get("url")
+    if not isinstance(raw_url, str) or not raw_url or any(c.isspace() for c in raw_url) or "?" in raw_url or "#" in raw_url:
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// URL without userinfo, query, or hash")
+    parsed = urllib.parse.urlparse(raw_url)
+    if parsed.scheme != "https" or not parsed.netloc or parsed.username or parsed.password or parsed.params or parsed.query or parsed.fragment:
+        sys.exit(f"{L4ES_PLATFORM}: url must be a valid https:// URL without userinfo, query, or hash")
+    clean_url = raw_url.rstrip("/")
+    org_id = data.get("org_id")
+    if isinstance(org_id, bool) or not isinstance(org_id, int) or org_id <= 0:
+        sys.exit(f"{L4ES_PLATFORM}: org_id must be a positive integer")
+    token = data.get("token")
+    if not isinstance(token, str) or not token or any(c.isspace() for c in token):
+        sys.exit(f"{L4ES_PLATFORM}: token must be a non-empty string without whitespace")
+    return {"L4ES_PLATFORM_JSON": json.dumps({"url": clean_url, "org_id": org_id, "token": token})}
 
 
 def feedback() -> dict:
@@ -860,6 +888,7 @@ def main() -> None:
         print("afk", "present" if AFK_OIDC.exists() else f"missing: no AFK sign-in without {AFK_OIDC}")
         print("apple", "present" if APPLE.exists() else f"missing: no Sign in with Apple without {APPLE}")
         print("l4es", "present" if L4ES_OAUTH.exists() else f"missing: no L4ES connections without {L4ES_OAUTH}")
+        print("l4es-platform", "present" if L4ES_PLATFORM.exists() else f"missing: platform cloud stations disabled without {L4ES_PLATFORM}")
         print("stripe", "present" if STRIPE_CONFIG.exists() else f"missing: billing disabled without {STRIPE_CONFIG}")
         print("afk-can-delete", "present" if AFK_CAN_DELETE_TOKEN.exists() else f"missing: AFK delete pre-check disabled without {AFK_CAN_DELETE_TOKEN}")
         print("beta zone", beta_zone(), "active" if beta_ready(account) else "not active: web-beta and site-beta will be skipped")
@@ -919,8 +948,10 @@ def main() -> None:
         ci_native_signer = ci_r2_signer(account, os.getenv("CLOUDFLARE_API_TOKEN", ""))
     if "api" in parts and (not args.dry_run or STRIPE_CONFIG.exists()):
         stripe()
+    if "api" in parts and (not args.dry_run or L4ES_PLATFORM.exists()):
+        l4es_platform()
     secrets_of = {
-        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **telemetry(), **push(), **review(), **feedback(), **stripe(), **afk_can_delete(), **guests(),
+        "api": lambda: {**keys(), "GOOGLE_CLIENT_SECRET": web["client_secret"], **apple(), **afk(), **l4es(), **l4es_platform(), **telemetry(), **push(), **review(), **feedback(), **stripe(), **afk_can_delete(), **guests(),
                         **({CI_NATIVE_SECRET: ci_native_signer} if ci_native_signer else {})},
         # RELAY_TOKEN_KEYS: the grant key's public half, which relay tokens are signed with (grants.ts signRelayToken).
         "relay": lambda: {"ADMIN_TOKEN": keys()["ADMIN_TOKEN"], "RELAY_TOKEN_KEYS": json.loads(keys()["GRANT_SIGNING_JWK"])["x"]},

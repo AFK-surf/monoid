@@ -118,7 +118,7 @@ test("concurrent wakes use the first saved sandbox id and stop after deletion", 
   assert.equal(compute.recoverSandbox(WS, managed.id, station, 35), 35);
   assert.equal(compute.recoverSandbox(WS, managed.id, station, 36), 35);
   db.run("UPDATE managed_stations SET external_id = '' WHERE id = ?", managed.id);
-  assert.deepEqual(await compute.wakeTarget(WS, station), { url: "https://l4es.example", org_id: 21, token: "tok-initial", managed: managed.id, sandbox_id: null });
+  assert.deepEqual(await compute.wakeTarget(WS, station), { url: "https://l4es.example", org_id: 21, token: "tok-initial", pool: "workspace", managed: managed.id, sandbox_id: null });
   db.run("DELETE FROM managed_stations WHERE id = ?", managed.id);
   assert.equal(compute.recoverSandbox(WS, managed.id, station, 37), null);
 });
@@ -128,7 +128,7 @@ test("a sandbox id can arrive after enrollment", async (t) => {
   const { managed, token } = await compute.createManaged(OWNER, WS, "standard", "linux");
   const station = "d".repeat(64);
   compute.enrolled(await digest(token), station);
-  const target = { url: "https://l4es.example", org_id: 21, token: "tok-initial", managed: managed.id };
+  const target = { url: "https://l4es.example", org_id: 21, token: "tok-initial", pool: "workspace", managed: managed.id };
   assert.deepEqual(await compute.wakeTarget(WS, station), { ...target, sandbox_id: null });
   compute.managedMade(WS, managed.id, 34);
   assert.equal(compute.recoverSandbox(WS, managed.id, station, 35), 34);

@@ -37,7 +37,7 @@ import { DirectoryIndexes } from "./directory/indexes";
 import { DirectoryLocks, type LockRequestNotify, type MovedReturn } from "./directory/locks";
 import { DirectoryMembers } from "./directory/members";
 import { DirectoryReferrals, type ReferralView } from "./directory/referrals";
-import { DirectoryCompute, SEALED, type ManagedSize, type ManagedSystem, type Unstarted } from "./directory/l4es";
+import { DirectoryCompute, SEALED, type ManagedPool, type ManagedSize, type ManagedSleepMode, type ManagedSystem, type Unstarted } from "./directory/l4es";
 import { DirectoryGarden } from "./directory/garden";
 import { seal, unseal } from "./sealed";
 
@@ -144,15 +144,16 @@ export class CoreDirectory extends DurableObject<Env> {
       memberCap: (workspace) => this.#workspaces.memberCap(workspace),
       stationCap: (workspace) => this.#workspaces.stationCap(workspace),
       rigCap: (workspace) => this.#workspaces.rigCap(workspace),
+      workspaceCaps: (workspace) => this.#workspaces.workspaceCaps(workspace),
       seats: (workspace, invited) => this.#workspaces.seats(workspace, invited),
       addEmails: (by, workspace, role, wanted) => this.#members.addEmails(by, workspace, role, wanted),
       addEmailsTx: (by, workspace, role, wanted) => this.#members.addEmailsTx(by, workspace, role, wanted),
       notifyEmailsAdded: (workspace, role, joined, joinedSubs) => this.#members.notifyEmailsAdded(workspace, role, joined, joinedSubs),
       toMail: (by, workspace, joined, added, already, reportsSent) => this.#members.toMail(by, workspace, joined, added, already, reportsSent),
       forgetMailRetry: (workspace, email) => this.#members.forgetMailRetry(workspace, email),
-      enrollment: (sub, workspace, name, rig) => {
+      enrollment: (sub, workspace, name, rig, alone, skipStationCap) => {
         this.#assertWorkspaceNotDeletingSoloOwner(workspace);
-        return this.#stations.enrollment(sub, workspace, name, rig);
+        return this.#stations.enrollment(sub, workspace, name, rig, alone, skipStationCap);
       },
       left: (station, home) => this.#stations.left(station, home),
       rigsGone: (workspace, sub) => this.#stations.rigsGone(workspace, sub),
@@ -1198,11 +1199,11 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#garden.disconnect(sub, workspace);
   }
 
-  async createManaged(sub: string, workspace: string, size: ManagedSize, system: ManagedSystem) {
+  async createManaged(sub: string, workspace: string, size: ManagedSize | undefined, system: ManagedSystem = "linux", options?: { pool?: ManagedPool; sleep_mode?: ManagedSleepMode }) {
     this.#assertWorkspaceNotDeletingSoloOwner(workspace);
     this.#creatingManaged.set(workspace, (this.#creatingManaged.get(workspace) ?? 0) + 1);
     try {
-      return await this.#compute.createManaged(sub, workspace, size, system);
+      return await this.#compute.createManaged(sub, workspace, size, system, options);
     } finally {
       const next = (this.#creatingManaged.get(workspace) ?? 1) - 1;
       if (next <= 0) this.#creatingManaged.delete(workspace);
@@ -1236,6 +1237,14 @@ export class CoreDirectory extends DurableObject<Env> {
 
   managedDeleted(sub: string, workspace: string, id: string) {
     return this.#compute.deleted(sub, workspace, id);
+  }
+
+  wakeManagedTarget(sub: string, workspace: string, target: string) {
+    return this.#compute.wakeManagedTarget(sub, workspace, target);
+  }
+
+  updateManagedSleepMode(sub: string, workspace: string, target: string, sleepMode: unknown) {
+    return this.#compute.updateSleepMode(sub, workspace, target, sleepMode);
   }
 
   hubWakeTarget(jwt: string, bodySha256B64: string, workspace: string, station: string) {

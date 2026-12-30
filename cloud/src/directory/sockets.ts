@@ -837,6 +837,11 @@ export class DirectorySockets {
         relay_urls.push(url);
       }
     }
+    const managed = this.#db.one(
+      "SELECT id, pool, sleep_mode FROM managed_stations WHERE workspace = ? AND station = ? LIMIT 1",
+      row.workspace,
+      station,
+    );
     return JSON.stringify({
       type: "state",
       ...(org ? { org } : {}),
@@ -853,6 +858,13 @@ export class DirectorySockets {
       lock,
       workspaces: joined,
       ...(hub ? { hub } : {}),
+      ...(managed ? {
+        managed: {
+          id: managed.id as string,
+          pool: managed.pool === "platform" ? "platform" : "workspace",
+          sleep_mode: managed.sleep_mode === "always_on" ? "always_on" : "auto",
+        },
+      } : {}),
     });
   }
 

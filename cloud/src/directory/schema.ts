@@ -169,6 +169,8 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
     if (!marked.has(column.split(" ")[0]!)) db.run(`ALTER TABLE workspaces ADD COLUMN ${column}`);
   }
   if (!marked.has("l4es_enabled")) db.run("ALTER TABLE workspaces ADD COLUMN l4es_enabled INTEGER");
+  if (!marked.has("cloud_stations")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_stations INTEGER");
+  if (!marked.has("cloud_station_size")) db.run("ALTER TABLE workspaces ADD COLUMN cloud_station_size TEXT");
   db.ctx.storage.sql.exec(`
     CREATE TABLE IF NOT EXISTS hub_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -200,6 +202,10 @@ export function initSchema(db: DirectoryDb, runMigrations: { freePlan(): void; s
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "failed_code")) db.run("ALTER TABLE managed_stations ADD COLUMN failed_code TEXT");
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "failed_why")) db.run("ALTER TABLE managed_stations ADD COLUMN failed_why TEXT");
   if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "read_at")) db.run("ALTER TABLE managed_stations ADD COLUMN read_at INTEGER");
+  // NULL or 'workspace': workspace-bound L4ES OAuth; 'platform': platform-managed L4ES pool.
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "pool")) db.run("ALTER TABLE managed_stations ADD COLUMN pool TEXT");
+  // NULL or 'auto': sleep when idle; 'always_on': stay running 24x7.
+  if (!db.rows("PRAGMA table_info(managed_stations)").some((r) => r.name === "sleep_mode")) db.run("ALTER TABLE managed_stations ADD COLUMN sleep_mode TEXT");
   db.run("CREATE INDEX IF NOT EXISTS managed_stations_starting ON managed_stations (read_at, created_at) WHERE station IS NULL AND failed IS NULL");
   // A granted L4ES token no binding holds any more (disconnected, replaced by connecting again, its workspace deleted
   // by anyone: every way a binding goes, as these triggers see it) waits here until L4ES took it back (RFC 7009,

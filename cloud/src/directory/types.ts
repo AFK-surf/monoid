@@ -4,6 +4,7 @@ import type { MemberGiven, MemberWant } from "../membership";
 import type { Lang } from "../i18n.ts";
 import { isIconUrl } from "../icons";
 import type { Shows } from "../noticeText";
+import type { ManagedSize } from "./l4es";
 import { parseRelays } from "../relays";
 import { CLIENT_FEATURE_KEYS, ORG_MANAGED_FEATURES, type AccountEvent, type ClientFeatureKey, type ClientFeatureRule, type FeedbackReply, type OrgAuditEvent, type RigView, type Role, type ViewTold, type WorkspaceUiConfig, type WorkspaceUiPolicy, type WorkspaceView } from "../types";
 
@@ -30,12 +31,12 @@ export const LIMITS = { openInvitations: 50, pushPerUser: 32 };
  * clients show what the cloud says.
  */
 export const PLANS = {
-  free: { workspaces: 2, members: 2, stations: 3, rigs: 3 },
-  standard: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
-  pro: { workspaces: 5, members: 5, stations: 10, rigs: 10 },
-  team: { workspaces: 10, members: 20, stations: 30, rigs: 30 },
-  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60 },
-  admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE },
+  free: { workspaces: 2, members: 2, stations: 3, rigs: 3, cloud_stations: 0, cloud_station_size: null as ManagedSize | null },
+  standard: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 0, cloud_station_size: null as ManagedSize | null },
+  pro: { workspaces: 5, members: 5, stations: 10, rigs: 10, cloud_stations: 1, cloud_station_size: "standard" as ManagedSize | null },
+  team: { workspaces: 10, members: 20, stations: 30, rigs: 30, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null },
+  beta: { workspaces: 10, members: 20, stations: 60, rigs: 60, cloud_stations: 3, cloud_station_size: "large" as ManagedSize | null },
+  admin: { workspaces: 32, members: 200, stations: STATIONS_PER_WORKSPACE, rigs: RIGS_PER_WORKSPACE, cloud_stations: 10, cloud_station_size: "large" as ManagedSize | null },
 } as const;
 export type Plan = keyof typeof PLANS;
 export type PaidPlan = "pro" | "team";
@@ -51,14 +52,14 @@ export interface BillingOffer {
   interval: "month" | "year";
   amount_cents: number;
   currency: "usd";
-  limits: { workspaces: number; members: number; stations: number; rigs: number };
+  limits: { workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null };
   cloud_station: BillingCloudStationOffer;
 }
 /** What an account may create and each workspace it created may hold: its plan's, the free one raised by referrals
  * (directory/referrals.ts `freeCaps`). */
-export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number };
+export type AccountCaps = { plan: Plan; workspaces: number; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null };
 /** What a workspace may hold: its own limits (`enterprise`, one the admin made for a company), or its creator's. */
-export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number };
+export type WorkspaceCaps = { plan: Plan | "enterprise"; members: number; stations: number; rigs: number; cloud_stations: number; cloud_station_size: ManagedSize | null };
 /** An org's pool, as a workspace of it is held to it (caps.ts workspaceCapsOf). */
 export type OrgCaps = { max_seats: number; max_stations: number; max_rigs: number };
 
@@ -174,7 +175,7 @@ export const FAMILIES: Record<string, string> = {
 };
 for (const name of ["workspace", "checkWorkspaceSso", "createWorkspace", "updateWorkspace", "deleteWorkspace", "invite", "previewInvitation", "acceptInvitation", "acceptById", "declineById", "revokeInvitation",
   "feedbackOf", "memberFeedbackReply", "setRole", "removeMember", "addMembers", "mailFailed", "removeAdded", "setRelays", "setWay", "manages", "createEnrollment", "createRigEnrollment", "updateStation", "setStationMode", "removeStation", "memberRole", "recordDevice", "credentialDevice", "devices",
-  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect", "gardenFiles"]) FAMILIES[name] = "workspaces";
+  "lock", "appendLock", "clearLock", "requestLock", "lockRequests", "dropLockRequest", "readyLockRequest", "lockRequestNotify", "provisionKeys", "createProvisionKey", "revokeProvisionKey", "workspaceL4es", "l4esBeginGrant", "l4esGrantWorkspace", "l4esTakeGrant", "l4esConnect", "l4esRetired", "l4esRevoked", "l4esDisconnect", "createManaged", "managedMade", "managedFailed", "managedStarting", "managedUnstarted", "managedDeleting", "managedDeleted", "wakeManagedTarget", "updateManagedSleepMode", "gardenWorkspaceName", "gardenBeginGrant", "gardenReadGrant", "gardenDeleteGrant", "gardenConnect", "gardenDisconnect", "gardenFiles"]) FAMILIES[name] = "workspaces";
 for (const name of ["adminUsers", "setMayCreate", "adminPending", "setPending", "removePending", "setBlocked", "setBeta", "adminDeleteWorkspace", "adminCreateWorkspace", "adminSetLimits",
   "adminEnrollment", "adminWorkspaces", "inviteCodes", "createInviteCode", "revokeInviteCode", "adminFeedback", "setFeedbackStatus", "replyToFeedback", "adminLoad", "noteOperator", "isAdminAccount",
   "adminFeedbackItem", "adminAddOwners", "adminRemoveAdded", "recordAudit", "adminAudit", "auditName",
@@ -299,7 +300,7 @@ export function viewTold(before: AlikeView, now: AlikeView, manager: boolean, ui
   const was = before as unknown as Record<string, unknown>;
   const is = now as unknown as Record<string, unknown>;
   for (const key of new Set([...Object.keys(was), ...Object.keys(is)])) {
-    if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "l4es_allowed" || key === "provision_keys" || key === "operator_provision")) || key in KEYED) continue;
+    if (key === "station_memberships" || key === "multi_workspace_warnings" || (!manager && (key === "l4es" || key === "l4es_allowed" || key === "cloud_station" || key === "provision_keys" || key === "operator_provision")) || key in KEYED) continue;
     if (key === "ui_config" || key === "ui_policy") continue;
     if (!(key in is)) told.unset.push(key);
     else if (JSON.stringify(was[key]) !== JSON.stringify(is[key])) told.set[key] = is[key];
