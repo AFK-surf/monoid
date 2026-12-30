@@ -443,3 +443,15 @@ test "wave10n: S3Backup::sync respects S3_STEP_YIELD_MIN_COMMITS, cold start, wi
   rig_lg.close()
   brd_rm_rf(tmp_root)
 }
+
+test "wave10m1b: Stepped(false) does not increment commit_count or release archive gate" (_w : World) {
+  cloud_archive_gate_reset_for_test()
+  let ss = S3StepStats::new()
+  live_note_stepped_commit(false, Some(ss))
+  debug_assert(ss.commit_count == 0, "Stepped(false) must not increment commit_count")
+  debug_assert(!CLOUD_ARCHIVE_LIVE_COMMITTED.with_lock(fn(flag) { flag[0] }), "Stepped(false) must not release archive gate")
+  live_note_stepped_commit(true, Some(ss))
+  debug_assert(ss.commit_count == 1, "Stepped(true) must increment commit_count")
+  debug_assert(CLOUD_ARCHIVE_LIVE_COMMITTED.with_lock(fn(flag) { flag[0] }), "Stepped(true) must release archive gate")
+  cloud_archive_gate_reset_for_test()
+}

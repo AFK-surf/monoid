@@ -447,7 +447,7 @@ fn run_cloud_back_on(
     if drain_cloud_asks(w, stop, data, origin, archive) { continue }
     if run_manual_compaction(w, archive, startup) { startup = false; continue }
     let kick_now = match CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) { if kicks.length() > 0 { Some(kicks[0]) } else { None } }) {
-      Some(kts) if cloud_archive_can_pop_kick(data, boot_mono_ms, clock_monotonic_us() / 1000L, clock_now_ms(w), kts, last_probe_ms, last_kick_ts, fn() { (archive.cfg.disk_low)() }, fn() { cloud_archive_has_writable_live_target(w, data) }) => CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) { let k = if kicks.length() > 0 { Some(kicks[0]) } else { None }; kicks.clear(); k })
+      Some(kts) if cloud_archive_can_pop_kick(data, boot_mono_ms, clock_monotonic_us() / 1000L, clock_now_ms(w), kts, last_probe_ms, last_kick_ts, fn() { read_disk_low_paused(data) || station_ops::is_disk_low(data) }, fn() { cloud_archive_has_writable_live_target(w, data) }) => CLOUD_ARCHIVE_KICKS.with_lock(fn(kicks) { let k = if kicks.length() > 0 { Some(kicks[0]) } else { None }; kicks.clear(); k })
       _ => None
     }
     match kick_now {

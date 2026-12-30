@@ -466,6 +466,13 @@ enum LiveCommitOutcome {
   RetryKeepPacks
 }
 
+fn live_note_stepped_commit(committed : Bool, step_stats : Option[S3StepStats]) -> Unit {
+  if committed {
+    if let Some(ss) = step_stats { ss.commit_count += 1 }
+    cloud_archive_note_live_commit()
+  }
+}
+
 fn live_commit_pass(
   level : S3Level, head : station_replica::Head, originals : Bool, light : Map[String, Int64],
   tf : Map[String, Int64], retire : Bool, seen : (String) -> Unit,
