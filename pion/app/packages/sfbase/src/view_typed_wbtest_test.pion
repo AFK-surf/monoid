@@ -223,3 +223,24 @@ test "profile_models_of reads native mark, last_said, and wire JSON (bare defaul
   if profile_models_of(Some(tt_codec("{\"state\":\"fresh\",\"items\":[{\"id\":\"m1\"}]}"))) is Some(_) { panic("incomplete ProfileModel accepted") }
   if profile_models_of(Option::None) is Some(_) || profile_models_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
 }
+
+///|
+test "chat_subchats_of reads native mark, last_said, and wire JSON (minimal defaults and flat excerpt)" {
+  let raw = "{\"items\":[{\"station\":\"ws1/st1\",\"session\":\"s1\",\"title\":\"Alpha\",\"stationName\":\"Station A\",\"agents\":[{\"runtime\":\"codex\",\"agentText\":\"Codex\",\"maker\":{\"id\":\"openai\"}}],\"mark\":\"run\",\"tone\":\"busy\",\"stateText\":\"working\",\"last\":{\"seq\":2,\"preview\":\"hello\"},\"archived\":false,\"led\":true,\"since\":1234,\"foundText\":\"hello\",\"foundMarks\":[{\"from\":0,\"to\":5}]}],\"words\":[\"hello\"],\"reading\":true}"
+  guard chat_subchats_of(Some(tt_codec(raw))) is Some(a) else { panic("wire chatSubchats not decoded") }
+  if a.items.length() != 1 || a.words.items != ["hello"].take_imm() || !a.reading { panic("top fields") }
+  let h = a.items.items[0]
+  if h.station != "ws1/st1" || h.session != "s1" || h.title != "Alpha" || h.found_text != Some("hello") { panic("hit fields") }
+  guard h.found_marks is Some(ms) && ms.length() == 1 && ms.items[0].from == 0 && ms.items[0].to == 5 else { panic("foundMarks") }
+  let mark = codec::Json::String("chatSubchats mark 1")
+  guard core_bus::view_read("chatSubchats", raw) is Some(view) else { panic("chatSubchats view_read") }
+  guard dl_marked(mark, view, fn() { chat_subchats_of(Some(mark)) }) == Some(a) else { panic("native mark mismatch") }
+  let last = last_said.v
+  last_said.v = [LastSaid::{ source: made_source(), name: "chatSubchats", params: collections::ordered_map_new(), key: "k", value: mark, version: -2, typed: Some(view) }]
+  let kept = chat_subchats_of(Some(mark))
+  last_said.v = last
+  guard kept == Some(a) else { panic("last_said mismatch") }
+  guard chat_subchats_of(Some(tt_codec("{\"items\":[]}"))) is Some(empty) && empty.items.length() == 0 && empty.words.length() == 0 && !empty.reading else { panic("minimal defaults") }
+  if chat_subchats_of(Some(tt_codec("{}"))) is Some(_) { panic("missing items accepted") }
+  if chat_subchats_of(Option::None) is Some(_) || chat_subchats_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

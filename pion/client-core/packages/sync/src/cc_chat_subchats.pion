@@ -146,23 +146,19 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
   }
   let q = topic_text(topic, "q")
   let words = present::search_terms(q)
-  let words_json : Array[base_codec::Json] = []
-  for w in words {
-    words_json.push(base_codec::json_str(w))
-  }
-  let value = fn(items : Array[base_codec::Json], ws : Array[base_codec::Json], reading : Bool) -> Option[protocol::CoreEvent] {
-    Some(protocol::CoreEvent::Value(id, present::as_shaped("ChatSubchatsView", base_codec::json_obj([
-      ("items", base_codec::json_arr(items)),
-      ("words", base_codec::json_arr(ws)),
-      ("reading", base_codec::json_bool(reading)),
-    ]), tolerant=true), None))
+  let view = fn(items : Array[core_bus::TypedSubchatHit], ws : Array[String], reading : Bool) -> Option[protocol::CoreEvent] {
+    Some(protocol::CoreEvent::View(id, core_bus::TypedView::ChatSubchats(core_bus::TypedChatSubchatsView::{
+      items: core_bus::Rows::of(items),
+      words: core_bus::Rows::of(ws),
+      reading,
+    })))
   }
   let (pst, th, sess) = match self.subchats_parent(topic) {
     Some(p) => p
     None => {
       self.subchats_watch(topic, [])
       self.subchats_deps.remove(tkey)
-      return value([], words_json, false)
+      return view([], words, false)
     }
   }
   let parent = match self.chat_opened_source(pst, th, sess) {
@@ -170,7 +166,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     None => {
       self.subchats_watch(topic, [])
       self.subchats_deps.remove(tkey)
-      return value([], words_json, false)
+      return view([], words, false)
     }
   }
   let named_ids : Array[(String, String)] = []
@@ -252,29 +248,26 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       children.push((named_ost, osk))
     }
   }
-  let before : Map[String, (core_bus::TypedOpenedChat, base_codec::Json)] = match self.subchats_deps.get(tkey) { Some(d) => d.shown; None => Map::new() }
-  let shown : Map[String, (core_bus::TypedOpenedChat, base_codec::Json)] = Map::new()
+  let before : Map[String, (core_bus::TypedOpenedChat, core_bus::TypedSubchatHit)] = match self.subchats_deps.get(tkey) { Some(d) => d.shown; None => Map::new() }
+  let shown : Map[String, (core_bus::TypedOpenedChat, core_bus::TypedSubchatHit)] = Map::new()
   self.subchats_deps.set(tkey, SubchatsDeps::{ canon_pst, pst_ws, pth, psess, children, shown })
   if words.length() == 0 {
     self.subchats_watch(topic, [])
     let items : Array[core_bus::TypedOpenedChat] = []
     for e in entries { items.push(e.0) }
     let ordered = if all_places { items } else { present::opened_ordered(items) }
-    let json_items : Array[base_codec::Json] = []
+    let hits : Array[core_bus::TypedSubchatHit] = []
     for item in ordered {
-      // (an item kept as the very one it was keeps the very JSON made of it: a change of one child makes one)
+      // Reuse the exact `TypedSubchatHit` when its `TypedOpenedChat` is unchanged by pointer.
       let k = item.station + "\u{1}" + item.session
-      let made = match before.get(k) { Some((was, j)) if physical_equal(was, item) => j; _ => present::typed_to_json(item) }
+      let made = match before.get(k) {
+        Some((was, hit)) => if physical_equal(was, item) { hit } else { core_bus::TypedSubchatHit::of(item, None, None) }
+        None => core_bus::TypedSubchatHit::of(item, None, None)
+      }
       shown.set(k, (item, made))
-      json_items.push(made)
+      hits.push(made)
     }
-    if all_places {
-      // Already shaped and ordered as OpenedChat. Keep that field order on the wire.
-      return Some(protocol::CoreEvent::Value(id, base_codec::json_obj([
-        ("items", base_codec::json_arr(json_items)), ("words", base_codec::json_arr([])), ("reading", base_codec::json_bool(loading)),
-      ]), None))
-    }
-    return value(json_items, [], loading)
+    return view(hits, [], loading)
   }
   let targets : Array[(String, Int)] = []
   let stations : Array[String] = []
@@ -378,8 +371,8 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     }
     true
   }
-  // (each matched: its typed item, JSON, whether its title has the words, its place among them)
-  let matched : Array[(core_bus::TypedOpenedChat, base_codec::Json, Bool, Int)] = []
+  // (each matched: its typed item, typed hit, whether its title has the words, its place among them)
+  let matched : Array[(core_bus::TypedOpenedChat, core_bus::TypedSubchatHit, Bool, Int)] = []
   for e in entries {
     let (item, at, row, thread, idx, titled) = e
     // (a chat no one named is shown a new chat's words, which no search finds it by)
@@ -403,7 +396,6 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     if !title_hit && !state_hit && body.is_none() {
       continue
     }
-    let mut out = present::typed_to_json(item)
     let explain : Option[String] = if title_hit {
       None
     } else if state_hit && item.archived != Some(true) {
@@ -414,24 +406,30 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
         None => if state_hit { state_text } else { None }
       }
     }
+    let mut found_text : Option[String] = None
+    let mut found_marks : Option[core_bus::Rows[core_bus::TypedTextMark]] = None
     match explain {
       Some(text) => {
-        let (shown, marks) = present::excerpt(text, words)
-        if shown.length() > 0 {
-          out = present::cj_with(out, "foundText", base_codec::json_str(shown))
-          out = present::cj_with(out, "foundMarks", present::excerpt_marks_json(marks))
+        let (shown_text, marks) = present::excerpt(text, words)
+        if shown_text.length() > 0 {
+          found_text = Some(shown_text)
+          let typed_marks : Array[core_bus::TypedTextMark] = []
+          for m in marks {
+            typed_marks.push(core_bus::TypedTextMark::{ from: m.0, to: m.1 })
+          }
+          found_marks = Some(core_bus::Rows::of(typed_marks))
         }
       }
       None => ()
     }
-    matched.push((item, out, title_hit, idx))
+    matched.push((item, core_bus::TypedSubchatHit::of(item, found_text, found_marks), title_hit, idx))
   }
   // (the titles' first, then by how each stands, the newest opened first: stable)
-  let rank = fn(m : (core_bus::TypedOpenedChat, base_codec::Json, Bool, Int)) -> (Int, Int, Int) {
+  let rank = fn(m : (core_bus::TypedOpenedChat, core_bus::TypedSubchatHit, Bool, Int)) -> (Int, Int, Int) {
     let (item, _, title_hit, idx) = m
     (if title_hit { 0 } else { 1 }, present::opened_rank(item), 0 - idx)
   }
-  let mut sorted : Array[(core_bus::TypedOpenedChat, base_codec::Json, Bool, Int)] = []
+  let mut sorted : Array[(core_bus::TypedOpenedChat, core_bus::TypedSubchatHit, Bool, Int)] = []
   for m in matched {
     let (a0, a1, a2) = rank(m)
     let mut i = sorted.length()
@@ -442,7 +440,7 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
       }
       i -= 1
     }
-    let next : Array[(core_bus::TypedOpenedChat, base_codec::Json, Bool, Int)] = []
+    let next : Array[(core_bus::TypedOpenedChat, core_bus::TypedSubchatHit, Bool, Int)] = []
     for j in 0..<i {
       next.push(sorted[j])
     }
@@ -452,11 +450,11 @@ fn ClientCore::evaluate_chat_subchats_topic(self : ClientCore, id : Int64, topic
     }
     sorted = next
   }
-  let items : Array[base_codec::Json] = []
+  let items : Array[core_bus::TypedSubchatHit] = []
   for m in sorted {
     items.push(m.1)
   }
-  value(items, words_json, reading)
+  view(items, words, reading)
 }
 
 // ── chatFeedback ──

@@ -16,14 +16,26 @@ fn summary_chat(c : ClientCore, summary : Bool) -> base_codec::Json {
   }
 }
 
-fn summary_list(c : ClientCore, q : String = "") -> base_codec::Json {
+fn summary_list(c : ClientCore, q : String = "") -> core_bus::Rows[core_bus::TypedSubchatHit] {
   let topic = protocol::Topic::{ name: "chatSubchats", params: [
     ("station", base_codec::json_str(CO_ST)), ("thread", base_codec::json_int(7)),
     ("q", base_codec::json_str(q)), ("places", base_codec::json_bool(true)),
   ] }
   match c.evaluate_chat_subchats_topic(2L, topic) {
-    Some(protocol::CoreEvent::Value(_, v, _)) => base_codec::json_get(v, "items").unwrap_or(base_codec::Json::Null)
+    Some(protocol::CoreEvent::View(_, core_bus::TypedView::ChatSubchats(v))) => v.items
     _ => panic("missing subchats")
+  }
+}
+
+fn summary_list_json(c : ClientCore, q : String = "") -> base_codec::Json {
+  let view = core_bus::TypedView::ChatSubchats(core_bus::TypedChatSubchatsView::{
+    items: summary_list(c, q=q),
+    words: core_bus::Rows::of([]),
+    reading: false,
+  })
+  match base_codec::json_parse(core_bus::view_text(view).1) {
+    base_codec::JsonParseResult::Ok(j) => base_codec::json_get(j, "items").unwrap_or(base_codec::Json::Null)
+    _ => panic("bad subchats json")
   }
 }
 
@@ -72,12 +84,12 @@ test "opened summary: compact and full subscriptions, live changes and placed re
   om_must(present::cj_arr(small, "opened").length() == 0, "empty list")
   let expected = b6a_q("{'count':2,'ledCount':1,'tone':'run'}")
   om_must(protocol::json_equal(base_codec::json_get(small, "openedSummary").unwrap_or(base_codec::Json::Null), expected), "summary " + b6a_json(small).slice(0, 120))
-  let placed = summary_list(c)
+  let placed = summary_list_json(c)
   let legacy = summary_chat(c, false)
   om_must(!j_has(legacy, "openedSummary") && j_str(legacy, "openedText") == j_str(small, "openedText"), "old clients")
   om_must(b6a_json(placed) == b6a_json(base_codec::json_get(legacy, "opened").unwrap_or(base_codec::Json::Null)), "full field order")
   om_must(b6a_json(placed).contains("Station A") && b6a_json(placed).contains("agents"), "marks and agents")
-  om_must(b6a_json(summary_list(c, q="子会话")).contains("Station A"), "placed search")
+  om_must(b6a_json(summary_list_json(c, q="子会话")).contains("Station A"), "placed search")
   let draw = DrawReads::new()
   let _ = c.with_opened_summary(st_view_of(base_codec::json_obj([])), CO_ST, co_parent("parent-0", 7, raw), c.lang, Some(draw))
   let names : Map[String, Bool] = Map::new()
@@ -574,14 +586,12 @@ test "chatSubchats: one child told of makes one item again, the rest stay the ve
   let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr(rows)))
   let before = summary_list(c)
   let _ = pcb_ok(c.events.apply_snapshot(base_codec::json_arr([projection_sub(1, "Renamed")])))
-  match (before, summary_list(c)) {
-    (base_codec::Json::Arr(was), base_codec::Json::Arr(now)) => {
-      let mut kept = 0
-      for i in 0..<now.length() { if i < was.length() && physical_equal(was[i], now[i]) { kept += 1 } }
-      // The list is compared with what was sent by reference first: an item made again is walked field by field.
-      om_must(now.length() == 40 && kept == 39, "kept by reference: " + kept.to_string() + " of " + now.length().to_string())
-    }
-    _ => panic("no list")
+  let after = summary_list(c)
+  let mut kept = 0
+  for i in 0..<after.items.length() {
+    if i < before.items.length() && physical_equal(before.items[i], after.items[i]) { kept += 1 }
   }
+  // The list is compared with what was sent by reference first: an item made again is walked field by field.
+  om_must(after.items.length() == 40 && kept == 39, "kept by reference: " + kept.to_string() + " of " + after.items.length().to_string())
   s.dispose()
 }
