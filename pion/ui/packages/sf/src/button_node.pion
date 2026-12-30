@@ -299,6 +299,7 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
       // (in Comma's look a card's foot's buttons stand on its words' line (card_foot_node), their words a button's in)
       Option::None => if compact { compact_button_padx } else if card_words && icon == "" && !across && !comma_made { card_foot_words_in(height) } else if over_lines is Some(_) { quiet_button_padx(parent) } else { button_padx }
     }
+    let dynamic_capsule = !chrome && !comma_made && corner is None && !wrap && over_lines is None
     v
     .row(.Is(true), loc="src/controls/button_node.pion@ui")
     .lines_up(.Is(Some(.Middle)), loc="src/controls/button_node.pion@ui")
@@ -307,16 +308,19 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
       Some(apart) => v.height(.By(fn() { Some(low_button_h(v, apart)) }), loc="src/controls/button_node.pion@ui") |> ignore
       None => v.min_height(.Is(Some(height)), loc="src/controls/button_node.pion@ui") |> ignore
     }
-    if !chrome {
-      let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { height / 2.0 } }
-      let round : view::Live[Double] = match over_lines {
-        Some(apart) if !comma_made && corner is None => .By(fn() { low_button_h(v, apart) / 2.0 })
-        _ => .Is(if comma_made { comma_corner } else { own_r })
-      }
-      v.radius(round, loc="src/controls/button_node.pion@ui") |> ignore
-    }
     if glass_pill {
-      glass_capsule_node(v, min_height=Some(height), radius=Some(height / 2.0), sharing=true, interactive=true) |> ignore
+      if dynamic_capsule {
+        v.radius(.By(fn() { if v.words_scale() > 1.0 { 1.0e6 } else { height / 2.0 } }), loc="src/controls/button_node.pion@ui") |> ignore
+      } else if !chrome {
+        let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { height / 2.0 } }
+        let round : view::Live[Double] = match over_lines {
+          Some(apart) if !comma_made && corner is None => .By(fn() { low_button_h(v, apart) / 2.0 })
+          _ => .Is(if comma_made { comma_corner } else { own_r })
+        }
+        v.radius(round, loc="src/controls/button_node.pion@ui") |> ignore
+      }
+      let glass_r = if comma_made { Some(height / 2.0) } else { Option::None }
+      glass_capsule_node(v, min_height=Some(height), radius=glass_r, sharing=true, interactive=true) |> ignore
       hover_ground_node(v, on=live, color=fn() {
         if b.pressed() {
           bar_pill_press_ink(solid=v.glass_solid())
@@ -325,7 +329,36 @@ fn button_by(parent : view::View, label : () -> String, press : (view::View) -> 
         }
       })
     } else if !chrome {
-      v.ground(.By(fn() { looks().0 }), loc="src/controls/button_node.pion@ui") |> ignore
+      if dynamic_capsule {
+        // Fold the dynamic capsule radius into the existing ground binding so default buttons add zero extra bindings.
+        let was : signals::Ref[Option[(Int64, Double)]] = signals::ref_new(Option::None)
+        v
+        .sets_together(fn() { (looks().0, if v.words_scale() > 1.0 { 1.0e6 } else { height / 2.0 }) }, fn(st) {
+          let (g, r) = st
+          match was.v {
+            Some((wg, wr)) => {
+              if g != wg {
+                v.ground(.Is(g), loc="src/controls/button_node.pion@ui") |> ignore
+              }
+              if r != wr {
+                v.radius(.Is(r), loc="src/controls/button_node.pion@ui") |> ignore
+              }
+            }
+            Option::None => {
+              v.ground(.Is(g), loc="src/controls/button_node.pion@ui").radius(.Is(r), loc="src/controls/button_node.pion@ui") |> ignore
+            }
+          }
+          was.v = Some(st)
+        })
+        |> ignore
+      } else {
+        let own_r = match corner { Some(r) => r, None => if wrap { row_corner } else { height / 2.0 } }
+        let round : view::Live[Double] = match over_lines {
+          Some(apart) if !comma_made && corner is None => .By(fn() { low_button_h(v, apart) / 2.0 })
+          _ => .Is(if comma_made { comma_corner } else { own_r })
+        }
+        v.radius(round, loc="src/controls/button_node.pion@ui").ground(.By(fn() { looks().0 }), loc="src/controls/button_node.pion@ui") |> ignore
+      }
     }
     // (its ends giving way alike where what holds it is narrower than its words and their ends: across, or in a row
     // that lends it ends_give_lent)
