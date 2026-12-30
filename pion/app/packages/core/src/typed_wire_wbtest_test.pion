@@ -78,6 +78,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::StationRecords(_)) => "stationRecords;" + head.stringify()
     Some(core_bus::TypedView::ChatViews(_)) => "chatViews;" + head.stringify()
     Some(core_bus::TypedView::Notices(_)) => "notices;" + head.stringify()
+    Some(core_bus::TypedView::Notify(_)) => "notify;" + head.stringify()
     Some(core_bus::TypedView::Tags(_)) => "tags;" + head.stringify()
     Some(core_bus::TypedView::StationMove(_)) => "stationMove;" + head.stringify()
     Some(core_bus::TypedView::ChatThings(_)) => "chatThings;" + head.stringify()
@@ -1907,6 +1908,34 @@ test "shareIn typed view: native view_mark head round-trips through typed_of pre
       }
     }
     _ => panic("shareIn not found by head")
+  }
+}
+
+test "notify typed view: native view_mark head round-trips through typed_of preserving all fields" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  let s = client.subscribe("notify")
+  let raw = "{\"on\":true,\"asked\":false,\"push\":true,\"kinds\":{\"wait\":true,\"failed\":true,\"done\":\"away\",\"message\":true,\"billed\":false},\"preview\":true,\"muted\":[\"ws2\"],\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Studio\",\"emoji\":\"🚀\",\"on\":true}],\"permission\":\"granted\",\"dndUntil\":1798628000000,\"suppressWhenActive\":false,\"withdraw\":{\"seq\":7,\"tags\":[\"ws1/st1/s1\"]},\"show\":[{\"id\":\"n1\",\"kind\":\"wait\",\"station\":\"ws1/st1\",\"workspace\":\"ws1\",\"stationId\":\"st1\",\"session\":\"s1\",\"title\":\"T\",\"body\":\"B\",\"tag\":\"ws1/st1/s1#urgent\",\"url\":\"/o/ws1/st1/s1\",\"at\":1798624400123}]}"
+  guard core_bus::view_read("notify", raw) is Some(core_bus::TypedView::Notify(snap)) else { panic("bad notify view") }
+  let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Notify(snap)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+  if !receive_said(mark, Option::None) { panic("notify not taken") }
+  guard s.value is Some(head) else { panic("no notify value") }
+  guard head is codec::Json::String(tag) && tag.starts_with("view ") else { panic("expected view_mark head: " + head.stringify()) }
+  let head_text = head.stringify()
+  if tw_rows(s.value) != "notify;" + head_text { panic("tw_rows notify") }
+  match typed_of(head) {
+    Some(core_bus::TypedView::Notify(v)) => {
+      if !physical_equal(v, snap) || !v.on || v.asked || v.dnd_until != 1798628000000L || v.withdraw.seq != 7L || v.show.length() != 1 {
+        panic("notify mismatch")
+      }
+      let (tname, wire) = core_bus::view_text(core_bus::TypedView::Notify(v))
+      if tname != "notify" || wire != raw { panic("notify wire semantics wrong: " + wire) }
+      if !core_bus::same_view(core_bus::view_read("notify", wire), Some(core_bus::TypedView::Notify(v))) {
+        panic("notify wire round-trip")
+      }
+    }
+    _ => panic("notify not found by head")
   }
   tw_off()
   serve_end()

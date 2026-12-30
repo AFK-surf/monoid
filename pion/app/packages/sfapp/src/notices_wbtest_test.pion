@@ -89,7 +89,7 @@ fn notify_core(calls : Array[Made], sys : FakeSystem, notify? : signals::Signal[
     match name {
       "notify" =>
       if collections::ordered_map_contains_mapkey(params, "workspace") {
-        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::Array(show))]))), error: Option::None, version: show.length() }
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array(show))]))), error: Option::None, version: show.length() }
       } else if answered.get() {
         sfbase::Topic::{ value: Some(notify.get()), error: Option::None, version: 1 }
       } else {
@@ -853,7 +853,7 @@ fn notify_host_core(calls : Array[Made], platform? : Int, notify? : signals::Sig
     match name {
       "notify" =>
       if collections::ordered_map_contains_mapkey(params, "workspace") {
-        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("show", codec::Json::Array([]))]))), error: Option::None, version: 0 }
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([("on", codec::Json::True), ("asked", codec::Json::True), ("push", codec::Json::True), ("show", codec::Json::Array([]))]))), error: Option::None, version: 0 }
       } else if answered.get() {
         sfbase::Topic::{ value: Some(notify.get()), error: Option::None, version: 1 }
       } else {

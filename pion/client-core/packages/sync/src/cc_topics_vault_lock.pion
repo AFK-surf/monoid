@@ -191,17 +191,17 @@ fn ClientCore::evaluate_notices_topic(self : ClientCore, id : Int64, topic : pro
   Some(protocol::CoreEvent::View(id, core_bus::TypedView::Notices(views::notices_in_order(items))))
 }
 
-/// The `notify` topic: every account's workspaces and notices shown where more than one runs here (`notify_of_all`).
+/// The `notify` topic: every account's workspaces and notices shown where more than one runs here (`notify_of_all_typed`).
 fn ClientCore::evaluate_notify_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let _ = topic
-  match self.own_notify_value() {
-    Ok(j) => Some(protocol::CoreEvent::Value(id, self.notify_of_all(j), None))
+  match self.own_notify_typed() {
+    Ok(v) => Some(protocol::CoreEvent::View(id, core_bus::TypedView::Notify(self.notify_of_all_typed(v))))
     Err(e) => Some(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "sql_error", message: e }))
   }
 }
 
-/// This core's own `notify` value (its account's workspaces, the notices it shows now).
-fn ClientCore::own_notify_value(self : ClientCore) -> Result[base_codec::Json, String] {
+/// This core's own `notify` typed value (its account's workspaces, the notices it shows now).
+fn ClientCore::own_notify_typed(self : ClientCore) -> Result[core_bus::TypedNotifyView, String] {
   if self.membership.is_unauthenticated() || self.membership.is_session_invalidated() {
     let empty_state = views::NotifyStateInput::{
       on: self.notify_on,
@@ -213,18 +213,18 @@ fn ClientCore::own_notify_value(self : ClientCore) -> Result[base_codec::Json, S
       permission: self.notify_permission,
       in_front: self.notify_in_front,
     }
-    match views::project_notify(
+    match views::project_notify_typed(
       self.db,
       empty_state,
       [],
       lang=self.lang,
       allow_workspace=Some(fn(_w : String) -> Bool { false }),
     ) {
-      sql::SqlResult::Ok(j) => return Ok(j)
+      sql::SqlResult::Ok(v) => return Ok(v)
       sql::SqlResult::Err(e) => return Err(e.to_string())
     }
   }
-  match views::project_notify(
+  match views::project_notify_typed(
     self.db,
     self.current_notify_state(),
     self.notify_shown(),
@@ -232,7 +232,7 @@ fn ClientCore::own_notify_value(self : ClientCore) -> Result[base_codec::Json, S
     allow_workspace=Some(fn(w : String) -> Bool { self.can_read_workspace(w) }),
     as_given=true,
   ) {
-    sql::SqlResult::Ok(j) => return Ok(j)
+    sql::SqlResult::Ok(v) => return Ok(v)
     sql::SqlResult::Err(e) => return Err(e.to_string())
   }
 }

@@ -2108,3 +2108,78 @@ test "router views: shareIn normalizes off-bus (keyed=false and keyed=true) with
   }
   rv_must(ev.items.length() == 1 && ev.stations.length() == 1 && ev.kept is Some(_), "unknown field decode mismatch")
 }
+
+test "notify off-bus normalizes to Value + keyed/unkeyed Delta and View<->Null (no view tag) while native bus stays TypedView::Notify" {
+  rv_must(wire_delta_view("notify", false), "notify must normalize unkeyed")
+  rv_must(wire_delta_view("notify", true), "notify must normalize keyed")
+  let fake = ProtoFakeDb::new()
+  let db = unwrap_sql_p(sql::Sql::open(fake.shell, "acct"))
+  let r = Slice1Router::new(db, store::MdStore::new(db, "s1"), workspace="ws1")
+  let raw1 = "{\"on\":true,\"asked\":false,\"push\":true,\"kinds\":{\"wait\":true,\"failed\":true,\"done\":\"away\",\"message\":true,\"billed\":false},\"preview\":true,\"muted\":[],\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Studio\",\"on\":true}],\"permission\":\"granted\",\"dndUntil\":0,\"suppressWhenActive\":true,\"withdraw\":{\"seq\":1,\"tags\":[\"ws1/st1/s0\"]},\"show\":[{\"id\":\"n1\",\"kind\":\"done\",\"station\":\"ws1/st1\",\"workspace\":\"ws1\",\"stationId\":\"st1\",\"session\":\"s1\",\"title\":\"Done\",\"body\":\"OK\",\"tag\":\"ws1/st1/s1\",\"url\":\"/o/ws1/st1/s1\",\"at\":1798624400000}]}"
+  let raw2 = "{\"on\":true,\"asked\":true,\"push\":false,\"kinds\":{\"wait\":false,\"failed\":true,\"done\":\"always\",\"message\":true,\"billed\":true},\"preview\":false,\"muted\":[\"ws2\"],\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Studio\",\"emoji\":\"🚀\",\"on\":true},{\"id\":\"ws2\",\"name\":\"Solo\",\"on\":false}],\"permission\":\"denied\",\"dndUntil\":1798628000000,\"suppressWhenActive\":false,\"withdraw\":{\"seq\":2,\"tags\":[\"ws1/st1/s0\",\"ws1/st1/s1\"]},\"show\":[]}"
+  guard core_bus::view_read("notify", raw1) is Some(v1) else { panic("bad notify raw1") }
+  guard core_bus::view_read("notify", raw2) is Some(v2) else { panic("bad notify raw2") }
+  let cur : Array[Option[core_bus::TypedView]] = [Some(v1)]
+  let whole_flag = [false]
+  r.set_topic_evaluator(fn(id : Int64, _t : Topic) -> Option[CoreEvent] {
+    match cur[0] {
+      Some(v) => Some(CoreEvent::View(id, v))
+      None => Some(CoreEvent::Value(id, base_codec::json_null(), None))
+    }
+  })
+  r.set_typed_whole(fn(_id : Int64, t : Topic) -> Bool { whole_flag[0] && t.name == "notify" }, fn(_) { () })
+  // Unkeyed wire subscribe + update + View->Null->View
+  let wire1 = match r.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"notify\"}}") {
+    Some((text, _)) => text
+    None => panic("missing unkeyed notify wire response")
+  }
+  rv_must(!wire1.contains("\"view\":"), "off-bus notify must not include view tag: " + wire1)
+  let want1 = rv_parse_json(raw1)
+  let want2 = rv_parse_json(raw2)
+  rv_must(json_equal(rv_parse_json(wire1), "{\"id\":1,\"value\":" + raw1 + "}" |> rv_parse_json), "unkeyed notify initial frame mismatch: " + wire1)
+  cur[0] = Some(v2)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Delta(1L, ops, None, false)) => rv_must(json_equal(apply(want1, ops), want2), "unkeyed notify delta replay mismatch")
+    _ => rv_must(false, "expected unkeyed Delta on notify update")
+  }
+  cur[0] = None
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, base_codec::Json::Null, None)) => ()
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus notify View->Null must not include view tag: " + frame)
+      rv_must(json_equal(apply(want2, ops), base_codec::json_null()), "notify View->Null delta mismatch")
+    }
+    _ => rv_must(false, "expected Null Value or Delta on notify View->Null")
+  }
+  cur[0] = Some(v1)
+  match r.refresh_sub(1L) {
+    Some(CoreEvent::Value(1L, v, None)) => rv_must(json_equal(v, want1), "expected Value on notify Null->View")
+    Some(CoreEvent::Delta(1L, ops, None, false)) => {
+      let frame = encode_sub_event_with_auth(CoreEvent::Delta(1L, ops.copy(), None, false), WireOutGen::{ conn: 1L, auth_gen: None, vault_gen: None }).0
+      rv_must(!frame.contains("\"view\":"), "off-bus notify Null->View must not include view tag: " + frame)
+      rv_must(json_equal(apply(base_codec::json_null(), ops), want1), "notify Null->View delta mismatch")
+    }
+    _ => rv_must(false, "expected Value or Delta on notify Null->View")
+  }
+  // Keyed wire subscribe + update
+  let wire_k = match r.handle_wire("{\"id\":2,\"subscribe\":{\"topic\":\"notify\",\"workspace\":\"ws1\"},\"keyed\":true}") {
+    Some((text, _)) => text
+    None => panic("missing keyed notify wire response")
+  }
+  rv_must(!wire_k.contains("\"view\":"), "off-bus keyed notify must not include view tag: " + wire_k)
+  rv_must(json_equal(rv_parse_json(wire_k), rv_parse_json("{\"id\":2,\"value\":" + raw1 + "}")), "keyed notify initial frame mismatch: " + wire_k)
+  cur[0] = Some(v2)
+  match r.refresh_sub(2L) {
+    Some(CoreEvent::Delta(2L, ops, None, false)) => rv_must(json_equal(apply(want1, ops), want2), "keyed notify delta replay mismatch")
+    Some(CoreEvent::Value(2L, v, None)) => rv_must(json_equal(v, want2), "keyed notify value update mismatch")
+    _ => rv_must(false, "expected Delta or Value on keyed notify update")
+  }
+  // Native bus stays TypedView::Notify
+  cur[0] = Some(v1)
+  whole_flag[0] = true
+  match r.handle(CoreRequest::Subscribe(3L, Topic::{ name: "notify", params: [] }, false, None, None, SubGen::none())) {
+    Some(CoreEvent::View(3L, core_bus::TypedView::Notify(nv))) => rv_must(nv.on && !nv.asked && nv.show.length() == 1 && nv.withdraw.seq == 1L, "native notify mismatch")
+    _ => rv_must(false, "native bus must receive TypedView::Notify")
+  }
+}

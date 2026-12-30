@@ -2,7 +2,7 @@
 // - `project_status` (`StatusView`, `shapes/common.ts` & `client/core-ts/src/status.ts`)
 // - `project_lock_prompts` (`LockPromptsView`, `shapes/lock.ts` & `client/core-ts/src/views/lock.ts`)
 // - `notices_in_order` (`NoticesView`, `shapes/common.ts` & `client/core-ts/src/notices.ts`)
-// - `project_notify` (`NotifyView`, `shapes/prefs.ts` & `client/core-ts/src/attention.ts`)
+// - `project_notify_typed` (`NotifyView`, `shapes/prefs.ts` & `client/core-ts/src/attention.ts`)
 //
 // Zero static empty stubs: every projection computes deterministically from live inputs / SQLite.
 
@@ -424,8 +424,8 @@ pub struct NoticeItemInput {
   pub workspace : String
   pub station_id : String
   pub session : String
-  pub thread : Option[Int]
-  pub seq : Option[Int]
+  pub thread : Option[Int64]
+  pub seq : Option[Int64]
   pub title : String
   pub body : String
   pub tag : String
@@ -483,48 +483,33 @@ fn truncate_notice_body_rtv(s : String, max_len : Int) -> String {
   sb.to_string()
 }
 
-fn notice_to_json_rtv(n : NoticeItemInput, hide_preview : Bool, lang : String) -> base_codec::Json {
-  let body_txt = if hide_preview {
-    if n.kind == "wait" || n.kind == "block" || n.kind == "approve" {
-      i18n::tr(lang, "core-misc.notice.hidden.wait")
-    } else if n.kind == "failed" {
-      i18n::tr(lang, "core-misc.notice.hidden.failed")
-    } else if n.kind == "message" {
-      i18n::tr(lang, "core-misc.notice.hidden.message")
-    } else if n.kind == "billed" {
-      i18n::tr(lang, "core-misc.notice.hidden.billed")
-    } else if n.kind == "backup_stopped" {
-      i18n::tr(lang, "core-misc.notice.hidden.backupStopped")
-    } else {
-      i18n::tr(lang, "core-misc.notice.hidden.done")
-    }
+fn notice_item_to_typed(n : NoticeItemInput, body_txt : String) -> core_bus::TypedNotice {
+  core_bus::TypedNotice::{
+    id: n.id, kind: n.kind, station: n.station, workspace: n.workspace, station_id: n.station_id, session: n.session,
+    station_name: match n.station_name { Some("") => None; name => name },
+    thread: n.thread, seq: n.seq, title: n.title, body: body_txt,
+    tag: n.tag, url: n.url, at: n.at,
+    target: match n.target {
+      Some(t) => Some(core_bus::TypedInboxTarget::{ route: j_str(t, "route"), station: j_opt_str(t, "station"), id: j_opt_str(t, "id") })
+      None => None
+    },
+  }
+}
+
+fn notice_hidden_body_rtv(kind : String, lang : String) -> String {
+  if kind == "wait" || kind == "block" || kind == "approve" {
+    i18n::tr(lang, "core-misc.notice.hidden.wait")
+  } else if kind == "failed" {
+    i18n::tr(lang, "core-misc.notice.hidden.failed")
+  } else if kind == "message" {
+    i18n::tr(lang, "core-misc.notice.hidden.message")
+  } else if kind == "billed" {
+    i18n::tr(lang, "core-misc.notice.hidden.billed")
+  } else if kind == "backup_stopped" {
+    i18n::tr(lang, "core-misc.notice.hidden.backupStopped")
   } else {
-    truncate_notice_body_rtv(n.body, notice_body_max_chars())
+    i18n::tr(lang, "core-misc.notice.hidden.done")
   }
-  let nf : Array[(String, base_codec::Json)] = [
-    ("id", base_codec::json_str(n.id)),
-    ("kind", base_codec::json_str(n.kind)),
-    ("station", base_codec::json_str(n.station)),
-    ("workspace", base_codec::json_str(n.workspace)),
-    ("stationId", base_codec::json_str(n.station_id)),
-    ("session", base_codec::json_str(n.session)),
-    ("title", base_codec::json_str(n.title)),
-    ("body", base_codec::json_str(body_txt)),
-    ("tag", base_codec::json_str(n.tag)),
-    ("url", base_codec::json_str(n.url)),
-    ("at", base_codec::json_int64(n.at)),
-  ]
-  push_opt_int(nf, "thread", n.thread)
-  push_opt_int(nf, "seq", n.seq)
-  match n.station_name {
-    Some(sn) if sn.length() > 0 => nf.push(("stationName", base_codec::json_str(sn)))
-    _ => ()
-  }
-  match n.target {
-    Some(tg) => nf.push(("target", tg))
-    None => ()
-  }
-  base_codec::json_obj(nf)
 }
 
 /// The `notices` topic of notices in the order given (`notices.ts` `value`: already a workspace's, or the latest `KEEP`
@@ -532,16 +517,7 @@ fn notice_to_json_rtv(n : NoticeItemInput, hide_preview : Bool, lang : String) -
 pub fn notices_in_order(items : Array[NoticeItemInput]) -> core_bus::TypedNoticesView {
   let out : Array[core_bus::TypedNotice] = []
   for n in items {
-    out.push(core_bus::TypedNotice::{
-      id: n.id, kind: n.kind, station: n.station, workspace: n.workspace, station_id: n.station_id, session: n.session,
-      station_name: match n.station_name { Some("") => None; name => name },
-      thread: n.thread, seq: n.seq, title: n.title, body: truncate_notice_body_rtv(n.body, notice_body_max_chars()),
-      tag: n.tag, url: n.url, at: n.at,
-      target: match n.target {
-        Some(t) => Some(core_bus::TypedInboxTarget::{ route: j_str(t, "route"), station: j_opt_str(t, "station"), id: j_opt_str(t, "id") })
-        None => None
-      },
-    })
+    out.push(notice_item_to_typed(n, truncate_notice_body_rtv(n.body, notice_body_max_chars())))
   }
   core_bus::TypedNoticesView::{ items: core_bus::Rows::of(out) }
 }
@@ -586,19 +562,19 @@ pub fn notice_wanted(kinds : NotifyKindsInput, kind : String, in_front : Bool) -
 /// reads real workspaces from SQLite `workspace` table, computes per-workspace `on` vs `muted`,
 /// filters both `workspaces` and `muted` (and `show`) by `allow_workspace` when provided,
 /// and filters `show` notices according to `on`, `kinds`, `muted`, `in_front`, and `preview`.
-pub fn project_notify(
+pub fn project_notify_typed(
   db : sql::Sql,
   state : NotifyStateInput,
   pending_notices : Array[NoticeItemInput],
   lang : String = "zh",
   allow_workspace : Option[(String) -> Bool] = None,
   as_given : Bool = false,
-) -> sql::SqlResult[base_codec::Json] {
+) -> sql::SqlResult[core_bus::TypedNotifyView] {
   let ws_rows = match store::list_workspaces(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rs) => rs
   }
-  let ws_out : Array[base_codec::Json] = []
+  let ws_out : Array[core_bus::TypedNotifyWorkspace] = []
   for i in 0..<ws_rows.length() {
     let r = ws_rows[i]
     let ws_ok = match allow_workspace {
@@ -613,17 +589,16 @@ pub fn project_notify(
       Some(s) => if s.length() > 0 { s } else { r.id }
       None => r.id
     }
-    let wf : Array[(String, base_codec::Json)] = [
-      ("id", base_codec::json_str(r.id)),
-      ("name", base_codec::json_str(nm)),
-      ("on", base_codec::json_bool(!str_in_rtv(state.muted, r.id))),
-    ]
-    push_opt_str(wf, "emoji", j_opt_str(j, "emoji"))
-    push_opt_str(wf, "icon", j_opt_str(j, "icon"))
-    ws_out.push(base_codec::json_obj(wf))
+    ws_out.push(core_bus::TypedNotifyWorkspace::{
+      id: r.id,
+      name: nm,
+      emoji: j_opt_str(j, "emoji"),
+      icon: j_opt_str(j, "icon"),
+      on: !str_in_rtv(state.muted, r.id),
+    })
   }
 
-  let muted_j : Array[base_codec::Json] = []
+  let muted_out : Array[String] = []
   for i in 0..<state.muted.length() {
     let wid = state.muted[i]
     let wid_ok = match allow_workspace {
@@ -631,11 +606,11 @@ pub fn project_notify(
       None => true
     }
     if wid_ok {
-      muted_j.push(base_codec::json_str(wid))
+      muted_out.push(wid)
     }
   }
 
-  let show_out : Array[base_codec::Json] = []
+  let show_out : Array[core_bus::TypedNotice] = []
   if state.on {
     for i in 0..<pending_notices.length() {
       let n = pending_notices[i]
@@ -653,7 +628,12 @@ pub fn project_notify(
       if !as_given && !notice_kind_enabled_rtv(state.kinds, n.kind, state.in_front) {
         continue
       }
-      show_out.push(notice_to_json_rtv(n, !state.preview, lang))
+      let body_txt = if !state.preview {
+        notice_hidden_body_rtv(n.kind, lang)
+      } else {
+        truncate_notice_body_rtv(n.body, notice_body_max_chars())
+      }
+      show_out.push(notice_item_to_typed(n, body_txt))
     }
   }
 
@@ -668,24 +648,24 @@ pub fn project_notify(
     "away"
   }
 
-  sql::SqlResult::Ok(base_codec::json_obj([
-    ("on", base_codec::json_bool(state.on)),
-    ("asked", base_codec::json_bool(state.asked)),
-    ("push", base_codec::json_bool(state.push)),
-    (
-      "kinds",
-      base_codec::json_obj([
-        ("wait", base_codec::json_bool(state.kinds.wait)),
-        ("failed", base_codec::json_bool(state.kinds.failed)),
-        ("done", base_codec::json_str(done_mode)),
-        ("message", base_codec::json_bool(state.kinds.message)),
-        ("billed", base_codec::json_bool(state.kinds.billed)),
-      ]),
-    ),
-    ("preview", base_codec::json_bool(state.preview)),
-    ("muted", base_codec::json_arr(muted_j)),
-    ("workspaces", base_codec::json_arr(ws_out)),
-    ("permission", base_codec::json_str(perm)),
-    ("show", base_codec::json_arr(show_out)),
-  ]))
+  sql::SqlResult::Ok(core_bus::TypedNotifyView::{
+    on: state.on,
+    asked: state.asked,
+    push: state.push,
+    kinds: core_bus::TypedNotifyKinds::{
+      wait: state.kinds.wait,
+      failed: state.kinds.failed,
+      done: done_mode,
+      message: state.kinds.message,
+      billed: state.kinds.billed,
+    },
+    preview: state.preview,
+    muted: core_bus::Rows::of(muted_out),
+    workspaces: core_bus::Rows::of(ws_out),
+    permission: perm,
+    dnd_until: 0L,
+    suppress_when_active: true,
+    withdraw: core_bus::TypedNotifyWithdraw::empty(),
+    show: core_bus::Rows::of(show_out),
+  })
 }

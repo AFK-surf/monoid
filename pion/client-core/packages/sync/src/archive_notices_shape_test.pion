@@ -46,6 +46,6 @@ test "the notices as sent are NoticesView: none, a message's, an account's with 
   of([plain], "plain", false)
   let target = cst_parse("{\"route\":\"profile\",\"station\":\"ws/s\",\"id\":\"p\"}")
   of([views::NoticeItemInput::{
-    ..plain, station: "ws/s", station_id: "s", session: "c", thread: Some(2), seq: Some(3), url: "/c", at: 1791277080000L, station_name: Some("S"), target: Some(target),
+    ..plain, station: "ws/s", station_id: "s", session: "c", thread: Some(2L), seq: Some(3L), url: "/c", at: 1791277080000L, station_name: Some("S"), target: Some(target),
   }], "whole", true)
 }

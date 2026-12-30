@@ -263,7 +263,7 @@ fn attention_open_history(src : sfbase::Source, w : sfbase::Workspace, notice : 
     title: notice.title,
     station_name: notice.station_name.unwrap_or(""),
   }
-  if notice.seq is Some(n) && n > 0 { sfbase::go_to(chat, n.to_double(), ask=true) }
+  if notice.seq is Some(n) && n > 0L { sfbase::go_to(chat, n.to_double(), ask=true) }
   sfbase::history_push()
   let pages = sfbase::app.nav.pages()
   if pages.length() > 0 && pages[0] == .Place("attention") {

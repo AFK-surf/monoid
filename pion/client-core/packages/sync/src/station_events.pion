@@ -5,6 +5,7 @@
 // and advances `last_event_id` after the burst succeeds. A cursor alone may commit later.
 
 import "base_codec"
+import "core_bus"
 import "effect"
 import "mesh"
 import "outbox"
@@ -337,15 +338,12 @@ fn j_int64(j : base_codec::Json, k : String, fallback : Int64 = 0.to_int64()) ->
 
 fn j_opt_int64(j : base_codec::Json, k : String) -> Option[Int64] {
   match base_codec::json_get(j, k) {
-    Some(base_codec::Json::Num(n, repr)) => {
-      if repr.length() > 0 && !repr.contains(".") && !repr.contains("e") && !repr.contains("E") {
-        match base_codec::parse_int64_str(repr) {
-          Some(v) => Some(v)
-          None => Some(n.to_int64())
-        }
-      } else {
-        Some(n.to_int64())
-      }
+    Some(base_codec::Json::Num(n, repr)) => if repr != "" {
+      core_bus::parse_exact_json_i64(repr)
+    } else if n.is_finite() && n == n.floor() && n >= -9223372036854775808.0 && n < 9223372036854775808.0 {
+      Some(n.to_int64())
+    } else {
+      None
     }
     _ => None
   }

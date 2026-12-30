@@ -159,7 +159,7 @@ fn ClientCore::inbox_keep_heard(self : ClientCore, added : Array[views::NoticeIt
       continue
     }
     let seq : Option[Int64] = match n.seq {
-      Some(s) if s >= 0 => Some(s.to_int64())
+      Some(s) if s >= 0L => Some(s)
       _ => None
     }
     let key = "chat:" + n.station + "/" + n.session

@@ -1,0 +1,312 @@
+// Real `RuntimeSession` + `ClientCore` + `core_bus::enable(typed=true)` regression for `notify`:
+// initial subscribe, unchanged silence, `notify.set` update, real two-account (`u-a` / `u-b`)
+// bidirectional `SlotPeers` merge + tie-preserving sort + secondary-only withdraw forwarding.
+// Every phase checks zero raw JSON frames (`emitted("{\"id\":90") == 0`) and zero unexpected
+// typed/other frames on a single `rtc_frames()` sample; cleanup runs unconditionally before panic.
+
+import "base_codec"
+import "core_bus"
+import "sql"
+import "sync"
+import "views"
+
+fn rtn_signed_in_account_b(h : Harness) -> RuntimeSession {
+  let db = match sql::Sql::open(h.sh, "account-u-b") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.to_string())
+  }
+  let cred_disk_delete_failed : Map[String, Bool] = Map::new()
+  let cs = sync::CloudSync::new(h.sh, db, IT_ORIGIN, token="acc-b", bound_sub="u-b", bound_session="s-b", shared_delete_failed=Some(cred_disk_delete_failed))
+  let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  core.overview_cache.station_rows.shadow = true
+  let a = views::StoredAccount::{
+    sub: "u-a", email: "alice@example.com", name: "Alice", picture: "",
+    access: "acc-a", refresh: "ref-a", access_expires: 0L,
+  }
+  let b_info = AccountInfo::{
+    sub: "u-b", email: "bob@example.com", name: "Bob", picture: "",
+    access: "acc-b", refresh: "ref-b", access_expires: 0L, session: "s-b",
+  }
+  let b = views::StoredAccount::{
+    sub: b_info.sub, email: b_info.email, name: b_info.name, picture: b_info.picture,
+    access: b_info.access, refresh: b_info.refresh, access_expires: b_info.access_expires,
+  }
+  let _ = core.set_db_account_sub("u-b", host_purges_shared=false, host_purges_read=Some(sync::HostStorageRead::Absent))
+  core.set_viewer(b_info.email, sub=b_info.sub, role="owner")
+  core.account_sessions.set(b_info.sub, b_info.session)
+  core.auth_store.register_account(b)
+  let sids : Map[String, String] = Map::new()
+  sids.set(a.sub, "s-a")
+  sids.set(b.sub, b_info.session)
+  set_accounts_file(base_codec::json_stringify(sync::serialize_stored_accounts([a, b], sessions=Some(sids))))
+  let sess = new_runtime_session("/it-b", 2L, h.sh, db, core, [b_info], Map::new(), Some(cs), IT_ORIGIN, 1L, false, cred_disk_delete_failed=Some(cred_disk_delete_failed))
+  wire_core_session_hooks(sess)
+  wire_live_cloud_sync(sess, cs, "u-b", "s-b")
+  sess
+}
+
+fn rtn_show_ids(nv : core_bus::TypedNotifyView) -> String {
+  let ids : Array[String] = []
+  for it in nv.show.items {
+    ids.push(it.id)
+  }
+  ids.join(",")
+}
+
+test "runtime: notify goes whole and typed on the native bus, stays quiet when unchanged, updates on notify.set, and merges peers" {
+  let errs : Array[String] = []
+  let check = fn(cond : Bool, msg : String) {
+    if !cond {
+      errs.push(msg)
+    }
+  }
+  let take_notify = fn(id : Int64) -> (Array[core_bus::TypedNotifyView], String) {
+    let views : Array[core_bus::TypedNotifyView] = []
+    let other = StringBuilder::new()
+    for f in rtc_frames() {
+      if core_bus::frame_id(f) != id { continue }
+      match f.kind {
+        core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notify(v)) => views.push(v)
+        core_bus::CoreFrameKind::Value(_, _) => other.write_string("v")
+        core_bus::CoreFrameKind::Delta(_, _, _, _) => other.write_string("d")
+        core_bus::CoreFrameKind::Same(_) => other.write_string("s")
+        core_bus::CoreFrameKind::Ok(_, _) => other.write_string("o")
+        _ => other.write_string("?")
+      }
+    }
+    (views, other.to_string())
+  }
+  let st2 = "2222222222222222222222222222222222222222222222222222222222222222"
+  let h = Harness::new()
+  let h2 = Harness::new()
+  let sess = signed_in_session(h)
+  let sess2 = rtn_signed_in_account_b(h2)
+  let base_ms = 1796082670000L
+  sess.core.set_viewer("alice@example.com", sub="u-a", role="owner")
+  sess.core.set_choose_host(fn(_addr : String) -> Bool { true }, fn() -> Int64 { base_ms + h.rt.now() })
+  sess2.core.set_choose_host(fn(_addr : String) -> Bool { true }, fn() -> Int64 { base_ms + h2.rt.now() })
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let _ = h.rt.run_ready()
+  let b_info = AccountInfo::{
+    sub: "u-b", email: "bob@example.com", name: "Bob", picture: "",
+    access: "acc-b", refresh: "ref-b", access_expires: 0L, session: "s-b",
+  }
+  sl_me_came(h2, sess2, b_info, [IT_WS2], [st2])
+  let _ = core_bus::enable(typed=true)
+  set_current_session(Some(sess))
+
+  // Phase 1: Initial subscribe delivers exactly one Typed(Notify) frame and zero raw JSON frames.
+  unsafe { pion_rt_test_emitted_clear() }
+  send(h, sess, "{\"id\":90,\"subscribe\":{\"topic\":\"notify\"}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (v1, o1) = take_notify(90L)
+  check(emitted("{\"id\":90") == 0, "phase1 emitted raw JSON for sub 90")
+  check(v1.length() == 1 && o1 == "", "phase1 expected 1 Typed(Notify) and no other frames, got len=" + v1.length().to_string() + " other=" + o1)
+
+  // Phase 2: Unchanged refresh emits 0 frames (typed or raw JSON).
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "notify")
+  let _ = h.rt.run_ready()
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (v2, o2) = take_notify(90L)
+  check(emitted("{\"id\":90") == 0, "phase2 emitted raw JSON for sub 90")
+  check(v2.length() == 0 && o2 == "", "phase2 expected silence, got len=" + v2.length().to_string() + " other=" + o2)
+
+  // Phase 3: notify.set updates typed view on sub 90 without raw JSON or Ok on sub 90.
+  unsafe { pion_rt_test_emitted_clear() }
+  let until = base_ms + 3600000L
+  send(h, sess, "{\"id\":91,\"call\":\"notify.set\",\"params\":{\"preview\":false,\"dndUntil\":" + until.to_string() + ",\"suppressWhenActive\":false}}")
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let (v3, o3) = take_notify(90L)
+  check(emitted("{\"id\":90") == 0, "phase3 emitted raw JSON for sub 90")
+  check(v3.length() == 1 && o3 == "", "phase3 expected 1 Typed(Notify) and no other frames, got len=" + v3.length().to_string() + " other=" + o3)
+  if v3.length() == 1 {
+    let nv = v3[0]
+    check(!nv.preview && nv.dnd_until == until && !nv.suppress_when_active, "phase3 updated fields mismatch")
+  }
+
+  // Phase 4a: Bidirectional SlotPeers across distinct accounts (u-a primary, u-b secondary).
+  let peers_owner = fn(ws : String) -> Option[sync::ClientCore] {
+    if ws == IT_WS1 { Some(sess.core) } else if ws == IT_WS2 { Some(sess2.core) } else { None }
+  }
+  sess.core.set_slot_peers(Some(sync::SlotPeers::{
+    cores: fn() -> Array[sync::ClientCore] { [sess.core, sess2.core] },
+    owner: peers_owner,
+    answers_all: fn() -> Bool { true },
+  }))
+  sess2.core.set_slot_peers(Some(sync::SlotPeers::{
+    cores: fn() -> Array[sync::ClientCore] { [sess.core, sess2.core] },
+    owner: peers_owner,
+    answers_all: fn() -> Bool { false },
+  }))
+  let old_tag = IT_WS2 + "/" + st2 + "/c-old"
+  unsafe { pion_rt_test_emitted_clear() }
+  sess.core.notify_show_now(views::NoticeItemInput::{
+    id: "n-late", kind: "done", station: IT_WS1 + "/" + IT_ST1, workspace: IT_WS1, station_id: IT_ST1,
+    station_name: Some("S1"), session: "c-late", thread: None, seq: Some(5L),
+    title: "Late", body: "Body late", tag: IT_WS1 + "/" + IT_ST1 + "/c-late",
+    url: "/o/" + IT_WS1 + "/" + IT_ST1 + "/c-late", target: None, at: 200L,
+  })
+  sess2.core.notify_show_now(views::NoticeItemInput::{
+    id: "n-old", kind: "done", station: IT_WS2 + "/" + st2, workspace: IT_WS2, station_id: st2,
+    station_name: None, session: "c-old", thread: None, seq: Some(1L),
+    title: "Old", body: "Body old", tag: old_tag,
+    url: "/o/" + IT_WS2 + "/" + st2 + "/c-old", target: None, at: 50L,
+  })
+  sess2.core.notify_show_now(views::NoticeItemInput::{
+    id: "n-early", kind: "done", station: IT_WS2 + "/" + st2, workspace: IT_WS2, station_id: st2,
+    station_name: None, session: "c-early", thread: None, seq: Some(3L),
+    title: "Early", body: "Body early", tag: IT_WS2 + "/" + st2 + "/c-early",
+    url: "/o/" + IT_WS2 + "/" + st2 + "/c-early", target: None, at: 100L,
+  })
+  sess2.core.notify_show_now(views::NoticeItemInput::{
+    id: "n-tie", kind: "done", station: IT_WS2 + "/" + st2, workspace: IT_WS2, station_id: st2,
+    station_name: None, session: "c-tie", thread: None, seq: Some(6L),
+    title: "Tie", body: "Body tie", tag: IT_WS2 + "/" + st2 + "/c-tie",
+    url: "/o/" + IT_WS2 + "/" + st2 + "/c-tie", target: None, at: 200L,
+  })
+  set_current_session(Some(sess2))
+  send(h2, sess2, "{\"id\":92,\"subscribe\":{\"topic\":\"notify\",\"params\":{\"workspace\":\"" + IT_WS2 + "\"}}}")
+  let _ = h2.rt.run_ready()
+  let _ = drain_and_emit(sess2)
+  set_current_session(Some(sess))
+  let v4a_b : Array[core_bus::TypedNotifyView] = []
+  let o4a_b_buf = StringBuilder::new()
+  let v4a_a_pre : Array[core_bus::TypedNotifyView] = []
+  let o4a_a_pre_buf = StringBuilder::new()
+  for f in rtc_frames() {
+    let fid = core_bus::frame_id(f)
+    if fid != 90L && fid != 92L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notify(nv)) => if fid == 92L { v4a_b.push(nv) } else { v4a_a_pre.push(nv) }
+      other => {
+        let s = match other {
+          core_bus::CoreFrameKind::Value(_, _) => "value"
+          core_bus::CoreFrameKind::Delta(_, _, _, _) => "delta"
+          core_bus::CoreFrameKind::Waiting(_) => "waiting"
+          core_bus::CoreFrameKind::Same(_) => "same"
+          core_bus::CoreFrameKind::Unsubscribed(_, _) => "unsub"
+          core_bus::CoreFrameKind::Ok(_, _) => "ok"
+          core_bus::CoreFrameKind::Err(_, _) => "err"
+          core_bus::CoreFrameKind::Typed(_, _) => "other-typed"
+        }
+        if fid == 92L { o4a_b_buf.write_string(s) } else { o4a_a_pre_buf.write_string(s) }
+      }
+    }
+  }
+  let o4a_b = o4a_b_buf.to_string()
+  let o4a_a_pre = o4a_a_pre_buf.to_string()
+  check(emitted("{\"id\":92") == 0 && emitted("{\"id\":90") == 0, "phase4a(B) emitted raw JSON for sub 90/92")
+  check(v4a_b.length() == 1 && o4a_b == "", "phase4a expected 1 Typed(Notify) for B workspace sub 92, got len=" + v4a_b.length().to_string() + " other=" + o4a_b)
+  check(v4a_a_pre.length() == 0 && o4a_a_pre == "", "phase4a(B) unexpected frame on A global sub 90, got len=" + v4a_a_pre.length().to_string() + " other=" + o4a_a_pre)
+  if v4a_b.length() == 1 {
+    check(rtn_show_ids(v4a_b[0]) == "n-old,n-early,n-tie", "phase4a B workspace order mismatch, got " + rtn_show_ids(v4a_b[0]))
+  }
+  unsafe { pion_rt_test_emitted_clear() }
+  emit_topic_refresh(sess, "notify")
+  let _ = h.rt.run_ready()
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let v4a : Array[core_bus::TypedNotifyView] = []
+  let o4a_buf = StringBuilder::new()
+  let v4a_b_post : Array[core_bus::TypedNotifyView] = []
+  let o4a_b_post_buf = StringBuilder::new()
+  for f in rtc_frames() {
+    let fid = core_bus::frame_id(f)
+    if fid != 90L && fid != 92L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notify(nv)) => if fid == 90L { v4a.push(nv) } else { v4a_b_post.push(nv) }
+      other => {
+        let s = match other {
+          core_bus::CoreFrameKind::Value(_, _) => "value"
+          core_bus::CoreFrameKind::Delta(_, _, _, _) => "delta"
+          core_bus::CoreFrameKind::Waiting(_) => "waiting"
+          core_bus::CoreFrameKind::Same(_) => "same"
+          core_bus::CoreFrameKind::Unsubscribed(_, _) => "unsub"
+          core_bus::CoreFrameKind::Ok(_, _) => "ok"
+          core_bus::CoreFrameKind::Err(_, _) => "err"
+          core_bus::CoreFrameKind::Typed(_, _) => "other-typed"
+        }
+        if fid == 90L { o4a_buf.write_string(s) } else { o4a_b_post_buf.write_string(s) }
+      }
+    }
+  }
+  let o4a = o4a_buf.to_string()
+  let o4a_b_post = o4a_b_post_buf.to_string()
+  check(emitted("{\"id\":90") == 0 && emitted("{\"id\":92") == 0, "phase4a(A) emitted raw JSON for sub 90/92")
+  check(v4a.length() == 1 && o4a == "", "phase4a expected 1 Typed(Notify) and no other frames on sub 90, got len=" + v4a.length().to_string() + " other=" + o4a)
+  check(v4a_b_post.length() == 0 && o4a_b_post == "", "phase4a(A) unexpected frame on B workspace sub 92, got len=" + v4a_b_post.length().to_string() + " other=" + o4a_b_post)
+  if v4a.length() == 1 {
+    check(rtn_show_ids(v4a[0]) == "n-old,n-early,n-late,n-tie", "phase4a sort order mismatch, got " + rtn_show_ids(v4a[0]))
+  }
+
+  // Phase 4b: Withdraw ONLY on secondary account B; both B workspace sub (unclaimed removed) and primary A global sub must emit automatically.
+  unsafe { pion_rt_test_emitted_clear() }
+  sess2.core.notify_withdrew(old_tag)
+  let _ = h2.rt.run_ready()
+  h2.rt.advance(50)
+  let _ = h2.rt.run_ready()
+  let _ = drain_and_emit(sess2)
+  let _ = h.rt.run_ready()
+  h.rt.advance(50)
+  let _ = h.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let v4b_b : Array[core_bus::TypedNotifyView] = []
+  let o4b_b_buf = StringBuilder::new()
+  let v4b : Array[core_bus::TypedNotifyView] = []
+  let o4b_buf = StringBuilder::new()
+  for f in rtc_frames() {
+    let fid = core_bus::frame_id(f)
+    if fid != 90L && fid != 92L { continue }
+    match f.kind {
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notify(v)) => {
+        if fid == 92L { v4b_b.push(v) } else { v4b.push(v) }
+      }
+      core_bus::CoreFrameKind::Value(_, _) => if fid == 92L { o4b_b_buf.write_string("v") } else { o4b_buf.write_string("v") }
+      core_bus::CoreFrameKind::Delta(_, _, _, _) => if fid == 92L { o4b_b_buf.write_string("d") } else { o4b_buf.write_string("d") }
+      core_bus::CoreFrameKind::Same(_) => if fid == 92L { o4b_b_buf.write_string("s") } else { o4b_buf.write_string("s") }
+      core_bus::CoreFrameKind::Ok(_, _) => if fid == 92L { o4b_b_buf.write_string("o") } else { o4b_buf.write_string("o") }
+      _ => if fid == 92L { o4b_b_buf.write_string("?") } else { o4b_buf.write_string("?") }
+    }
+  }
+  let o4b_b = o4b_b_buf.to_string()
+  let o4b = o4b_buf.to_string()
+  check(emitted("{\"id\":92") == 0, "phase4b emitted raw JSON for sub 92")
+  check(v4b_b.length() == 1 && o4b_b == "", "phase4b expected 1 Typed(Notify) from secondary B workspace sub 92, got len=" + v4b_b.length().to_string() + " other=" + o4b_b)
+  if v4b_b.length() == 1 {
+    check(rtn_show_ids(v4b_b[0]) == "n-early,n-tie", "phase4b B workspace failed to drop unclaimed n-old, got " + rtn_show_ids(v4b_b[0]))
+  }
+  check(emitted("{\"id\":90") == 0, "phase4b emitted raw JSON for sub 90")
+  check(v4b.length() == 1 && o4b == "", "phase4b expected 1 Typed(Notify) from primary A, got len=" + v4b.length().to_string() + " other=" + o4b)
+  let mut b_still_has_old = false
+  for it in sess2.core.notify_shown() {
+    if it.id == "n-old" { b_still_has_old = true }
+  }
+  check(!b_still_has_old, "phase4b secondary account B still kept withdrawn notice n-old")
+  if v4b.length() == 1 {
+    let nv = v4b[0]
+    let mut has_tag = false
+    for t in nv.withdraw.tags.items {
+      if t == old_tag { has_tag = true }
+    }
+    check(nv.withdraw.seq == 1L && has_tag, "phase4b withdraw forwarding mismatch: seq=" + nv.withdraw.seq.to_string())
+    check(rtn_show_ids(nv) == "n-early,n-late,n-tie", "phase4b order mismatch after withdraw, got " + rtn_show_ids(nv))
+  }
+
+  // Unconditional cleanup BEFORE reporting any errors.
+  sess.core.set_slot_peers(None)
+  sess2.core.set_slot_peers(None)
+  core_bus::disable()
+  set_current_session(None)
+  unsafe { pion_rt_test_emitted_clear() }
+  if errs.length() > 0 {
+    panic("runtime_typed_notify_test failed: " + errs.join(" | "))
+  }
+}
