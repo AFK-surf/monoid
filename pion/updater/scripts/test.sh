@@ -2010,12 +2010,19 @@ fi
 lane_sa_2e() {
   set -euo pipefail
       SA_PID=""
-      sa_cleanup() {
-        if [ -n "${SA_PID:-}" ] && [ "$SA_PID" -gt 0 ] 2>/dev/null; then
-          kill "$SA_PID" 2>/dev/null || true
-          wait "$SA_PID" 2>/dev/null || true
+      SUP_PID=""
+      kill_and_wait_pid() {
+        local _p="$1"
+        if [ -n "$_p" ] && [ "$_p" -gt 1 ] 2>/dev/null; then
+          kill "$_p" 2>/dev/null || true
+          wait "$_p" 2>/dev/null || true
         fi
+      }
+      sa_cleanup() {
+        kill_and_wait_pid "${SA_PID:-}"
+        kill_and_wait_pid "${SUP_PID:-}"
         SA_PID=""
+        SUP_PID=""
       }
       trap sa_cleanup EXIT
 
@@ -2189,7 +2196,14 @@ EOF
 
       # 4n-2e (3): update.started overwritten by B while Step 8.5 polls -> yield before swap (rc=0, app untouched,
       # no SIGUSR2, main update.exit preserved, update.exit.1027=0).
-      mkdir -p "$T23E/case3/data/app/station" "$T23E/case3/data/run"
+      mkdir -p "$T23E/case3/data/app/station" "$T23E/case3/data/run" "$T23E/case3/bin"
+      REAL_CKSUM3="$(command -v cksum)"
+      cat > "$T23E/case3/bin/cksum" <<EOF
+#!/bin/sh
+printf 'ran\n' > "$T23E/case3/cksum-ran"
+exec "$REAL_CKSUM3" "\$@"
+EOF
+      chmod +x "$T23E/case3/bin/cksum"
       make_fake_rescue "$T23E/case3/data"
       printf '0.1.100\n' > "$T23E/case3/data/app/VERSION"
       cp "$OLD2_BIN" "$T23E/case3/data/app/station/stillfail-updater"
@@ -2197,23 +2211,36 @@ EOF
       printf '{"run":"1027","at":1027}\n' > "$T23E/case3/data/run/update.started"
       printf '77\n' > "$T23E/case3/data/run/update.exit"
       start_fake_launcher "$T23E/case3/launcher.c" "$T23E/case3/data" "$T23E/case3/data/run" 2420 "ok" "$T23E/case3/sig"
-      ( sleep 0.2; printf '{"run":"9999","at":9999}\n' > "$T23E/case3/data/run/update.started" ) &
+      (
+        i=0
+        while [ ! -f "$T23E/case3/cksum-ran" ] && [ "$i" -lt 1000 ]; do
+          sleep 0.02
+          i=$((i + 1))
+        done
+        if [ -f "$T23E/case3/cksum-ran" ]; then
+          sleep 0.05
+          printf '{"run":"9999","at":9999}\n' > "$T23E/case3/data/run/update.started"
+        fi
+      ) &
       SUP_PID=$!
       set +e
-      "$T23E/case3/data/run/stillfail-apply" station-apply \
+      PATH="$T23E/case3/bin:$PATH" "$T23E/case3/data/run/stillfail-apply" station-apply \
         --data "$T23E/case3/data" --app "$T23E/case3/data/app" \
         --archive "$T23E/case1/release.tar" --sha256 "$SHA2E1" \
         --channel stable --run 1027 --handoff-wait-ms 3000 --poll-ms 25 \
         --log "$T23E/case3/data/run/update.log" --write-exit
       rc2e3=$?
       set -e
-      wait "$SUP_PID" 2>/dev/null || true
+      kill_and_wait_pid "$SUP_PID"
+      SUP_PID=""
       sa_cleanup
       [ "$rc2e3" = "0" ] || { echo "FAIL 4n-2e(3): expected rc=0, got $rc2e3" >&2; cat "$T23E/case3/data/run/update.log" >&2 || true; exit 1; }
+      [ -f "$T23E/case3/cksum-ran" ] || { echo "FAIL 4n-2e(3): wrapped cksum did not run" >&2; exit 1; }
       [ "$(cat "$T23E/case3/data/app/VERSION")" = "0.1.100" ] || { echo "FAIL 4n-2e(3): app was swapped after supersede" >&2; exit 1; }
       [ ! -e "$T23E/case3/sig" ] || { echo "FAIL 4n-2e(3): SIGUSR2 sent after supersede" >&2; exit 1; }
       [ "$(cat "$T23E/case3/data/run/update.exit")" = "77" ] || { echo "FAIL 4n-2e(3): main update.exit was overwritten" >&2; exit 1; }
       [ "$(cat "$T23E/case3/data/run/update.exit.1027")" = "0" ] || { echo "FAIL 4n-2e(3): update.exit.1027 != 0" >&2; exit 1; }
+      grep -q 'relaying to staged updater' "$T23E/case3/data/run/update.log"
       grep -q 'superseded while waiting for pending fallback' "$T23E/case3/data/run/update.log" || grep -q 'superseded before swap' "$T23E/case3/data/run/update.log"
       sa_assert_clean "$T23E/case3/data"
 
